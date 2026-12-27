@@ -112,7 +112,7 @@ struct ScriptAccess {
 
 class SpeedTest;
 
-// The scope of an operation whose failed requests are not tried again.
+// Skip delayed retries while keeping normal connection recovery for reads.
 inline constexpr QLatin1StringView SingleTryScope("single-try");
 
 // Native requests a JS caller owns: HTTP, timers and LAN discovery, all

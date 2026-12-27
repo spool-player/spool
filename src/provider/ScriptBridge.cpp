@@ -849,8 +849,7 @@ namespace {
     // retry policy even then, as do the reporter and outbox above it.
     ScriptRequests::Replay replayPolicy(const QString& method, const QString& scope)
     {
-        static const QSet<QString> writes { "played", "favorite", "rating", "progress", "report", "pastPlays",
-            "collectionMove", "collectionRemove", "downloadRelease", "remoteCommand" };
+        static const QSet<QString> writes { "played", "progress", "report", "downloadRelease", "remoteCommand" };
         if (writes.contains(method))
             return ScriptRequests::Replay::Never;
         return scope == SingleTryScope ? ScriptRequests::Replay::SingleTry : ScriptRequests::Replay::Reads;

@@ -16,7 +16,10 @@ export function createSource(configuration, sourceHost) {
         pollCount() { return {polls}; },
         played(args, host) { return host.http(args.url); },
         report(args, host) { return host.http(args.url); },
-        collectionMove(args, host) { return host.http(args.url); },
+        progress(args, host) { return host.http(args.url); },
+        remoteCommand(args, host) { return host.http(args.url); },
+        downloadRelease(args, host) { return host.http(args.url); },
+        collectionMove(args, host) { return host.http(args.url, args.options || {}); },
         sourceHttp(args) { return sourceHost.http(args.url, args.options || {}); },
         discover(args, host) {
             return host.discover(args).then(replies => ({array: Array.isArray(replies), replies: replies.map(reply => ({address: reply.address, text: reply.text}))}));

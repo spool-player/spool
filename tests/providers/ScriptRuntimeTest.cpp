@@ -214,6 +214,7 @@ SPOOL_TEST_MAIN("script-runtime")
 {
     using SpoolTests::awaitCall;
     QCoreApplication app(argc, argv);
+    checkTlsReadyBeforeScripts();
     {
         Spool::ScriptRuntime runtime(SpoolTests::fixturePath("tests/providers/fixtures/network.mjs"), {});
         QCoro::waitFor(runtime.addSource("poller", {}, {}));
@@ -229,7 +230,6 @@ SPOOL_TEST_MAIN("script-runtime")
             calls = count();
         require(calls >= 2 && calls <= 6, "retry on rejection cannot spin on a retired operation");
     }
-    checkTlsReadyBeforeScripts();
     checkRetiredOperation();
     checkResolveFailuresSettle();
     IdleWorker idle;

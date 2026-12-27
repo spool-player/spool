@@ -466,10 +466,11 @@ SPOOL_TEST_MAIN("script-runtime-network")
     const auto headers = QCoro::waitFor(http("draft", "/", metadata)).value("headers").toMap();
     require(headers == QVariantMap { { "etag", "fixture-etag" }, { "x-plex-client-identifier", "companion" } },
         "only requested present headers are returned with lowercase names");
-    for (const QString& operation : QStringList { "played", "report", "collectionMove", "sourceHttp" }) {
+    for (const QString& operation : QStringList {
+             "played", "report", "progress", "downloadRelease", "remoteCommand", "collectionMove", "sourceHttp" }) {
         const auto write = [&](const QString& path) {
             QVariantMap options;
-            if (operation == "sourceHttp")
+            if (operation == "sourceHttp" || operation == "collectionMove")
                 options.insert("retry", false);
             return runtime.call("draft", operation, { { "url", origin + path }, { "options", options } });
         };
@@ -479,6 +480,9 @@ SPOOL_TEST_MAIN("script-runtime-network")
         rejects(write("/lost"), "network_error");
         require(requests == before + 2, "even Qt cannot repeat a GET write after losing the answer");
     }
+    const auto container = QCoro::waitFor(runtime.call("draft", "collectionMove", { { "url", origin + "/once" } }));
+    require(container.value("status").toInt() == 200 && gatewayReads == 2,
+        "a collection permission read can recover before the edit");
     for (const bool single : { false, true }) {
         const auto read = [&](const QString& path) {
             return runtime.call("draft", single ? "items" : "resolve", { { "url", origin + path } },
