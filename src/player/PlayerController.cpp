@@ -3,6 +3,7 @@
 
 #include "../common/AsyncTask.h"
 #include "../common/TlsTrust.h"
+#include "../common/TrimHeap.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../media/MediaTypes.h"
 #include "../platform/MpvConfigPolicy.h"
@@ -39,6 +40,7 @@ extern "C" {
 #include <QSet>
 #include <QStandardPaths>
 #include <QThread>
+#include <QThreadPool>
 #include <QUrl>
 #include <QtGlobal>
 
@@ -714,15 +716,23 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     // keep up from one that merely stuttered while the cache filled, and it
     // is short enough that the viewer is still watching the opening titles
     // when the answer arrives.
-    m_renderStrainTimer.setSingleShot(true);
-    m_renderStrainTimer.setInterval(5000);
-    connect(&m_renderStrainTimer, &QTimer::timeout, this, [this]() {
-        if (!m_sessionActive || m_renderStrainReported || !m_embeddedVideoOutput)
+    m_openingTimer.setSingleShot(true);
+    m_openingTimer.setInterval(5000);
+    connect(&m_openingTimer, &QTimer::timeout, this, [this]() {
+        if (!m_sessionActive || !playbackStarted())
             return;
-        if (!m_fileLoaded || m_paused || m_buffering || m_seeking) {
-            m_renderStrainTimer.start();
+        if (!positionAdvancing()) {
+            m_openingTimer.start();
             return;
         }
+        // A run of episodes may never return to idle. Let the new decoder
+        // open and fill its buffers before taking any arena locks.
+        if (std::exchange(m_trimAfterStart, false)) {
+            qInfo() << "player: trimming after replacement";
+            MpvCore::threads().start(trimHeap);
+        }
+        if (m_renderStrainReported || !m_embeddedVideoOutput || m_mediaKind != QStringLiteral("video"))
+            return;
         // Counting dropped frames was not enough, and the Chromecast proved
         // it: a 4K HDR file played visibly slow, the picture dragging behind
         // the sound, while both drop counters sat at zero. With video synced
@@ -826,6 +836,8 @@ PlayerController::~PlayerController()
 
 void PlayerController::prepareForShutdown()
 {
+    m_trimAfterStart = false;
+    m_openingTimer.stop();
     ++m_playGeneration;
     m_pendingTransportLoads.clear();
     m_idleMpvPreparationEnabled = false;
@@ -852,6 +864,10 @@ void PlayerController::prepareForShutdown()
 
 void PlayerController::teardownMpv(MpvCore::Retirement reason)
 {
+    m_openingTimer.stop();
+#if defined(__GLIBC__) && !defined(SPOOL_WEBOS)
+    m_trimAfterStart = reason == MpvCore::Retirement::Replace && m_mpvLifecycle.handle();
+#endif
     releaseMpvKeys();
     Diagnostics::Phase phase(QStringLiteral("shutdown"), QStringLiteral("player_teardown_mpv"));
     m_mpvTeardownTimer.stop();
@@ -2128,7 +2144,7 @@ void PlayerController::playSession(
 
     if (m_mpvLifecycle.handle()) {
         qInfo() << "player: retiring stale mpv before play";
-        teardownMpv(MpvCore::Retirement::SkipTrim);
+        teardownMpv(MpvCore::Retirement::Replace);
         if (generation != m_playGeneration)
             return;
     }
@@ -3616,7 +3632,7 @@ quint64 PlayerController::releaseLiveStream()
     // The old core's events retire with it, so its end of file is not read
     // as the channel dropping.
     if (m_mpvLifecycle.handle())
-        teardownMpv(MpvCore::Retirement::SkipTrim);
+        teardownMpv(MpvCore::Retirement::Replace);
     return reportId;
 }
 
@@ -4700,7 +4716,8 @@ void PlayerController::setRenderQuality(MpvOptionProfile::RenderQuality quality)
 
 void PlayerController::resetRenderStrain()
 {
-    m_renderStrainTimer.stop();
+    if (!m_trimAfterStart || !playbackStarted())
+        m_openingTimer.stop();
     m_renderStrainReported = false;
     m_decoderDroppedFrames = 0;
     m_outputDroppedFrames = 0;
@@ -4711,6 +4728,7 @@ void PlayerController::resetRenderStrain()
 
 void PlayerController::resetPlaybackUiState()
 {
+    m_trimAfterStart = false;
     if (m_trickplay)
         m_trickplay->clear();
     releaseMpvKeys();
@@ -4916,10 +4934,6 @@ void PlayerController::handleMpvEvent(
             // and the mpv event consumer free to service the renderer.
             mpv_get_property_async(
                 m_mpvLifecycle.handle(), kInitialPauseReply | m_pauseCommandSerial, "pause", MPV_FORMAT_FLAG);
-            // Only video can strain the renderer, and only once per playback:
-            // a step down rebuilds the core, which lands back here.
-            if (!m_renderStrainReported && m_mediaKind == QStringLiteral("video"))
-                m_renderStrainTimer.start();
             // Every play request builds a fresh mpv core, which starts with the
             // stats overlay off. A restart the viewer did not ask for, like a
             // quality change, should not take their stats away with it.
@@ -4953,9 +4967,12 @@ void PlayerController::handleMpvEvent(
             checkPicture();
             // The first restart has the final output parameters. Collect them
             // without holding up GUI synchronization or draining mpv events.
-            if (!m_seekDispatchReady)
+            if (!m_seekDispatchReady) {
+                if (m_trimAfterStart || (!m_renderStrainReported && m_mediaKind == QStringLiteral("video")))
+                    m_openingTimer.start();
                 for (const char *property : kColorDiagnosticProperties)
                     mpv_get_property_async(m_mpvLifecycle.handle(), kColorDiagnosticReply, property, MPV_FORMAT_STRING);
+            }
             const bool hadPendingSeek = m_pendingSeek;
             m_seekDispatchReady = true;
             if (hadPendingSeek) {
@@ -5714,7 +5731,7 @@ void PlayerController::handleMpvEvent(
                 m_seekDispatchReady = false;
                 m_pendingSeek = false;
                 m_seekWatchdogTimer.stop();
-                m_renderStrainTimer.stop();
+                m_openingTimer.stop();
                 refreshLocalPlaylist();
                 emit playbackStateChanged();
                 return;

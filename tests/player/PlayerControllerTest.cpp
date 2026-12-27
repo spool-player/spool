@@ -581,6 +581,66 @@ struct PlayerControllerTestAccess {
     }
 #endif
 
+#if defined(__GLIBC__) && !defined(SPOOL_WEBOS)
+    static void runReplacementTrimContract(NativeAppWindow& window, const QString& film)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        static std::atomic_int trims;
+        trims = 0;
+        const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& message) {
+            if (message == QLatin1String("player: trimming after replacement"))
+                ++trims;
+        });
+        const auto restore = qScopeGuard([previous] { qInstallMessageHandler(previous); });
+        const auto tick = [&] {
+            player.m_openingTimer.stop();
+            QMetaObject::invokeMethod(&player.m_openingTimer, "timeout", Qt::DirectConnection);
+        };
+        PlaybackSession session;
+        session.itemType = QStringLiteral("Audio");
+        session.url = QUrl::fromLocalFile(film).toString();
+        const auto play = [&](const QString& id) {
+            session.itemId = id;
+            player.play(session);
+            require(!player.m_openingTimer.isActive(), "opening a file cancels the previous check");
+            SpoolTests::waitUntil(
+                [&] { return player.playbackStarted() && player.positionAdvancing(); }, "the replacement is playing");
+        };
+        play(QStringLiteral("first"));
+        tick();
+        require(trims == 0, "the first play has nothing to reclaim");
+        play(QStringLiteral("second"));
+        require(trims == 0 && player.m_openingTimer.isActive(), "a replacement waits beyond playback restart");
+        player.m_buffering = true;
+        tick();
+        require(trims == 0 && player.m_openingTimer.isActive(), "a buffering player waits again");
+        player.m_buffering = false;
+        tick();
+        tick();
+        require(trims == 1, "steady playback requests exactly one trim");
+
+        play(QStringLiteral("third"));
+        player.stop();
+        tick();
+        require(trims == 1 && !player.m_openingTimer.isActive() && player.m_mpvTeardownTimer.isActive(),
+            "an early stop leaves trimming to teardown");
+        session.url = QUrl::fromLocalFile(film + QStringLiteral(".missing")).toString();
+        player.play(session);
+        SpoolTests::waitUntil([&] { return !player.sessionActive(); }, "the missing file fails to start");
+        tick();
+        require(trims == 1 && !player.m_openingTimer.isActive(), "a failed start never trims during playback");
+        session.url = QUrl::fromLocalFile(film).toString();
+        play(QStringLiteral("again"));
+        play(QStringLiteral("last"));
+        require(player.m_openingTimer.isActive(), "the last replacement has a check pending");
+        player.prepareForShutdown();
+        require(!player.m_openingTimer.isActive(), "quitting cancels the check");
+        tick();
+        require(trims == 1 && !player.m_openingTimer.isActive(), "quitting cancels a pending trim");
+    }
+#endif
+
     // The next channel while the player still prepares for the last one.
     static void runReleasedChannelContract(NativeAppWindow& window, const QString& film)
     {
@@ -5341,6 +5401,9 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runSlowStartContract(window, silence);
 #endif
     PlayerControllerTestAccess::runReleasedChannelContract(window, silence);
+#if defined(__GLIBC__) && !defined(SPOOL_WEBOS)
+    PlayerControllerTestAccess::runReplacementTrimContract(window, silence);
+#endif
     PlayerControllerTestAccess::runLandingContract(
         window, QUrl(audioSession(directory.path(), QStringLiteral("landing"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runSavedLevels(window);

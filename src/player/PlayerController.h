@@ -571,7 +571,7 @@ public:
     void prepareForShutdown();
 
     // The core ends on a worker. On quit, call before the scene graph stops
-    // accepting render jobs. Only request a heap trim when returning to idle.
+    // accepting render jobs. A replacement defers trimming past startup.
     void teardownMpv(MpvCore::Retirement reason = MpvCore::Retirement::SkipTrim);
 
 private:
@@ -953,7 +953,8 @@ private:
     // The opening seconds are where a device that cannot keep up says so:
     // the picture is being scaled and tone-mapped from the first frame, and
     // nothing has warmed a cache yet.
-    QTimer m_renderStrainTimer;
+    QTimer m_openingTimer;
+    bool m_trimAfterStart = false;
     bool m_renderStrainReported = false;
     bool m_embeddedVideoOutput = false;
     // Whether the film has shown its picture, or was started anew to get it back.

@@ -846,7 +846,7 @@ AppController::AppController(
             }
             m_codecFallbackAttempted = true;
             const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
-            m_player->teardownMpv(MpvCore::Retirement::SkipTrim);
+            m_player->teardownMpv(MpvCore::Retirement::Replace);
             continueAttempt(tr("Trying another version…"));
             setPlaybackRetrying(true);
             Async::runScoped(
