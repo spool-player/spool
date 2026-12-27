@@ -370,7 +370,7 @@ Item {
         if (phase === "press" && speedAction !== Shortcuts.NoAction && overlay.playbackSpeedShortcutsEnabled) {
             if (!repeat) {
                 if (overlay.playbackSpeedLocked) {
-                    showSpeedFeedback(qsTr("Playback speed is controlled by SyncPlay"))
+                    showSpeedFeedback(qsTr("Watch together controls playback speed"))
                 } else {
                     const direction = speedAction === Shortcuts.DecreaseSpeed ? -1 : speedAction
                                                                                 === Shortcuts.IncreaseSpeed ? 1 : 0

@@ -932,6 +932,7 @@ constexpr const char *kKnown[] {
     "join;film 2 group=late;wait 55;film 4;wait 35;film 2;wait 30;settle last",
     "join;film 1;settle;channel 3;someone f1 items=late401;wait 5;settle last",
     "join;channel 4;settle;film 4 resolve=latenone group=late;zap items=401 resolve=late403;settle first",
+    "join;channel 4;settle;film 4 resolve=latenone group=late;wait 30;zap items=401 resolve=late403;settle first",
     "join;film 1;settle;finish send=500;settle;channel 3;someone f1 items=late401;settle last",
     // Only the newest press is waited for: its answer too late, after another
     // press, after a lost one, or beside somebody else's change or a refused
@@ -1095,6 +1096,19 @@ SPOOL_TEST_MAIN("play-sequences")
         return broken.isEmpty() ? 0 : 1;
     }
     if (!qEnvironmentVariableIsSet("SPOOL_PLAY_SEEDS")) {
+        // A group switch for the first zap arrives while the next one gathers.
+        {
+            Sequence sequence;
+            for (const char *step : { "join", "channel 1", "settle", "zap items=late" })
+                sequence.run(QLatin1String(step));
+            waitUntil([&] { return sequence.f.call("stats").value(QStringLiteral("held")).toInt() > 0; },
+                "the group is looking up channel two");
+            sequence.run(QStringLiteral("zap"));
+            require(sequence.f.app->liveTv()->stepping(), "the second channel press is still gathering");
+            sequence.run(QStringLiteral("release"));
+            sequence.run(QStringLiteral("settle"));
+            require(sequence.f.playing() == QStringLiteral("c3"), "the second channel press survives the group switch");
+        }
         for (const char *steps : kKnown) {
             const QString broken = play(QString::fromLatin1(steps).split(QLatin1Char(';')));
             if (broken.isEmpty())

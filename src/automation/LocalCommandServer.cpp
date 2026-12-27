@@ -1471,7 +1471,7 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
         if (!m_app->handleLocalControl({ { QStringLiteral("command"), command }, { QStringLiteral("itemId"), itemId },
                 { QStringLiteral("fromStart"), fromStart.toBool() }, { QStringLiteral("muted"), muted.toBool() } })) {
             invalid(
-                QStringLiteral("Select an account-qualified item ID and leave group playback before using --muted"));
+                QStringLiteral("Select an account-qualified item ID and leave Watch together before using --muted"));
             return;
         }
         done({ { QStringLiteral("accepted"), true }, { QStringLiteral("id"), itemId },

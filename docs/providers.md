@@ -819,7 +819,8 @@ confirmation; destructive provider action pickers also start on Cancel.
 “Allow remote control” preference. The chooser lists This device first and
 loads enabled accounts progressively. Selecting a peer never starts or transfers
 media. Transfer is explicit; failed remote starts leave the local queue intact.
-Incoming commands, SyncPlay, automatic local advancement and CLI `--play` stay local.
+Incoming commands, Watch together, automatic local advancement and CLI
+`--play` stay local.
 
 Only the selected peer is polled: one second while controls are visible, three
 seconds while attached but hidden, never while suspended. Queue pages are read

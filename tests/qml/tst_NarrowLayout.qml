@@ -280,6 +280,9 @@ TestCase {
                 id: "acct-1",
                 label: "Demo",
                 providerName: "Jellyfin",
+                capabilities: {
+                    groupPlayback: true
+                },
                 running: true,
                 enabled: true,
                 needsSignIn: false,

@@ -287,7 +287,7 @@ TestCase {
         verify(input.routeKey(Qt.Key_BracketRight, "press", false))
         verify(input.routeKey(Qt.Key_Backspace, "press", false))
         compare(speedSteps, [])
-        compare(input.speedFeedback, "Playback speed is controlled by SyncPlay")
+        compare(input.speedFeedback, "Watch together controls playback speed")
     }
 
     function test_unusedKeyFallsThroughWithoutRevealingControls() {
