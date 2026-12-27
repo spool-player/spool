@@ -873,6 +873,42 @@ TestCase {
         }
     }
 
+    function test_expiredChannelUsesCurrentProgramme() {
+        openGuide()
+        const list = findChild(page, "liveTvChannelList")
+        const now = Date.now()
+        source.guide.schedule = [[
+                                     {
+                                         title: "News",
+                                         startMs: now - 60000,
+                                         endMs: now + 180000
+                                     }
+                                 ]]
+        source.channels.setProperty(0, "item", Object.assign({}, source.channels.raw[0], {
+                                                                 airingStartMs: now - 120000,
+                                                                 airingEndMs: now - 60000
+                                                             }))
+        page.tab = "channels"
+        tryVerify(() => list.itemAtIndex(0) !== null)
+        const row = list.itemAtIndex(0)
+        tryVerify(() => row.progress > 0.24 && row.progress < 0.30)
+        compare(row.airingTitle, "News")
+        const timer = findChild(page, "channelClock")
+        verify(timer.running)
+        const before = row.progress
+        timer.interval = 20
+        tryVerify(() => row.progress > before)
+        list.currentIndex = 12
+        list.positionViewAtIndex(12, GridView.Center)
+        verify(waitForPolish(page.Window.window))
+        const y = list.contentY
+        wait(75)
+        compare(list.currentIndex, 12)
+        compare(list.contentY, y)
+        page.visible = false
+        verify(!timer.running)
+    }
+
     function test_openPhoneShowsTwoColumnsOfChannels() {
         const size = {
             width: 850,
