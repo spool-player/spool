@@ -64,8 +64,10 @@ Item {
     readonly property real textHeight: detailLines > 1 ? textColumn.implicitHeight + Metrics.scaled(20) : 0
     readonly property real baseRowHeight: section ? Metrics.scaled(34) : Math.max(minimumRowHeight, rowHeight,
                                                                                   textHeight)
-    readonly property real stepperButtonWidth: Math.max(minimumRowHeight, Metrics.scaled(root.compact ? 34 : 44))
-    readonly property real stepperControlHeight: stepperButtonWidth
+    // Room for a finger; the row may be higher than that for its insets.
+    readonly property real stepperButtonWidth: Math.max(Math.min(minimumRowHeight, 52), Metrics.scaled(root.compact ? 34 :
+                                                                                                                      44))
+    readonly property real stepperControlHeight: Math.max(minimumRowHeight, stepperButtonWidth)
     readonly property real stepperPillHeight: Math.max(minimumRowHeight - Metrics.scaled(8), Metrics.scaled(compact ? 26 :
                                                                                                                       34))
     readonly property real stepperValueWidth: {

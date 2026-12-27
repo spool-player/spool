@@ -48,63 +48,41 @@ FocusScope {
         return list.routeKey(key, phase, repeat)
     }
 
-    Surface {
-        id: panelSurface
-        objectName: "chaptersPanelSurface"
-        anchors.left: list.left
-        anchors.right: list.right
-        anchors.top: heading.top
-        anchors.bottom: list.bottom
-        anchors.margins: -Metrics.scaled(14)
-        baseColor: Theme.bgPanel
-        elevated: true
+    transform: Translate {
+        y: panelSurface.slide
     }
 
-    Item {
+    PlayerPanelSurface {
+        id: panelSurface
+        objectName: "chaptersPanelSurface"
+        panel: root
+        content: list
+        contentHeight: heading.height + list.anchors.topMargin + list.contentHeight
+        onDismissed: root.dismissed()
+    }
+
+    PanelHeader {
         id: heading
         anchors.top: parent.top
         anchors.left: list.left
         anchors.right: list.right
-        anchors.topMargin: list.inset
-        height: Math.max(closeButton.height, headingText.implicitHeight)
-
-        AppText {
-            id: headingText
-            anchors.left: parent.left
-            anchors.right: closeButton.visible ? closeButton.left : parent.right
-            anchors.rightMargin: Metrics.scaled(12)
-            anchors.verticalCenter: parent.verticalCenter
-            text: qsTr("Chapters")
-            font.pixelSize: Metrics.titleSizePx
-            font.weight: Font.DemiBold
-            maximumLineCount: 1
-            elide: Text.ElideRight
-        }
-
-        IconButton {
-            id: closeButton
-            visible: !Platform.isTV
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            focusPolicy: Qt.NoFocus
-            chromeless: true
-            iconName: "close"
-            accessibleName: qsTr("Close chapters")
-            onClicked: root.dismissed()
-        }
+        anchors.topMargin: panelSurface.topInset
+        title: qsTr("Chapters")
+        closeVisible: !Platform.isTV
+        closeName: qsTr("Close chapters")
+        onClosed: root.dismissed()
     }
 
     MenuListView {
         id: list
         objectName: "chapterList"
-        readonly property real inset: Metrics.pageMarginPx
-        width: Math.max(0, Math.min(root.panelWidth, root.width - inset * 2))
+        width: Math.max(0, Math.min(root.panelWidth, root.width - panelSurface.leftInset - panelSurface.rightInset))
         anchors.top: heading.bottom
         anchors.bottom: parent.bottom
         anchors.right: parent.right
         anchors.topMargin: Metrics.scaled(12)
-        anchors.bottomMargin: inset
-        anchors.rightMargin: inset
+        anchors.bottomMargin: panelSurface.bottomInset
+        anchors.rightMargin: panelSurface.rightInset
         dismissOnBack: false
         dismissOnHorizontal: false
         model: root.chapters

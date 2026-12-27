@@ -22,6 +22,9 @@ FocusScope {
     readonly property bool compact: Metrics.lane(width) === "compact"
     readonly property bool separateArrows: channelColumnWidth < dayButton.implicitWidth + Metrics.controlHeightPx * 2
                                            + Metrics.scaled(8)
+    // A narrow screen under a finger: a sideways drag moves the time, so the
+    // arrows and the line they stand on give their room to the channels.
+    readonly property bool handheld: compact && Metrics.mobileLayout && !Metrics.keyboardFocusActive
     readonly property int nameSize: Metrics.scaled(wide ? 24 : 19)
     readonly property int timeSize: Metrics.scaled(wide ? 20 : 16)
 
@@ -316,7 +319,7 @@ FocusScope {
         // What is focused, in words, for the screen and for a screen reader.
         ColumnLayout {
             Layout.fillWidth: true
-            visible: Metrics.keyboardFocusActive || root.separateArrows
+            visible: Metrics.keyboardFocusActive || (root.separateArrows && !root.handheld)
             Layout.preferredHeight: visible ? Math.max(Metrics.controlHeightPx, Metrics.scaled(root.wide ? 66 : 56)) : 0
             Layout.rightMargin: root.separateArrows ? Metrics.controlHeightPx * 2 : 0
             spacing: Metrics.scaled(2)
@@ -370,6 +373,7 @@ FocusScope {
             }
 
             Row {
+                visible: !root.handheld
                 x: root.separateArrows ? parent.width - width : dayButton.width
                 y: root.separateArrows ? -height - Metrics.scaled(12) : 0
                 IconButton {
@@ -481,14 +485,20 @@ FocusScope {
                         radius: Metrics.scaled(6)
                         color: guideRow.focusedRow ? Theme.focusedFill : Theme.bgRaised
 
-                        RowLayout {
-                            anchors.fill: parent
+                        GridLayout {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
                             anchors.leftMargin: Metrics.scaled(10)
                             anchors.rightMargin: Metrics.scaled(10)
-                            spacing: Metrics.scaled(8)
+                            // Too narrow for a number and a name side by side.
+                            columns: root.handheld ? 1 : 3
+                            columnSpacing: Metrics.scaled(8)
+                            rowSpacing: 0
                             AppText {
                                 text: String(guideRow.channel.channelNumber || "")
-                                font.pixelSize: root.nameSize
+                                visible: text.length > 0 || !root.handheld
+                                font.pixelSize: root.handheld ? root.timeSize : root.nameSize
                                 font.weight: Font.DemiBold
                             }
                             ImageCard {
@@ -504,9 +514,10 @@ FocusScope {
                                 objectName: "liveTvGuideChannelName"
                                 Layout.fillWidth: true
                                 text: String(guideRow.channel.title || "")
-                                font.pixelSize: root.wide ? root.nameSize : root.compact ? root.timeSize :
-                                                                                           Metrics.metaSizePx
-
+                                font.pixelSize: root.wide ? root.nameSize : root.compact && !root.handheld ? root.timeSize :
+                                                                                                             Metrics.metaSizePx
+                                wrapMode: root.handheld ? Text.Wrap : Text.NoWrap
+                                maximumLineCount: root.handheld ? 2 : 1
                                 elide: Text.ElideRight
                             }
                         }

@@ -170,7 +170,7 @@ Item {
         objectName: action === "debug" ? "playerSettingsButton" : action === "guide" ? "playerGuideButton" : ""
         readonly property int globalIndex: root.overlay.barActions.indexOf(action)
         readonly property bool focused: root.overlay.isControlsActive() && root.overlay.focusZone === "actions"
-                                        && root.overlay.actionIndex === globalIndex
+                                        && root.overlay.actionIndex === globalIndex && Metrics.keyboardFocusActive
         readonly property bool selected: action === "syncplay" && root.overlay.syncPlayMenuOpen
         readonly property bool modalBlocked: root.modalBlocked
         readonly property bool emphasized: focused || selected || (!modalBlocked && hover.hovered

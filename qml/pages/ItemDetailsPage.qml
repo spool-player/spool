@@ -2124,7 +2124,7 @@ FocusScope {
     Flickable {
         id: detailsFlick
         anchors.fill: parent
-        anchors.bottomMargin: technicalInfoBar.visible ? technicalInfoBar.height : 0
+        anchors.bottomMargin: technicalInfoBar.visible && !technicalInfoBar.inline ? technicalInfoBar.height : 0
         contentWidth: width
         contentHeight: Math.max(height, contentColumn.implicitHeight + root.contentMargin)
         clip: true
@@ -2557,6 +2557,14 @@ FocusScope {
                         text: root.progressText() + " / " + root.remainingText()
                         color: Theme.textMuted
                         font.pixelSize: Metrics.metaSizePx
+                    }
+
+                    Item {
+                        id: technicalInfoSlot
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: technicalInfoBar.implicitHeight
+                        visible: technicalInfoBar.inline && root.technicalInfo !== null && Theme.technicalMetadataMode
+                                 !== "Hidden" && technicalInfoBar.hasContent
                     }
 
                     // The credits panel, or the space held for it; like the
@@ -3115,11 +3123,15 @@ FocusScope {
     TechnicalDetailsBar {
         id: technicalInfoBar
         objectName: "detailTechnicalBar"
+        // On a handset it scrolls with the page instead of lying over it.
+        readonly property bool inline: Metrics.mobileLayout
+        parent: inline ? technicalInfoSlot : root
         visible: root.technicalInfo !== null && Theme.technicalMetadataMode !== "Hidden" && hasContent
-        anchors.right: parent.right
+        anchors.right: inline ? undefined : parent.right
         anchors.bottom: parent.bottom
-        width: Math.max(0, parent.width - root.contentMargin)
+        width: inline ? Math.min(parent.width, implicitWidth) : Math.max(0, parent.width - root.contentMargin)
         height: implicitHeight
+        rightInset: inline ? 0 : Metrics.scaled(12)
         info: root.technicalInfo
         z: 18
     }

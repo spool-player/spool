@@ -364,16 +364,19 @@ FocusScope {
         return list.routeKey(key, phase, repeat)
     }
 
-    Surface {
+    transform: Translate {
+        y: panelSurface.slide
+    }
+
+    PlayerPanelSurface {
         id: panelSurface
         objectName: "queuePanelSurface"
-        anchors.left: list.left
-        anchors.right: list.right
-        anchors.top: heading.top
-        anchors.bottom: addButton.bottom
-        anchors.margins: -overlay.dp(14)
-        baseColor: Theme.bgPanel
-        elevated: true
+        panel: root
+        content: list
+        contentHeight: heading.height + list.anchors.topMargin + list.contentHeight + list.anchors.bottomMargin
+                       + addButton.height
+        padding: root.overlay.dp(14)
+        onDismissed: root.dismissed()
     }
 
     Item {
@@ -382,23 +385,41 @@ FocusScope {
         anchors.top: parent.top
         anchors.left: list.left
         anchors.right: list.right
-        anchors.topMargin: list.inset
-        height: Math.max(closeButton.height, shuffleButton.visible ? shuffleButton.height : 0, headingText.implicitHeight + (
-                             hint.visible ? hint.implicitHeight : 0))
+        anchors.topMargin: panelSurface.topInset
+        height: header.height + (hint.visible ? hint.implicitHeight : 0)
 
-        AppText {
-            id: headingText
+        PanelHeader {
+            id: header
             anchors.left: parent.left
-            anchors.right: shuffleButton.visible ? shuffleButton.left : closeButton.visible ? closeButton.left :
-                                                                                              parent.right
+            anchors.right: parent.right
+            title: qsTr("Queue")
+            closeVisible: !Platform.isTV
+            closeName: qsTr("Close queue")
+            onClosed: root.dismissed()
 
-            anchors.rightMargin: Metrics.scaled(12)
-            anchors.top: parent.top
-            text: qsTr("Queue")
-            font.pixelSize: Metrics.titleSizePx
-            font.weight: Font.DemiBold
-            maximumLineCount: 1
-            elide: Text.ElideRight
+            IconButton {
+                id: shuffleButton
+                objectName: "queueShuffleButton"
+                visible: root.shuffleAvailable
+                // Shuffle stays accented, but only remote focus gets a ring.
+                chromeless: true
+                selected: Boolean(root.queue && root.queue.shuffled)
+                iconName: "shuffle"
+                accessibleName: selected ? qsTr("Turn off shuffle") : qsTr("Shuffle queue")
+                Accessible.checked: selected
+                onClicked: {
+                    if (root.shuffleAvailable)
+                        root.queue.shuffled = !root.queue.shuffled
+                }
+                onVisibleChanged: {
+                    if (!visible && activeFocus) {
+                        if (list.count > 0)
+                            InputKeys.focus(list)
+                        else
+                            addButton.forceActiveFocus()
+                    }
+                }
+            }
         }
 
         // A picked-up row is the one state with no obvious way out, so it says
@@ -407,7 +428,7 @@ FocusScope {
             id: hint
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: headingText.bottom
+            anchors.top: header.bottom
             visible: root.reordering || (root.overlay.syncPlayActive && list.count > 0)
             text: root.reordering ? Metrics.coarsePointer ? "Moving — let go to drop" :
                                                             "Moving — Up/Down to place, OK to drop, Back to cancel" :
@@ -417,61 +438,18 @@ FocusScope {
             maximumLineCount: 1
             elide: Text.ElideRight
         }
-
-        IconButton {
-            id: shuffleButton
-            objectName: "queueShuffleButton"
-            visible: root.shuffleAvailable
-            anchors.right: closeButton.visible ? closeButton.left : parent.right
-            anchors.rightMargin: closeButton.visible ? Metrics.scaled(4) : 0
-            anchors.top: parent.top
-            // Shuffle stays accented, but only remote focus gets a ring.
-            chromeless: true
-            selected: Boolean(root.queue && root.queue.shuffled)
-            iconName: "shuffle"
-            accessibleName: selected ? qsTr("Turn off shuffle") : qsTr("Shuffle queue")
-            Accessible.checked: selected
-            onClicked: {
-                if (root.shuffleAvailable)
-                    root.queue.shuffled = !root.queue.shuffled
-            }
-            onVisibleChanged: {
-                if (!visible && activeFocus) {
-                    if (list.count > 0)
-                        InputKeys.focus(list)
-                    else
-                        addButton.forceActiveFocus()
-                }
-            }
-        }
-
-        // Pointer-only, matching the subtitle panel: a remote closes with Back,
-        // and a focusable button here is just one more stop before the rows.
-        IconButton {
-            id: closeButton
-            visible: !Platform.isTV
-            anchors.right: parent.right
-            anchors.top: parent.top
-            focusPolicy: Qt.NoFocus
-            chromeless: true
-            iconName: "close"
-            accessibleName: qsTr("Close queue")
-            onClicked: root.dismissed()
-        }
     }
 
     MenuListView {
         id: list
 
-        readonly property real inset: Metrics.pageMarginPx
-
-        width: Math.max(0, Math.min(root.panelWidth, root.width - inset * 2))
+        width: Math.max(0, Math.min(root.panelWidth, root.width - panelSurface.leftInset - panelSurface.rightInset))
         anchors.top: heading.bottom
         anchors.bottom: addButton.top
         anchors.right: parent.right
         anchors.topMargin: Metrics.scaled(12)
         anchors.bottomMargin: Metrics.scaled(10)
-        anchors.rightMargin: inset
+        anchors.rightMargin: panelSurface.rightInset
         spacing: overlay.dp(4)
 
         // The panel owns Back and the horizontals; the list only walks rows.
@@ -546,7 +524,7 @@ FocusScope {
             inGroup: model.inGroup
             userQueuedRunStart: model.userQueuedRunStart
             current: sourceRow === root.queue.currentIndex
-            highlighted: index === list.currentIndex && list.activeFocus
+            highlighted: index === list.currentIndex && list.activeFocus && Metrics.keyboardFocusActive
             actionFocus: root.removeFocused && highlighted ? "remove" : ""
             grabbed: root.grabbedRow >= 0 && sourceRow >= root.grabbedRow && sourceRow < root.grabbedRow
                      + root.grabbedCount
@@ -579,7 +557,7 @@ FocusScope {
         anchors.left: list.left
         anchors.right: list.right
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: list.inset
+        anchors.bottomMargin: panelSurface.bottomInset
         kind: "secondary"
         iconName: "add"
         text: qsTr("Add to queue")
