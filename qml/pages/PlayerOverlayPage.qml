@@ -265,6 +265,12 @@ FocusScope {
     }
     readonly property var overflowUtilityActions: chrome ? chrome.overflowUtilityActions : []
     readonly property real hudReservedHeight: chrome ? chrome.hudReservedHeight : 0
+    readonly property int subtitleBottomClearance: visible && controlsVisible && !subtitleSettingsVisible && !audioOnly
+                                                   && !smartTvPlatform ? Math.round(hudReservedHeight + (
+                                                                                        touchscreenControls
+                                                                                        ? SafeArea.margins.bottom : 0)) :
+                                                                         0
+    onSubtitleBottomClearanceChanged: player.setSubtitleBottomClearance(subtitleBottomClearance)
     readonly property var barUtilityActions: utilityActions.filter(action => overflowUtilityActions.indexOf(action) < 0)
     readonly property var overflowTransportActions: chrome ? chrome.overflowTransportActions : []
     readonly property var barTransportActions: transportActions.filter(action => overflowTransportActions.indexOf(

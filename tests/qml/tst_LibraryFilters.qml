@@ -502,6 +502,7 @@ TestCase {
         verify(!emptyText.visible)
         compare(errorBox.title, "Couldn't load this library")
         compare(errorBox.detail, "Spool could not complete this action. Try again.")
+        compare(page.loadErrorText, errorBox.detail)
         tryVerify(() => retryBtn.activeFocus)
 
         // Activating Try again requests a reload.
@@ -509,6 +510,7 @@ TestCase {
         compare(reloadSpy.count, 1)
         verify(!browse.loadFailed)
         verify(!errorBox.visible)
+        compare(page.loadErrorText, "")
     }
 
     function test_columnsStableAcrossFocusChipsAndKeyboard() {

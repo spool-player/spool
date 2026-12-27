@@ -1960,6 +1960,8 @@ KeyRouter {
             id: toast
             app: App
             retryInPlayer: root.playerExpanded && root.player.errorText.length > 0
+            page: root.activePage
+            pageCovered: root.playerExpanded
             fallbackTarget: root.playerExpanded ? videoSurface : root.navigationTarget
             actionFocused: root.inputTarget === toast
             anchors.fill: parent

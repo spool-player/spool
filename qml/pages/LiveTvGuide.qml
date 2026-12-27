@@ -581,12 +581,13 @@ FocusScope {
                                 border.color: Theme.accent
 
                                 Rectangle {
+                                    id: programmeElapsed
                                     objectName: "programmeElapsed"
                                     visible: cell.onNow
                                     anchors.bottom: parent.bottom
                                     // Dark at the very edge, it would look like a bite out of the focused cell.
-                                    anchors.bottomMargin: cell.focused ? Metrics.scaled(5) : 0
-                                    height: Metrics.scaled(4)
+                                    anchors.bottomMargin: cell.focused ? Metrics.scaled(3) : 0
+                                    height: Metrics.scaled(3)
                                     width: Math.max(0, Math.min(cell.width, (root.nowMs - cell.startMs) * root.pxPerMs))
                                     color: cell.focused ? Theme.accentText : Theme.accent
                                 }
@@ -594,11 +595,14 @@ FocusScope {
                                 ColumnLayout {
                                     objectName: "guideCellCopy"
                                     visible: cell.width >= Metrics.scaled(40)
-                                    anchors.fill: parent
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.bottom: cell.onNow ? programmeElapsed.top : parent.bottom
                                     anchors.leftMargin: Metrics.scaled(8)
                                     anchors.rightMargin: Metrics.scaled(6)
-                                    anchors.topMargin: Metrics.scaled(6)
-                                    anchors.bottomMargin: Metrics.scaled(6)
+                                    anchors.topMargin: Metrics.scaled(4)
+                                    anchors.bottomMargin: cell.onNow ? Metrics.scaled(3) : Metrics.scaled(6)
                                     spacing: 0
                                     AppText {
                                         Layout.fillWidth: true

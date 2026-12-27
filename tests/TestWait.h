@@ -34,6 +34,8 @@ template <typename Predicate> bool waitForEvent(Predicate predicate, int timeout
 
 // Pump asynchronous completions until their observable result arrives. The
 // deadline only fails a stuck test; no assertion depends on elapsed real time.
+// The loop still delivers timers that were due when it was told to quit, so a
+// result seen once counts even if the next step has already begun.
 template <typename Predicate> void waitUntil(Predicate predicate, const char *message)
 {
     if (predicate())
@@ -41,16 +43,19 @@ template <typename Predicate> void waitUntil(Predicate predicate, const char *me
     QEventLoop loop;
     QTimer poll;
     QTimer deadline;
+    bool seen = false;
     deadline.setSingleShot(true);
     QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
-        if (predicate())
+        if (!seen && predicate()) {
+            seen = true;
             loop.quit();
+        }
     });
     QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
     poll.start(0);
     deadline.start(kHangGuardMs);
     loop.exec();
-    require(predicate(), message);
+    require(seen || predicate(), message);
 }
 
 } // namespace SpoolTests

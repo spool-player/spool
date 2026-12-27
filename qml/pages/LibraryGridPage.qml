@@ -126,6 +126,7 @@ FocusScope {
     readonly property bool browseLoading: Browse.loadingMore
     readonly property bool browseLoadFailed: Boolean(Browse.loadFailed)
     readonly property bool showingLoadError: grid.count === 0 && !browseLoading && browseLoadFailed
+    readonly property string loadErrorText: showingLoadError ? String(Browse.loadError || "") : ""
     readonly property string browseIdentity: String(Browse.viewKind || "") + "|" + String(Browse.libraryId || "") + "|"
                                              + String(Browse.containerId || "") + "|" + String(Browse.title || "")
     // Fixed descriptor-backed pages reuse this grid but have no library
@@ -2010,7 +2011,7 @@ FocusScope {
         visible: root.showingLoadError
         error: true
         title: qsTr("Couldn't load this library")
-        detail: String(Browse.loadError || "")
+        detail: root.loadErrorText
         actionText: qsTr("Try again")
         actionObjectName: "libraryRetryButton"
         onActionTriggered: Browse.retry()
