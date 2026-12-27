@@ -533,6 +533,54 @@ TestCase {
                                  "Remove from this device…"], "an account-type source adds no profile")
     }
 
+    function test_updateDuringCardPress_data() {
+        const cases = []
+        for (const input of ["hold", "right", "long OK", "tap", "OK", "phone button"])
+            cases.push({
+                           tag: input
+                       })
+        return cases
+    }
+
+    function test_updateDuringCardPress(data) {
+        const compact = data.tag === "phone button"
+        if (compact)
+            useProfile("phone", true)
+        fixture.threeSources()
+        open()
+        const card = control("sourceCard:set-a1")
+        const keyboard = data.tag.includes("OK")
+        const button = data.tag === "right" ? Qt.RightButton : Qt.LeftButton
+        compare(focusedKey(), card.focusKey)
+        compare(control("primaryButton:set-a1").text, "Manage")
+        verify(waitForPolish(card.Window.window))
+        const target = compact ? control("primaryButton:set-a1") : card
+        if (keyboard)
+            keyPress(Qt.Key_Return)
+        else
+            mousePress(target, 30, 30, button)
+        fixture.store.updates = [
+                    {
+                        id: "example.server",
+                        version: "0.2.1",
+                        review: true
+                    }
+                ]
+        if (data.tag === "hold" || data.tag === "long OK")
+            wait((keyboard ? keys.longPressInterval : Qt.styleHints.mousePressAndHoldInterval) + 150)
+        if (keyboard)
+            keyRelease(Qt.Key_Return)
+        else
+            mouseRelease(target, 30, 30, button)
+        compare(control("primaryButton:set-a1").text, "Update to 0.2.1")
+        compare(fixture.called("pushRoute"), [])
+        compare(fixture.called("update"), [])
+        if (compact || data.tag === "tap" || data.tag === "OK")
+            verify(!menuOpen())
+        else
+            tryVerify(menuOpen, 1000)
+    }
+
     function test_menuAndLongPressOpenMore() {
         fixture.threeSources()
         open()

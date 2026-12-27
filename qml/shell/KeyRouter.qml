@@ -29,6 +29,7 @@ FocusScope {
     property var armedTarget: null
     property int armedKey: 0
     property var armedActivationKey
+    property var armedHoldKey
     property bool longPressHandled: false
     property bool pressActivated: false
     // The focused control asked to act when OK comes up.
@@ -350,14 +351,20 @@ FocusScope {
         longPressTimer.stop()
         armedTarget = null
         armedActivationKey = undefined
+        armedHoldKey = undefined
         armedKey = 0
         longPressHandled = false
         pressActivated = false
         awaitsRelease = false
     }
 
-    function sameActivation() {
-        return armedTarget && inputTarget === armedTarget && InputKeys.focusedKey(armedTarget) === armedActivationKey
+    function sameActivation(hold = false) {
+        if (!armedTarget || inputTarget !== armedTarget)
+            return false
+        const control = InputKeys.focusedControl(armedTarget)
+        if (hold && armedHoldKey !== undefined)
+            return control.holdKey === armedHoldKey
+        return InputKeys.keyFor(control) === armedActivationKey
     }
 
     function pressAccept(key, repeat) {
@@ -367,7 +374,9 @@ FocusScope {
         if (!target || (!target.activate && !target.longPress))
             return router.deliver(target, key, "press", false)
         armedTarget = target
-        armedActivationKey = InputKeys.focusedKey(target)
+        const control = InputKeys.focusedControl(target)
+        armedActivationKey = InputKeys.keyFor(control)
+        armedHoldKey = control.holdKey
         armedKey = key
         longPressHandled = false
         pressActivated = false
@@ -607,7 +616,7 @@ FocusScope {
         repeat: false
         onTriggered: {
             const target = router.armedTarget
-            if (!router.sameActivation()) {
+            if (!router.sameActivation(true)) {
                 // Consume the release even if the original row returns.
                 router.pressActivated = true
                 return
