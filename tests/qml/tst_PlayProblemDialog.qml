@@ -71,6 +71,10 @@ TestCase {
             testCase.record("other", itemId || "")
             playProblem = ({})
         }
+        function playQueueNext() {
+            testCase.record("next", "")
+            playProblem = ({})
+        }
         function showErrorToast(message) {
             testCase.record("toast", message)
         }
@@ -378,9 +382,8 @@ TestCase {
         return control(dialog(), name)
     }
     function visibleButtons() {
-        return ["playProblemOtherSource", "playProblemAction", "playProblemRetry", "playProblemClose"].filter(name
-                                                                                                              => button(
-                                                                                                                     name).visible)
+        return ["playProblemOtherSource", "playProblemAction", "playProblemRetry", "playProblemNext",
+                "playProblemClose"].filter(name => button(name).visible)
     }
     function focusedButton() {
         return visibleButtons().find(name => button(name).activeFocus) || ""
@@ -929,5 +932,43 @@ TestCase {
                           "lookupOnly": true
                       }))
         screenshot.save(testCase, host, "unplayable-" + data.tag)
+    }
+
+    // The episode of a queue that broke off: again, or on to the next one.
+    function test_aBrokenEpisodeCanBeSkipped_data() {
+        return [
+                    {
+                        "tag": "more to come",
+                        "next": true
+                    },
+                    {
+                        "tag": "the last one",
+                        "next": false
+                    }
+                ]
+    }
+    function test_aBrokenEpisodeCanBeSkipped(data) {
+        useProfile("tv")
+        openDialog({
+                       "itemId": "den:film",
+                       "accountId": "den",
+                       "sourceName": "Den Plex",
+                       "issue": {
+                           "summary": "The stream stopped coming through."
+                       },
+                       "retry": true,
+                       "next": data.next
+                   })
+        compare(visibleButtons(), data.next ? ["playProblemRetry", "playProblemNext", "playProblemClose"] :
+                                              ["playProblemRetry", "playProblemClose"])
+        compare(focusedButton(), "playProblemRetry")
+        if (!data.next)
+            return
+        keyClick(Qt.Key_Down)
+        compare(focusedButton(), "playProblemNext")
+        keyClick(Qt.Key_Return)
+        compare(called("next").length, 1)
+        compare(called("retry").length, 0)
+        tryVerify(() => dialog() === null)
     }
 }

@@ -4,7 +4,7 @@ import "../theme"
 import "../primitives"
 import "../pages"
 
-// Why a Play the viewer asked for could not start: the source, the reason
+// Why what the viewer plays could not start or go on: the source, the reason
 // and the fix, in one column of buttons. Modal: presses behind it do nothing,
 // so further taps on Play cannot stack answers.
 FocusScope {
@@ -32,8 +32,8 @@ FocusScope {
     }
     property bool opened: false
     // Someone who only wants to watch comes first: another copy, then the fix.
-    readonly property var buttons: [otherButton, actionButton, retryButton, closeButton].filter(button
-                                                                                                => button.visible)
+    readonly property var buttons: [otherButton, actionButton, retryButton, nextButton, closeButton].filter(button
+                                                                                                            => button.visible)
     // A press of Play already on its way, or a tap that lands as the dialog
     // appears, must not answer it unread: for a moment after it opens OK and
     // its buttons do nothing. Back closes at once. The key router activates
@@ -187,6 +187,14 @@ FocusScope {
                     visible: Boolean(root.problem.retry) && root.action !== "retry"
                     text: "Try again"
                     onClicked: root.press(() => App.retryPlay())
+                }
+                ActionButton {
+                    id: nextButton
+                    objectName: "playProblemNext"
+                    Layout.fillWidth: true
+                    visible: Boolean(root.problem.next)
+                    text: "Skip to next"
+                    onClicked: root.press(() => App.playQueueNext())
                 }
                 ActionButton {
                     id: closeButton

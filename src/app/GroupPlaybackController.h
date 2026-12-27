@@ -252,6 +252,8 @@ public:
         m_asking = std::move(asking);
     }
     void stopFollowing() override;
+    // Back to what the group plays, where it is by now.
+    void rejoin();
     QCoro::Task<void> publishQueue(QStringList itemIds, int playingIndex, qint64 startPositionTicks) override;
 
     // A `group` event from the account hosting the group.
@@ -275,6 +277,7 @@ signals:
 
 private:
     friend struct GroupPlaybackControllerTestAccess;
+    friend struct PlayProblemTestAccess;
     friend struct PlaySequenceTestAccess;
     using Settled = std::function<void(const std::exception_ptr& error)>;
     void send(const QString& action, QVariantMap arguments = {}, Settled settled = {});
@@ -364,6 +367,7 @@ private:
     qint64 m_joinedAtServerMs = 0;
     qint64 m_lastQueueUpdateMs = 0;
     void awaitQueue(const QString& id);
+    bool failPress(const std::exception_ptr& error);
     void unfollow();
     // The film on screen is not the group's.
     bool playsAlone() const

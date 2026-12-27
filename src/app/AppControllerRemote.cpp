@@ -188,9 +188,9 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
     } else if (name == QStringLiteral("fastForward")) {
         inGroup() ? m_group->requestRelativeSeek(10.0) : m_player->seekForward();
     } else if (name == QStringLiteral("next")) {
-        playLocalQueueNext(true);
+        playLocalQueueNext(true, PlayAttempt::Asker::Device);
     } else if (name == QStringLiteral("previous")) {
-        playLocalQueuePrevious(true);
+        playLocalQueuePrevious(true, PlayAttempt::Asker::Device);
     } else if (name == QStringLiteral("volume")) {
         m_player->setVolume(command.value(QStringLiteral("value"), m_player->volume()).toInt());
     } else if (name == QStringLiteral("volumeStep")) {

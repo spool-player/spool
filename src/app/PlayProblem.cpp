@@ -72,6 +72,8 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
     if (code == QLatin1String("setup_required"))
         return own(code, QStringLiteral("%1 needs more setup before it can play this.").arg(source), {},
             account.hasSettings ? QStringLiteral("settings") : QString());
+    if (code == QLatin1String("stream_broken"))
+        return own(code, QStringLiteral("The stream from %1 stopped coming through.").arg(source), {}, {}, true);
 
     // Whatever words the source used, read the way a toast would read them.
     const bool printable = printableCode(code);

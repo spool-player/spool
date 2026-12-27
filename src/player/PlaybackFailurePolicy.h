@@ -8,6 +8,24 @@ namespace Spool {
 class PlaybackFailurePolicy final {
 public:
     enum class FileEnd { Stopped, Failed, Completed, Interrupted };
+    static constexpr const char *kBrokenStreamMessage = "The stream stopped coming through.";
+
+    // A minute in which nothing new came in while playback waited for it.
+    struct StreamStall {
+        // For every place in the film anew: a file, or a seek.
+        void reset()
+        {
+            *this = {};
+        }
+        // New is a cache end further than any since then, or bytes that the
+        // transport had not received before.
+        bool update(
+            qint64 nowMs, bool waiting, double positionSeconds, double demuxedUntilSeconds, qint64 receivedBytes);
+
+    private:
+        qint64 m_sinceMs = -1, m_lastTickMs = -1, m_receivedBytes = 0;
+        double m_position = 0.0, m_demuxedUntil = 0.0;
+    };
 
     // mpv reports a clean end of file whenever the demuxer runs out of data,
     // including when a network stream is cut off and cannot be reopened. Only

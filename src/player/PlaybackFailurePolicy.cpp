@@ -11,7 +11,27 @@ namespace {
     // frame by a second or two; a real cut-off lands well before this.
     constexpr double kEndToleranceSeconds = 2.0;
     constexpr double kResumeProgressSeconds = 30.0;
+    constexpr qint64 kStallTimeoutMs = 60'000;
+    constexpr qint64 kMaxTickGapMs = 5'000;
+    constexpr double kPositionAdvanceSeconds = 0.05;
 } // namespace
+
+bool PlaybackFailurePolicy::StreamStall::update(
+    qint64 nowMs, bool waiting, double positionSeconds, double demuxedUntilSeconds, qint64 receivedBytes)
+{
+    const bool arrived = demuxedUntilSeconds > m_demuxedUntil || receivedBytes > m_receivedBytes;
+    const bool plays = std::abs(positionSeconds - m_position) >= kPositionAdvanceSeconds;
+    const bool asleep = nowMs - m_lastTickMs > kMaxTickGapMs;
+    m_demuxedUntil = std::max(m_demuxedUntil, demuxedUntilSeconds);
+    m_receivedBytes = std::max(m_receivedBytes, receivedBytes);
+    m_position = positionSeconds;
+    m_lastTickMs = nowMs;
+    if (!waiting)
+        m_sinceMs = -1;
+    else if (m_sinceMs < 0 || arrived || plays || asleep)
+        m_sinceMs = nowMs;
+    return m_sinceMs >= 0 && nowMs - m_sinceMs >= kStallTimeoutMs;
+}
 
 PlaybackFailurePolicy::FileEnd PlaybackFailurePolicy::classifyFileEnd(
     bool failed, int mpvReason, double positionSeconds, double durationSeconds, bool played)

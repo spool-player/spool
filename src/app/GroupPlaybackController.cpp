@@ -103,6 +103,8 @@ GroupPlaybackController::GroupPlaybackController(
     m_speedCorrectionTimer.setSingleShot(true);
     m_correctionTimer.setInterval(1'000);
     m_tellAgainTimer.setSingleShot(true);
+    m_player->setGroupHold(
+        [self = QPointer<GroupPlaybackController>(this)] { return self && self->enabled() && self->goesOnByItself(); });
     connect(&m_tellAgainTimer, &QTimer::timeout, this, [this] { synchronize(true); });
     connect(&m_timeSyncTimer, &QTimer::timeout, this, &GroupPlaybackController::requestTimeSync);
     connect(&m_commandTimer, &QTimer::timeout, this, &GroupPlaybackController::executeScheduledCommand);
@@ -256,6 +258,13 @@ void GroupPlaybackController::stopFollowing()
     setWaitingForGroupPlayback(false);
 }
 
+// The server answers a member it knows with the group's queue and its place.
+void GroupPlaybackController::rejoin()
+{
+    awaitQueue(m_entryId);
+    joinGroup(m_hub->scoped(m_account, m_groupId));
+}
+
 void GroupPlaybackController::dropOut(const QString& itemId, const std::exception_ptr& error)
 {
     // The group has left the film still on screen, and what the group does
@@ -367,7 +376,8 @@ void GroupPlaybackController::joinGroup(const QString& groupId)
                 return;
             if (m_groupId.isEmpty())
                 m_account.clear();
-            emit errorText(exceptionMessage(error));
+            if (!failPress(error))
+                emit errorText(exceptionMessage(error));
         },
         "group join");
 }
@@ -446,12 +456,19 @@ void GroupPlaybackController::awaitQueue(const QString& id)
 {
     m_awaited = id;
     QTimer::singleShot(m_answerWaitMs, this, [this, press = ++m_press] {
-        if (press != m_press)
-            return;
-        if (!m_awaited->isEmpty())
-            emit queueItemFailed({}, std::make_exception_ptr(std::runtime_error("operation_timeout")));
-        endPress();
+        if (press == m_press)
+            failPress(std::make_exception_ptr(std::runtime_error("operation_timeout")));
     });
+}
+
+// Ends a press the group will not answer. One it was asked for says so itself.
+bool GroupPlaybackController::failPress(const std::exception_ptr& error)
+{
+    const bool asked = m_awaited && !m_awaited->isEmpty();
+    if (asked)
+        emit queueItemFailed({}, error);
+    endPress();
+    return asked;
 }
 
 void GroupPlaybackController::endPress(bool asked)
@@ -759,11 +776,9 @@ void GroupPlaybackController::handleEvent(const QString& accountId, const QVaria
         clearGroup();
     } else if (type == QStringLiteral("error")) {
         // It does not say to what; a press that waits for its answer has it.
-        if (m_awaited) {
-            emit queueLoadOvertaken();
-            endPress();
-        }
-        emit errorText(errorMessage(event.value(QStringLiteral("code")).toString()));
+        const QString message = errorMessage(event.value(QStringLiteral("code")).toString());
+        if (!failPress(std::make_exception_ptr(std::runtime_error(message.toStdString()))))
+            emit errorText(message);
     }
 }
 
@@ -854,13 +869,16 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
     if (itemIds.contains(QString()))
         return;
 
-    const bool sameEntry = m_entryId == entryIds.at(playingIndex);
-    m_entryId = entryIds.at(playingIndex);
+    const QString before = std::exchange(m_entryId, entryIds.at(playingIndex));
+    const bool sameEntry = m_entryId == before;
     const QString selectedItemId = itemIds.at(playingIndex);
     m_entryItemId = selectedItemId;
     m_queueEntryIds = entryIds;
     m_lastQueue = event;
-    if (m_awaited ? *m_awaited != m_entryId && *m_awaited != m_entryItemId : declined()) {
+    // Whoever asked for what the group had is told by whatever it has now.
+    const bool asked = m_awaited && !m_awaited->isEmpty()
+        && (*m_awaited == m_entryId || *m_awaited == m_entryItemId || *m_awaited == before);
+    if (m_awaited ? !asked : declined()) {
         m_passedOver = m_awaited.has_value();
         if (!sameEntry)
             unfollow();
