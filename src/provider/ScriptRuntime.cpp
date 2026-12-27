@@ -381,7 +381,9 @@ public:
             return fail(promise, "source_initialization_failed");
         }
         m_sources.insert(id, { object, bridge, jsCapabilities, host, {}, generation });
-        promise->addResult(QVariantMap { { QStringLiteral("sourceId"), id } });
+        const QString pastPlays = QStringLiteral("pastPlays");
+        promise->addResult(QVariantMap { { QStringLiteral("sourceId"), id },
+            { pastPlays, object.hasOwnProperty(pastPlays) && object.property(pastPlays).isCallable() } });
         promise->finish();
     }
 

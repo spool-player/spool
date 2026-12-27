@@ -111,6 +111,7 @@ SPOOL_TEST_MAIN("portable-provider")
     rejects(disabled->setItemFavorite("film", true), "unsupported_capability");
     rejects(disabled->setItemPlayed("film", true), "unsupported_capability");
     rejects(disabled->setItemPlaybackPosition("film", 42), "unsupported_capability");
+    rejects(disabled->call("pastPlays"), "unsupported_capability");
     rejects(disabled->negotiateDownload({ "film" }, "download"), "unsupported_capability");
     rejects(disabled->playback()->fetchMediaSegments("film"), "unsupported_capability");
     require(QCoro::waitFor(disabled->call("state")).value("calls").toList().isEmpty(),
@@ -120,6 +121,9 @@ SPOOL_TEST_MAIN("portable-provider")
         { { "search", true }, { "userState", true }, { "reporting", true }, { "downloads", true },
             { "suggestions", true }, { "segments", true } });
     require(provider->search() && provider->downloads(), "offered capabilities expose interfaces");
+    require(provider->capabilities().testFlag(Provider::PastPlays)
+            && !disabled->capabilities().testFlag(Provider::PastPlays),
+        "the optional dated write needs userState");
     int changes = 0;
     QObject::connect(provider, &Provider::capabilitiesChanged, &app, [&] { ++changes; });
     const auto capabilities = provider->capabilities();

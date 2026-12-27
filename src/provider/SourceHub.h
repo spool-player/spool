@@ -356,6 +356,7 @@ signals:
     void accountChanged(const Spool::AccountTransition& change);
     void accountRemoved(const QString& accountId);
     void sourceAvailable(const QString& accountId);
+    void catalogueRead(const QString& accountId);
     void sourceStopped(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();

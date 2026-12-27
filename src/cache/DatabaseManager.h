@@ -70,6 +70,10 @@ public:
     ~DatabaseManager() override;
 
     bool initialize(const QString& databasePath);
+    QString stateDirectory() const
+    {
+        return m_stateDirectory;
+    }
     void shutdown();
 
     // Why this session saves nothing to durable state (a full disk, an I/O
@@ -134,6 +138,7 @@ private:
     }
 
     QThread m_thread;
+    QString m_stateDirectory;
     DatabaseWorker *m_worker = nullptr;
     QFuture<bool> m_initializationFuture;
     QString m_initializationError;

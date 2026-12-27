@@ -1346,7 +1346,8 @@ bool DatabaseManager::initialize(const QString& databasePath)
     if (m_worker)
         return true;
 
-    QDir().mkpath(QFileInfo(databasePath).absolutePath());
+    m_stateDirectory = QFileInfo(databasePath).absolutePath();
+    QDir().mkpath(m_stateDirectory);
 
     m_worker = new DatabaseWorker();
     m_worker->moveToThread(&m_thread);
