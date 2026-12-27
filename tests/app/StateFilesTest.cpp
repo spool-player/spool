@@ -27,6 +27,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -43,8 +44,11 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <chrono>
+#include <future>
 #include <optional>
 #include <qcoro/qcorotask.h>
+#include <thread>
 
 #ifdef Q_OS_UNIX
 #include <csignal>
@@ -55,6 +59,15 @@
 
 using namespace Qt::StringLiterals;
 using namespace Spool;
+
+namespace Spool {
+struct StateFileTestAccess {
+    static bool save(const StateFile& file, const QJsonObject& changed, const std::function<bool(QSaveFile&)>& commit)
+    {
+        return file.saveWith(changed, commit);
+    }
+};
+}
 
 namespace {
 using SpoolTests::require;
@@ -98,6 +111,60 @@ MovieItem film()
 QVariant field(const WatchHistoryModel& history, int row, WatchHistoryModel::Role role)
 {
     return history.data(history.index(row), role);
+}
+
+void replacingState(const QString& directory)
+{
+    const QString path = QDir(directory).filePath(u"shared.json"_s);
+    const QJsonObject first { { u"version"_s, 1 } };
+    const QJsonObject next { { u"version"_s, 1 }, { u"saved"_s, true } };
+    // QSaveFile rejects a directory at open, so block just the rename on each
+    // attempt until the destination becomes available.
+    QElapsedTimer elapsed;
+    int attempts = 0;
+    const auto blocked = [&](QSaveFile& pending) {
+        ++attempts;
+        require(QDir().mkdir(path), "block the replacement after opening the temporary file");
+        const bool saved = pending.commit();
+        require(!saved && pending.error() == QFileDevice::RenameError, "only the rename failed");
+        require(QDir().rmdir(path), "let the next temporary file open");
+        return saved;
+    };
+    elapsed.start();
+    require(StateFileTestAccess::save(StateFile::open(path, 1), first,
+                [&](QSaveFile& pending) {
+                    return attempts == 0 || elapsed.elapsed() < 60 ? blocked(pending) : pending.commit();
+                }),
+        "a briefly blocked replacement succeeds");
+    require(StateFile::read(path, 1).root == first, "the whole document was saved");
+
+    // A QFile reader denies replacement on Windows. On Unix the open handle
+    // can continue reading the old file while the new one takes its place.
+    std::promise<void> opened;
+    std::thread reader([&] {
+        QFile held(path);
+        require(held.open(QIODevice::ReadOnly), "a second window opens the saved file");
+        opened.set_value();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        require(QJsonDocument::fromJson(held.readAll()).object() == first, "the reader keeps its own snapshot");
+    });
+    opened.get_future().wait();
+    const bool saved = StateFile::open(path, 1).save(next);
+    reader.join();
+    require(saved && StateFile::read(path, 1).root == next, "a reader does not lose another window's save");
+
+    require(QFile::remove(path), "make room for the persistent blocker");
+    attempts = 0;
+    require(!StateFileTestAccess::save(StateFile::open(path, 1), next, blocked) && attempts > 1 && attempts <= 5,
+        "a persistent replacement error is reported after a few tries");
+
+    attempts = 0;
+    const bool cancelled = StateFileTestAccess::save(StateFile::open(path, 1), next, [&](QSaveFile& pending) {
+        ++attempts;
+        pending.cancelWriting();
+        return pending.commit();
+    });
+    require(!cancelled && attempts == 1, "a write error is not retried");
 }
 
 void historyRules(const QString& directory)
@@ -165,7 +232,8 @@ void historyRules(const QString& directory)
         history.setAccounts({ account }, { account });
         require(QDir().mkpath(path), "block the watch history");
         history.record(account, film(), 100, 200, false);
-        require(failures == 1 && QDir().rmdir(path), "a save that cannot read the file fails");
+        history.record(account, film(), 150, 200, false);
+        require(failures == 1 && QDir().rmdir(path), "a persistent save failure is reported only once");
         play(history);
         require(failures == 1 && QFile::exists(path), "the next save works again");
     }
@@ -2330,6 +2398,7 @@ SPOOL_TEST_MAIN("state-files")
     newerViewerSurvives(directory("other-removed"), OlderList::Removal);
     newerViewerSurvives(directory("other-saved"), OlderList::Save);
     newerViewerSurvives(directory("recovered"), OlderList::Recovery);
+    replacingState(directory(u"replace"_s));
     historyRules(directory(u"history"_s));
     databaseSample(directory(u"database"_s));
     missingSource(directory(u"missing-source"_s));
