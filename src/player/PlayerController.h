@@ -959,6 +959,7 @@ private:
     // Whether the film has shown its picture, or was started anew to get it back.
     enum class Picture { None, Shown, Retried, Failed };
     Picture m_picture = Picture::None;
+    std::weak_ptr<MpvCore> m_withoutRenderer;
     PlaybackTrackState m_tracks;
     std::vector<MpvOption> m_savedSubtitleLayout;
     int m_subtitleLayoutReads = 0;

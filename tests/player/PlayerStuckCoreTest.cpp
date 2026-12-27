@@ -577,6 +577,35 @@ void losesWhatItDrawsWith(Stage& stage)
     stage.window->hide();
 }
 
+void losesTheRendererDuringMusic()
+{
+    Stage stage;
+    stage.configure("ao=null");
+    drawing = nullptr;
+    stage.player->playLocalFiles({ QUrl::fromLocalFile(SpoolTests::fixturePath(kTwoLanguages)),
+        QUrl::fromLocalFile(SpoolTests::fixturePath(kFilm)) });
+    waitUntil(
+        [&] {
+            return drawing && stage.player->playbackReady() && stage.player->mediaKind() == QStringLiteral("audio")
+                && stage.player->localPlaylistEntries().size() == 2;
+        },
+        "a song plays before a film");
+    std::atomic_bool freed = false;
+    beforeFreeing = [&] { freed = true; };
+    losesWhatItDrawsWith(stage);
+    waitUntil([&] { return freed.load(); }, "the song loses its renderer");
+    stage.window->show();
+    waitUntil([&] { return stage.window->isExposed(); }, "the window is back");
+    const int before = firstSwaps;
+    stage.player->stepLocalPlaylist(1);
+    waitUntil(
+        [&] {
+            return stage.player->playbackReady() && stage.player->mediaKind() == QStringLiteral("video") && drawing
+                && mpvSays("current-vo") == "libmpv" && firstSwaps > before;
+        },
+        "the film after the song has a picture");
+}
+
 enum class Loss { Hidden, Slow, Filter, SwitchedOff };
 
 void getsItsPictureBack(Loss loss)
@@ -949,6 +978,7 @@ SPOOL_TEST_MAIN("player-stuck-core")
     givesUpOnlyWhatHangs();
     lateList(false, LeaveList::Timeout);
     freesTheRendererOfACoreThatBlocks();
+    losesTheRendererDuringMusic();
     getsItsPictureBack(Loss::Hidden);
     getsItsPictureBack(Loss::Slow);
     getsItsPictureBack(Loss::Filter);

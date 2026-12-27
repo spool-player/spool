@@ -1995,7 +1995,15 @@ void PlayerController::judgePicture(const QByteArray& answer)
 
 void PlayerController::rendererLost(const std::shared_ptr<MpvCore>& core)
 {
-    if (core != m_mpvLifecycle.core() || m_mediaKind != QStringLiteral("video"))
+    if (core != m_mpvLifecycle.core())
+        return;
+    if (m_localPlaylist && m_mediaKind == QStringLiteral("audio")) {
+        // releaseVideo disabled a wanted track on this core. Music can
+        // continue without a renderer until the list reaches a film.
+        m_withoutRenderer = core;
+        return;
+    }
+    if (m_mediaKind != QStringLiteral("video"))
         return;
     // Losing another renderer says nothing about whether the film can play.
     if (m_picture == Picture::Retried)
@@ -2743,6 +2751,19 @@ void PlayerController::setMediaKind(const QString& kind)
     // Only video can strain the renderer.
     if (kind == QLatin1String("audio"))
         resetRenderStrain();
+    else if (const auto core = m_withoutRenderer.lock(); core && core == m_mpvLifecycle.core()) {
+        m_withoutRenderer.reset();
+        auto *item = MpvVideoItem::instance();
+        if (!item)
+            return losePicture();
+        item->setMpvHandle(core);
+        item->whenRenderContextReady(this, 5000, [this, generation = m_mpvEventGeneration](bool ready) {
+            if (generation != m_mpvEventGeneration || !m_sessionActive)
+                return;
+            if (!ready || !setAsyncMpvProperty(m_mpvLifecycle.handle(), "vid", "auto"))
+                losePicture();
+        });
+    }
     refreshLocalPlaylist();
     emit playbackStateChanged();
 }
