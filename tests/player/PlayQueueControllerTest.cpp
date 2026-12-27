@@ -348,9 +348,15 @@ void testPersistence()
         mixed.suspendItems([&](const QString& id) { return id == entries[0].id; }, resolve);
         require(mixed.count() == 1 && mixed.itemAt(0).id == entries[3].id && stored() == saved,
             "a second lock after a failed retry hides only its own rows");
+        const QString survivingId = mixed.reportingEntryId(0);
         QCoro::waitFor(mixed.retryDeferredRestore());
         require(mixed.count() == 4 && mixed.currentIndex() == savedIndex && stored() == saved,
             "both accounts return around the original cursor");
+        const auto order = mixed.nowPlayingQueue();
+        for (int i = 0; i < mixed.count(); ++i) {
+            if (order[static_cast<size_t>(i)].itemId == entries[3].id)
+                require(mixed.reportingEntryId(i) == survivingId, "returning accounts keep visible occurrence IDs");
+        }
     }
     {
         PlayQueueController continued(nullptr);
@@ -757,6 +763,32 @@ SPOOL_TEST_MAIN("play-queue-controller")
 {
     QCoreApplication app(argc, argv);
     testPersistence();
+    {
+        PlayQueueController queue(nullptr);
+        auto film = item("film", "Film");
+        film.itemType = "Movie";
+        require(queue.playNow({ film, film }, 1), "queue accepts the same film twice");
+        const QString first = queue.reportingEntryId(0);
+        const QString second = queue.reportingEntryId(1);
+        require(!first.isEmpty() && !second.isEmpty() && first != second && !queue.hasPlaylistItems(),
+            "reports distinguish ordinary occurrences without turning them into group playlist items");
+        require(queue.moveItem(1, 0) && queue.reportingEntryId(0) == second && queue.reportingEntryId(1) == first,
+            "each occurrence keeps its identity when moved");
+        require(queue.playNext(film) && queue.addToQueue({ film, film }, false) && queue.removeItem(2),
+            "insert and remove occurrences around the playing row");
+        queue.setShuffled(true);
+        QSet<QString> ids;
+        for (int i = 0; i < queue.count(); ++i)
+            ids.insert(queue.reportingEntryId(i));
+        require(queue.reportingEntryId(queue.nowPlayingIndex()) == second && !ids.contains(first)
+                && !ids.contains(QString()) && ids.size() == queue.count(),
+            "shuffle follows the playing occurrence and removed IDs are not reused");
+        film.playlistItemId = "provider-row";
+        queue.setShuffled(false);
+        require(queue.playNow(film) && queue.addToQueue(film) && queue.reportingEntryId(0) == film.playlistItemId
+                && queue.reportingEntryId(1) != film.playlistItemId,
+            "a provider row keeps its identity and a second copy gets its own");
+    }
     {
         PlayQueueController album(nullptr);
         auto first = item("one", "First");

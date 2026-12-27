@@ -206,8 +206,10 @@ AppController::AppController(
         const auto ordered = m_playQueue->nowPlayingQueue();
         std::vector<SourceHub::ReportingQueueEntry> entries;
         entries.reserve(ordered.size());
-        for (const auto& item : ordered)
-            entries.push_back({ item.itemId, item.playlistItemId, audioItems.value(item.itemId) });
+        for (int i = 0; i < static_cast<int>(ordered.size()); ++i) {
+            const auto& id = ordered[static_cast<size_t>(i)].itemId;
+            entries.push_back({ id, m_playQueue->reportingEntryId(i), audioItems.value(id) });
+        }
         m_provider->setPlaybackQueue(std::move(entries), m_playQueue->nowPlayingIndex());
     };
     connect(m_playQueue, &PlayQueueController::queueChanged, this, updateReportingQueue);
