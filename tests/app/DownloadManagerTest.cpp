@@ -5,6 +5,7 @@
 #include "TestRequire.h"
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
+#include "platform/CredentialStore.h"
 #include "platform/NetworkInUse.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
@@ -344,7 +345,10 @@ SPOOL_TEST_MAIN("download-manager")
     package.files["logic/provider.mjs"] = R"JS(
 export function createSource(config, sourceHost) {
     return {
-        describe: function() { return {capabilities: {downloads:true, downloadTranscode:true}}; },
+        describe: function() {
+            if (config.offline) throw new Error('network_error');
+            return {capabilities: {downloads:true, downloadTranscode:true}};
+        },
         details: function(args) {
             if (args.itemId === 'multi-ep-1')
                 return {item:{id:args.itemId,title:'Part One / Part Two',type:'Episode',seriesName:'Split Show',season:1,episode:1,episodeEnd:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
@@ -734,6 +738,50 @@ export function createSource(config, sourceHost) {
             unsaved.remove(unsaved.statusFor(item).value("id").toString());
             require(QDir(destination).entryList({ "*.mp4" }, QDir::Files).isEmpty(), "the kept file can be removed");
         }
+    }
+    // The server is unreachable when the saved account opens at startup.
+    {
+        const auto ledger = root.filePath("offline-start");
+        const auto resume = hub.scoped(account, "queue-reopen");
+        const auto cancel = hub.scoped(account, "queue-cancel");
+        {
+            DownloadManager first(&hub, ledger);
+            for (const auto& item : { resume, cancel })
+                first.start(item, hub.downloadOptions(item).front().toMap());
+            waitUntil(
+                [&] {
+                    return first.statusFor(resume).value("received").toLongLong() == 64
+                        && first.statusFor(cancel).value("received").toLongLong() == 64;
+                },
+                "two transfers have written partial files before shutdown");
+        }
+        registry.updateConfiguration(account, { { "offline", true } });
+        waitUntil(
+            [&] { return CredentialStore::load(account).contains("offline"); }, "startup will find the server offline");
+        ProviderRegistry restored(&database);
+        restored.setInstallDirectory(root.filePath("providers"));
+        restored.loadModules();
+        SourceHub restarted(&restored);
+        DownloadManager downloads(&restarted, ledger);
+        QCoro::waitFor(restored.restore());
+        require(restored.phase(account) == AccountPhase::Failed && !restarted.source(account),
+            "the saved account could not open while offline");
+        for (const auto& item : { resume, cancel }) {
+            const auto row = downloads.statusFor(item);
+            require(row.value("state") == "queued" && row.value("waiting") == "account",
+                "an interrupted transfer waits for the offline account to open");
+        }
+        downloads.cancel(downloads.statusFor(cancel).value("id").toString());
+        require(downloads.statusFor(cancel).value("state") == "cancelled", "a waiting transfer can be cancelled");
+        released.insert("/queue-reopen.mp4");
+        restored.restartAccount(account, { { "offline", false } });
+        waitUntil([&] { return downloads.statusFor(resume).value("state") == "complete"; },
+            "opening the account resumes its download without a retry");
+        require(requests["/queue-reopen.mp4"].last().value("range").toByteArray() == "bytes=64-",
+            "the remaining transfer resumes from its saved offset");
+        require(requests["/queue-cancel.mp4"].size() == 1 && downloads.statusFor(cancel).value("state") == "cancelled",
+            "the cancelled transfer stays cancelled after the account opens");
+        downloads.remove(downloads.statusFor(resume).value("id").toString());
     }
     // A server that goes away holds the queue, and everything finishes once it
     // is back. A full disk stops what has not started.

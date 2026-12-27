@@ -352,6 +352,24 @@ TestCase {
         }
     }
 
+    function test_signInToResume() {
+        downloads.jobs = [job("a", "queued", {
+                                  waiting: "signIn",
+                                  accountId: "viewer"
+                              })]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(0))
+        compare(list.itemAtIndex(0).detail, "Waiting for sign-in")
+        let target = ""
+        dialog.signIn.connect(id => target = id)
+        const button = findChild(dialog, "signInDownloadButton")
+        verify(button.visible)
+        InputKeys.focus(button)
+        dialog.activate()
+        compare(target, "viewer")
+    }
+
     // A tap plays a finished file, so deleting it needs another way to choose
     // its row.
     function test_holdingARowOnlySelectsIt() {

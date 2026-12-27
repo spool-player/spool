@@ -19,6 +19,7 @@ TestCase {
         property var accounts: [
             {
                 id: "account",
+                moduleId: "fixture.test",
                 syncSupported: true,
                 syncLabel: "Home server"
             }
@@ -65,8 +66,12 @@ TestCase {
         property var values: ({})
     }
     QtObject {
-        id: accounts
-        function beginSetup() {
+        id: accountFixture
+        property var setupArgs: []
+        property var setupContext: null
+        function beginSetup(moduleId, accountId, purpose) {
+            setupArgs = [moduleId, accountId, purpose]
+            return setupContext
         }
         function useAccount(id) {
         }
@@ -78,8 +83,29 @@ TestCase {
             height: testCase.height
             syncController: sync
             settingsController: settings
-            accountController: accounts
+            accountController: accountFixture
         }
+    }
+
+    function test_reconnectSelectedAccount() {
+        const opened = []
+        const page = createTemporaryObject(pageComponent, testCase, {
+                                               shell: {
+                                                   openProviderScreen: context => opened.push(context)
+                                               }
+                                           })
+        sync.status = "signedOut"
+        accountFixture.setupContext = {
+            target: "account"
+        }
+        page.recover()
+        compare(accountFixture.setupArgs, ["fixture.test", "account", "reconnect"])
+        compare(opened.length, 1)
+        compare(opened[0].target, "account")
+        accountFixture.setupContext = null
+        page.recover()
+        compare(opened.length, 1, "an account removed in another window opens no sign-in")
+        sync.status = "synced"
     }
 
     function test_wideFormColumn() {

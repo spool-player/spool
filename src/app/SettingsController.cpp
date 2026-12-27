@@ -868,7 +868,7 @@ QCoro::Task<void> SettingsController::applyValues(
         m_serializedGenerations.insert(it.key(), generation);
     try {
         if (!serialized.isEmpty())
-            co_await m_database->saveSettings(serialized, lists);
+            co_await (m_sync ? m_sync->saveWithLedger(serialized, lists) : m_database->saveSettings(serialized, lists));
         if (!guard)
             co_return;
         for (auto it = serialized.cbegin(); it != serialized.cend(); ++it) {
@@ -953,7 +953,7 @@ QCoro::Task<void> SettingsController::retryPendingPersistence()
     QPointer<SettingsController> guard(this);
     const QVariantMap retry = m_failedSerializedSettings;
     if (!retry.isEmpty())
-        co_await m_database->saveSettings(retry);
+        co_await (m_sync ? m_sync->saveWithLedger(retry) : m_database->saveSettings(retry));
     if (!guard)
         co_return;
     for (auto it = retry.cbegin(); it != retry.cend(); ++it) {

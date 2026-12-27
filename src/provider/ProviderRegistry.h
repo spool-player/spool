@@ -193,7 +193,7 @@ public:
     QCoro::Task<void> install(ProviderPackageContents package, std::function<bool()> admission = {},
         std::function<void(qint64, qint64)> progress = {}, quint64 expectedRevision = 0,
         ProviderApproval approval = ProviderApproval::None);
-    QCoro::Task<void> uninstall(QString moduleId);
+    QCoro::Task<bool> uninstall(QString moduleId);
 
     // What a module may use: everything it requires, and the optional
     // capabilities this host has that its source or the viewer approved.

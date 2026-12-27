@@ -713,8 +713,12 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
     for (const Record& record : result.records) {
         const StateFile file
             = StateFile::read(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
-        if (file.status == StateFile::Status::Ready)
-            result.states.insert(record.item.id, file.root);
+        auto state = file.status == StateFile::Status::Ready ? file.root : QJsonObject {};
+        // An imported position is the baseline until a local edit (including zero) replaces it.
+        if (record.item.resumeTicks && !state.contains(QStringLiteral("resumeTicks")))
+            state.insert(QStringLiteral("resumeTicks"), QString::number(record.item.resumeTicks));
+        if (!state.isEmpty())
+            result.states.insert(record.item.id, state);
     }
     return result;
 }

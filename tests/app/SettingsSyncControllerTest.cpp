@@ -360,6 +360,35 @@ void unsentEditSurvivesSyncPause()
         "an unsent change survives turning sync off, restarting and turning it back on");
 }
 
+void pausedEditSurvivesAnotherWindow()
+{
+    Server server;
+    const auto account = server.add("shared");
+    const auto key = QStringLiteral("theme/reducedMotion");
+    {
+        Replica first(server, "shared-state");
+        first.start();
+        first.sync->setEnabled(false);
+        first.database.flush();
+        Replica other(server, "shared-state");
+        other.load();
+        require(!other.sync->enabled(), "both windows have sync switched off");
+        first.edit(key, true);
+        const auto pending = first.ledger().value("keys").toMap().value(key);
+        other.edit("theme/technicalMetadata", "Hidden");
+        require(other.ledger().value("keys").toMap().value(key) == pending,
+            "saving a different setting preserves the other window's edit");
+        other.sync->setSettingEnabled("i18n/locale", false);
+        other.database.flush();
+    }
+    Replica resumed(server, "shared-state");
+    resumed.load();
+    resumed.sync->setEnabled(true);
+    resumed.cycle();
+    require(resumed.settings->value(key).toBool() && remoteValue(server.stats(account), key).toBool(),
+        "changing a different exclusion in another window preserves an unsent edit");
+}
+
 void excludedLocalEditSurvivesReEnabling()
 {
     Server server;
@@ -1423,8 +1452,20 @@ void audioLibrarySyncsByChainAndOutputsByDevice()
             "after consent a reinstall recovers its output stacks and names them from its own outputs");
     }
 
+    const auto writes = [&] { return server.stats(account).value("keyWrites").toMap().value(deviceKey).toInt(); };
+    const int before = writes();
+    server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList { deviceKey } } } } });
+    auto changed = profileOf(first);
+    changed.outputs[output].entries.first().enabled = false;
+    first.edit(key, AudioFilters::encodeProfile(changed));
+    first.sync->retry();
+    waitUntil([&] { return server.stats(account).value("blockedResponses").toMap().contains(deviceKey); },
+        "the backup read is in flight");
     first.sync->setAudioFilterRecoveryEnabled(false);
-    first.cycle();
+    server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList {} } } } });
+    waitUntil([&] { return server.stats(account).value("snapshotDeletes").toInt() == 1 && !first.sync->busy(); },
+        "revocation still schedules deletion");
+    require(writes() == before, "revoking recovery during a read prevents a new backup write");
     stats = server.stats(account);
     require(!stats.value("snapshots").toMap().contains(deviceKey) && stats.value("snapshotDeletes").toInt() == 1
             && first.settings->hasAudioFilterStack(output),
@@ -1843,6 +1884,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     provisionalAndReadbackRaces();
     weakConvergenceAndCas();
     unsentEditSurvivesSyncPause();
+    pausedEditSurvivesAnotherWindow();
     excludedLocalEditSurvivesReEnabling();
     firstOptInAfterEdit();
     editBeforeOptInIsAnswered();

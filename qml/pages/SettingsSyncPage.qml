@@ -99,9 +99,11 @@ FocusScope {
     function recover() {
         if (status === "off")
             syncController.setEnabled(true)
-        else if (status === "signedOut" && account && shell)
-            shell.openProviderScreen(accountController.beginSetup(account.moduleId))
-        else if ((status === "inactive" || status === "failed") && account)
+        else if (status === "signedOut" && account && shell) {
+            const context = accountController.beginSetup(account.moduleId, account.id, "reconnect")
+            if (context)
+                shell.openProviderScreen(context)
+        } else if ((status === "inactive" || status === "failed") && account)
             accountController.useAccount(account.id)
         else if (status === "offline" || status === "error" || status === "saveFailed" || status === "conflict")
             syncController.retry()

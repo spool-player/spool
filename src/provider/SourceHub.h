@@ -141,9 +141,8 @@ public:
     bool accountEnabled(const QString& accountId) const;
     bool signInExpired(const QString& accountId) const;
     qint64 serverClockOffset(const QString& accountId) const;
-    // Whether this item's account is saved and switched on, though its source
-    // may not run yet. Before the saved accounts are read, any may turn up.
-    bool accountExpected(const QString& scopedId) const;
+    // Before the saved accounts are read, any might still start.
+    AccountPhase accountPhase(const QString& scopedId) const;
     QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;
@@ -369,6 +368,7 @@ signals:
     void streamingQualityChanged();
     void itemActionsReady(int requestId, const QVariantList& actions, const QString& problem);
     void capabilitySupportChanged(const QString& accountId);
+    void alternatesChanged(const QStringList& itemIds);
     void sourceChoicesReady(int requestId, const QString& itemId, const QVariantList& choices);
 
 private:

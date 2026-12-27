@@ -1444,6 +1444,41 @@ void aloneWithLocks(const QString& directory, bool impossible)
         "it can cancel its download");
 }
 
+void downloadNeedsSignIn(const QString& directory)
+{
+    const QDir data(directory);
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", data.filePath("credentials").toUtf8());
+    const auto installs = data.filePath("providers");
+    require(ProviderPackage::install(ProviderFixture::package("fixture.download"), installs).has_value(),
+        "the saved download's provider is installed");
+    Connection connection(directory);
+    const QJsonObject saved { { "id", account }, { "module", "fixture.download" }, { "enabled", true } };
+    connection.database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(
+            QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { saved } } }).toJson()));
+    const auto item = SourceHub::scoped(account, "film");
+    const auto part = data.filePath("film.mkv.part");
+    write(part, "part");
+    const QJsonObject job { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
+        { "path", data.filePath("film.mkv") }, { "temporary", part }, { "state", "downloading" } };
+    write(data.filePath("downloads.json"),
+        QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { job } } }).toJson());
+    ProviderRegistry registry(&connection.database);
+    registry.setInstallDirectory(installs);
+    registry.loadModules();
+    SourceHub hub(&registry);
+    DownloadManager downloads(&hub, directory);
+    const auto row = [&] { return downloads.statusFor(item); };
+    require(row().value("state") == "queued", "a restored download waits for startup");
+    QCoro::waitFor(registry.restore());
+    require(registry.phase(account) == AccountPhase::NeedsSignIn, "the restored account lacks credentials");
+    require(row().value("waiting") == "signIn" && row().value("accountId") == account,
+        "a stopped account tells the viewer how to resume the download");
+    registry.removeAccount(account);
+    SpoolTests::waitUntil([&] { return row().value("state") == "failed"; }, "a forgotten account ends the wait");
+    require(read(part) == "part", "forgetting the account keeps the partial download");
+}
+
 void oneWindowDownloads(const QString& directory)
 {
     write(QDir(directory).filePath(u"downloads.json"_s), sample("downloads-2.json"));
@@ -2306,6 +2341,7 @@ SPOOL_TEST_MAIN("state-files")
     lockRules(directory("locks"));
     aloneWithLocks(directory("old-locks"), false);
     aloneWithLocks(directory("no-locks"), true);
+    downloadNeedsSignIn(directory("needs-sign-in"));
     oneWindowDownloads(directory("one-window-downloads"));
     windowsTakeTurns(directory("take-turns"));
     waitsForAnotherProcess(directory("another-process"));

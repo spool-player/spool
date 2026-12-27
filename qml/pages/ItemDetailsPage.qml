@@ -119,6 +119,7 @@ FocusScope {
     // The first other copy ranked playable; ranks change as copies answer.
     readonly property var otherSource: {
         root.sourceChoices
+        root.alternatesRevision
         return lookupOnly && pageItemId.length > 0 ? Sources.otherPlayableSource(pageItemId) || ({}) : ({})
     }
     // One press, one attempt: the button pressed spins while its Play starts.
@@ -138,10 +139,14 @@ FocusScope {
     readonly property bool showPrimaryAction: canPlayEpisodicContainer || canPlayAlbum || (Boolean(item.movieId)
                                                                                            && canPlay)
     // Search merges one title from several sources; each copy stays playable.
-    readonly property var sourceIds: canPlay && !canPlayEpisodicContainer && !canPlayAlbum ? Sources.alternatesOf(String(
-                                                                                                                      item.movieId
-                                                                                                                      || "")) : []
-    readonly property bool chooseSource: sourceIds.length > 1
+    property int alternatesRevision: 0
+    readonly property var sourceIds: {
+        root.alternatesRevision
+        return (canPlay || lookupOnly) && !canPlayEpisodicContainer && !canPlayAlbum ? Sources.alternatesOf(pageItemId) :
+                                                                                       []
+
+    }
+    readonly property bool chooseSource: canPlay && sourceIds.length > 1
     readonly property var sourceEntries: sourceRows().map(function (row) {
         return {
             "itemId": row.itemId,
@@ -369,7 +374,7 @@ FocusScope {
     property real sourcePickerTop: 0
     property var sourceChoices: []
     property int sourceChoicesRequest: 0
-    property string sourceChoicesItemId: ""
+    readonly property string sourceChoicesKey: sourceIds.length > 1 ? JSON.stringify([pageItemId, sourceIds]) : ""
     property int seasonPickerIndex: 0
     property real seasonPickerTop: 0
     property var seasonEntries: []
@@ -1186,11 +1191,8 @@ FocusScope {
     }
 
     // The route's copy and the full details are the same item: ask once.
-    onSourceIdsChanged: {
-        const itemId = chooseSource ? String(item.movieId || "") : ""
-        if (itemId === sourceChoicesItemId)
-            return
-        sourceChoicesItemId = itemId
+    onSourceChoicesKeyChanged: {
+        const itemId = sourceChoicesKey.length > 0 ? pageItemId : ""
         sourceChoices = []
         sourcePickerOpen = false
         sourceChoicesRequest = itemId.length > 0 ? Sources.requestSourceChoices(itemId) : 0
@@ -1198,6 +1200,10 @@ FocusScope {
 
     Connections {
         target: Sources
+        function onAlternatesChanged(itemIds) {
+            if (itemIds.includes(root.pageItemId))
+                ++root.alternatesRevision
+        }
         function onSourceChoicesReady(requestId, itemId, rows) {
             if (requestId !== root.sourceChoicesRequest || rows.length <= 0)
                 return
@@ -2350,7 +2356,8 @@ FocusScope {
                         Flow {
                             Layout.fillWidth: true
                             spacing: Metrics.scaled(10)
-                            visible: lookupFixAction.visible || lookupOtherAction.visible
+                            // A hidden parent makes both children effectively invisible.
+                            visible: lookupFixAction.offered || lookupOtherAction.offered
 
                             DetailAction {
                                 id: lookupOtherAction
@@ -2358,7 +2365,9 @@ FocusScope {
                                 iconName: starting ? "" : "play_arrow"
                                 label: qsTr("Play from %1").arg(String(root.otherSource.name || ""))
                                 primary: true
-                                visible: root.lookupOnly && String(root.otherSource.itemId || "").length > 0
+                                readonly property bool offered: root.lookupOnly && String(root.otherSource.itemId
+                                                                                          || "").length > 0
+                                visible: offered
                                 enabledButton: visible && !App.busy
                                 starting: root.playStarting && root.pressedAction === lookupOtherAction
                                 focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
@@ -2371,8 +2380,10 @@ FocusScope {
                                 objectName: "detailLookupAction"
                                 label: String(root.lookupAccountIssue && root.lookupAccountIssue.actionLabel || "")
                                 primary: !lookupOtherAction.visible
-                                visible: root.lookupOnly && String(root.lookupAccountIssue
-                                                                   && root.lookupAccountIssue.action || "").length > 0
+                                readonly property bool offered: root.lookupOnly && String(root.lookupAccountIssue
+                                                                                          && root.lookupAccountIssue.action
+                                                                                          || "").length > 0
+                                visible: offered
                                 focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
                                        && Metrics.keyboardFocusActive && visible && !lookupOtherAction.visible
                                 onActivated: root.runIssueAction(root.lookupAccountIssue, false)
