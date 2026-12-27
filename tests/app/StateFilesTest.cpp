@@ -35,16 +35,16 @@
 #include <QNetworkAccessManager>
 #include <QProcess>
 #include <QSaveFile>
-#include <QSemaphore>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QTimeZone>
 #include <QTimer>
 
 #include <algorithm>
+#include <chrono>
+#include <future>
 #include <optional>
 #include <qcoro/qcorotask.h>
 #include <thread>
@@ -139,15 +139,15 @@ void replacingState(const QString& directory)
 
     // A QFile reader denies replacement on Windows. On Unix the open handle
     // can continue reading the old file while the new one takes its place.
-    QSemaphore opened;
+    std::promise<void> opened;
     std::thread reader([&] {
         QFile held(path);
         require(held.open(QIODevice::ReadOnly), "a second window opens the saved file");
-        opened.release();
-        QThread::msleep(60);
+        opened.set_value();
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
         require(QJsonDocument::fromJson(held.readAll()).object() == first, "the reader keeps its own snapshot");
     });
-    opened.acquire();
+    opened.get_future().wait();
     const bool saved = StateFile::open(path, 1).save(next);
     reader.join();
     require(saved && StateFile::read(path, 1).root == next, "a reader does not lose another window's save");
