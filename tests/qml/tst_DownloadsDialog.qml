@@ -27,6 +27,7 @@ TestCase {
         property bool canChooseFolder: true
         property string destination: "/downloads"
         property string problem: ""
+        property bool elsewhere: false
         property string lostNotice: ""
         property real freeBytes: -1
         property var calls: []
@@ -169,6 +170,7 @@ TestCase {
         sources.versions = []
         downloads.enabled = true
         downloads.mobile = false
+        downloads.elsewhere = false
         downloads.lostNotice = ""
         downloads.jobs = [
                     {
@@ -450,6 +452,9 @@ TestCase {
         const note = findChild(dialog, "downloadsEmptyNote")
         const openFolder = findChild(dialog, "openDownloadFolderButton")
         verify(note.text.startsWith("Nothing downloaded yet") && !openFolder.visible)
+        downloads.elsewhere = true
+        verify(note.text.includes("other Spool window") && !openFolder.visible)
+        downloads.elsewhere = false
         downloads.lostNotice = "Spool could not read its download list."
         compare(note.text, downloads.lostNotice)
         verify(note.visible && openFolder.visible, "the files can still be reached")

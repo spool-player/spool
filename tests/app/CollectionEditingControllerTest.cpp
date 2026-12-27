@@ -156,6 +156,31 @@ SPOOL_TEST_MAIN("collection-editing")
             && firstMove.contains("afterEntryId") && firstMove.value("afterEntryId").isNull(),
         "after-style moves to the first position carry an explicit null anchor");
 
+    editor.moveEntry("second", 4);
+    settled();
+    require(editor.selectedIndex() == 4 && stats().value("mutations").toList().size() == 2
+            && stats().value("mutations").toList().last().toMap().value("afterEntryId") == "fifth",
+        "one move spans the remaining pages, including the empty one");
+    editor.moveEntry("second", -4);
+    settled();
+    require(editor.selectedIndex() == 0 && stats().value("mutations").toList().size() == 3,
+        "one move brings the same occurrence back to the top");
+    setup(QStringLiteral("denied"));
+    open();
+    editor.moveEntry("first", 3);
+    settled();
+    require(editor.selectedIndex() == 0 && entryIds(editor) == QStringList({ "first", "second", "third", "fourth" })
+            && editor.problem().contains(QStringLiteral("permission"))
+            && stats().value("mutations").toList().size() == 1,
+        "refused move restores the original row and explains why");
+    setup();
+    open();
+    editor.moveToBottom("first");
+    settled();
+    require(editor.selectedIndex() == 4 && entryIds(editor).last() == "first" && !editor.hasMore()
+            && stats().value("mutations").toList().size() == 1,
+        "bottom is the end of the playlist, even before the last page loads");
+
     setup(QStringLiteral("unordered"));
     open();
     require(editor.removable() && !editor.movable(), "unordered collections permit removal but not movement");

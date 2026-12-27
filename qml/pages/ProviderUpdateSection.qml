@@ -156,7 +156,18 @@ ColumnLayout {
             InputKeys.focus(target)
     }
 
+    property Flickable viewport
+    property string seenVersion: ""
+    function leave() {
+        if (seenVersion && store) {
+            store.acknowledgeChanges(moduleId, seenVersion)
+            seenVersion = ""
+        }
+    }
+    onVisibleChanged: if (!visible)
+                          leave()
     Component.onDestruction: {
+        leave()
         if (pickerDialog)
             pickerDialog.destroy()
     }
@@ -218,6 +229,22 @@ ColumnLayout {
         delegate: SecondaryText {
             required property string modelData
             objectName: "updateChange"
+            required property int index
+            readonly property bool seen: {
+                const view = root.viewport
+                if (!visible || root.updateState !== "current" || index !== root.info.changes.length - 1)
+                    return false
+                if (!view)
+                    return true
+                const top = root.parent.mapToItem(view.contentItem, 0, root.y + y).y - view.contentY
+                return height > 0 && top >= 0 && top + height <= view.height
+            }
+            onSeenChanged: if (seen)
+                               Qt.callLater(remember)
+            function remember() {
+                if (seen)
+                    root.seenVersion = root.info.installedVersion
+            }
             Layout.fillWidth: true
             text: "• " + modelData
             wrapMode: Text.Wrap

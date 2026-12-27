@@ -40,6 +40,7 @@ FocusScope {
     property var headerAction: null
     property string headerActionText: ""
     property string headerActionIcon: "visibility"
+    readonly property bool retrying: loading && count === 0 && hasHeaderAction
     readonly property bool hasHeaderAction: typeof headerAction === "function"
     property var trailingAction: null
     readonly property bool hasTrailingAction: typeof trailingAction === "function"
@@ -67,8 +68,8 @@ FocusScope {
     readonly property bool posterCard: cardKind === "poster" || cardKind === "person"
     readonly property bool squareCard: cardKind === "square"
     readonly property real cardAspect: squareCard ? 1 : posterCard ? 1.5 : 9 / 16
-    readonly property int headerHeight: Math.max(moveMode || hasHeaderAction ? Metrics.touchTargetPx : 0, Metrics.scaled(
-                                                     44))
+    readonly property int headerHeight: Math.max(moveMode || (hasHeaderAction && !retrying) ? Metrics.touchTargetPx : 0,
+                                                 Metrics.scaled(44))
     readonly property int cardHeight: Math.round(cardWidth * cardAspect + Metrics.scaled(60))
     readonly property int focusPadding: Math.max(2, Metrics.scaled(2))
     readonly property int pageStep: Math.max(1, Math.floor((listView.width + cardGap) / (cardWidth + cardGap)))
@@ -135,6 +136,8 @@ FocusScope {
             Qt.callLater(resetPresentation)
     }
     onCountChanged: {
+        if (count > 0 && headerButton.activeFocus)
+            focusList()
         if (!publishingMove) {
             currentIndex = count > 0 ? Math.max(0, Math.min(currentIndex, maxIndex)) : -1
             if (moveMode || dragActive)
@@ -532,9 +535,10 @@ FocusScope {
     SectionHeader {
         id: rowHeader
         anchors.left: parent.left
-        anchors.right: moveButtons.visible ? moveButtons.left : headerButton.visible ? headerButton.left : carouselButtons.visible
-                                                                                       ? carouselButtons.left :
-                                                                                         parent.right
+        anchors.right: moveButtons.visible ? moveButtons.left : headerButton.visible && !root.retrying ? headerButton.left :
+                                                                                                         carouselButtons.visible
+                                                                                                         ? carouselButtons.left :
+                                                                                                           parent.right
 
         anchors.top: parent.top
         height: root.headerHeight
@@ -546,9 +550,11 @@ FocusScope {
     ActionButton {
         id: headerButton
         objectName: "showHiddenLibrariesButton"
-        anchors.top: parent.top
-        anchors.right: carouselButtons.visible ? carouselButtons.left : parent.right
-        height: root.headerHeight
+        anchors.top: root.retrying ? rowHeader.bottom : parent.top
+        anchors.right: root.retrying ? undefined : carouselButtons.visible ? carouselButtons.left : parent.right
+        anchors.left: root.retrying ? parent.left : undefined
+        width: Math.min(implicitWidth, root.width)
+        height: Math.max(Metrics.touchTargetPx, root.headerHeight)
         visible: root.hasHeaderAction && !root.moveMode
         text: root.headerActionText
         iconName: root.headerActionIcon

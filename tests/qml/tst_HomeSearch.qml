@@ -10,6 +10,13 @@ TestCase {
     width: 960
     height: 540
 
+    function cleanup() {
+        HomeSearchFixture.restored = false
+        HomeSearchFixture.accounts = []
+        HomeSearchFixture.setLoading(false)
+        HomeSearchFixture.setFailedRows({})
+    }
+
     function init() {
         failOnWarning(/.*/)
     }
@@ -67,8 +74,93 @@ TestCase {
         const page = openPage(data.page)
         if (data.page === "Home")
             tryCompare(page, "contentReady", true)
-        verify(waitForRendering(page))
+        verify(waitForPolish(page.Window.window))
         console.info("COLD_OBJECTS", data.tag, HomeSearchFixture.objectCount(page))
+    }
+
+    function test_noLibraries() {
+        HomeSearchFixture.prepare(false)
+        HomeSearchFixture.restored = true
+        const page = openPage("Home")
+        verify(waitForPolish(page.Window.window))
+        const notice = findItem(page, item => item.visible && String(item.text).includes("No libraries"))
+        verify(notice)
+        compare(notice.font.pixelSize, Metrics.bodySizePx)
+        page.shell = shellFixture
+        page.focusInitial()
+        tryVerify(() => page.headerAction && page.headerAction.activeFocus)
+        compare(page.headerAction.text, "Accounts")
+        page.activate()
+        compare(shellFixture.routes.pop()[0], "accounts")
+    }
+
+    function failedAccount(needsSignIn) {
+        return {
+            id: "fixture",
+            enabled: true,
+            providerName: "Films",
+            connectionState: "failed",
+            needsSignIn
+        }
+    }
+
+    function test_firstRefreshKeepsRowsInPlace() {
+        HomeSearchFixture.prepare(true)
+        HomeSearchFixture.setLoading(true)
+        Providers.restored = true
+        const page = openPage("Home")
+        tryCompare(page, "contentReady", true)
+        verify(waitForPolish(page.Window.window))
+        const row = findChild(page, "libraryMediaRow")
+        verify(row)
+        const top = row.mapToItem(page, 0, 0).y
+        Providers.accounts = [failedAccount(false)]
+        verify(waitForPolish(page.Window.window))
+        compare(row.mapToItem(page, 0, 0).y, top)
+        HomeSearchFixture.setFailedRows({
+                                            resumeItems: ["fixture"]
+                                        })
+        HomeSearchFixture.setLoading(false)
+        verify(waitForPolish(page.Window.window))
+        compare(row.mapToItem(page, 0, 0).y, top)
+        verify(page.hasRetry)
+        compare(page.connectionWarning, "")
+    }
+
+    function test_retryReplacesWarningUntilSignIn() {
+        HomeSearchFixture.prepare(false)
+        const page = openPage("Home")
+        Providers.accounts = [failedAccount(false)]
+        HomeSearchFixture.setFailedRows({
+                                            libraries: ["fixture"]
+                                        })
+        Providers.restored = true
+        const retry = item => item.visible && item.text === "Could not load. Try again"
+        tryVerify(() => findItem(page, retry) !== null)
+        compare(page.connectionWarning, "")
+        Providers.accounts = [failedAccount(true)]
+        tryVerify(() => page.connectionWarning.includes("Sign in again"))
+        tryVerify(() => !findItem(page, retry))
+        verify(!page.hasRetry)
+    }
+
+    function test_hiddenLibrariesKeepWarning() {
+        HomeSearchFixture.prepare(true)
+        Providers.restored = true
+        Providers.accounts = [failedAccount(false)]
+        HomeSearchFixture.setFailedRows({
+                                            libraries: ["fixture"]
+                                        })
+        const page = openPage("Home")
+        verify(page.connectionWarning.includes("Films"), "cached cards take the place of the retry")
+        verify(Libraries.hideLibrary("fixture:series"))
+        verify(Libraries.hideLibrary("fixture:movies"))
+        tryCompare(Home.libraries, "count", 0)
+        tryVerify(() => findItem(page, item => item.visible && item.text === "Show hidden libraries") !== null)
+        verify(page.connectionWarning.includes("Films"))
+        verify(!page.hasRetry)
+        verify(Libraries.showLibrary("fixture:movies"))
+        verify(Libraries.showLibrary("fixture:series"))
     }
 
     function test_homeLibraryNavigation() {
@@ -135,7 +227,7 @@ TestCase {
         property int promptRequests: 0
         property var routes: []
         function pushRoute(route, args) {
-            routes.push([route, args.accountId])
+            routes.push([route, args && args.accountId])
         }
         function focusUpdatePrompt() {
             promptRequests += 1

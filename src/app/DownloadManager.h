@@ -37,6 +37,7 @@ class DownloadManager final : public QObject {
     // Moves only when a title's mark does, so every card may depend on it.
     Q_PROPERTY(int marksRevision READ marksRevision NOTIFY marksChanged)
     Q_PROPERTY(bool empty READ empty NOTIFY changed)
+    Q_PROPERTY(bool elsewhere READ elsewhere NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
     // Said in place of an empty list when the saved one could not be read.
     Q_PROPERTY(QString lostNotice READ lostNotice NOTIFY changed)
@@ -90,6 +91,10 @@ public:
     int marksRevision() const
     {
         return m_marksRevision;
+    }
+    bool elsewhere() const
+    {
+        return !m_owner;
     }
     bool empty() const
     {

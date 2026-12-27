@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import "../theme"
+import "../shell/ItemActivation.js" as ItemActivation
 import "../primitives"
 
 FocusScope {
@@ -18,17 +19,9 @@ FocusScope {
     readonly property var optionActions: {
         if (!optionTarget)
             return []
-        const choices = []
-        if (!optionTarget.completed)
-            choices.push({
-                             label: qsTr("Mark completed"),
-                             kind: "complete"
-                         })
-        if (optionTarget.completed || optionTarget.hasProgress)
-            choices.push({
-                             label: qsTr("Mark unwatched"),
-                             kind: "unwatch"
-                         })
+        const choices = ItemActivation.watchActions({
+                                                        played: optionTarget.completed
+                                                    }, optionTarget.hasProgress)
         choices.push({
                          label: qsTr("Remove from history"),
                          kind: "remove"
@@ -69,7 +62,7 @@ FocusScope {
             itemId: row.historyItemId,
             title: row.displayTitle,
             completed: row.historyCompleted,
-            hasProgress: row.historyPosition > 0
+            hasProgress: row.historyResume > 0
         }
     }
 
@@ -448,11 +441,12 @@ FocusScope {
             onDismissed: root.closeOptions()
             onSelected: index => {
                 const target = root.optionTarget
-                const kind = root.optionActions[index].kind
+                const choice = root.optionActions[index]
                 root.closeOptions()
-                if (kind === "complete" || kind === "unwatch")
-                    root.historyModel.setCompleted(target.accountId, target.itemId, kind === "complete")
-                else if (kind === "remove")
+                if (choice.action)
+                    root.historyModel.setCompleted(target.accountId, target.itemId, choice.action === "played" &&
+                                                   !target.completed)
+                else if (choice.kind === "remove")
                     root.historyModel.remove(target.accountId, target.itemId)
                 else
                     root.clearTarget = target

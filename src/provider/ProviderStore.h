@@ -110,6 +110,7 @@ public:
     QVariantList transfers() const;
     QVariantList installedProviders() const;
     QVariantMap updateInfo() const;
+    Q_INVOKABLE void acknowledgeChanges(const QString& id, const QString& version);
     bool checking() const
     {
         return m_checking;

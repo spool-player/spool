@@ -504,6 +504,7 @@ FocusScope {
             ProviderUpdateSection {
                 id: updateSection
                 objectName: "updateSection"
+                viewport: flick
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(14)
                 moduleId: root.moduleId

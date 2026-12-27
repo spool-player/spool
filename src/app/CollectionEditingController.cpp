@@ -260,10 +260,14 @@ void CollectionEditingController::removeEntry(const QString& entryId)
 {
     mutate(entryId, 0);
 }
-void CollectionEditingController::moveEntry(const QString& entryId, int direction)
+void CollectionEditingController::moveEntry(const QString& entryId, int offset)
 {
-    if (direction == -1 || direction == 1)
-        mutate(entryId, direction);
+    if (offset && offset > -MaximumEntries && offset < MaximumEntries)
+        mutate(entryId, offset);
+}
+void CollectionEditingController::moveToBottom(const QString& entryId)
+{
+    mutate(entryId, MaximumEntries);
 }
 
 void CollectionEditingController::queueEdit(const QString& containerId, std::function<void()> start)
@@ -400,15 +404,21 @@ void CollectionEditingController::mutate(const QString& entryId, int direction)
 QCoro::Task<void> CollectionEditingController::mutation(quint64 generation, QString entryId, int direction)
 {
     QPointer<CollectionEditingController> guard(this);
-    if (direction == 1 && indexOf(entryId) == int(m_entries.size()) - 1 && !m_reader.exhausted) {
-        // An anchor on the next page must be known before sending a move. No
-        // full-container lookup and no index-to-anchor translation request.
-        co_await load(generation, false, int(m_entries.size()) + 1);
+    const int from = indexOf(entryId);
+    const bool bottom = direction == MaximumEntries;
+    int destination = from + direction;
+    if (destination >= int(m_entries.size()) && !m_reader.exhausted) {
+        // Both provider modes accept a single move. Only read as far as
+        // its anchor, or through the last page for Move to bottom.
+        co_await load(generation, false, destination + 1);
         if (!guard || generation != m_generation)
             co_return;
     }
-    const int from = indexOf(entryId);
-    const int destination = from + direction;
+    if (bottom) {
+        destination = int(m_entries.size()) - 1;
+        if (destination == from)
+            co_return;
+    }
     if (from < 0 || (direction != 0 && (destination < 0 || destination >= int(m_entries.size()))))
         co_return;
     const QString container = m_containerId;
@@ -443,10 +453,8 @@ QCoro::Task<void> CollectionEditingController::mutation(quint64 generation, QStr
     if (!guard || generation != m_generation)
         co_return;
     if (uncertain)
-        m_problem = permissionDenied
-            ? tr("This account does not have permission to make that change. Entries and permissions have been "
-                 "refreshed.")
-            : tr("The change could not be confirmed. Entries and permissions have been refreshed.");
+        m_problem = permissionDenied ? tr("This account does not have permission to make that change.")
+                                     : tr("Could not confirm the change. The list has been refreshed.");
 }
 
 } // namespace Spool

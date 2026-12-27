@@ -298,7 +298,7 @@ FocusScope {
     readonly property string currentSeasonId: typeText === "Season" ? String(item.movieId || "") : seasonIdText
 
     readonly property bool favoriteState: Boolean(item.favorite)
-    readonly property bool playedState: Boolean(item.played)
+    readonly property var watchActions: ItemActivation.watchActions(item)
     property bool overflowOpen: false
     property int providerActionsRequest: -1
     property var providerActions: []
@@ -1513,18 +1513,10 @@ FocusScope {
             shell.openDownloads(String(item.movieId), downloadAction, false, item)
     }
 
-    function togglePlayed() {
-        if (!item.movieId)
-            return
-        const covered = item.coveredItemIds || []
-        if (covered.length > 0)
-            ItemState.setPlayed(item.movieId, !playedState, covered)
-        else
-            ItemState.setPlayed(item.movieId, !playedState)
-    }
-
     function overflowOptions() {
         const options = []
+        for (let index = 0; index < watchOptions.count; ++index)
+            options.push(watchOptions.itemAt(index))
         if (showContextPlaybackActions)
             options.push(playAllOption, shuffleOption)
         if (canEditCollection)
@@ -1777,26 +1769,12 @@ FocusScope {
             similarRow.activate()
         } else if (focusZone === "overflow") {
             const option = overflowOpen ? overflowOptions()[overflowIndex] : null
-            if (option === playAllOption)
-                playDetailContext(false)
-            else if (option === shuffleOption)
-                playDetailContext(true)
-            else if (option === collectionEditorOption)
-                openCollectionEditor()
-            else if (option === downloadAllOption)
-                downloadAllOption.activated()
-            else if (option === mediaInfoOption)
-                openMediaInfo()
-            else if (option === letterboxdOption)
-                openLetterboxd()
-            else if (option && option.providerAction)
-                runProviderAction(option.providerAction)
-            else if (option)
-                openExternalUrl(option.externalUrl)
+            if (option)
+                option.activated()
         } else {
             const action = orderedActions()[actionIndex]
             if (action === playedAction)
-                togglePlayed()
+                playedAction.activated()
             else if (action === favoriteAction)
                 toggleFavorite()
             else if (action === downloadAction)
@@ -2483,12 +2461,12 @@ FocusScope {
                             IconAction {
                                 id: playedAction
                                 objectName: "detailPlayedAction"
-                                iconName: root.playedState ? "visibility" : "visibility_off"
-                                label: root.playedState ? "Mark unwatched" : "Mark watched"
-                                checked: root.playedState
+                                iconName: root.watchActions[0].icon
+                                label: root.watchActions[0].label
+                                checked: root.watchActions[0].checked
                                 visible: root.canMarkWatched && String(root.item.movieId || "").length > 0
                                 enabledButton: visible && Boolean(root.item.movieId)
-                                onActivated: root.togglePlayed()
+                                onActivated: ItemActivation.mark(root.item, "played", ItemState)
                             }
 
                             IconAction {
@@ -3174,6 +3152,24 @@ FocusScope {
             Column {
                 id: menuColumn
                 width: overflowFlick.width
+
+                Repeater {
+                    id: watchOptions
+                    model: root.overflowOpen && root.canMarkWatched && root.item.movieId ? root.watchActions : []
+                    delegate: MenuOption {
+                        required property var modelData
+                        iconName: modelData.icon
+                        label: modelData.label
+                        onActivated: {
+                            const action = modelData.action
+                            root.closeOverflow()
+                            if (action === "series")
+                                root.openSeriesLink()
+                            else
+                                ItemActivation.mark(root.item, action, ItemState)
+                        }
+                    }
+                }
 
                 MenuOption {
                     id: playAllOption
