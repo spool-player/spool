@@ -28,7 +28,9 @@ FocusScope {
     readonly property bool loadFailed: failedRoute.length > 0
     signal loadError(string failedRoute)
     readonly property Item activeItem: loadFailed ? loadErrorPage : activeLoader ? activeLoader.item : null
-    readonly property var activationKey: activeItem?.activationKey
+    function activationKey() {
+        return JSON.stringify([activeRoute, activeItem && InputKeys.keyFor(activeItem)])
+    }
     readonly property bool directionRelease: Boolean(activeItem && activeItem.directionRelease)
 
     function pageKey(nextRoute) {
