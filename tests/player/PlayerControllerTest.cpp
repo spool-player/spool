@@ -13,6 +13,7 @@
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformCapabilities.h"
 #include "platform/PlatformPaths.h"
+#include "platform/android/AndroidVideoPause.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
 #include "player/PlayQueueController.h"
@@ -3243,6 +3244,11 @@ void looseFilesPlayAsWhatTheyHold(const QString& directory, NativeAppWindow& win
         "54IVfKOLgQAAAAAAAbZfAjccU7trl7+E0Vo0b7uPs4EAt4r3gQHxggG88IEJ");
     PlayerController player(&window, nullptr, nullptr, {});
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    using WindowSystem = QWindowSystemInterface;
+    const auto restore = qScopeGuard(
+        [] { WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive); });
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+    watchAndroidVideo(player);
     player.playLocalFiles({ copy(QStringLiteral("named-song.wav"), song), copy(QStringLiteral("a-film.mkv"), film),
         copy(QStringLiteral("song-without-a-suffix"), song) });
     require(player.mediaKind() == QLatin1String("audio"), "a file with an audio file's name opens as music");
@@ -3260,8 +3266,18 @@ void looseFilesPlayAsWhatTheyHold(const QString& directory, NativeAppWindow& win
             message);
     };
     waitUntil([&] { return player.fileLoaded(); }, "the first loose file loads");
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationHidden);
+    require(!player.pauseRequested(), "a song continues behind the lock screen");
     plays(1, "video", "a film after a song plays as video");
+    require(player.pauseRequested(), "the film after the song waits behind the lock screen");
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+    player.setPaused(false);
     plays(2, "audio", "a song plays as music whatever it is called");
+    player.stop();
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationSuspended);
+    player.playLocalFiles({ QUrl::fromLocalFile(directory + QStringLiteral("/a-film.mkv")) });
+    require(player.pauseRequested(), "a new film also starts paused while hidden");
+    waitUntil([&] { return player.fileLoaded() && player.paused(); }, "the film stays paused when loaded");
     player.stop();
     player.teardownMpv();
 }
