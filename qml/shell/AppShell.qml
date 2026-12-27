@@ -1104,6 +1104,11 @@ KeyRouter {
         }
     }
 
+    function reconnectAccount(accountId) {
+        const account = (Providers.accounts || []).find(entry => entry.id === accountId)
+        return account ? Providers.beginSetup(account.moduleId, accountId, "reconnect") : null
+    }
+
     // The fix a play problem offers: the account's settings or its reconnect.
     function runPlayIssue(action, accountId) {
         if (action === "settings") {
@@ -1113,8 +1118,7 @@ KeyRouter {
             else
                 App.showErrorToast(qsTr("This account’s settings aren’t available until it’s open."))
         } else if (action === "signIn") {
-            const account = (Providers.accounts || []).find(entry => entry.id === accountId)
-            const context = account ? Providers.beginSetup(account.moduleId, accountId, "reconnect") : null
+            const context = reconnectAccount(accountId)
             if (context) {
                 // Leaving the sign-in leaves the Play waiting on it too.
                 context.finished.connect((result, cancelled) => {
@@ -2015,6 +2019,13 @@ KeyRouter {
             z: 58.5
             active: Downloads.opened
             sourceComponent: DownloadsDialog {
+                onSignIn: accountId => {
+                    const context = root.reconnectAccount(accountId)
+                    if (context) {
+                        Downloads.close()
+                        root.openProviderScreen(context)
+                    }
+                }
                 destinationExpanded: root.downloadsDestinationRequested
                 inputActive: root.activeTarget === downloadsDialogLoader.item
             }

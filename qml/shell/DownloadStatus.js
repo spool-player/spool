@@ -40,6 +40,10 @@ function percent(job) {
 function waiting(job) {
     if (job.elsewhere)
         return qsTr("In your other Spool window")
+    if (job.waiting === "signIn")
+        return qsTr("Waiting for sign-in")
+    if (job.waiting === "account")
+        return qsTr("Waiting for the account to open")
     // Also true on a hotspot, which is Wi-Fi with somebody's data limit.
     return job.waiting === "wifi" ? qsTr("Waiting for Wi-Fi without a data limit") : job.waiting === "network" ? qsTr("Waiting for a connection") : ""
 }
@@ -59,6 +63,7 @@ function partial(job) {
 }
 
 const actions = {
+    "signIn": { "label": QT_TR_NOOP("Sign in again"), "icon": "login" },
     "now": { "label": QT_TR_NOOP("Download now"), "icon": "download" },
     "pause": { "label": QT_TR_NOOP("Pause"), "icon": "pause" },
     "resume": { "label": QT_TR_NOOP("Resume"), "icon": "play_arrow" },
@@ -83,6 +88,7 @@ function offers(job, enabled) {
         return []
     const here = state === "complete" && job.missing !== "file"
     return [
+        job.waiting === "signIn" && "signIn",
         job.waiting === "wifi" && "now",
         unfinished(job) && state !== "paused" && "pause",
         enabled && state === "paused" && "resume",

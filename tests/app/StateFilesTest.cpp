@@ -1444,6 +1444,38 @@ void aloneWithLocks(const QString& directory, bool impossible)
         "it can cancel its download");
 }
 
+void downloadNeedsSignIn(const QString& directory)
+{
+    const QDir data(directory);
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", data.filePath("credentials").toUtf8());
+    QString viewer;
+    {
+        Window window(directory);
+        viewer = window.addFolder("viewer");
+    }
+    CredentialStore::remove(viewer);
+    const auto item = viewer.left(8) + ":film";
+    const auto part = data.filePath("film.mkv.part");
+    write(part, "part");
+    const QJsonObject job { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
+        { "path", data.filePath("film.mkv") }, { "temporary", part }, { "state", "downloading" } };
+    write(data.filePath("downloads.json"),
+        QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { job } } }).toJson());
+    Connection connection(directory);
+    ProviderRegistry registry(&connection.database);
+    addNativeSource(registry, directory);
+    SourceHub hub(&registry);
+    DownloadManager downloads(&hub, directory);
+    const auto row = [&] { return downloads.statusFor(item); };
+    require(row().value("state") == "queued", "a restored download waits for startup");
+    QCoro::waitFor(registry.restore());
+    SpoolTests::waitUntil([&] { return row().value("waiting") == "signIn" && row().value("accountId") == viewer; },
+        "a stopped account tells the viewer how to resume the download");
+    registry.removeAccount(viewer);
+    SpoolTests::waitUntil([&] { return row().value("state") == "failed"; }, "a forgotten account ends the wait");
+    require(read(part) == "part", "forgetting the account keeps the partial download");
+}
+
 void oneWindowDownloads(const QString& directory)
 {
     write(QDir(directory).filePath(u"downloads.json"_s), sample("downloads-2.json"));
@@ -2306,6 +2338,7 @@ SPOOL_TEST_MAIN("state-files")
     lockRules(directory("locks"));
     aloneWithLocks(directory("old-locks"), false);
     aloneWithLocks(directory("no-locks"), true);
+    downloadNeedsSignIn(directory("needs-sign-in"));
     oneWindowDownloads(directory("one-window-downloads"));
     windowsTakeTurns(directory("take-turns"));
     waitsForAnotherProcess(directory("another-process"));

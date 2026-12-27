@@ -169,7 +169,7 @@ DownloadManager::DownloadManager(
         m_problem = problem;
         notifyChanged();
     });
-    connect(sources, &SourceHub::browseSourcesChanged, this, [this] {
+    const auto checkAccounts = [this] {
         const QPointer<DownloadManager> guard(this);
         const auto order = m_order;
         for (const auto& id : order) {
@@ -179,9 +179,14 @@ DownloadManager::DownloadManager(
             if (m_sources && job && !job->stopped && accountFor(*job) == Account::Gone)
                 finish(job, tr("Account unavailable. Sign in and try again."), true);
         }
+        if (guard && !m_queue.isEmpty())
+            notifyChanged();
         if (guard)
             startQueued();
-    });
+    };
+    connect(sources, &SourceHub::browseSourcesChanged, this, checkAccounts);
+    connect(sources, &SourceHub::startupSourcesReady, this, checkAccounts);
+    connect(sources, &SourceHub::accountChanged, this, checkAccounts);
 }
 DownloadManager::~DownloadManager()
 {
@@ -266,11 +271,14 @@ QVariantList DownloadManager::jobs() const
     rows.reserve(m_order.size());
     for (const auto& id : m_order) {
         const auto job = m_jobs.value(id);
+        const auto waiting = waitingFor(*job);
         rows.push_back(QVariantMap { { QStringLiteral("id"), id }, { QStringLiteral("itemId"), job->itemId },
+            { QStringLiteral("accountId"),
+                waiting == QStringLiteral("signIn") ? m_sources->ownerOf(job->itemId) : QString() },
             { QStringLiteral("title"), labelOf(job->title, job->metadata) },
             { QStringLiteral("titleInSeries"), labelOf(job->title, job->metadata, false) },
             { QStringLiteral("series"), job->metadata.value(QStringLiteral("seriesName")).toString() },
-            { QStringLiteral("state"), job->state }, { QStringLiteral("waiting"), waitingFor(*job) },
+            { QStringLiteral("state"), job->state }, { QStringLiteral("waiting"), waiting },
             { QStringLiteral("missing"),
                 job->gone              ? QStringLiteral("file")
                     : job->unavailable ? QStringLiteral("drive")
@@ -633,14 +641,22 @@ DownloadManager::Account DownloadManager::accountFor(const Job& job) const
 {
     if (!m_sources)
         return Account::Gone;
+    const auto phase = m_sources->accountPhase(job.itemId);
+    if (phase == AccountPhase::NeedsSignIn || phase == AccountPhase::Removing)
+        return Account::Starting;
     if (m_sources->source(m_sources->accountOf(job.itemId)))
         return m_sources->downloadOptions(job.itemId).isEmpty() ? Account::Gone : Account::Ready;
-    return m_sources->accountExpected(job.itemId) ? Account::Starting : Account::Gone;
+    return phase == AccountPhase::Starting || phase == AccountPhase::Choosing || phase == AccountPhase::Locked
+        ? Account::Starting
+        : Account::Gone;
 }
 QString DownloadManager::waitingFor(const Job& job) const
 {
     if (job.state != QStringLiteral("queued"))
         return {};
+    if (accountFor(job) == Account::Starting)
+        return m_sources->accountPhase(job.itemId) == AccountPhase::NeedsSignIn ? QStringLiteral("signIn")
+                                                                                : QStringLiteral("account");
     return waitsForWifi(job)                       ? QStringLiteral("wifi")
         : m_holds.contains(accountKey(job.itemId)) ? QStringLiteral("network")
                                                    : QString();
@@ -796,6 +812,12 @@ void DownloadManager::startQueued()
         if (!job)
             break;
         m_queue.removeAll(job->id);
+        if (accountFor(*job) == Account::Gone) {
+            finish(job, tr("Account unavailable. Sign in and try again."), true);
+            if (!guard)
+                return;
+            continue;
+        }
         if (const auto hold = m_holds.find(accountKey(job->itemId)); hold != m_holds.end())
             hold->tried = job->id;
         job->state = QStringLiteral("preparing");

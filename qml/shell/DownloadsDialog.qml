@@ -16,6 +16,7 @@ OverlayDialog {
     sheet: Metrics.sheetMenus
     sheetFills: rowMenus && list.visible
 
+    signal signIn(string accountId)
     property var downloads: Downloads
     property var sources: Sources
     property var app: App
@@ -129,7 +130,9 @@ OverlayDialog {
         const phase = DownloadStatus.phase(job)
         if (job.elsewhere)
             return
-        if (phase === "paused")
+        if (job.waiting === "signIn")
+            act("signIn", job)
+        else if (phase === "paused")
             root.downloads.resume(job.id)
         else if (phase === "failed" || job.state === "cancelled")
             root.downloads.retry(job.id)
@@ -144,6 +147,8 @@ OverlayDialog {
         // What is lost for good is asked about, when there is anything.
         if (action === "delete" || ((action === "cancel" || action === "remove") && DownloadStatus.partial(job) > 0))
             confirm(action, job)
+        else if (action === "signIn")
+            root.signIn(job.accountId)
         else if (action === "now")
             root.downloads.downloadNow(job.id)
         else if (action === "play")
@@ -271,8 +276,8 @@ OverlayDialog {
     function focusJobAction() {
         if (!inputActive)
             return
-        InputKeys.focus([pauseButton, resumeButton, cancelButton, playButton, retryButton].find(button
-                                                                                                => button.visible)
+        InputKeys.focus([signInButton, pauseButton, resumeButton, cancelButton, playButton, retryButton].find(button
+                                                                                                              => button.visible)
                         || exitButton)
     }
 
@@ -306,8 +311,9 @@ OverlayDialog {
             controls.push(destinationChoices.itemAt(index))
         if (list.count > 0)
             controls.push(list)
-        controls.push(downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton, chooseVersionButton,
-                      playButton, removeButton, cancelAllButton, removeEndedButton, openFolderButton, exitButton)
+        controls.push(signInButton, downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton,
+                      chooseVersionButton, playButton, removeButton, cancelAllButton, removeEndedButton,
+                      openFolderButton, exitButton)
         const available = controls.filter(control => control && control.visible && control.enabled)
         const index = available.indexOf(current)
         if (index >= 0)
@@ -423,8 +429,8 @@ OverlayDialog {
     })
     onSelectedStateChanged: {
         const current = root.Window.window ? root.Window.window.activeFocusItem : null
-        if (current === cancelButton || current === retryButton || current === playButton || current === pauseButton
-                || current === resumeButton)
+        if (current === signInButton || current === cancelButton || current === retryButton || current === playButton
+                || current === pauseButton || current === resumeButton)
             Qt.callLater(focusJobAction)
     }
     Component.onCompleted: {
@@ -742,6 +748,11 @@ OverlayDialog {
         Layout.fillWidth: true
         visible: !root.rowMenus || root.unfinishedJobs.length > 1 || root.endedCount > 0 || root.offersFolder
         spacing: Metrics.scaled(8)
+        JobButton {
+            id: signInButton
+            objectName: "signInDownloadButton"
+            action: "signIn"
+        }
         JobButton {
             id: downloadNowButton
             objectName: "downloadNowButton"
