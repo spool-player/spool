@@ -1436,6 +1436,8 @@ int main(int argc, char **argv)
         }
         g_logFile = openAppLogFile(appRootPath);
     });
+    // Subscribe before playback teardown, which can process socket events.
+    Spool::LocalCommandServer localCommands(controller.get(), router.get(), &window, &downloads, &hub, &openRequests);
     // A desktop close event arrives while the scene graph is still rendering.
     // Tear down here so the mpv render-context handoff completes immediately;
     // aboutToQuit is too late because the window no longer produces frames.
@@ -1852,7 +1854,6 @@ int main(int argc, char **argv)
             Spool::StorageSpace::removeRetiredCaches(cachePath);
         });
     });
-    Spool::LocalCommandServer localCommands(controller.get(), router.get(), &window, &downloads, &hub, &openRequests);
     const bool controlDisabled = app.arguments().contains(QStringLiteral("--no-local-control"));
     if (automationPort >= 0 && controlDisabled) {
         std::fprintf(stderr, "--automation-port conflicts with --no-local-control\n");
@@ -1876,9 +1877,6 @@ int main(int argc, char **argv)
                 return 1;
         }
     }
-    QObject::connect(&app, &QCoreApplication::aboutToQuit, &localCommands, &Spool::LocalCommandServer::stop);
-    QObject::connect(
-        &window, &Spool::NativeAppWindow::closeRequested, &localCommands, &Spool::LocalCommandServer::stop);
 
     QTimer::singleShot(0, &window, [&startupTimer]() {
         logLine("startup: first event-loop turn at %lld ms", static_cast<long long>(startupTimer.elapsed()));
