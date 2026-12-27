@@ -458,6 +458,8 @@ export interface ApplicationDataOperations {
 // This is independent of inbound Events.remote and remoteControl capability.
 export interface RemoteTarget {
     id: string; name: string; detail?: string; origins?: string[]; commands: string[];
+    /** Stable within this account across changes of session id. Omit if unknown. */
+    deviceId?: string;
     queueEditing: 'none' | 'replace' | 'in-place'; customControls?: boolean;
 }
 export interface RemoteState {
