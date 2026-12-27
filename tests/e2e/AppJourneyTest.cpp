@@ -2747,6 +2747,18 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
 #endif
         const QString app = deviceKind.isEmpty() ? executable("SPOOL_E2E_APP", appDefault) : QString();
         const QString control = executable("SPOOL_E2E_SPOOLET", controlDefault);
+        if (deviceKind.isEmpty() && !emby) {
+            // A first launch has no running window to refuse an oversized hand-off.
+            QProcess oversized;
+            auto launchEnvironment = environment;
+            launchEnvironment.insert("QT_FORCE_STDERR_LOGGING", "1");
+            oversized.setProcessEnvironment(launchEnvironment);
+            oversized.start(app, QStringList { "--launch-test", "--" } + QStringList(4097, QStringLiteral("a")));
+            require(oversized.waitForStarted() && finish(oversized, 15000)
+                    && oversized.exitStatus() == QProcess::NormalExit && oversized.exitCode() == 1
+                    && oversized.readAllStandardError().contains("Open up to 256 files at a time."),
+                "too many files at launch give the same advice as an open window");
+        }
         MediaBrowserFixture fixture(media(root.path(), environment), flavour);
         const auto retainFixtureCounters = qScopeGuard([&] {
             const QJsonObject counters { { "format", 1 }, { "phase", fixturePhase },

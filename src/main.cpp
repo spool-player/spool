@@ -877,6 +877,10 @@ int main(int argc, char **argv)
         std::fputs(kUsage, stdout);
         return 0;
     }
+    if (open.urls.size() > Spool::OpenRequests::MaxWaiting) {
+        std::fprintf(stderr, "%s\n", qPrintable(Spool::ProviderStore::tr("Open up to 256 files at a time.")));
+        return 1;
+    }
     launchUrls = open.urls;
 #endif
     if (!dataDirectory.isEmpty()) {
