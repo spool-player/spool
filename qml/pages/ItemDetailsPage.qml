@@ -2356,7 +2356,8 @@ FocusScope {
                         Flow {
                             Layout.fillWidth: true
                             spacing: Metrics.scaled(10)
-                            visible: lookupFixAction.visible || lookupOtherAction.visible
+                            // A hidden parent makes both children effectively invisible.
+                            visible: lookupFixAction.offered || lookupOtherAction.offered
 
                             DetailAction {
                                 id: lookupOtherAction
@@ -2364,7 +2365,9 @@ FocusScope {
                                 iconName: starting ? "" : "play_arrow"
                                 label: qsTr("Play from %1").arg(String(root.otherSource.name || ""))
                                 primary: true
-                                visible: root.lookupOnly && String(root.otherSource.itemId || "").length > 0
+                                readonly property bool offered: root.lookupOnly && String(root.otherSource.itemId
+                                                                                          || "").length > 0
+                                visible: offered
                                 enabledButton: visible && !App.busy
                                 starting: root.playStarting && root.pressedAction === lookupOtherAction
                                 focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
@@ -2377,8 +2380,10 @@ FocusScope {
                                 objectName: "detailLookupAction"
                                 label: String(root.lookupAccountIssue && root.lookupAccountIssue.actionLabel || "")
                                 primary: !lookupOtherAction.visible
-                                visible: root.lookupOnly && String(root.lookupAccountIssue
-                                                                   && root.lookupAccountIssue.action || "").length > 0
+                                readonly property bool offered: root.lookupOnly && String(root.lookupAccountIssue
+                                                                                          && root.lookupAccountIssue.action
+                                                                                          || "").length > 0
+                                visible: offered
                                 focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
                                        && Metrics.keyboardFocusActive && visible && !lookupOtherAction.visible
                                 onActivated: root.runIssueAction(root.lookupAccountIssue, false)

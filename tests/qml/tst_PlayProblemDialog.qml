@@ -107,7 +107,8 @@ TestCase {
             return ++requests
         }
         function otherPlayableSource() {
-            return other
+            // The hub returns a fresh QVariantMap with each answer.
+            return Object.assign({}, other)
         }
         function accountOf(itemId) {
             return String(itemId).split(":")[0]
@@ -807,8 +808,8 @@ TestCase {
         verify(!other.visible)
         compare(sources.requests, before)
         sources.alternatesChanged(["den:film", "loft:film"])
-        tryVerify(() => other.visible)
         compare(sources.requests, before + 1)
+        tryVerify(() => other.visible)
         compare(other.text, "Play from Den Jellyfin")
     }
 
