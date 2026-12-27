@@ -116,6 +116,19 @@ namespace {
             || data.startsWith("\xce\xfa\xed\xfe") || data.startsWith("\xcf\xfa\xed\xfe");
     }
 
+    // A page's WorkerScript runs in an engine of its own, out of reach of
+    // removeWeakCollections(). Only an object that begins a line counts: a
+    // comment or a string about one must not stop an installation.
+    bool startsWorker(const QString& name, const QByteArray& data)
+    {
+        static const QRegularExpression comment(
+            QStringLiteral(R"(/\*.*?(?:\*/|\z))"), QRegularExpression::DotMatchesEverythingOption);
+        static const QRegularExpression worker(
+            QStringLiteral(R"(^[ \t]*WorkerScript\s*\{)"), QRegularExpression::MultilineOption);
+        return name.endsWith(QStringLiteral(".qml"), Qt::CaseInsensitive) && data.contains("WorkerScript")
+            && worker.match(QString::fromUtf8(data).remove(comment)).hasMatch();
+    }
+
     std::optional<qint64> octal(const char *field, int length)
     {
         qint64 value = 0;
@@ -193,6 +206,8 @@ namespace {
             QByteArray data = tar.mid(offset, *size);
             if (nativeBinary(data))
                 return fail(error, QStringLiteral("Native binaries are not allowed"));
+            if (startsWorker(name, data))
+                return fail(error, QStringLiteral("Worker scripts are not allowed"));
             files.insert(name, std::move(data));
             offset += (*size + 511) / 512 * 512;
         }

@@ -2200,6 +2200,23 @@ SPOOL_TEST_MAIN("provider-store")
         }
         {
             ProviderStore store(&registry, &database, &network, base);
+            // The add-account page shows both lists one after the other: each
+            // id has one row, which offers what its own catalogue lists.
+            const auto row = [&store](const QString& id) {
+                QStringList rows;
+                for (const auto& [list, entries] :
+                    { std::pair { "official", store.official() }, std::pair { "community", store.community() } }) {
+                    for (const QVariant& value : entries) {
+                        const QVariantMap entry = value.toMap();
+                        if (entry.value("id").toString() == id)
+                            rows.append(QLatin1String(list)
+                                + (entry.value("updateAvailable").toBool()
+                                        ? " offers " + entry.value("version").toString()
+                                        : QString()));
+                    }
+                }
+                return rows.join(", ");
+            };
             publish("official.json", { release(official, QStringLiteral("1.5.0")) });
             publish("official.json",
                 { release(official, QStringLiteral("1.5.0")), release(bundled, QStringLiteral("900.0.0")) });
@@ -2212,6 +2229,8 @@ SPOOL_TEST_MAIN("provider-store")
             checkOnce(store, QStringLiteral("ask"));
             require(offered(store, bundled) == "900.1.0",
                 "a bundled provider only the community catalogue lists is offered from it");
+            require(
+                row(bundled) == "official offers 900.1.0", "its one row stays with the bundled ones and offers that");
             store.update(bundled);
             // A community release that asks for more access than the bundled
             // copy had waits for the viewer's OK first.
@@ -2229,16 +2248,25 @@ SPOOL_TEST_MAIN("provider-store")
                 { release(community, QStringLiteral("1.1.0")), release(bundled, QStringLiteral("901.0.0")) });
             checkOnce(store, QStringLiteral("ask"));
             require(offered(store, bundled) == "901.0.0", "its next community release is offered too");
+            require(row(bundled) == "community offers 901.0.0", "a community release has its one row there");
             publish("official.json",
                 { release(official, QStringLiteral("1.5.0")), release(bundled, QStringLiteral("899.0.0")) });
             checkOnce(store, QStringLiteral("ask"));
             require(offered(store, bundled).isEmpty()
                     && logged(QStringLiteral("providers: %1 900.1.0: not newer").arg(bundled)),
                 "listed in both, it follows the official catalogue alone");
+            require(row(bundled) == "official", "and has one row, without the community's offer");
             publish("official.json",
                 { release(official, QStringLiteral("1.5.0")), release(bundled, QStringLiteral("903.0.0")) });
             checkOnce(store, QStringLiteral("ask"));
             require(offered(store, bundled) == "903.0.0", "and takes the official release");
+            require(row(bundled) == "official offers 903.0.0", "which offers that release");
+            publish("official.json",
+                { release(official, QStringLiteral("1.5.0")), release(community, QStringLiteral("9.0.0")) });
+            publish("index.json", { release(community, QStringLiteral("1.2.0")) });
+            checkOnce(store, QStringLiteral("ask"));
+            require(offered(store, community) == "1.2.0" && row(community) == "official offers 1.2.0",
+                "an installed community provider that both catalogues list keeps updating from the community");
             QCoro::waitFor(registry.uninstall(bundled));
             require(registry.module(bundled) && registry.module(bundled)->bundled, "the bundled copy is back");
         }

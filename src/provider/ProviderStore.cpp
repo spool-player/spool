@@ -627,25 +627,33 @@ QVariantList ProviderStore::official() const
             }
         }
     }
-    return annotate(entries, QStringLiteral("official"), m_official);
+    QVariantList result = annotate(entries, QStringLiteral("official"), m_official);
+    // community() leaves out what is listed here, so an update that a provider
+    // gets from that catalogue is offered in this row.
+    for (QVariant& row : result) {
+        const QVariantMap listed = catalogEntry(m_community.entries, text(row.toMap(), "id"));
+        if (canUpdate({ listed, { QStringLiteral("community"), {} }, m_community.revisions.value(text(listed, "id")) }))
+            row = annotate({ listed }, QStringLiteral("community"), m_community).constFirst();
+    }
+    return result;
 }
 
 QVariantList ProviderStore::community() const
 {
     QVariantList entries;
-    QStringList listed;
+    QStringList shown;
+    for (const QVariant& value : official())
+        shown.append(text(value.toMap(), "id"));
     for (const QVariant& value : m_community.entries) {
-        if (!value.toMap().value(QStringLiteral("official")).toBool()) {
+        const QString id = text(value.toMap(), "id");
+        if (!value.toMap().value(QStringLiteral("official")).toBool() && !shown.contains(id)) {
             entries.append(value);
-            listed.append(text(value.toMap(), "id"));
+            shown.append(id);
         }
     }
     // Everything installed is listed, catalogue or not: added by link,
     // installed while the store was reachable, or copied in by hand.
     if (m_registry) {
-        QStringList shown = listed;
-        for (const QVariant& value : official())
-            shown.append(text(value.toMap(), "id"));
         for (const QString& id : m_registry->moduleIds()) {
             const ProviderModule *module = m_registry->module(id);
             if (!module || shown.contains(id))

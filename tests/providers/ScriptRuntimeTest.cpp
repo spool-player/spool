@@ -48,6 +48,16 @@ void rejects(QCoro::Task<QVariantMap> task, const char *message)
     require(failed, message);
 }
 
+QByteArray failure(QCoro::Task<QVariantMap> task)
+{
+    try {
+        QCoro::waitFor(std::move(task));
+    } catch (const std::exception& error) {
+        return error.what();
+    }
+    return {};
+}
+
 void checkRetiredOperation()
 {
     struct Sink final : Spool::ScriptResultSink {
@@ -307,6 +317,24 @@ SPOOL_TEST_MAIN("script-runtime")
         require(!literal.contains("delivery"), "an undefined sibling is admitted as an omission");
         rejects(runtime.call("media", "resolve", { { "nullish", true } }),
             "null is not undefined: an explicit null size stays rejected");
+    }
+    {
+        // Qt's collector leaves dead entries in weak collections, so a source
+        // that got hold of one would later take the whole app down.
+        ScriptRuntime runtime(SpoolTests::fixturePath("tests/providers/fixtures/weak-collections.mjs"), QVariantMap {});
+        for (const char *name : { "WeakSet", "WeakMap", "WeakRef", "FinalizationRegistry" }) {
+            for (const char *route : { "name", "evaluate", "global", "construct" })
+                require(failure(runtime.addSource("weak", { { "name", name }, { "route", route } }, {}))
+                        == "source_initialization_failed",
+                    "a source that builds a weak collection fails at its start");
+        }
+        QCoro::waitFor(runtime.addSource("healthy", {}, {}));
+        const QVariantMap reached = QCoro::waitFor(runtime.call("healthy", "reachable"));
+        require(reached.value("strong").toBool() && reached.value("weak").toList().isEmpty(),
+            "no built-in leads to a weak collection, and the module still serves its other accounts");
+        ScriptRuntime importing(SpoolTests::fixturePath("tests/providers/fixtures/weak-import.mjs"), QVariantMap {});
+        require(failure(importing.addSource("weak", {}, {})) == "module_unavailable",
+            "a module that builds one while loading is unavailable");
     }
     QTcpServer server;
     require(server.listen(QHostAddress::LocalHost), "fixture server listens");

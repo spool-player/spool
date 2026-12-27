@@ -473,6 +473,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/SourceRanking.h
     src/provider/StreamQualityControl.h
     src/provider/UserItemStateSink.h
+    src/provider/WeakCollections.cpp
+    src/provider/WeakCollections.h
     src/diagnostics/Diagnostics.cpp
     src/diagnostics/Diagnostics.h
     src/diagnostics/InputLatencyMonitor.cpp
