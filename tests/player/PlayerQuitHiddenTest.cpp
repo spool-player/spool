@@ -18,6 +18,10 @@
 #include <cstdio>
 #include <memory>
 
+#ifdef Q_OS_MACOS
+#include "platform/PlatformStartup.h"
+#endif
+
 // Phones and televisions own the visibility of their one window.
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE) && !defined(SPOOL_WEBOS)
 
@@ -48,10 +52,16 @@ void countCores(QtMsgType, const QMessageLogContext&, const QString& message)
 // the render context then, and mpv aborts if its core goes first.
 SPOOL_TEST_MAIN("player-quit-hidden")
 {
+#ifdef Q_OS_MACOS
+    // Cocoa requires the OpenGL context to attach to its view on the main thread.
+    qputenv("QSG_RENDER_LOOP", "basic");
+    QSurfaceFormat::setDefaultFormat(Spool::platformSurfaceFormat());
+#else
     // The basic loop keeps the scene graph of a hidden window, the threaded
     // one does not.
     if (!qEnvironmentVariableIsSet("QSG_RENDER_LOOP"))
         qputenv("QSG_RENDER_LOOP", "threaded");
+#endif
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
     qInstallMessageHandler(countCores);
     auto app = std::make_unique<QGuiApplication>(argc, argv);
@@ -111,6 +121,7 @@ SPOOL_TEST_MAIN("player-quit-hidden")
     return EXIT_SUCCESS;
 }
 
+#ifndef Q_OS_MACOS
 namespace {
 
 int basicLoopEntry(int argc, char **argv)
@@ -123,5 +134,6 @@ int basicLoopEntry(int argc, char **argv)
     = ::SpoolTests::registerTest("player-quit-hidden-basic", &basicLoopEntry);
 
 } // namespace
+#endif
 
 #endif
