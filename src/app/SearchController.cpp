@@ -49,7 +49,7 @@ void SearchController::setQuery(const QString& query)
     emit queryChanged();
     emit resultsChanged();
 
-    if (m_query.size() < 2) {
+    if (m_query.size() < kMinimumQueryLength) {
         m_debounceTimer.stop();
         setBusy(false);
         clearResults();

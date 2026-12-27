@@ -15,8 +15,10 @@ T.Control {
     // visual control scale, bounded by both dimensions of the actual button.
     property real iconRatio: railStyle ? 0.545 : 0.5
     property string accessibleName: ""
-    property color iconColor: root.selected ? Theme.accent : root.focusRingVisible || root.pointerHovered
-                                              ? Theme.textPrimary : Theme.textSecondary
+    property color iconColor: !root.enabled ? Theme.textDisabled : root.selected ? Theme.accent : root.focusRingVisible
+                                                                                   || root.pointerHovered
+                                                                                   ? Theme.textPrimary :
+                                                                                     Theme.textSecondary
     // A click normally leaves the keyboard selection on what was clicked, so
     // a remote or a keyboard carries on from there. A button that navigates
     // away wants the opposite: the selection belongs to the page it opens,

@@ -177,20 +177,20 @@ function valueRoute(mode, action, editsValue) {
 }
 
 var categories = [
-    { "id": "appearance", "title": "Appearance" },
-    { "id": "playback", "title": "Playback" },
-    { "id": "subtitles", "title": "Subtitles" },
-    { "id": "streaming", "title": "Streaming" },
-    { "id": "sources", "title": "Sources" },
-    { "id": "downloads", "title": "Downloads" },
-    { "id": "diagnostics", "title": "Diagnostics & About" }
+    { "id": "appearance", "title": qsTr("Appearance") },
+    { "id": "playback", "title": qsTr("Playback") },
+    { "id": "subtitles", "title": qsTr("Subtitles") },
+    { "id": "streaming", "title": qsTr("Streaming") },
+    { "id": "sources", "title": qsTr("Sources") },
+    { "id": "downloads", "title": qsTr("Downloads") },
+    { "id": "diagnostics", "title": qsTr("Diagnostics & About") }
 ]
 
 function categoryTitle(id) {
     for (let index = 0; index < categories.length; ++index)
         if (categories[index].id === id)
             return categories[index].title
-    return "Settings"
+    return qsTr("Settings")
 }
 
 function matchesSearch(row, query, choices) {
@@ -226,23 +226,23 @@ function consumeRecoveryGesture(view, clipItem, inputKeys, gesture, key, phase, 
 
 var subtitlePresetKey = "action/subtitleAppearancePreset"
 var subtitleSections = [
-    { "title": "Appearance", "keys": [subtitlePresetKey, "subtitles/scalePercent", "subtitles/verticalPositionPercent",
+    { "title": qsTr("Appearance"), "keys": [subtitlePresetKey, "subtitles/scalePercent", "subtitles/verticalPositionPercent",
         "subtitles/alwaysOverridePositionAndSize", "subtitles/allowInBlackBars"] },
-    { "title": "Colour", "keys": ["subtitles/overrideTextColor", "subtitles/textColor"] },
-    { "title": "Which subtitles", "keys": ["subtitles/language", "subtitles/mode"] }
+    { "title": qsTr("Colour"), "keys": ["subtitles/overrideTextColor", "subtitles/textColor"] },
+    { "title": qsTr("Which subtitles"), "keys": ["subtitles/language", "subtitles/mode"] }
 ]
 var subtitleAdvancedSections = [
-    { "title": "Text style", "keys": ["subtitles/styling", "subtitles/font", "subtitles/textWeight", "subtitles/textItalic",
+    { "title": qsTr("Text style"), "keys": ["subtitles/styling", "subtitles/font", "subtitles/textWeight", "subtitles/textItalic",
         "subtitles/dropShadow", "subtitles/outlineColor", "subtitles/outlineSizePercent", "subtitles/textBackground",
         "subtitles/backgroundColor", "subtitles/backgroundOpacityPercent", "subtitles/textMargin"] },
-    { "title": "Image subtitles", "keys": ["subtitles/recolorImageSubtitles", "subtitles/bitmapSharpnessPercent",
+    { "title": qsTr("Image subtitles"), "keys": ["subtitles/recolorImageSubtitles", "subtitles/bitmapSharpnessPercent",
         "subtitles/bitmapShadowEnabled"] },
-    { "title": "Image subtitle shadow", "keys": ["subtitles/bitmapShadowCoreSize", "subtitles/bitmapShadowCoreGrow",
+    { "title": qsTr("Image subtitle shadow"), "keys": ["subtitles/bitmapShadowCoreSize", "subtitles/bitmapShadowCoreGrow",
         "subtitles/bitmapShadowCoreOpacityPercent", "subtitles/bitmapShadowSpreadEnabled",
         "subtitles/bitmapShadowSpreadSize", "subtitles/bitmapShadowSpreadGrow", "subtitles/bitmapShadowSpreadX",
         "subtitles/bitmapShadowSpreadY", "subtitles/bitmapShadowSpreadOpacityPercent", "subtitles/bitmapShadowDither"] },
-    { "title": "HDR", "keys": ["subtitles/hdrBrightnessPercent"] },
-    { "title": "Start over", "keys": ["action/resetSubtitleAppearance"] }
+    { "title": qsTr("HDR"), "keys": ["subtitles/hdrBrightnessPercent"] },
+    { "title": qsTr("Start over"), "keys": ["action/resetSubtitleAppearance"] }
 ]
 
 function subtitleReachableKeys(schema, platform, hdrPlayback, valueForKey) {

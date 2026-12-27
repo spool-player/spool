@@ -84,8 +84,11 @@ void LocalizationManager::useSystemDefault()
 QString LocalizationManager::displayNameFor(const QString& localeTag) const
 {
     if (localeTag == QLatin1String("system")) {
-        const QLocale systemLocale = QLocale::system();
-        return QStringLiteral("System (%1)").arg(QLocale::languageToString(systemLocale.language()));
+        // The C and POSIX locales name no language.
+        const QLocale::Language language = QLocale::system().language();
+        return language == QLocale::C || language == QLocale::AnyLanguage
+            ? tr("System default")
+            : tr("System (%1)").arg(QLocale::languageToString(language));
     }
     return QLocale(localeTag).nativeLanguageName();
 }

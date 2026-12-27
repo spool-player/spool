@@ -16,6 +16,8 @@ class LibraryPrefetchController;
 class SearchController final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString query READ query NOTIFY queryChanged)
+    // Typing searches from here on; fewer characters need submitting.
+    Q_PROPERTY(int minimumQueryLength READ minimumQueryLength CONSTANT)
     Q_PROPERTY(bool submitted READ submitted NOTIFY resultsChanged)
     Q_PROPERTY(QString limitNotice READ limitNotice NOTIFY resultsChanged)
     Q_PROPERTY(QString warning READ warning NOTIFY resultsChanged)
@@ -44,6 +46,10 @@ public:
     QString query() const
     {
         return m_query;
+    }
+    int minimumQueryLength() const
+    {
+        return kMinimumQueryLength;
     }
     bool submitted() const
     {
@@ -137,6 +143,8 @@ signals:
     void errorOccurred(const QString& message);
 
 private:
+    static constexpr int kMinimumQueryLength = 2;
+
     bool authenticated() const;
     void setBusy(bool busy);
     void setSuggestionsBusy(bool busy);

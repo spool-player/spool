@@ -21,21 +21,24 @@ FocusScope {
     readonly property var account: syncController.accounts.find(candidate => candidate.id === syncController.accountId)
                                    || null
     readonly property var accounts: syncController.accounts.filter(candidate => candidate.syncSupported)
-    readonly property string accountLabel: account ? String(account.syncLabel) : syncController.accountId.length ? "Account unavailable" :
-                                                                                                                   "Choose an account"
+    readonly property string accountLabel: account ? String(account.syncLabel) : syncController.accountId.length ? qsTr(
+                                                                                                                       "Account unavailable") :
+                                                                                                                   qsTr("Choose an account")
     readonly property string status: syncController.status
+    readonly property bool failing: ["failed", "error", "saveFailed"].includes(status)
     readonly property string recoveryLabel: ({
-                                                 off: "Turn on sync",
-                                                 noAccount: accounts.length ? "Choose account" : "Add account",
-                                                 removed: accounts.length ? "Choose account" : "Add account",
-                                                 signedOut: "Sign in again",
-                                                 inactive: "Switch to this profile",
-                                                 failed: "Reconnect",
-                                                 unsupported: "Choose account",
-                                                 offline: "Retry now",
-                                                 error: "Retry now",
-                                                 saveFailed: "Retry saving",
-                                                 conflict: "Review changes"
+                                                 off: qsTr("Turn on sync"),
+                                                 noAccount: accounts.length ? qsTr("Choose account") : qsTr(
+                                                                                  "Add account"),
+                                                 removed: accounts.length ? qsTr("Choose account") : qsTr("Add account"),
+                                                 signedOut: qsTr("Sign in again"),
+                                                 inactive: qsTr("Switch to this profile"),
+                                                 failed: qsTr("Reconnect"),
+                                                 unsupported: qsTr("Choose account"),
+                                                 offline: qsTr("Retry now"),
+                                                 error: qsTr("Retry now"),
+                                                 saveFailed: qsTr("Retry saving"),
+                                                 conflict: qsTr("Review changes")
                                              })[status] || ""
     readonly property var categories: {
         const groups = []
@@ -45,7 +48,7 @@ FocusScope {
                 continue
             const device = spec.syncPolicy === "device" || spec.key === "subtitles/font" && String(
                       settingsController.values[spec.key]).startsWith("system:")
-            const name = device ? "Device-specific" : spec.group === "Appearance" ? "Interface" : spec.group
+            const name = device ? qsTr("Device-specific") : spec.group === "Appearance" ? qsTr("Interface") : spec.group
             let group = groups.find(candidate => candidate.title === name)
             if (!group) {
                 group = {
@@ -129,7 +132,7 @@ FocusScope {
             return modal.back()
         if (advancedExpanded) {
             advancedExpanded = false
-            list.currentIndex = 2
+            list.currentIndex = rows.indexOf("preset")
             InputKeys.focus(list)
             return true
         }
@@ -138,6 +141,8 @@ FocusScope {
     function activate() {
         if (modal)
             modal.activate()
+        else if (header.backButton.activeFocus)
+            header.backRequested()
         else if (recovery.activeFocus)
             recover()
         else if (chooseAnother.activeFocus)
@@ -152,13 +157,21 @@ FocusScope {
             return modal.routeKey(key, phase, repeat)
         if (phase !== "press")
             return InputKeys.isDirection(key)
+        const back = header.backButton
         const buttons = [recovery, chooseAnother, recommended].filter(button => button.visible)
+        if (back.activeFocus) {
+            if (key === Qt.Key_Up && shell)
+                shell.focusNavBar()
+            else if (key === Qt.Key_Down)
+                InputKeys.focus(buttons.length ? buttons[0] : list)
+            return InputKeys.isDirection(key)
+        }
         const focusedButton = buttons.findIndex(button => button.activeFocus)
         if (focusedButton >= 0) {
             if (key === Qt.Key_Down)
                 InputKeys.focus(list)
-            else if (key === Qt.Key_Up && shell)
-                shell.focusNavBar()
+            else if (key === Qt.Key_Up)
+                InputKeys.focus(back)
             else if (key === Qt.Key_Right)
                 InputKeys.focus(buttons[Math.min(buttons.length - 1, focusedButton + 1)])
             else if (key === Qt.Key_Left)
@@ -166,10 +179,7 @@ FocusScope {
             return InputKeys.isDirection(key)
         }
         if (key === Qt.Key_Up && list.currentIndex === 0) {
-            if (recovery.visible || recommended.visible)
-                InputKeys.focus(recovery.visible ? recovery : recommended)
-            else if (shell)
-                shell.focusNavBar()
+            InputKeys.focus(buttons.length ? buttons[0] : back)
             return true
         }
         if (key === Qt.Key_Up || key === Qt.Key_Down)
@@ -183,18 +193,27 @@ FocusScope {
                                Qt.callLater(focusEntry)
 
     ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: Metrics.pageMarginPx
-        spacing: Metrics.scaled(16)
-        AppText {
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: Metrics.pageMarginPx
+        anchors.bottomMargin: Metrics.pageMarginPx
+        width: Metrics.formColumnWidth(root.width)
+        spacing: Metrics.scaled(12)
+        PageHeader {
+            id: header
             Layout.fillWidth: true
-            text: "Settings sync"
-            font.pixelSize: Metrics.titleSizePx
-            font.weight: Font.DemiBold
+            title: qsTr("Settings sync")
+            onBackRequested: {
+                if (!root.back() && root.shell)
+                    root.shell.back()
+            }
         }
         Surface {
             Layout.fillWidth: true
             implicitHeight: statusContent.implicitHeight + Metrics.scaled(32)
+            baseColor: root.failing ? Theme.errorPanel : Theme.bgPanel
+            border.color: root.failing ? Qt.alpha(Theme.errorText, 0.35) : Theme.border
             ColumnLayout {
                 id: statusContent
                 anchors.fill: parent
@@ -204,6 +223,7 @@ FocusScope {
                     objectName: "syncSummary"
                     Layout.fillWidth: true
                     text: root.syncController.summary
+                    color: root.failing ? Theme.errorText : Theme.textPrimary
                     font.pixelSize: Metrics.bodySizePx
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.StaticText
@@ -213,14 +233,15 @@ FocusScope {
                     Layout.fillWidth: true
                     visible: Boolean(root.account)
                     text: root.accountLabel
-                    font.pixelSize: Metrics.bodySizePx
+                    font.pixelSize: Metrics.metaSizePx
                     wrapMode: Text.Wrap
                 }
                 SecondaryText {
                     Layout.fillWidth: true
                     visible: root.status === "inactive"
-                    text: "Switching resumes sync and changes who is watching on this server. You can choose a different sync account instead."
-                    font.pixelSize: Metrics.bodySizePx
+                    text: qsTr(
+                              "Switching resumes sync and changes who is watching on this server. You can choose a different sync account instead.")
+                    font.pixelSize: Metrics.metaSizePx
                     wrapMode: Text.Wrap
                 }
                 Flow {
@@ -240,7 +261,7 @@ FocusScope {
                     ActionButton {
                         id: chooseAnother
                         width: Math.min(implicitWidth, parent.width)
-                        text: "Choose another account"
+                        text: qsTr("Choose another account")
                         kind: "secondary"
                         visible: Boolean(root.account) && root.accounts.length > 1 && root.recoveryLabel.length > 0
                         onClicked: root.openAccountPicker()
@@ -249,7 +270,7 @@ FocusScope {
                         id: recommended
                         width: Math.min(implicitWidth, parent.width)
                         objectName: "syncRecommended"
-                        text: "Use recommended settings"
+                        text: qsTr("Use recommended settings")
                         kind: "secondary"
                         visible: root.syncController.customized
                         onClicked: root.syncController.resetSettingOverrides()
@@ -259,7 +280,7 @@ FocusScope {
                     Layout.fillWidth: true
                     visible: root.advancedExpanded && root.syncController.problemDetail.length > 0
                     text: root.syncController.problemDetail
-                    font.pixelSize: Metrics.bodySizePx
+                    font.pixelSize: Metrics.metaSizePx
                     wrapMode: Text.Wrap
                 }
             }
@@ -306,15 +327,15 @@ FocusScope {
                         focus: false
                         focusPolicy: Qt.NoFocus
                         rowFocus: rowLoader.rowCurrent
-                        title: rowLoader.category ? rowLoader.category.title : "Sync settings"
-                        description: rowLoader.category ? rowLoader.category.device
-                                                          ? "Usually differs between devices. Off in the recommended preset." :
-                                                            rowLoader.category.enabled > 0
-                                                            && rowLoader.category.enabled
-                                                            < rowLoader.category.keys.length
-                                                            ? "Some settings included. Turn on to include this whole category." :
-                                                              "Include this category between devices" :
-                                                              "Uses one account, independent of playback"
+                        title: rowLoader.category ? rowLoader.category.title : qsTr("Sync settings")
+                        description: rowLoader.category ? rowLoader.category.device ? qsTr(
+                                                                                          "Usually differs between devices. Off in the recommended preset.") :
+                                                                                      rowLoader.category.enabled > 0
+                                                                                      && rowLoader.category.enabled
+                                                                                      < rowLoader.category.keys.length
+                                                                                      ? qsTr("Some settings included. Turn on to include this whole category.") :
+                                                                                        qsTr("Include this category between devices") :
+                                                                                        qsTr("Uses one account, independent of playback")
                         checked: rowLoader.category ? rowLoader.category.enabled === rowLoader.category.keys.length :
                                                       root.syncController.enabled
                         onToggled: root.activateRow(rowLoader.index)
@@ -327,39 +348,38 @@ FocusScope {
                         focus: false
                         focusPolicy: Qt.NoFocus
                         rowFocus: rowLoader.rowCurrent
-                        title: rowLoader.modelData === "libraryNotice" ? qsTr("Audio chains adjusted to fit") :
-                                                                         rowLoader.modelData === "libraryChoice" ? qsTr(
-                                                                                                                       "Audio chains differ") :
-                                                                                                                   rowLoader.modelData
-                                                                                                                   === "account"
-                                                                                                                   ? "Account" :
-                                                                                                                     rowLoader.modelData
-                                                                                                                     === "preset"
-                                                                                                                     ? "What syncs" :
-                                                                                                                       "Sync now"
-                        description: rowLoader.modelData === "libraryNotice" ? root.syncController.audioLibraryNotice :
-                                                                               rowLoader.modelData === "libraryChoice"
-                                                                               ? qsTr("This device and the account have different audio chains. Audio chains sync once you choose.") :
-                                                                                 rowLoader.modelData === "preset"
-                                                                                 ? "Recommended: language, look, audio and subtitle preferences. Device-specific settings stay local." :
-                                                                                   rowLoader.modelData === "account"
-                                                                                   ? root.accountLabel :
-                                                                                     "Changes are saved locally even while sync is paused"
-                        valueText: rowLoader.modelData === "libraryNotice" ? "" : rowLoader.modelData === "account"
-                                                                             || rowLoader.modelData === "libraryChoice"
-                                                                             ? "Choose" : rowLoader.modelData
-                                                                               === "preset" ? root.advancedExpanded
-                                                                                              ? "Less" :
-                                                                                                root.syncController.customized
-                                                                                                ? "Custom · manage" :
-                                                                                                  "Recommended · customize" :
-                                                                                                  root.status
-                                                                                                  === "syncing"
-                                                                                                  ? "Syncing…" :
-                                                                                                    root.status
-                                                                                                    === "synced"
-                                                                                                    ? "Up to date" :
-                                                                                                      "Sync"
+                        readonly property string key: rowLoader.modelData
+                        title: ({
+                                    libraryNotice: qsTr("Audio chains adjusted to fit"),
+                                    libraryChoice: qsTr("Audio chains differ"),
+                                    account: qsTr("Account"),
+                                    preset: qsTr("What syncs"),
+                                    syncNow: qsTr("Sync now")
+                                })[key] || ""
+                        description: ({
+                                          libraryNotice: root.syncController.audioLibraryNotice,
+                                          libraryChoice: qsTr(
+                                                             "This device and the account have different audio chains. Audio chains sync once you choose."),
+                                          account: root.accountLabel,
+                                          preset: root.syncController.customized ? qsTr(
+                                                                                       "Recommended: language, look, audio and subtitle preferences. Device-specific settings stay local.") :
+                                                                                   qsTr("Language, look, audio and subtitle preferences. Device-specific settings stay local."),
+                                          syncNow: qsTr("Changes are saved locally even while sync is paused")
+                                      })[key] || ""
+                        valueText: {
+                            if (key === "preset")
+                                return root.syncController.customized ? qsTr("Custom") : qsTr("Recommended")
+                            if (key !== "syncNow")
+                                return ""
+                            if (root.status === "syncing")
+                                return qsTr("Syncing…")
+                            return root.status === "synced" ? qsTr("Up to date") : qsTr("Sync")
+                        }
+                        indicatorName: {
+                            if (key === "preset")
+                                return root.advancedExpanded ? "expand_less" : "expand_more"
+                            return key === "account" || key === "libraryChoice" ? "chevron_right" : ""
+                        }
                         enabled: rowLoader.modelData !== "syncNow" || root.syncController.enabled && root.status !== "syncing"
                                  && Boolean(root.account && root.account.connectionState === "active")
                         onClicked: root.activateRow(rowLoader.index)
@@ -376,11 +396,11 @@ FocusScope {
         sourceComponent: OptionPickerDialog {
             visible: true
             anchorItem: list
-            title: "Choose sync account"
+            title: qsTr("Choose sync account")
             options: root.accounts.map(account => String(account.syncLabel) + (account.connectionState === "active"
-                                                                               ? "" : account.needsSignIn
-                                                                                 ? " · sign in needed" :
-                                                                                   " · not active"))
+                                                                               ? "" : account.needsSignIn ? qsTr(
+                                                                                                                " · sign in needed") :
+                                                                                                            qsTr(" · not active")))
             currentIndex: Math.max(0, root.accounts.findIndex(account => account.id === root.syncController.accountId))
             onSelected: index => {
                 root.choosingAccount = false
@@ -460,9 +480,9 @@ FocusScope {
         active: root.syncController.accountChangePending
         z: 210
         sourceComponent: ConfirmationDialog {
-            title: "Change settings sync account?"
+            title: qsTr("Change settings sync account?")
             message: root.syncController.accountChangeWarning
-            confirmText: "Change account"
+            confirmText: qsTr("Change account")
             onAccepted: {
                 root.syncController.confirmAccountChange(true)
                 InputKeys.focus(list)

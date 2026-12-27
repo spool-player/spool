@@ -20,7 +20,7 @@ const TYPE_LABELS = {
     "Photo": "Photo",
     "PhotoAlbum": "Photo album",
     "TvChannel": "TV channel",
-    "TvProgram": "TV programme",
+    "TvProgram": qsTr("TV programme"),
     "Trailer": "Trailer",
     "Person": "Person"
 }

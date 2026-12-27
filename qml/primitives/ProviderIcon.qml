@@ -9,8 +9,8 @@ Rectangle {
     property url source
     property string name: ""
     property string seed: name
-    // A Material icon for providers without an image of their own.
-    property string symbol: ""
+    // The folders provider is built in and has no package, so no image either.
+    readonly property string symbol: seed === "spool.local" ? "computer" : ""
 
     radius: Math.round(width * 0.22)
     color: image.status === Image.Ready ? Theme.bgPanel : symbol ? Theme.accentDim : Theme.libraryTint(seed)

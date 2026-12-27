@@ -95,6 +95,8 @@ FocusScope {
             optionsLoader.item.activate()
         else if (clearButton.activeFocus)
             clearButton.clicked()
+        else if (header.backButton.activeFocus)
+            header.backRequested()
         else if (list.currentItem && list.currentItem.actionButton.activeFocus)
             openOptions(list.currentItem)
         else if (list.activeFocus && list.currentItem)
@@ -141,9 +143,14 @@ FocusScope {
             }
             return true
         }
-        if (clearButton.activeFocus) {
-            if (key === Qt.Key_Down || key === Qt.Key_Left)
+        const back = header.backButton
+        if (clearButton.activeFocus || back.activeFocus) {
+            if (key === Qt.Key_Down)
                 focusEntry()
+            else if (key === Qt.Key_Left)
+                InputKeys.focus(back)
+            else if (key === Qt.Key_Right && clearButton.enabled)
+                InputKeys.focus(clearButton)
             else if (key === Qt.Key_Up && shell)
                 shell.focusNavBar()
             return true
@@ -157,8 +164,8 @@ FocusScope {
                 InputKeys.focus(filters.itemAt(i + 1))
             else if ((key === Qt.Key_Right || key === Qt.Key_Up) && clearButton.enabled)
                 InputKeys.focus(clearButton)
-            else if (key === Qt.Key_Up && shell)
-                shell.focusNavBar()
+            else if (key === Qt.Key_Up)
+                InputKeys.focus(back)
             else if (key === Qt.Key_Down)
                 focusRows()
             return true
@@ -184,39 +191,24 @@ FocusScope {
 
     ColumnLayout {
         enabled: !root.modalVisible
-        anchors.fill: parent
-        anchors.leftMargin: Metrics.scaled(24)
-        anchors.rightMargin: Metrics.scaled(24)
-        anchors.topMargin: Metrics.scaled(16)
-        anchors.bottomMargin: Metrics.scaled(12)
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: Metrics.pageMarginPx
+        anchors.bottomMargin: Metrics.pageMarginPx
+        width: Metrics.formColumnWidth(root.width)
         spacing: Metrics.scaled(12)
 
-        RowLayout {
+        PageHeader {
+            id: header
             Layout.fillWidth: true
-            spacing: Metrics.scaled(12)
+            title: qsTr("Watch history")
+            onBackRequested: if (root.shell)
+                                 root.shell.back()
 
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Metrics.scaled(4)
-
-                AppText {
-                    Layout.fillWidth: true
-                    text: qsTr("Watch history")
-                    font.pixelSize: Metrics.titleSizePx
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.Heading
-                }
-                SecondaryText {
-                    Layout.fillWidth: true
-                    text: qsTr("Playback on this device. Changes here don’t affect your provider’s history.")
-                    font.pixelSize: Metrics.bodySizePx
-                    wrapMode: Text.Wrap
-                }
-            }
             IconButton {
                 id: clearButton
                 objectName: "clearHistory"
-                Layout.alignment: Qt.AlignTop
                 iconName: "delete_sweep"
                 accessibleName: qsTr("Clear all local watch history")
                 enabled: root.historyModel.hasHistory
@@ -224,6 +216,12 @@ FocusScope {
                                                    accountId: ""
                                                })
             }
+        }
+        SecondaryText {
+            Layout.fillWidth: true
+            text: qsTr("Playback on this device. Changes here don’t affect your provider’s history.")
+            font.pixelSize: Metrics.bodySizePx
+            wrapMode: Text.Wrap
         }
 
         GridLayout {

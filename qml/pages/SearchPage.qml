@@ -12,7 +12,7 @@ FocusScope {
 
     property var shell
     readonly property bool directionRelease: true
-    readonly property bool queryReady: Search.query.length >= 2 || Search.submitted
+    readonly property bool queryReady: Search.query.length >= Search.minimumQueryLength || Search.submitted
     readonly property bool showSuggestions: !queryReady && Search.suggestions.count > 0
     readonly property bool showSearchFailure: queryReady && Search.failed && !Search.busy
     readonly property var results: resultsLoader.item
@@ -28,7 +28,7 @@ FocusScope {
     function rowBadge(kind, model) {
         return Search.clipped.includes(kind) ? {
                                                    "iconUrl": "",
-                                                   "text": "Showing the first " + model.count
+                                                   "text": qsTr("Showing the first %1").arg(model.count)
                                                } : null
     }
 
@@ -147,12 +147,12 @@ FocusScope {
         if (results && results.activeFocus)
             return results.routeKey(key, phase, repeat)
 
-        if (key === Qt.Key_Up && field.activeFocus && !field.editing) {
+        if (key === Qt.Key_Up && !field.editing && (field.activeFocus || field.trailingFocused)) {
             if (shell)
                 shell.focusNavBar()
             return true
         }
-        if (key !== Qt.Key_Down || !(field.activeFocus || field.editing))
+        if (key !== Qt.Key_Down || !(field.activeFocus || field.editing || field.trailingFocused))
             return false
         if (firstAction) {
             InputKeys.focus(firstAction)
@@ -257,7 +257,9 @@ FocusScope {
                 id: field
 
                 anchors.fill: parent
-                placeholderText: "Search everything"
+                iconName: "search"
+                clearable: true
+                placeholderText: qsTr("Search everything")
                 inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                 enterKeyType: Qt.EnterKeySearch
                 // Search what the viewer sees, the keyboard's unfinished word
@@ -269,7 +271,7 @@ FocusScope {
             RetainedLoader {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                anchors.rightMargin: Metrics.scaled(18)
+                anchors.rightMargin: Metrics.scaled(18) + field.trailingWidth
                 width: Metrics.scaled(28)
                 height: width
                 visible: Search.busy
@@ -277,6 +279,23 @@ FocusScope {
                     running: Search.busy
                 }
             }
+        }
+
+        SecondaryText {
+            objectName: "searchHint"
+            Layout.fillWidth: true
+            visible: !root.queryReady && field.displayText.trim().length > 0
+            text: {
+                const hint = Metrics.mobileLayout || !Theme.textEntryFollowsFocus ? qsTr(
+                                                                                        "Type at least %1 characters, or press Search on the keyboard") :
+                                                                                    qsTr("Type at least %1 characters, or press Enter")
+                return hint.arg(Search.minimumQueryLength)
+            }
+            color: Theme.textMuted
+            font.pixelSize: Metrics.bodySizePx
+            wrapMode: Text.Wrap
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
         }
 
         RetainedLoader {
@@ -287,7 +306,7 @@ FocusScope {
             visible: root.showSuggestions
 
             sourceComponent: MediaRow {
-                title: "Suggestions"
+                title: qsTr("Suggestions")
                 model: Search.suggestions
                 shell: root.shell
                 cardBadge: root.sourceBadge
@@ -298,12 +317,19 @@ FocusScope {
             }
         }
 
+        // Nothing else fills the page while the suggestions are up, and a
+        // layout spreads what it has over all the height it is given.
+        Item {
+            Layout.fillHeight: true
+            visible: root.showSuggestions
+        }
+
         EmptyPlaceholder {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: !root.queryReady && !root.showSuggestions && !Search.suggestionsBusy
-            title: "Start typing"
-            detail: "Type a title or a name. One character needs Search on the keyboard."
+            title: qsTr("Start typing")
+            detail: qsTr("Type a title or a name.")
         }
 
         Loader {
@@ -327,7 +353,7 @@ FocusScope {
                 AppText {
                     visible: root.showSearchFailure
                     Layout.fillWidth: true
-                    text: "Couldn't search"
+                    text: qsTr("Couldn't search")
                     font.pixelSize: Metrics.titleSizePx
                     font.weight: Font.DemiBold
                     horizontalAlignment: Text.AlignHCenter
@@ -361,7 +387,7 @@ FocusScope {
                     ActionButton {
                         id: retryAction
                         visible: Search.canRetry
-                        text: "Try again"
+                        text: qsTr("Try again")
                         iconName: "refresh"
                         Accessible.description: Search.warning
                         onClicked: root.retrySearch()
@@ -370,7 +396,7 @@ FocusScope {
                         id: failureAccounts
                         visible: Search.needsAccounts
                         Accessible.description: Search.warning
-                        text: "Accounts"
+                        text: qsTr("Accounts")
                         onClicked: root.openAccounts()
                     }
                 }
@@ -406,21 +432,21 @@ FocusScope {
                     {
                         "key": "movies",
                         "headerBadge": root.rowBadge("movies", Search.movieResults),
-                        "title": "Movies",
+                        "title": qsTr("Movies"),
                         "model": Search.movieResults,
                         "cardBadge": root.sourceBadge
                     },
                     {
                         "key": "series",
                         "headerBadge": root.rowBadge("series", Search.seriesResults),
-                        "title": "Series",
+                        "title": qsTr("Series"),
                         "model": Search.seriesResults,
                         "cardBadge": root.sourceBadge
                     },
                     {
                         "key": "episodes",
                         "headerBadge": root.rowBadge("episodes", Search.episodeResults),
-                        "title": "Episodes",
+                        "title": qsTr("Episodes"),
                         "model": Search.episodeResults,
                         "useSeriesPoster": true,
                         "preferEpisodeTitle": true,
@@ -429,21 +455,21 @@ FocusScope {
                     {
                         "key": "people",
                         "headerBadge": root.rowBadge("people", Search.peopleResults),
-                        "title": "People",
+                        "title": qsTr("People"),
                         "model": Search.peopleResults,
                         "cardBadge": root.sourceBadge
                     },
                     {
                         "key": "music",
                         "headerBadge": root.rowBadge("music", Search.musicResults),
-                        "title": "Music",
+                        "title": qsTr("Music"),
                         "model": Search.musicResults,
                         "cardBadge": root.sourceBadge
                     },
                     {
                         "key": "other",
                         "headerBadge": root.rowBadge("other", Search.otherResults),
-                        "title": "More",
+                        "title": qsTr("More"),
                         "model": Search.otherResults,
                         "cardBadge": root.sourceBadge
                     }
@@ -468,7 +494,7 @@ FocusScope {
                     AppText {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "No Results"
+                        text: qsTr("No Results")
                         font.pixelSize: Metrics.bodySizePx + Metrics.scaled(10)
                         font.weight: Font.DemiBold
                     }
@@ -478,7 +504,7 @@ FocusScope {
     }
 
     component Reason: SecondaryText {
-        text: Search.warning || "Check your connection to the server, then try again."
+        text: Search.warning || qsTr("Check your connection to the server, then try again.")
         font.pixelSize: Metrics.bodySizePx
         color: root.partial ? Theme.textPrimary : Theme.textSecondary
         Accessible.role: Accessible.StaticText

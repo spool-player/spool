@@ -2492,7 +2492,7 @@ FocusScope {
                             IconAction {
                                 id: favoriteAction
                                 iconName: root.favoriteState ? "favorite" : "favorite_border"
-                                label: root.favoriteState ? "Remove favourite" : "Add favourite"
+                                label: root.favoriteState ? qsTr("Remove favourite") : qsTr("Add favourite")
                                 checked: root.favoriteState
                                 enabledButton: Boolean(root.item.movieId)
                                 onActivated: root.toggleFavorite()

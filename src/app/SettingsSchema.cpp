@@ -5,6 +5,7 @@
 #include "../platform/PlatformCapabilities.h"
 #include "../platform/PlatformSettingsPolicy.h"
 
+#include <QCoreApplication>
 #include <QLocale>
 #include <QSet>
 #include <QVariantMap>
@@ -125,11 +126,11 @@ namespace {
     constexpr SettingChoice kSubtitleFontChoices[]
         = { { "", "Atkinson Hyperlegible" }, { "interface", "IBM Plex Sans" } };
     constexpr SettingChoice kSubtitleTextColorChoices[]
-        = { { "#ffffff", "White" }, { "#d3d3d3", "Light gray" }, { "#808080", "Gray" }, { "#ffff00", "Yellow" },
+        = { { "#ffffff", "White" }, { "#d3d3d3", "Light grey" }, { "#808080", "Grey" }, { "#ffff00", "Yellow" },
               { "#008000", "Green" }, { "#00ffff", "Cyan" }, { "#0000ff", "Blue" }, { "#ff00ff", "Magenta" },
               { "#ff0000", "Red" }, { "#000000", "Black" }, { "#fff1d6", "Warm white" } };
     constexpr SettingChoice kSubtitleEdgeColorChoices[] = { { "#000000", "Black" }, { "#202020", "Charcoal" },
-        { "#172439", "Midnight blue" }, { "#4a2338", "Plum" }, { "#808080", "Gray" }, { "#ffffff", "White" } };
+        { "#172439", "Midnight blue" }, { "#4a2338", "Plum" }, { "#808080", "Grey" }, { "#ffffff", "White" } };
     constexpr SettingChoice kSubtitleDropShadowChoices[] = { { "none", "None" }, { "raised", "Raised" },
         { "depressed", "Depressed" }, { "uniform", "Uniform outline" }, { "", "Drop shadow" } };
     constexpr SettingChoice kSubtitleBackgroundChoices[] = { { "transparent", "None" },
@@ -1192,6 +1193,11 @@ bool settingAcceptsRemoteValue(const SettingSpec& spec, const QVariant& value)
         && settingAcceptsValue(spec, value);
 }
 
+QString settingText(const char *source)
+{
+    return QCoreApplication::translate("SettingsSchema", source);
+}
+
 QVariantList settingSchemaModel()
 {
     QVariantList model;
@@ -1204,8 +1210,8 @@ QVariantList settingSchemaModel()
             { QStringLiteral("searchKeywords"), QLatin1String(spec.searchKeywords) },
             { QStringLiteral("destinationKey"), QLatin1String(spec.destinationKey) },
             { QStringLiteral("destination"), QLatin1String(spec.destination) },
-            { QStringLiteral("title"), QLatin1String(spec.title) },
-            { QStringLiteral("description"), QLatin1String(spec.description) },
+            { QStringLiteral("title"), settingText(spec.title) },
+            { QStringLiteral("description"), settingText(spec.description) },
             { QStringLiteral("type"), typeName(spec.type) },
             { QStringLiteral("defaultValue"), settingDefaultValue(spec) },
             { QStringLiteral("level"), static_cast<int>(spec.level) },
@@ -1227,7 +1233,7 @@ QVariantList settingSchemaModel()
         labels.reserve(spec.choiceCount);
         for (qsizetype i = 0; i < spec.choiceCount; ++i) {
             values.push_back(QLatin1String(spec.choices[i].value));
-            labels.push_back(QLatin1String(spec.choices[i].label));
+            labels.push_back(settingText(spec.choices[i].label));
         }
         row.insert(QStringLiteral("choiceValues"), values);
         row.insert(QStringLiteral("choiceLabels"), labels);

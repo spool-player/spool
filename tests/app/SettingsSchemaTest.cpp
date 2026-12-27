@@ -597,10 +597,12 @@ void subtitlePresetsUseValidatedSettings()
 void systemLanguageLabelNamesResolvedLanguage()
 {
     LocalizationManager localization;
-    const QString expectedLanguage = QLocale::languageToString(QLocale::system().language());
-    require(
-        localization.displayNameFor(QStringLiteral("system")) == QStringLiteral("System (%1)").arg(expectedLanguage),
-        QStringLiteral("system language choice should name the resolved language"));
+    const QLocale::Language language = QLocale::system().language();
+    const QString expected = language == QLocale::C || language == QLocale::AnyLanguage
+        ? QStringLiteral("System default")
+        : QStringLiteral("System (%1)").arg(QLocale::languageToString(language));
+    require(localization.displayNameFor(QStringLiteral("system")) == expected,
+        QStringLiteral("system language choice should name the resolved language, if it has one"));
 }
 
 void buttonChoicesAndLabelsExposePlayerActions()
