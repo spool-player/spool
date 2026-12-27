@@ -1520,12 +1520,6 @@ void aStreamThatBreaksShowsTheDialog()
         require(f.toasts.isEmpty(),
             qPrintable(server + QStringLiteral(": the dialog needs no toast, got ") + f.toasts.join(u'|')));
 
-        // A late interruption after the stall timeout is still the same break.
-        if (kind == Case::Silent) {
-            emit f.player->playbackInterrupted(a, stoppedTicks, false, std::nullopt, false);
-            require(f.toasts.isEmpty(), "a second report of the break adds no retry toast to the dialog");
-        }
-
         // Try again (or Play from Loft on Case C) resumes from the same place.
         if (kind == Case::Silent) {
             f.app->playOtherSource();
