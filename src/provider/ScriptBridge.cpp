@@ -436,6 +436,7 @@ struct ScriptRequests::HttpCall {
     QDeadlineTimer deadline { 10000 };
     int attempts = 0;
     bool replayable = false;
+    qint64 headersAtMs = 0;
 };
 
 namespace {
@@ -582,6 +583,11 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
     }
     reply->setReadBufferSize(256 * 1024);
     Http::abortAfter(reply, remaining);
+    // Pair Date with the arrival of this attempt's headers. The body may
+    // take seconds, and a failed attempt must not set the server clock.
+    call->headersAtMs = 0;
+    connect(reply, &QNetworkReply::metaDataChanged, reply,
+        [call] { call->headersAtMs = QDateTime::currentMSecsSinceEpoch(); });
     // Server think time before the headers is bounded by the call deadline
     // alone; only a body that stalls after them is worth a quick replay.
     if (call->replayable && remaining > 5000)
@@ -645,8 +651,8 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
         }
         // A cache on the way repeats the date of an older answer.
         const auto date = reply->headers().dateTimeValue("date");
-        if (date && m_access->serverClock && !reply->hasRawHeader("age"))
-            *m_access->serverClock = date->toMSecsSinceEpoch() - QDateTime::currentMSecsSinceEpoch();
+        if (date && call->headersAtMs && m_access->serverClock && !reply->hasRawHeader("age"))
+            *m_access->serverClock = date->toMSecsSinceEpoch() - call->headersAtMs;
         QJSValue response = engine->newObject();
         response.setProperty(QStringLiteral("status"), status);
         response.setProperty(QStringLiteral("body"), QString::fromUtf8(*buffer));

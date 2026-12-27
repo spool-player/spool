@@ -25,6 +25,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrlQuery>
 
 #include <clocale>
@@ -161,6 +162,15 @@ private:
             = QLocale::c()
                   .toString(QDateTime::currentDateTimeUtc().addMSecs(clockMs), "ddd, dd MMM yyyy hh:mm:ss 'GMT'")
                   .toLatin1();
+        if (what == "item" && id == "slow-clock") {
+            socket->write("HTTP/1.1 200 OK\r\nDate: " + date
+                + "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n");
+            QTimer::singleShot(2500, socket, [socket, body] {
+                socket->write(body);
+                socket->disconnectFromHost();
+            });
+            return;
+        }
         socket->write("HTTP/1.1 " + QByteArray::number(status) + " Answer\r\nDate: " + date
             + "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
         socket->disconnectFromHost();
@@ -985,6 +995,17 @@ void newerStays()
 // This device's clock is a day ahead or behind: the server's Date says so.
 void wrongClocks()
 {
+    {
+        QTemporaryDir directory;
+        Server server;
+        Run run(directory, server);
+        const auto played = now() - kMinuteMs;
+        server.items["slow-clock"] = { 5 * kSecond, false, played - 1000 };
+        run.outbox().add(run.at("slow-clock", 30, played));
+        run.backUntil([&] { return run.waiting().isEmpty(); }, "the offline play settles");
+        require(server.writes == QStringList { "position:slow-clock" },
+            "a delayed body does not make an older server position win");
+    }
     for (const qint64 server_ahead : { -kDayMs, kDayMs }) {
         QTemporaryDir directory;
         Server server;
