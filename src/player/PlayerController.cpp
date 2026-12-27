@@ -781,12 +781,13 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         qInfo() << "player: clearing stale seek state";
         m_seeking = false;
         m_positionTracker.abandonSeeks();
-        refreshPositionThenReport("seek watchdog", QStringLiteral("seek"));
+        m_seekReportPending = !m_scrubbing;
+        refreshPositionThenReport("seek watchdog");
         notifyPlaybackStateChanged();
     });
     connect(&m_progressTimer, &QTimer::timeout, this, [this]() {
         // The pending read will report the frozen clock and checkpoint it.
-        if (m_sessionActive && !(m_paused && m_reportAfterPositionRefresh))
+        if (m_sessionActive && !(m_paused && m_pauseReportPending))
             sendProgressReport(m_paused, QStringLiteral("tick"));
     });
     connect(&m_playerStatsTimer, &QTimer::timeout, this, [this] {
@@ -2967,8 +2968,8 @@ void PlayerController::applyMpvPauseState(bool paused)
         m_progressTimer.start(paused ? kPausedReportMs : kPlayingReportMs);
     // A pause freezes the UI estimate. Read the final playback position even
     // when mpv has no later frames to trigger a time-pos observation.
-    refreshPositionThenReport(
-        paused ? "pause" : "unpause", paused ? QStringLiteral("pause") : QStringLiteral("unpause"));
+    m_pauseReportPending = true;
+    refreshPositionThenReport(paused ? "pause" : "unpause");
     notifyPlaybackStateChanged();
 }
 
@@ -4500,7 +4501,7 @@ void PlayerController::startProgressReporting()
         return;
     if (m_progressTimer.isActive())
         return;
-    m_reportAfterPositionRefresh = false;
+    m_pauseReportPending = m_seekReportPending = false;
     m_pausedReportSeconds.reset();
     m_checkpointSeconds.reset();
     m_progressTimer.start(m_paused ? kPausedReportMs : kPlayingReportMs);
@@ -4531,6 +4532,11 @@ void PlayerController::setAdvancesAfterEnd(std::function<bool(const QString&, bo
 
 void PlayerController::sendProgressReport(bool paused, const QString& reason)
 {
+    // A playing snapshot would restart the remote clock at the old place.
+    // The seek will carry the latest tracks and volume. A pause can still
+    // freeze that clock at the last played place and keep the session alive.
+    if (!paused && (m_seekReportPending || m_positionTracker.seekInFlight()))
+        return;
     const double position = m_positionTracker.confirmedPosition();
     m_pausedReportSeconds = paused ? std::optional(position) : std::nullopt;
     m_reporter.reportProgress(playbackPositionTicks(position), paused, effectivePlaybackSpeed(), m_volume.load(),
@@ -4544,7 +4550,7 @@ void PlayerController::reportProgressNow(bool paused, bool checkpoint, const QSt
         return;
     const double position = m_positionTracker.confirmedPosition();
     m_progressTimer.start(paused ? kPausedReportMs : kPlayingReportMs);
-    if (m_reporter.retryingProgress() || !paused || !m_pausedReportSeconds
+    if (reason == QStringLiteral("seek") || m_reporter.retryingProgress() || !paused || !m_pausedReportSeconds
         || std::abs(*m_pausedReportSeconds - position) >= kSamePauseSeconds)
         sendProgressReport(paused, reason);
     if (checkpoint && sampledPositionSeconds()
@@ -4554,12 +4560,27 @@ void PlayerController::reportProgressNow(bool paused, bool checkpoint, const QSt
     }
 }
 
-void PlayerController::refreshPositionThenReport(const char *cause, const QString& reason)
+void PlayerController::refreshPositionThenReport(const char *cause)
 {
-    m_refreshReportReason = reason;
-    m_reportAfterPositionRefresh = requestMpvPositionRefresh(cause);
-    if (!m_reportAfterPositionRefresh && sampledPositionSeconds())
-        reportProgressNow(m_paused, m_paused, reason);
+    if (!requestMpvPositionRefresh(cause) && sampledPositionSeconds())
+        reportRefreshedPosition();
+}
+
+void PlayerController::reportRefreshedPosition()
+{
+    // A pause can arrive between landing and the first movement. It must
+    // neither confirm the seek nor take away its report when play resumes.
+    const bool pauseChanged = std::exchange(m_pauseReportPending, false);
+    if (m_scrubbing) {
+        m_seekReportPending = false;
+        return;
+    }
+    if (m_seekReportPending && m_positionTracker.hasConfirmedPosition()) {
+        m_seekReportPending = false;
+        reportProgressNow(m_paused, m_paused, QStringLiteral("seek"));
+    } else if (pauseChanged) {
+        reportProgressNow(m_paused, m_paused, m_paused ? QStringLiteral("pause") : QStringLiteral("unpause"));
+    }
 }
 
 void PlayerController::emitPlaybackCheckpoint(qint64 positionTicks, bool watched)
@@ -4950,10 +4971,9 @@ void PlayerController::handleMpvEvent(
                     m_seekWatchdogTimer.stop();
                     // The first restart of a file is not a seek, and a scrub
                     // passes through places the viewer is not going to stay.
-                    if (seeked && !m_scrubbing)
-                        refreshPositionThenReport("seek settled", QStringLiteral("seek"));
-                    else
-                        requestMpvPositionRefresh("seek settled");
+                    if (seeked)
+                        m_seekReportPending = !m_scrubbing;
+                    refreshPositionThenReport("seek settled");
                 } else {
                     m_seekWatchdogTimer.start();
                 }
@@ -5896,8 +5916,8 @@ void PlayerController::setPositionSeconds(double seconds, bool publishImmediatel
         m_segmentTracker.noteSeek(*m_segmentSeekFrom, m_positionTracker.position());
         m_segmentSeekFrom.reset();
     }
-    if (!m_seeking && std::exchange(m_reportAfterPositionRefresh, false) && !m_scrubbing)
-        reportProgressNow(m_paused, m_paused, m_refreshReportReason);
+    if (!m_seeking)
+        reportRefreshedPosition();
     updateMediaSegment();
 }
 

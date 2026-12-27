@@ -307,6 +307,28 @@ struct PlayerControllerTestAccess {
             "an output change selects the new sink's default stack");
     }
 
+    static void runSeekWatchdogContract(NativeAppWindow& window, PlaybackSource& source)
+    {
+        PlayerController player(&window, &source, nullptr, {});
+        player.m_sessionActive = player.m_fileLoaded = player.m_seekDispatchReady = true;
+        player.m_session.itemId = QStringLiteral("film");
+        player.m_positionTracker.update(6);
+        player.startProgressReporting();
+        player.m_positionTracker.beginSeek(12);
+        QMetaObject::invokeMethod(&player.m_seekWatchdogTimer, "timeout", Qt::DirectConnection);
+        player.setPositionSeconds(12);
+        QMetaObject::invokeMethod(&player.m_progressTimer, "timeout", Qt::DirectConnection);
+        player.setVolume(player.volume() == 50 ? 51 : 50);
+        changeStream(player);
+        player.applyMpvPauseState(true);
+        player.setPositionSeconds(12);
+        player.applyMpvPauseState(false);
+        player.setPositionSeconds(12);
+        player.setPositionSeconds(12.02);
+        player.setPositionSeconds(12.04);
+        player.stop();
+    }
+
     static void runInterruptedSeekContract(NativeAppWindow& window, PlaybackSource& source)
     {
         using SpoolTests::require;
@@ -317,6 +339,11 @@ struct PlayerControllerTestAccess {
         clock.setDuration(40.0);
         clock.update(6.0);
         player.startProgressReporting();
+        // Let the restart queue its time-pos read. Supply just one sample.
+        auto *handle = mpv_create();
+        require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0
+                && player.m_mpvLifecycle.adopt(MpvCore::own(handle), [](mpv_event *) { }),
+            "interrupted seek fixture adopts an idle core");
         clock.beginSeek(39.0);
         clock.seekQueued(clock.issuedSeeks());
         clock.seekStarted();
@@ -1510,6 +1537,19 @@ void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindo
             && tick.interval() == 5'000 && checkpoints.isEmpty(),
         "an unpause says it is playing and returns to the playing cadence");
     waitUntil([&] { return player.positionSeconds() > 0.3; }, "playback advances");
+
+    for (double target : { 10.0, 20.0 }) {
+        begin();
+        if (target == 20.0)
+            player.seek(15.0);
+        player.seek(target);
+        require(SpoolTests::waitForEvent(reported, 1000), "a playing seek reports within a second");
+        processFor(300);
+        require(source.progress.size() == 1 && !source.progress.front().paused
+                && source.progress.front().reason == QStringLiteral("seek")
+                && std::abs(source.progress.front().seconds - target) < 1.0,
+            "playing seeks report only the last landing, once, without the old position");
+    }
 
     begin();
     bool ticked = false;
@@ -5282,6 +5322,16 @@ SPOOL_TEST_MAIN("player-controller")
                 [](const auto& report) { return report.seconds == 6.0; })
             && interrupted.stopped == 6.0,
         "retry, progress and stop tell the server the last played position");
+    require(std::none_of(interrupted.progress.begin(), interrupted.progress.end(),
+                [](const auto& report) { return report.reason == QStringLiteral("seek"); }),
+        "a landing that never played sends no seek report");
+    RecordingSource watchdog;
+    PlayerControllerTestAccess::runSeekWatchdogContract(window, watchdog);
+    require(watchdog.progress.size() == 2 && watchdog.progress[0].reason == QStringLiteral("pause")
+            && watchdog.progress[0].paused && watchdog.progress[0].seconds == 6
+            && watchdog.progress[1].reason == QStringLiteral("seek") && !watchdog.progress[1].paused
+            && std::abs(watchdog.progress[1].seconds - 12.02) < 0.001,
+        "a pause freezes the last played place and the first movement reports the watchdog seek once");
     PlayerControllerTestAccess::runParkedSeekContract(window);
     PlayerControllerTestAccess::runRefusedQuestionContract(window);
     PlayerControllerTestAccess::runAliveContract(window);

@@ -726,7 +726,8 @@ private:
     // Zero while unknown and for a live stream.
     qint64 knownRuntimeTicks() const;
     // Reads mpv's position first: the last observation can trail it.
-    void refreshPositionThenReport(const char *cause, const QString& reason);
+    void refreshPositionThenReport(const char *cause);
+    void reportRefreshedPosition();
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
     bool catchUp(int limitMs);
@@ -821,8 +822,8 @@ private:
     QTimer m_progressTimer;
     quint64 m_positionRefreshSerial = 0;
     std::optional<double> m_checkpointSeconds;
-    bool m_reportAfterPositionRefresh = false;
-    QString m_refreshReportReason;
+    bool m_pauseReportPending = false;
+    bool m_seekReportPending = false;
     std::function<bool(const QString&, bool)> m_advancesAfterEnd;
     // Where the last report said playback is paused.
     std::optional<double> m_pausedReportSeconds;
