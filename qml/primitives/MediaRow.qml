@@ -483,7 +483,7 @@ FocusScope {
             Accessible.role: Accessible.Button
             Accessible.name: reader.active ? spokenName() : ""
             Accessible.focusable: true
-            Accessible.focused: focused
+            Accessible.focused: focused && listView.activeFocus
             Accessible.onPressAction: root.activateIndex(index)
             // Qt supplies a live role object for our native models, and the
             // element itself for a QVariantList/JS array. Read the item role

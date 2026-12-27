@@ -496,6 +496,14 @@ TestCase {
         compare(activatedSpy.signalArguments[0][1].libraryId, "aaaaaaaa:movies")
     }
 
+    function test_inactiveRowDoesNotClaimReaderFocus() {
+        libraryRow.focusList()
+        tryVerify(() => libraryRow.currentCard() && libraryRow.currentCard().Accessible.focused)
+        testCase.forceActiveFocus()
+        verify(!libraryRow.activeFocus)
+        verify(!libraryRow.currentCard().Accessible.focused)
+    }
+
     function test_touchPressDoesNotMoveSelectionBeforeClick() {
         libraryRow.currentIndex = 0
         libraryRow.beginPointerSelection(1)
