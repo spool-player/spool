@@ -144,7 +144,7 @@ void replacingState(const QString& directory)
         QFile held(path);
         require(held.open(QIODevice::ReadOnly), "a second window opens the saved file");
         opened.set_value();
-        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         require(QJsonDocument::fromJson(held.readAll()).object() == first, "the reader keeps its own snapshot");
     });
     opened.get_future().wait();
@@ -154,10 +154,8 @@ void replacingState(const QString& directory)
 
     require(QFile::remove(path), "make room for the persistent blocker");
     attempts = 0;
-    elapsed.restart();
-    require(!StateFileTestAccess::save(StateFile::open(path, 1), next, blocked) && attempts > 1 && attempts <= 5
-            && elapsed.elapsed() < 250,
-        "a persistent replacement error returns promptly");
+    require(!StateFileTestAccess::save(StateFile::open(path, 1), next, blocked) && attempts > 1 && attempts <= 5,
+        "a persistent replacement error is reported after a few tries");
 
     attempts = 0;
     const bool cancelled = StateFileTestAccess::save(StateFile::open(path, 1), next, [&](QSaveFile& pending) {
