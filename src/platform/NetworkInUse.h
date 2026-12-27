@@ -12,7 +12,7 @@ namespace Spool {
 constexpr bool mayCostData(QNetworkInformation::TransportMedium medium, bool metered, bool phone)
 {
     using Medium = QNetworkInformation::TransportMedium;
-    return medium == Medium::Cellular || (medium == Medium::Unknown && (metered || phone));
+    return metered || medium == Medium::Cellular || (phone && medium == Medium::Unknown);
 }
 
 // Calls changed, on the GUI thread, with whether the network this device uses is
