@@ -2078,13 +2078,9 @@ void PlayerController::playSession(
     const bool audio = localFiles.isEmpty() ? !needsVideoSurface : namesAudio(session.title);
     const QString nextMediaKind = audio ? QStringLiteral("audio") : QStringLiteral("video");
     const bool embeddedVideo = needsVideoSurface && platformUsesEmbeddedVideo(session, m_directVideoOutput);
-    // A link's title comes from its address, which stays out of the log.
-    const bool link = !localFiles.isEmpty() && localFiles.first().url.scheme().startsWith(QLatin1String("http"));
-    const QString loggedTitle = link ? QStringLiteral("a link") : session.title;
     Diagnostics::Task task(QStringLiteral("player_play"),
-        { { QStringLiteral("itemId"), session.itemId }, { QStringLiteral("title"), loggedTitle },
-            { QStringLiteral("mediaKind"), nextMediaKind } });
-    qInfo() << "player: play requested" << loggedTitle << "method=" << session.playMethod
+        { { QStringLiteral("itemId"), session.itemId }, { QStringLiteral("mediaKind"), nextMediaKind } });
+    qInfo() << "player: play requested itemId=" << session.itemId << "method=" << session.playMethod
             << "mediaKind=" << nextMediaKind << "startTimeTicks=" << session.startTimeTicks
             << "startPaused=" << startPaused;
 
@@ -5556,8 +5552,8 @@ void PlayerController::handleMpvEvent(
                     setMediaKind(tracks.hasVideo ? QStringLiteral("video") : QStringLiteral("audio"));
                 if (!m_initialTrackSelectionPending)
                     updateReportedStreamSelection(true);
-                qInfo() << "player: subtitle tracks" << tracks.subtitleLabels << "selected"
-                        << tracks.selectedSubtitleIndex << "audio tracks" << tracks.audioLabels << "selected"
+                qInfo() << "player: subtitle tracks" << tracks.subtitleLabels.size() << "selected"
+                        << tracks.selectedSubtitleIndex << "audio tracks" << tracks.audioLabels.size() << "selected"
                         << tracks.selectedAudioIndex;
                 emit tracksChanged();
             });

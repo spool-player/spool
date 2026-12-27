@@ -3514,8 +3514,19 @@ void linkTitlesHoldNoCredentials(const QString& directory, NativeAppWindow& wind
     waitUntil([&] { return player.fileLoaded() || !player.errorText().isEmpty(); }, "an unnamed link plays");
     player.stop();
     player.teardownMpv();
+    const auto local = audioSession(directory, QStringLiteral("family-recording"), 20);
+    player.playLocalFiles({ QUrl(local.url) });
+    waitUntil([&] { return player.fileLoaded() || !player.errorText().isEmpty(); }, "the local song opens");
+    require(player.fileLoaded(), qPrintable(player.errorText()));
+    player.stop();
+    player.teardownMpv();
     qInstallMessageHandler(forward);
     const std::lock_guard lock(logMutex);
+    const auto openings = logged.filter(QStringLiteral("player: play requested"));
+    require(!openings.isEmpty() && openings.last().contains(QStringLiteral("mediaKind="))
+            && openings.last().contains(QStringLiteral("method="))
+            && !Spool::sanitizedLogMessage(openings.last(), false).contains(QStringLiteral("family-recording")),
+        "the opening log line keeps a local filename private");
     require(!logged.isEmpty() && logged.filter(QStringLiteral("private-")).isEmpty(),
         "the log holds no part of a link that may be a credential");
 }

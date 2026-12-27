@@ -134,7 +134,6 @@ void LibraryPrefetchController::schedule(const std::vector<LibraryItem>& librari
             m_queue.push_back(PrefetchRequest {
                 BrowseDescriptor::library(library.id, library.collectionType, library.name),
                 key,
-                library.name,
             });
         }
     }
@@ -250,13 +249,13 @@ void LibraryPrefetchController::startNext()
     const RequestGeneration::Token generation = m_generation.next();
     const PrefetchRequest request = m_queue[static_cast<size_t>(m_index++)];
     m_active = true;
-    qInfo() << "library prefetch: fetching" << request.title << request.cacheKey;
+    qInfo() << "library prefetch: fetching" << request.cacheKey;
 
     Async::runLatest(
         this, m_api->fetchBrowsePage(request.descriptor, 0, kLibraryPageSize, {}, std::nullopt, PrefetchScope),
         m_generation, generation,
         [this, request](const PagedMovieItems& page) {
-            qInfo() << "library prefetch: cached" << request.title << page.items.size();
+            qInfo() << "library prefetch: cached" << request.cacheKey << page.items.size();
             storePage(request.cacheKey, page);
             m_active = false;
             if (!m_paused && hasPendingUncached())

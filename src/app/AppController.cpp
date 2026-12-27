@@ -2945,12 +2945,12 @@ void AppController::beginBrowse(BrowseLoad mode)
         if (cachedCount > 0) {
             const qint64 ageMs = m_prefetch ? m_prefetch->pageAgeMs(cacheKey) : -1;
             if (ageMs >= 0 && ageMs < kFreshLibraryCacheMs) {
-                qInfo() << "library open: cache fresh, skipping refresh" << descriptor.name << cachedCount
+                qInfo() << "library open: cache fresh, skipping refresh" << descriptor.id << cachedCount
                         << "age_ms=" << ageMs;
                 m_browse->setLoadingMore(false);
                 return;
             }
-            qInfo() << "library open: showing cached page while refreshing" << descriptor.name << cachedCount;
+            qInfo() << "library open: showing cached page while refreshing" << descriptor.id << cachedCount;
         }
     } else if (mode == BrowseLoad::Reset) {
         m_browse->clear();

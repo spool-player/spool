@@ -52,7 +52,6 @@ private:
     struct PrefetchRequest {
         BrowseDescriptor descriptor;
         QString cacheKey;
-        QString title;
     };
 
     bool hasPendingUncached() const;
