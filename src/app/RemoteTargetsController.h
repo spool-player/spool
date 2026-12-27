@@ -175,6 +175,8 @@ private:
     void requestState();
     void applyState(QVariantMap state);
     void failTarget(const Selection&, const QString& problem);
+    bool reconnecting() const;
+    void tryReconnect();
     void setProblem(QString problem);
     void clearQueue();
     void updateMediaSession();
@@ -191,6 +193,13 @@ private:
     QPointer<ProviderUiContext> m_advancedControls;
     std::unique_ptr<PlatformRemoteMediaSession> m_mediaSession;
     Selection m_selection { {}, {}, 0 };
+    struct LostTarget {
+        QVariantMap target;
+        QString problem;
+        qint64 deadline;
+        bool checking = false;
+    };
+    std::optional<LostTarget> m_lost;
     QVariantMap m_target;
     QVariantMap m_state;
     QString m_position;
