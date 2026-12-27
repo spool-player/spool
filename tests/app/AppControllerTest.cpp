@@ -550,6 +550,25 @@ void turn(int milliseconds)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 }
 
+void remoteShuffleKeepsPositionWithItsItem()
+{
+    Fixture f;
+    emit f.hub->accountEvent(f.account, "remote",
+        { { "command", "play" }, { "mode", "shuffle" }, { "index", 0 }, { "itemIds", QVariantList { "missing", "m1" } },
+            { "positionTicks", "300000000" } });
+    waitUntil([&] { return !f.asked().isEmpty() && !f.busy(); }, "the shuffle settles");
+    require(f.stats().value("resolved").toList().isEmpty() && f.errorToasts > 0,
+        "a missing title is refused without giving its position to another title");
+    emit f.hub->accountEvent(f.account, "remote",
+        { { "command", "play" }, { "mode", "shuffle" }, { "index", 2 },
+            { "itemIds", QVariantList { "missing", "m1", "m2" } }, { "positionTicks", "300000000" } });
+    waitUntil(
+        [&] { return !f.stats().value("resolved").toList().isEmpty() && !f.busy(); }, "the named shuffle settles");
+    require(f.stats().value("resolved").toStringList() == QStringList { "m2@300000000" }
+            && f.app->playQueue()->shuffled() && f.app->playQueue()->currentIndex() == 1,
+        "the requested row keeps its position when an earlier title is gone");
+}
+
 // Shuffle on a season, album or playlist page starts anywhere. The shuffled
 // order keeps the playing item first, so a shuffle that started at row 0
 // opened with the same item every time.
@@ -3000,6 +3019,7 @@ SPOOL_TEST_MAIN("app-controller")
     minimizedQueueGap();
     groupTrackTransitions();
     replaceMinimizedAudio();
+    remoteShuffleKeepsPositionWithItsItem();
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();

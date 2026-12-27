@@ -346,6 +346,7 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
         queueRemoteItems(itemIds, mode == QStringLiteral("next"));
         return;
     }
+    const bool randomStart = mode == QStringLiteral("shuffle") && !command.contains(QStringLiteral("index"));
     const int requestedIndex = command.value(QStringLiteral("index")).toInt();
     const qint64 startTicks = std::max<qint64>(0, command.value(QStringLiteral("positionTicks")).toLongLong());
     startAttempt({ .asker = PlayAttempt::Asker::Device,
@@ -353,11 +354,11 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
         .fromStart = startTicks <= 0,
         .local = true,
         .remoteList = true,
-        .run = [this, itemIds, requestedIndex, startTicks, shuffled = mode == QStringLiteral("shuffle")] {
+        .run = [this, itemIds, requestedIndex, startTicks, randomStart, shuffled = mode == QStringLiteral("shuffle")] {
             const auto generation = lookUp(tr("Starting playback…"));
             Async::runLatest(
                 this, m_catalog->fetchItemsByIds(itemIds), m_playbackLoadGeneration, generation,
-                [this, itemIds, requestedIndex, startTicks, shuffled,
+                [this, itemIds, requestedIndex, startTicks, randomStart, shuffled,
                     quiet = asking(m_provider->accountOf(itemIds.constFirst()))](const std::vector<MovieItem>& items) {
                     if (!attemptGoesOn())
                         return;
@@ -365,9 +366,9 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
                     // row even when some items could not be fetched.
                     int index = -1;
                     std::vector<MovieItem> ordered = inRequestedOrder(itemIds, items, requestedIndex, &index);
-                    if (shuffled)
+                    if (randomStart)
                         index = randomPlayableIndex(ordered);
-                    if (index < 0) {
+                    if (index < 0 || !isPlayableItem(ordered[size_t(index)])) {
                         endAttempt();
                         showErrorToast(tr("That item isn’t available here."));
                         return;
