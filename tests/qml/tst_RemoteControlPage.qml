@@ -755,6 +755,68 @@ TestCase {
         compare(remote.sent[0].afterEntryId, "5")
     }
 
+    function test_queuePageDuringPress_data() {
+        const cases = []
+        for (const action of ["play", "remove", "load", "remove duplicate", "play duplicate"])
+            cases.push({
+                           tag: action
+                       })
+        return cases
+    }
+
+    function test_queuePageDuringPress(data) {
+        const item = openQueue(2)
+        remote.queueHasMore = true
+        direction(item, Qt.Key_Down)
+        const view = findChild(item, "remoteControlsList")
+        tryVerify(() => view.currentItem && view.currentItem.loadAdjacent)
+        verify(waitForPolish(item.Window.window))
+        const row = view.currentItem
+        const play = data.tag.startsWith("play")
+        const duplicate = data.tag.endsWith("duplicate")
+        const target = play ? row : data.tag.startsWith("remove") ? findChild(row, "queueRowRemoveButton") : Utils.find(
+                                                                        row, child => child.visible
+                                                                                      && child.accessibleName
+                                                                                      === "Load more of the queue")
+        verify(target && target.visible)
+        const x = play ? 30 : target.width / 2
+        mousePress(target, x, target.height / 2)
+        remote.queue = remote.queue.concat([
+                                               {
+                                                   entryId: "2",
+                                                   title: "Next",
+                                                   itemId: duplicate ? remote.queue[0].itemId : "next"
+                                               }
+                                           ])
+        // A device can still remove by occurrence when it cannot play a duplicate.
+        if (duplicate)
+            remote.state = Object.assign({}, remote.state, {
+                                             commands: remote.state.commands.filter(command => command !== "queuePlay")
+                                         })
+        tryCompare(row, "loadAdjacent", false)
+        mouseRelease(target, x, target.height / 2)
+        compare(remote.pageRequests, 0)
+        compare(remote.sent.map(c => c.action), data.tag === "load" || (play && duplicate) ? [] : [play ? "queuePlay" :
+                                                                                                          "queueRemove"])
+    }
+
+    function test_heldRemoveDoesNotDependOnPlay() {
+        const item = openQueue(2)
+        const router = createTemporaryObject(routerComponent, testCase, {
+                                                 activeTarget: item
+                                             })
+        direction(item, Qt.Key_Right)
+        direction(item, Qt.Key_Right)
+        compare(item.queueAction, "remove")
+        router.pressAccept(Qt.Key_Return, false)
+        remote.state = Object.assign({}, remote.state, {
+                                         commands: remote.state.commands.filter(command => command !== "queuePlay")
+                                     })
+        router.releaseAccept(Qt.Key_Return, false)
+        compare(remote.sent.map(c => c.action), ["queueRemove"])
+        compare(remote.sent[0].entryId, "0")
+    }
+
     function test_compactQueueActions() {
         const item = openQueue(2)
         item.width = 384

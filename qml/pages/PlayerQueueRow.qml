@@ -23,10 +23,12 @@ Item {
     // where a plain map would only carry the handful ArtworkService unpacks.
     property var entry: null
     property var activationItem: entry
-    function activationKey() {
-        return InputKeys.actionKey(activationItem, [outlineKind, actionFocus, loadAdjacent], enabled && activatable,
-                                   position)
-
+    function activationKey(action = actionFocus || "play") {
+        const edit = action === "up" || action === "down" || action === "remove"
+        const allowed = edit ? editsEnabled : action !== "play" || activatable
+        // Only Down changes meaning when another page arrives.
+        return InputKeys.actionKey(activationItem, [outlineKind, action === "down" && loadAdjacent ? "load" : action],
+                                   enabled && allowed, position)
     }
     required property string entryType
     required property string title
@@ -50,6 +52,7 @@ Item {
     property real artSlotWidth: artWidth
     property bool highlighted: false
     property bool activatable: playable
+    property bool editsEnabled: true
     property bool selectOnHold: true
     property string accessibleTitle: title
     property string artworkUrl: ""
@@ -269,8 +272,8 @@ Item {
             enabled: row.pointerEnabled || !Platform.isTV
             property string pressedKey
             onPressedChanged: if (pressed)
-                                  pressedKey = row.activationKey()
-            onTapped: if (pressedKey === row.activationKey())
+                                  pressedKey = row.activationKey("toggle")
+            onTapped: if (pressedKey === row.activationKey("toggle"))
                           row.toggleRequested()
         }
     }
@@ -421,6 +424,7 @@ Item {
                 Layout.preferredHeight: row.actionSize
 
                 QueueButton {
+                    action: "up"
                     visible: row.canMoveUp && !row.showMore
                     focused: row.actionFocus === "up"
                     iconName: "arrow_upward"
@@ -428,6 +432,7 @@ Item {
                     onClicked: row.moveUpRequested()
                 }
                 QueueButton {
+                    action: "down"
                     visible: row.canMoveDown && !row.showMore
                     focused: row.actionFocus === "down"
                     iconName: "arrow_downward"
@@ -436,12 +441,14 @@ Item {
                     onClicked: row.moveDownRequested()
                 }
                 QueueButton {
+                    action: "more"
                     visible: row.showMore
                     iconName: "more_vert"
                     accessibleName: qsTr("Move %1").arg(row.accessibleTitle)
                     onClicked: row.moreRequested()
                 }
                 QueueButton {
+                    action: "remove"
                     objectName: "queueRowRemoveButton"
                     visible: row.canRemove
                     focused: row.removeFocused
@@ -463,10 +470,10 @@ Item {
                 property string pressedKey
                 onPressedChanged: if (pressed) {
                                       longPressHandled = false
-                                      pressedKey = row.activationKey()
+                                      pressedKey = row.activationKey("play")
                                   }
                 onLongPressed: {
-                    if (!row.selectOnHold || pressedKey !== row.activationKey())
+                    if (!row.selectOnHold || pressedKey !== row.activationKey("play"))
                         return
                     longPressHandled = true
                     row.selectRequested()
@@ -476,7 +483,7 @@ Item {
                         longPressHandled = false
                         return
                     }
-                    if (pressedKey === row.activationKey())
+                    if (pressedKey === row.activationKey("play"))
                         row.activated()
                 }
             }
@@ -484,8 +491,9 @@ Item {
     }
 
     component QueueButton: IconButton {
+        required property string action
         function activationKey() {
-            return row.activationKey()
+            return row.activationKey(action)
         }
         Accessible.ignored: !visible
         width: row.actionSize

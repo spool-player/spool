@@ -41,8 +41,8 @@ FocusScope {
                                        targetId)
         const allowed = queueAction ? hasAction(focusedRow, queueAction) && !remote.queueBusy && !remote.commandBusy : actionable(
                                           focusedRow)
-        return InputKeys.actionKey(focusedRow?.entry, [focusedKey, queueAction, focusedRow?.command, focusedRow
-                                                       ?.[queueAction], editingKey], allowed, targetId)
+        const command = queueAction ? focusedRow?.[queueAction] : focusedRow?.command
+        return InputKeys.actionKey(focusedRow?.entry, [focusedKey, queueAction, command, editingKey], allowed, targetId)
     }
     property bool moveMenuOpen: false
     readonly property var focusedRow: rows[focusedIndex]
@@ -938,6 +938,7 @@ FocusScope {
                             busy: root.editingQueue && root.pendingEdit?.key === dataRow.key
                             opacity: enabled ? 1 : 0.6
                             activatable: root.actionable(dataRow)
+                            editsEnabled: !root.remote.queueBusy
                             selectOnHold: false
                             canMoveUp: Boolean(dataRow.up)
                             canMoveDown: Boolean(dataRow.down || dataRow.loadAdjacent)
