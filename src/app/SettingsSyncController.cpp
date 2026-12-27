@@ -27,6 +27,7 @@ namespace {
     const QString DocumentId = QStringLiteral("278fca80-aaf9-4d32-8458-388836790234");
     const QString Scope = QStringLiteral("settings-sync");
     const QString AudioFilterKey = QString::fromLatin1(AudioFilters::ProfileKey);
+    const QString OverridesKey = QStringLiteral("settingsSync/overrides");
     const QString RecoveryStateKey = QStringLiteral("settingsSync/audioFilterRecovery");
     QString stateKey(const QString& account)
     {
@@ -148,7 +149,7 @@ QCoro::Task<void> SettingsSyncController::loadLocalAsync()
             guard->m_loading = false;
     });
     const auto controls = co_await m_database->loadValuesAsync({ QStringLiteral("settingsSync/enabled"),
-        QStringLiteral("settingsSync/accountId"), QStringLiteral("settingsSync/overrides"), RecoveryStateKey });
+        QStringLiteral("settingsSync/accountId"), OverridesKey, RecoveryStateKey });
     if (!guard)
         co_return;
     if (controls.isEmpty()) {
@@ -171,8 +172,11 @@ QCoro::Task<void> SettingsSyncController::loadLocalAsync()
         != QStringLiteral("false");
     m_accountId = accountId;
     try {
-        m_overrides = parseMap(controls.value(QStringLiteral("settingsSync/overrides")).toString(), 64 * 1024);
+        m_overrides = parseMap(controls.value(OverridesKey).toString(), 64 * 1024);
         m_audioFilterRecovery = parseMap(controls.value(RecoveryStateKey).toString(), 64 * 1024);
+        m_savedOverrides.read(QJsonObject::fromVariantMap(m_overrides));
+        m_savedRecovery.read(QJsonObject::fromVariantMap(m_audioFilterRecovery));
+        m_savedControls = controlValues();
         if (!m_accountId.isEmpty())
             restoreLedger(stored.first().toString());
     } catch (const std::exception&) {
@@ -509,12 +513,25 @@ QVariantMap SettingsSyncController::serializedLedger() const
     return { { stateKey(m_accountId), serialized } };
 }
 
-QVariantMap SettingsSyncController::serializedControls() const
+QVariantMap SettingsSyncController::controlValues() const
 {
     return { { QStringLiteral("settingsSync/enabled"), m_enabled ? QStringLiteral("true") : QStringLiteral("false") },
-        { QStringLiteral("settingsSync/accountId"), m_accountId },
-        { QStringLiteral("settingsSync/overrides"), json(m_overrides) },
-        { RecoveryStateKey, json(m_audioFilterRecovery) } };
+        { QStringLiteral("settingsSync/accountId"), m_accountId } };
+}
+
+// Only what this window changed: another one may have turned sync off.
+QVariantMap SettingsSyncController::serializedControls()
+{
+    auto changed = controlValues();
+    const auto before = std::exchange(m_savedControls, changed);
+    changed.removeIf([&](const auto& entry) { return before.value(entry.key()) == entry.value(); });
+    return changed;
+}
+
+SettingChanges SettingsSyncController::controlChanges() const
+{
+    return { { OverridesKey, m_savedOverrides.save(QJsonObject::fromVariantMap(m_overrides)) },
+        { RecoveryStateKey, m_savedRecovery.save(QJsonObject::fromVariantMap(m_audioFilterRecovery)) } };
 }
 
 void SettingsSyncController::restoreLedger(const QString& serialized)
@@ -889,7 +906,7 @@ void SettingsSyncController::persistControls(QVariantMap extra)
         serialized.insert(it.key(), it.value());
     ++m_controlWrites;
     Async::runScoped(
-        this, m_database->saveSettings(serialized),
+        this, m_database->saveSettings(serialized, controlChanges()),
         [this] {
             --m_controlWrites;
             schedule();
@@ -1554,7 +1571,7 @@ QCoro::Task<void> SettingsSyncController::deleteDeviceDocument(Token token)
     m_library.device.clear();
     if (!m_enabled)
         m_refreshTimer.stop();
-    co_await m_database->saveSettings(serializedControls());
+    co_await m_database->saveSettings(serializedControls(), controlChanges());
 }
 
 QCoro::Task<QString> SettingsSyncController::deviceDocumentKey(QString salt, Token token)
@@ -1596,7 +1613,7 @@ QCoro::Task<QString> SettingsSyncController::deviceDocumentKey(QString salt, Tok
     // Keep the key locally before sending it so revocation can remove
     // the document even after an interrupted write or a restart.
     try {
-        co_await m_database->saveSettings(serializedControls());
+        co_await m_database->saveSettings(serializedControls(), controlChanges());
     } catch (const std::exception&) {
         if (guard && current(token))
             persistenceFailed();

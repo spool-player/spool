@@ -60,7 +60,8 @@ private:
     void save();
     void prune();
     QCoro::Task<void> sendAll();
-    QCoro::Task<void> tellDated(const QString& account, const std::vector<Entry>& entries);
+    // Whether the source answered for any of them.
+    QCoro::Task<bool> tellDated(const QString& account, const std::vector<Entry>& entries);
     QCoro::Task<void> tell(PastPlay play);
     // It is still the latest of its item, and nothing here is in its way.
     bool mayTell(const PastPlay& play) const;
@@ -68,6 +69,8 @@ private:
     bool leadsOver(const PastPlay& play, const MovieItem& held) const;
     std::vector<Entry>::iterator entryOf(const QString& itemId);
     void settle(const PastPlay& play);
+    // Its source took nothing: asks again after a pause, longer each time.
+    void postpone(const QString& account);
 
     DatabaseManager *m_database;
     SourceHub *m_sources;
@@ -82,7 +85,12 @@ private:
     QFuture<bool> m_lastSave;
     QTimer m_retry;
     std::function<qint64()> m_now = [] { return QDeadlineTimer::current().deadline(); };
-    QHash<QString, qint64> m_retryAfter;
+    struct Pause {
+        int ms = 0;
+        qint64 until = 0;
+    };
+    // By account, while it keeps failing.
+    QHash<QString, Pause> m_pauses;
     bool m_sending = false;
     bool m_sendAgain = false;
     bool m_held = false;

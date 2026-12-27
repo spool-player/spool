@@ -141,7 +141,7 @@ void LibraryListModel::forgetLibraries(const std::function<bool(const QString&)>
     }
 }
 
-void LibraryListModel::saveOrder() const
+void LibraryListModel::saveOrder(bool moved) const
 {
     // Retain slots for temporarily disconnected accounts, including hidden
     // libraries, so reconnecting cannot lose their order.
@@ -155,7 +155,7 @@ void LibraryListModel::saveOrder() const
     // Another instance may have changed the order since this list loaded.
     // Fill only visible slots in the latest saved order.
     QSet<QString> visible;
-    for (const auto index : m_visibleIndices)
+    for (const auto index : moved ? m_visibleIndices : std::vector<size_t>())
         visible.insert(m_libraries[index].id);
     size_t next = 0;
     for (QString& id : order) {
@@ -203,12 +203,11 @@ bool LibraryListModel::hideLibrary(const QString& libraryId)
         if (m_libraries[m_visibleIndices[static_cast<size_t>(row)]].id != libraryId)
             continue;
         // Snapshot the full order before hiding, even if it was never moved.
-        saveOrder();
+        saveOrder(false);
         beginRemoveRows({}, row, row);
-        m_hiddenIds.append(libraryId);
+        setHidden(libraryId, true);
         m_visibleIndices.erase(m_visibleIndices.begin() + row);
         endRemoveRows();
-        QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
         emit countChanged();
         emit hiddenLibrariesChanged();
         emit hiddenLibraryIdsChanged();
@@ -233,23 +232,31 @@ bool LibraryListModel::showLibrary(const QString& libraryId)
     const auto position = std::lower_bound(m_visibleIndices.begin(), m_visibleIndices.end(), sourceIndex);
     const int row = static_cast<int>(position - m_visibleIndices.begin());
     beginInsertRows({}, row, row);
-    m_hiddenIds.removeAll(libraryId);
+    setHidden(libraryId, false);
     m_visibleIndices.insert(position, sourceIndex);
     endInsertRows();
-    QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
     emit countChanged();
     emit hiddenLibrariesChanged();
     emit hiddenLibraryIdsChanged();
     return true;
 }
 
+void LibraryListModel::setHidden(const QString& libraryId, bool hidden)
+{
+    // Another window can have hidden or shown others since this model loaded.
+    QSettings settings;
+    auto saved = settings.value(QLatin1String(hiddenLibrariesKey)).toStringList();
+    for (auto *ids : { &saved, &m_hiddenIds }) {
+        ids->removeAll(libraryId);
+        if (hidden)
+            ids->append(libraryId);
+    }
+    settings.setValue(QLatin1String(hiddenLibrariesKey), saved);
+}
+
 void LibraryListModel::setHomeOnlyHidden(const QString& libraryId, bool hidden)
 {
-    if (hidden)
-        m_hiddenIds.append(libraryId);
-    else
-        m_hiddenIds.removeAll(libraryId);
-    QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
+    setHidden(libraryId, hidden);
     emit hiddenLibrariesChanged();
     emit hiddenLibraryIdsChanged();
 }

@@ -38,6 +38,8 @@ class DownloadManager final : public QObject {
     Q_PROPERTY(int marksRevision READ marksRevision NOTIFY marksChanged)
     Q_PROPERTY(bool empty READ empty NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
+    // Said in place of an empty list when the saved one could not be read.
+    Q_PROPERTY(QString lostNotice READ lostNotice NOTIFY changed)
     // What a download can still use in the download folder, or -1 if unknown.
     Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY changed)
 public:
@@ -83,6 +85,7 @@ public:
     {
         return m_problem.isEmpty() ? lockedNotice() : m_problem;
     }
+    QString lostNotice() const;
     qint64 freeBytes() const;
     int marksRevision() const
     {
@@ -191,14 +194,24 @@ private:
     static QCoro::Task<void> release(SourceHub *sources, DownloadPlan plan);
     void transfer(const std::shared_ptr<Job>& job, DownloadPlan plan);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
+    void startOver(const std::shared_ptr<Job>& job);
     void consume(const std::shared_ptr<Job>& job);
     void finish(
         const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false, int pausedForSpace = 0);
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
-    bool persist();
-    StateFile openList();
+    QJsonObject list() const;
+    // Saves what this window changed since it last read or saved the list.
+    // False when it failed. A busy list is saved shortly after.
+    bool persist(int waitMs = 0);
+    StateFile openList(int waitMs = 0);
     // Empty unless the saved list is locked.
     QString lockedNotice() const;
+    // The one window with the transfers lock goes on with unfinished downloads.
+    // The others leave those alone, and one takes over when it is gone.
+    bool ownsTransfers();
+    void stopAll();
+    // Only that window may change this download.
+    bool elsewhere(const Job& job) const;
     void restore();
     // The job already holding this file, if one is underway or complete.
     std::shared_ptr<Job> liveJobFor(
@@ -207,6 +220,13 @@ private:
     static QString defaultDestination();
     QPointer<SourceHub> m_sources;
     QString m_dataRoot;
+    FileLock m_transfers;
+    bool m_owner = false;
+    // Runs until this window owns the transfers and its last change is saved.
+    QTimer *m_tryAgain;
+    QJsonObject m_saved;
+    // The last save has to wait for another window.
+    bool m_busy = false;
     QString m_destination;
     QString m_problem;
     // Locked: the saved list stays as it is. Nothing is written and no download

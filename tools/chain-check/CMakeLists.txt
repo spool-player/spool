@@ -12,8 +12,11 @@ add_executable(spool-chain-check
     main.cpp
     "${spool_root}/src/app/AudioChainFile.cpp"
     "${spool_root}/src/app/AudioChainFile.h"
+    "${spool_root}/src/common/SavedChanges.cpp"
+    "${spool_root}/src/common/SavedChanges.h"
     "${spool_root}/src/player/AudioFilters.cpp"
     "${spool_root}/src/player/AudioFilters.h"
 )
+target_include_directories(spool-chain-check PRIVATE "${spool_root}/src")
 target_compile_features(spool-chain-check PRIVATE cxx_std_20)
 target_link_libraries(spool-chain-check PRIVATE Qt6::Core)

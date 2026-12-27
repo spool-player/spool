@@ -366,6 +366,7 @@ QCoro::Task<void> ProviderStore::loadOrigins()
         if (record.installedAt > 0 || !record.previousVersion.isEmpty() || !record.dismissedVersion.isEmpty())
             m_records.insert(it.key(), record);
     }
+    m_savedOrigins.read(originList());
     m_originsLoaded = true;
     emit catalogChanged();
 }
@@ -2158,8 +2159,12 @@ QCoro::Task<void> ProviderStore::checkAsync(QString trigger)
 
 void ProviderStore::saveOrigins()
 {
-    if (!m_originsLoaded)
-        return;
+    if (m_originsLoaded)
+        m_database->updateSetting(kOriginsKey, m_savedOrigins.save(originList()));
+}
+
+QJsonObject ProviderStore::originList() const
+{
     QJsonObject root;
     for (auto it = m_origins.cbegin(); it != m_origins.cend(); ++it)
         root.insert(it.key(),
@@ -2175,7 +2180,7 @@ void ProviderStore::saveOrigins()
             record.insert(QStringLiteral("dismissedVersion"), it->dismissedVersion);
         root.insert(it.key(), record);
     }
-    m_database->saveSetting(kOriginsKey, QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
+    return root;
 }
 
 } // namespace Spool

@@ -197,6 +197,7 @@ void TlsTrustController::rememberCertificate(const QUrl& url, const QSslCertific
     const QString key = endpointKey(url);
     const QByteArray digest = fingerprint(certificate);
     QSettings settings;
+    settings.setValue(key + QStringLiteral("/version"), 1);
     settings.setValue(key + QStringLiteral("/authority"), authority(url));
     settings.setValue(key + QStringLiteral("/fingerprint"), digest);
     settings.setValue(key + QStringLiteral("/certificatePem"), certificate.toPem());

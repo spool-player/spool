@@ -389,7 +389,7 @@ void SettingsController::setServerValue(const QString& key, const QVariant& newV
         rows.insert(
             member, member == key ? normalizedSettingValue(*spec, newValue) : effectiveValue(member, accountId));
     m_serverOverrides.insert(accountId, rows);
-    persistServerOverrides(accountId);
+    persistServerOverrides();
 }
 
 void SettingsController::resetServerValue(const QString& key, const QString& accountId)
@@ -401,22 +401,14 @@ void SettingsController::resetServerValue(const QString& key, const QString& acc
         m_serverOverrides.remove(accountId);
     else
         m_serverOverrides.insert(accountId, rows);
-    persistServerOverrides(accountId);
+    persistServerOverrides();
 }
 
-void SettingsController::persistServerOverrides(const QString& accountId)
+void SettingsController::persistServerOverrides()
 {
     if (m_database && !m_localReadFailed)
         m_database->updateSetting(
-            ServerOverridesKey, [accountId, rows = m_serverOverrides.value(accountId).toMap()](const QString& saved) {
-                // Another window may have saved those of other accounts.
-                auto accounts = QJsonDocument::fromJson(saved.toUtf8()).object();
-                if (rows.isEmpty())
-                    accounts.remove(accountId);
-                else
-                    accounts.insert(accountId, QJsonObject::fromVariantMap(rows));
-                return QString::fromUtf8(QJsonDocument(accounts).toJson(QJsonDocument::Compact));
-            });
+            ServerOverridesKey, m_savedServerOverrides.save(QJsonObject::fromVariantMap(m_serverOverrides)));
     emit serverOverridesChanged();
 }
 
@@ -554,6 +546,7 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
         if (!accepted.isEmpty())
             m_serverOverrides.insert(server.key(), accepted);
     }
+    m_savedServerOverrides.read(QJsonObject::fromVariantMap(m_serverOverrides));
     emit serverOverridesChanged();
 
     for (const SettingSpec& spec : settingSpecs()) {
@@ -768,6 +761,7 @@ QCoro::Task<void> SettingsController::applyValues(
     QVariantMap changed;
     QVariantMap external;
     QVariantMap serialized = std::move(additionalSerializedSettings);
+    SettingChanges lists;
     for (auto it = normalized.cbegin(); it != normalized.cend(); ++it) {
         const auto& spec = *findSettingSpec(it.key());
         const bool hadPending = m_pendingApplications.contains(it.key());
@@ -797,7 +791,18 @@ QCoro::Task<void> SettingsController::applyValues(
             const QString storageKey = spec.target == SettingTarget::AudioDelay && platformUsesPerOutputAudioDelay()
                 ? platformAudioDelayStorageKey(m_currentAudioOutput)
                 : it.key();
-            serialized.insert(storageKey, serializedSettingValue(spec, it.value()));
+            const auto text = serializedSettingValue(spec, it.value());
+            serialized.insert(storageKey, text);
+            // Several windows may each add to these.
+            const auto before = m_values.value(it.key()).toString();
+            if (spec.target == SettingTarget::AudioFilters)
+                lists.insert(storageKey,
+                    [before, text](const QString& saved) { return AudioFilters::applyChanges(saved, before, text); });
+            else if (it.key() == QLatin1String("home/hiddenProviderIds"))
+                lists.insert(storageKey, [before, text](const QString& saved) {
+                    const auto ids = [](const QString& list) { return list.split(u',', Qt::SkipEmptyParts); };
+                    return SavedChanges::apply(ids(saved), ids(before), ids(text)).join(u',');
+                });
             if (spec.target == SettingTarget::AudioDelay)
                 m_audioOutputLoadGeneration.invalidate();
             if (spec.target == SettingTarget::AudioFilters)
@@ -859,7 +864,7 @@ QCoro::Task<void> SettingsController::applyValues(
         m_serializedGenerations.insert(it.key(), generation);
     try {
         if (!serialized.isEmpty())
-            co_await m_database->saveSettings(serialized);
+            co_await m_database->saveSettings(serialized, lists);
         if (!guard)
             co_return;
         for (auto it = serialized.cbegin(); it != serialized.cend(); ++it) {

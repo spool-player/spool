@@ -107,6 +107,12 @@ bool isLow(const QString& path)
     return available >= 0 && available < LowThresholdBytes;
 }
 
+bool isFull(const QString& path)
+{
+    const qint64 available = availableBytes(path);
+    return available >= 0 && available < 1024 * 1024;
+}
+
 qint64 removeRegenerable(const QStringList& directories, const QStringList& logs)
 {
     qint64 removed = 0;

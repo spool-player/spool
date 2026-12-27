@@ -38,17 +38,19 @@ function percent(job) {
 
 // What a queued download waits for, when it is not only its turn.
 function waiting(job) {
+    if (job.elsewhere)
+        return "In your other Spool window"
     // Also true on a hotspot, which is Wi-Fi with somebody's data limit.
     return job.waiting === "wifi" ? "Waiting for Wi-Fi without a data limit" : job.waiting === "network" ? "Waiting for a connection" : ""
 }
 
 // "Wait", "run" and "pause" all still have something to fetch.
 function unfinished(job) {
-    return ["queued", "preparing", "downloading", "paused"].indexOf(String(job.state)) >= 0
+    return !job.elsewhere && ["queued", "preparing", "downloading", "paused"].indexOf(String(job.state)) >= 0
 }
 
 function ended(job) {
-    return job.state === "failed" || job.state === "cancelled"
+    return !job.elsewhere && (job.state === "failed" || job.state === "cancelled")
 }
 
 // Bytes of an unfinished file, which are gone when the title is.
@@ -70,7 +72,7 @@ const actions = {
 // The names of the actions one title has now, what ends it last.
 function offers(job, enabled) {
     const state = String(job.state || "")
-    if (!state)
+    if (!state || job.elsewhere)
         return []
     const here = state === "complete" && job.missing !== "file"
     return [
@@ -128,6 +130,8 @@ function icon(job) {
 }
 
 function label(job) {
+    if (job && job.elsewhere)
+        return waiting(job)
     switch (phase(job)) {
     case "":
         return "Download"

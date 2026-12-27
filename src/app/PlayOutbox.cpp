@@ -2,6 +2,7 @@
 
 #include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
+#include "../common/FileLock.h"
 #include "../common/UserErrorFormatter.h"
 #include "../provider/SourceHub.h"
 #include "UserItemStateController.h"
@@ -11,7 +12,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLockFile>
 #include <QPointer>
 #include <QScopeGuard>
 
@@ -62,14 +62,18 @@ PlayOutbox::PlayOutbox(
 {
     m_retry.start(kRetryMs);
     connect(&m_retry, &QTimer::timeout, this, &PlayOutbox::send);
-    connect(sources, &SourceHub::sourceAvailable, this, &PlayOutbox::send);
+    connect(sources, &SourceHub::sourceAvailable, this, [this](const QString& account) {
+        if (const auto pause = m_pauses.find(account); pause != m_pauses.end())
+            *pause = { 0, std::min(pause->until, m_now() + kRetryAfterFailureMs) };
+        send();
+    });
     connect(sources, &SourceHub::catalogueRead, this, [this](const QString& account) {
         if (!m_sending && std::ranges::find(m_entries, account, &Entry::account) != m_entries.end())
             send();
     });
     // Its plays went with the account, and are not told any more.
     connect(sources, &SourceHub::accountRemoved, this, [this](const QString& id) {
-        m_retryAfter.remove(id);
+        m_pauses.remove(id);
         std::erase_if(m_entries, [&](const Entry& entry) { return entry.account == id; });
     });
     if (m_database) {
@@ -251,11 +255,8 @@ QCoro::Task<void> PlayOutbox::sendAll()
         co_return;
     // A second window may have loaded the same plays. Check what is still
     // waiting under one sender lock and keep it until our removals are saved.
-    QLockFile lock(m_database->stateDirectory() + QStringLiteral("/play-outbox.lock"));
-    lock.setStaleLockTime(0);
-    qint64 pid;
-    QString host, app;
-    if (!lock.tryLock() && lock.error() == QLockFile::LockFailedError && lock.getLockInfo(&pid, &host, &app)) {
+    FileLock lock(m_database->stateDirectory() + QStringLiteral("/play-outbox.lock"));
+    if (lock.take() == FileLock::State::Busy) {
         m_retry.start(3000);
         co_return;
     }
@@ -287,22 +288,26 @@ QCoro::Task<void> PlayOutbox::sendAll()
         if (!source || !source->ready() || !m_sources->accountEnabled(account) || m_sources->signInExpired(account)
             || away.contains(account))
             continue;
-        if (const auto left = m_retryAfter.value(account) - m_now(); left > 0) {
-            m_retry.start(std::min(int(left), m_retry.remainingTime()));
+        if (const auto left = m_pauses.value(account).until - m_now(); left > 0) {
+            if (left < m_retry.remainingTime())
+                m_retry.start(int(left));
             continue;
         }
         const bool dated = source->capabilities().testFlag(Provider::PastPlays);
         try {
+            bool told = false;
             if (dated) {
                 away.insert(account);
-                co_await tellDated(account, entries);
+                told = co_await tellDated(account, entries);
             } else
                 co_await tell(play);
+            if (guard && (dated ? told : entryOf(play.itemId) == m_entries.end()))
+                m_pauses.remove(account);
         } catch (const std::exception& error) {
             if (!guard)
                 co_return;
             if (dated || offline(error)) {
-                m_retryAfter.insert(account, m_now() + kRetryAfterFailureMs);
+                postpone(account);
                 away.insert(account);
                 continue;
             }
@@ -320,7 +325,7 @@ QCoro::Task<void> PlayOutbox::sendAll()
     co_await qCoro(savedWrites).waitForFinished();
 }
 
-QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vector<Entry>& entries)
+QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vector<Entry>& entries)
 {
     const QPointer<PlayOutbox> guard(this);
     std::vector<PastPlay> plays;
@@ -328,7 +333,8 @@ QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vecto
         if (entry.account == account)
             plays.push_back(entry.play);
     std::ranges::stable_sort(plays, {}, &PastPlay::deviceAtMs);
-    for (auto next = plays.begin(); guard && next != plays.end();) {
+    bool told = false, later = false;
+    for (auto next = plays.begin(); guard && !later && next != plays.end();) {
         QVariantList rows;
         std::vector<PastPlay> batch;
         while (next != plays.end() && batch.size() < 50) {
@@ -346,7 +352,7 @@ QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vecto
             m_itemState->holdPlayWrite(play.itemId, true);
         }
         if (batch.empty())
-            co_return;
+            break;
         const auto release = qScopeGuard([&] {
             for (const auto& play : batch) {
                 if (guard)
@@ -365,13 +371,13 @@ QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vecto
         const auto results = reply.value(QStringLiteral("results")).toList();
         if (results.size() < rows.size())
             qWarning() << "pastPlays: received" << results.size() << "results for" << rows.size() << "plays";
+        told = true;
         qsizetype index = 0;
         for (const auto& play : batch) {
             if (!guard)
-                co_return;
+                co_return told;
             const auto answer = results.value(index++).toString();
-            if (answer == QLatin1String("later"))
-                m_retryAfter.insert(account, m_now() + kRetryAfterFailureMs);
+            later |= answer == QLatin1String("later");
             if (answer == QLatin1String("rejected"))
                 qWarning() << "play outbox: dropped a past play rejected by the source";
             else if (answer != QLatin1String("applied") && answer != QLatin1String("superseded"))
@@ -379,6 +385,9 @@ QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vecto
             settle(play);
         }
     }
+    if (guard && later)
+        throw std::runtime_error("later");
+    co_return told;
 }
 
 QCoro::Task<void> PlayOutbox::tell(PastPlay play)
@@ -393,6 +402,13 @@ QCoro::Task<void> PlayOutbox::tell(PastPlay play)
     if (!held.empty() && leadsOver(play, held.front())) {
         const QFuture<void> told = m_itemState->writePlay(play);
         co_await qCoro(told).waitForFinished();
+        // Refused, or never sent. Only a source in trouble holds up the rest.
+        try {
+            QFuture<void>(told).waitForFinished();
+        } catch (const std::exception& error) {
+            if (offline(error))
+                throw;
+        }
         if (told.isCanceled())
             co_return;
     }
@@ -430,6 +446,15 @@ bool PlayOutbox::leadsOver(const PastPlay& play, const MovieItem& item) const
             || (known.stopped && (position == 0 || isSamePosition(position, play.positionTicks)))
             || (!known.played && position > 0 && position < *known.resumeTicks
                 && *known.resumeTicks - position <= kLateTicks));
+}
+
+void PlayOutbox::postpone(const QString& account)
+{
+    auto& pause = m_pauses[account];
+    pause.ms = std::clamp(pause.ms * 2, kRetryAfterFailureMs, kRetryMs);
+    pause.until = m_now() + pause.ms;
+    if (pause.ms < m_retry.remainingTime())
+        m_retry.start(pause.ms);
 }
 
 void PlayOutbox::settle(const PastPlay& play)

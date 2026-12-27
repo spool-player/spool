@@ -964,10 +964,12 @@ bool BrowseSessionController::setQuery(QVariantMap query)
     resetPaging();
     if (!m_libraryId.isEmpty()) {
         QSettings settings;
+        auto view = m_query;
+        view.insert(QStringLiteral("version"), 1);
         if (m_query == defaultLibraryQuery({}))
             settings.remove(m_libraryViewKey);
         else
-            settings.setValue(m_libraryViewKey, m_query);
+            settings.setValue(m_libraryViewKey, view);
     }
     emit changed();
     return true;
