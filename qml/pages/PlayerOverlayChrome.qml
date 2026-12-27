@@ -19,6 +19,13 @@ Item {
     readonly property real backButtonRight: backButton.x + backButton.width
     readonly property real backButtonTop: backButton.y
     readonly property real backButtonBottom: backButton.y + backButton.height
+    // What the open menu leaves free, or nothing where it is a short popup.
+    readonly property rect menuRoom: menuPanel.sheetShown ? Qt.rect(0, y, overlay.width, overlay.height - y
+                                                                    - menuPanel.height) : menuDialog.visible
+                                                            && menuDialog.docked ? Qt.rect(0, 0, overlay.width
+                                                                                           - menuPanel.dockedWidth,
+                                                                                           overlay.height) : Qt.rect(0,
+                                                                                                                     0, 0, 0)
     property alias upNext: upNextCard
     property int lastPointerX: -1
     property int lastPointerY: -1
@@ -203,7 +210,8 @@ Item {
         anchors.right: parent.right
         anchors.top: parent.top
         height: root.dp(150)
-        visible: root.overlay.controlsVisible && !root.overlay.audioSyncVisible && !root.overlay.audioOnly
+        visible: root.overlay.controlsVisible && !root.overlay.audioSyncVisible && !root.overlay.audioOnly &&
+                 !root.overlay.videoPlace.clear
         gradient: Gradient {
             GradientStop {
                 position: 0
@@ -217,11 +225,12 @@ Item {
     }
 
     Rectangle {
+        objectName: "playerHudShadow"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: Math.min(parent.height, Math.max(root.dp(420), hud.height + hud.anchors.bottomMargin + root.dp(140)))
-        visible: root.overlay.controlsVisible && !root.overlay.audioOnly
+        visible: root.overlay.controlsVisible && !root.overlay.audioOnly && !root.overlay.videoPlace.clear
         opacity: root.overlay.audioSyncVisible ? 0.35 : 1
         gradient: Gradient {
             GradientStop {
@@ -765,6 +774,7 @@ Item {
             host: root.overlay
             scroller: menuList
             sheetShare: 0.6
+            scrimColor: root.overlay.fitsVideo ? "transparent" : "#99000000"
             onSheetDismissed: root.overlay.closeMenu()
             width: menuDialog.docked ? dockedWidth : Math.min(parent.width - root.dp(32), menuDialog.dropdown
                                                               ? menuDialog.dropdownDesiredWidth : root.dp(660))

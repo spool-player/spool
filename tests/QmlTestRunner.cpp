@@ -40,6 +40,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
+#include <QtQml/private/qabstractanimationjob_p.h>
 #include <QtQuickTest/private/quicktest_p.h>
 #include <QtQuickTest/private/quicktestresult_p.h>
 #include <QtQuickTest/quicktest.h>
@@ -265,6 +266,14 @@ public:
     Q_INVOKABLE void install(const QString& name, QObject *object)
     {
         m_engine->rootContext()->setContextProperty(name, object);
+    }
+    Q_INVOKABLE void advanceAnimations(int milliseconds)
+    {
+        // QML queues new animations until the next event loop turn. Start them
+        // now so the caller can sample a specific point before the first frame.
+        auto *timer = QQmlAnimationTimer::instance();
+        timer->startAnimations();
+        timer->updateAnimationsTime(milliseconds);
     }
     Q_INVOKABLE void resetQueue(bool grouped = false, int count = 0)
     {

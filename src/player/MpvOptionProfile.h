@@ -36,10 +36,11 @@ struct SubtitleTextStyle {
 // not send mpv new options for every pixel.
 struct SubtitleViewport {
     SubtitleViewport() = default;
-    SubtitleViewport(int width, int height, int bottomClearance);
+    SubtitleViewport(int width, int height, int bottomClearance, double fittedAspect = 0);
 
     int textScale = 100;
     int lowestPosition = 100; // the sub-pos just above the controls
+    int bar = 0; // above and below a picture that makes room for a panel
 
     bool operator==(const SubtitleViewport&) const = default;
 };
