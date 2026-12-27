@@ -341,6 +341,10 @@ SPOOL_TEST_MAIN("script-runtime-network")
                 ++requests;
                 require(!request.contains("Cookie:") && !request.contains("Authorization:"),
                     "probe never sends credentials or cached cookies");
+                if (request.startsWith("GET /lost ")) {
+                    socket->abort();
+                    return;
+                }
                 const bool drip = request.startsWith("GET /drip ");
                 if (drip || request.startsWith("GET /hold ")) {
                     socket->setProperty("drip", true);
@@ -369,6 +373,8 @@ SPOOL_TEST_MAIN("script-runtime-network")
                 QByteArray extra
                     = "ETag: fixture-etag\r\nX-Plex-Client-Identifier: companion\r\nSet-Cookie: secret=1\r\n";
                 QByteArray status = "200 OK";
+                if (request.startsWith("GET /gateway "))
+                    status = "504 Gateway Timeout";
                 if (request.startsWith("GET /oversized "))
                     body = QByteArray(4097, 'x');
                 if (request.startsWith("GET /redirect ")) {
@@ -435,6 +441,19 @@ SPOOL_TEST_MAIN("script-runtime-network")
     const auto headers = QCoro::waitFor(http("draft", "/", metadata)).value("headers").toMap();
     require(headers == QVariantMap { { "etag", "fixture-etag" }, { "x-plex-client-identifier", "companion" } },
         "only requested present headers are returned with lowercase names");
+    for (const QString& operation : QStringList { "played", "report", "collectionMove", "sourceHttp" }) {
+        const auto write = [&](const QString& path) {
+            QVariantMap options;
+            if (operation == "sourceHttp")
+                options.insert("retry", false);
+            return runtime.call("draft", operation, { { "url", origin + path }, { "options", options } });
+        };
+        const int before = requests;
+        require(QCoro::waitFor(write("/gateway")).value("status").toInt() == 504 && requests == before + 1,
+            "a quick 504 never replays a write made with GET");
+        rejects(write("/lost"), "network_error");
+        require(requests == before + 2, "even Qt cannot repeat a GET write after losing the answer");
+    }
     const int beforeInvalid = requests;
     rejects(http("baseline", "/", metadata), "unsupported_capability");
     rejects(http("draft", "/", { { "responseHeaders", QVariantList { "Set-Cookie" } } }), "header_denied");

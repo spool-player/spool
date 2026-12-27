@@ -633,8 +633,7 @@ private:
         } catch (const std::exception& error) {
             return sink->reject(error.what());
         }
-        auto *running = new ScriptOperation(
-            source.host->access(), sink, operation.scope, this, method == QStringLiteral("activate"));
+        auto *running = new ScriptOperation(source.host->access(), sink, operation.scope, this, method);
         source.operations.insert(running);
         ++m_activeOperations;
         connect(running, &QObject::destroyed, this,
