@@ -492,8 +492,7 @@ namespace {
 
 void ScriptRequests::release(const char *code)
 {
-    // Only an explicitly cancelled, already retired operation can run JS here.
-    // A destructor, in particular, may be tearing down the engine.
+    // A destructor may already be tearing down the engine.
     if (code) {
         const QJSValue reason(QString::fromLatin1(code));
         for (auto& reject : m_replies)
@@ -884,10 +883,11 @@ void ScriptOperation::cancel(const char *code)
     if (m_settled)
         return;
     m_settled = true;
-    if (QByteArrayView(code) == "action_cancelled" || QByteArrayView(code) == "operation_timeout")
-        m_cancellation = code;
     m_sink->reject(code);
-    release();
+    if (QByteArrayView(code) == "source_removed" || QByteArrayView(code) == "script_interrupted")
+        release(nullptr);
+    else
+        release(QByteArrayView(code) == "operation_timeout" ? code : "action_cancelled");
 }
 
 void ScriptOperation::resolve(const QJSValue& result)
@@ -942,18 +942,11 @@ void ScriptOperation::reject(const QJSValue& error)
     release();
 }
 
-bool ScriptOperation::retired(QJSValue& reject) const
-{
-    if (m_cancellation)
-        reject.call({ QString::fromLatin1(m_cancellation) });
-    return m_settled;
-}
-
 void ScriptOperation::http(const QString& url, const QVariantMap& options, QJSValue resolve, QJSValue reject)
 {
     // A retained JS host can call us before DeferredDelete, after source
     // removal has already destroyed the ScriptAccess we borrow.
-    if (retired(reject))
+    if (m_settled)
         return;
     if (m_access->activationApproval && !m_access->activationApproval->load() && !m_activationOperation) {
         reject.call({ QStringLiteral("account_locked") });
@@ -964,7 +957,7 @@ void ScriptOperation::http(const QString& url, const QVariantMap& options, QJSVa
 
 void ScriptOperation::speedTest(const QVariantMap& options, QJSValue resolve, QJSValue reject)
 {
-    if (retired(reject))
+    if (m_settled)
         return;
     if (m_access->activationApproval && !m_access->activationApproval->load() && !m_activationOperation) {
         reject.call({ QStringLiteral("account_locked") });
@@ -975,26 +968,28 @@ void ScriptOperation::speedTest(const QVariantMap& options, QJSValue resolve, QJ
 
 void ScriptOperation::delay(int milliseconds, QJSValue resolve, QJSValue reject)
 {
-    if (!retired(reject))
+    if (!m_settled)
         m_requests.delay(std::min(milliseconds, 10000), std::move(resolve), std::move(reject));
 }
 
 void ScriptOperation::discover(int port, const QString& message, int timeoutMs, QJSValue resolve, QJSValue reject)
 {
-    if (!retired(reject))
+    if (!m_settled)
         m_requests.discover(port, message, timeoutMs, std::move(resolve), std::move(reject));
 }
 
 void ScriptOperation::probeLocalHttp(const QVariantMap& options, QJSValue resolve, QJSValue reject)
 {
-    if (!retired(reject))
+    if (!m_settled)
         m_requests.probeLocalHttp(options, std::move(resolve), std::move(reject));
 }
 
-void ScriptOperation::release()
+void ScriptOperation::release(const char *reason)
 {
     m_deadline.stop();
-    m_requests.release(m_cancellation);
+    if (reason)
+        emit ended(QString::fromLatin1(reason));
+    m_requests.release(reason);
     deleteLater();
 }
 

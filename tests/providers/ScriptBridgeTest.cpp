@@ -386,6 +386,22 @@ SPOOL_TEST_MAIN("script-bridge")
             && js("resolved.length").toInt() == callbacksBeforeDestruction,
         "unsettled destruction rejects once and aborts requests and ready timers without stale callbacks");
 
+    for (const auto end : { "success", "failure", "response_limit" }) {
+        resetCallbacks();
+        auto *pending = new ScriptOperation(&access, std::make_shared<Sink>(), {}, nullptr);
+        pending->delay(9000, ok, fail);
+        pending->http("https://allowed.invalid", {}, ok, fail);
+        if (QByteArrayView(end) == "success")
+            pending->resolve(js("({})"));
+        else if (QByteArrayView(end) == "failure")
+            pending->reject(QJSValue("failed"));
+        else
+            pending->cancel(end);
+        require(js("rejected.length === 2 && rejected.every(e => e === 'action_cancelled')").toBool(),
+            "ending an operation also settles the losers of a race");
+        flushDeletes();
+    }
+
     for (const char *code : { "action_cancelled", "operation_timeout" }) {
         resetCallbacks();
         auto *pending = new ScriptOperation(&access, std::make_shared<Sink>(), {}, nullptr);

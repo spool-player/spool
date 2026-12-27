@@ -174,15 +174,16 @@ public:
     Q_INVOKABLE void discover(int port, const QString& message, int timeoutMs, QJSValue resolve, QJSValue reject);
     Q_INVOKABLE void probeLocalHttp(const QVariantMap& options, QJSValue resolve, QJSValue reject);
 
+signals:
+    void ended(const QString& reason);
+
 private:
-    bool retired(QJSValue& reject) const;
-    void release();
+    void release(const char *reason = "action_cancelled");
     ScriptAccess *m_access;
     std::shared_ptr<ScriptResultSink> m_sink;
     QString m_scope;
     ScriptRequests m_requests;
     QTimer m_deadline;
-    const char *m_cancellation = nullptr;
     bool m_settled = false;
     bool m_activationOperation = false;
 };

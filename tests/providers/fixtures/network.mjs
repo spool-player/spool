@@ -1,10 +1,19 @@
 export function createSource(configuration, sourceHost) {
     let calls = 0;
     const settled = [];
+    let polls = 0;
     return {
         http(args, host) { ++calls; return host.http(args.url, args.options || {}); },
         resolve(args, host) { return host.http(args.url); },
         items(args, host) { return host.http(args.url); },
+        poll(args, host) {
+            function again() {
+                ++polls;
+                return host.delay(500).then(again, again);
+            }
+            return again();
+        },
+        pollCount() { return {polls}; },
         played(args, host) { return host.http(args.url); },
         report(args, host) { return host.http(args.url); },
         collectionMove(args, host) { return host.http(args.url); },
