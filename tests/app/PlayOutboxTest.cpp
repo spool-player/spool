@@ -716,8 +716,19 @@ void refusedWrites(bool dated)
         require(false, "the source is out of reach");
     } catch (const std::exception&) {
     }
+    // The ten seconds start when the outbox hears that this account is
+    // back. The library reply can arrive before that signal.
+    bool recovered = false;
+    QObject listener;
+    QObject::connect(run.hub.get(), &SourceHub::sourceAvailable, &listener, [&](const QString& id) {
+        if (id == run.account)
+            recovered = true;
+    });
     refuse(false);
-    due(235'000);
+    read();
+    waitUntil([&] { return recovered; }, "the source announces that it is back");
+    tick(234'999);
+    tick(235'000);
     require(calls.last() == 235'000 && !calls.contains(234'999) && run.waiting().isEmpty(),
         "back from a lost connection the plays go within 10 seconds");
 }
