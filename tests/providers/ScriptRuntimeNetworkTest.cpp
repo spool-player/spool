@@ -1,6 +1,7 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "provider/LanProbe.h"
+#include "provider/ScriptBridge.h"
 #include "provider/ScriptRuntime.h"
 
 #include <QCoreApplication>
@@ -330,6 +331,8 @@ SPOOL_TEST_MAIN("script-runtime-network")
     require(server.listen(QHostAddress::LocalHost), "loopback server starts");
     const QString origin = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
     int requests = 0;
+    int gatewayReads = 0;
+    int staleReads = 0;
     constexpr qsizetype probeConcurrency = 4;
     QList<QTcpSocket *> dripSockets;
     QList<QTimer *> dripTimers;
@@ -349,6 +352,20 @@ SPOOL_TEST_MAIN("script-runtime-network")
                 ++requests;
                 require(!request.contains("Cookie:") && !request.contains("Authorization:"),
                     "probe never sends credentials or cached cookies");
+                if (request.startsWith("GET /warm ")) {
+                    socket->setProperty("request", QByteArray());
+                    socket->setProperty("answered", false);
+                    socket->setProperty("warm", true);
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                    return;
+                }
+                if (request.startsWith("GET /idle ")) {
+                    ++staleReads;
+                    if (socket->property("warm").toBool()) {
+                        socket->abort();
+                        return;
+                    }
+                }
                 if (request.startsWith("GET /lost ")) {
                     socket->abort();
                     return;
@@ -381,7 +398,7 @@ SPOOL_TEST_MAIN("script-runtime-network")
                 QByteArray extra
                     = "ETag: fixture-etag\r\nX-Plex-Client-Identifier: companion\r\nSet-Cookie: secret=1\r\n";
                 QByteArray status = "200 OK";
-                if (request.startsWith("GET /gateway "))
+                if (request.startsWith("GET /gateway ") || (request.startsWith("GET /once ") && ++gatewayReads == 1))
                     status = "504 Gateway Timeout";
                 if (request.startsWith("GET /oversized "))
                     body = QByteArray(4097, 'x');
@@ -461,6 +478,21 @@ SPOOL_TEST_MAIN("script-runtime-network")
             "a quick 504 never replays a write made with GET");
         rejects(write("/lost"), "network_error");
         require(requests == before + 2, "even Qt cannot repeat a GET write after losing the answer");
+    }
+    for (const bool single : { false, true }) {
+        const auto read = [&](const QString& path) {
+            return runtime.call("draft", single ? "items" : "resolve", { { "url", origin + path } },
+                single ? QString(SingleTryScope) : QString());
+        };
+        gatewayReads = 0;
+        const auto status = QCoro::waitFor(read("/once")).value("status").toInt();
+        QCoro::waitFor(read("/warm"));
+        staleReads = 0;
+        const int idleStatus = QCoro::waitFor(read("/idle")).value("status").toInt();
+        require(status == (single ? 504 : 200) && gatewayReads == (single ? 1 : 2),
+            "only ordinary reads retry a quick 504");
+        require(idleStatus == 200 && staleReads == 2,
+            "reads recover a closed keep-alive connection even in single-try scope");
     }
     const int beforeInvalid = requests;
     rejects(http("baseline", "/", metadata), "unsupported_capability");

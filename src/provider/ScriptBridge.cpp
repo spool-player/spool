@@ -414,10 +414,10 @@ bool ScriptAccess::allows(const QUrl& url) const
     });
 }
 
-ScriptRequests::ScriptRequests(ScriptAccess *access, QObject *parent, bool tryAgain)
+ScriptRequests::ScriptRequests(ScriptAccess *access, QObject *parent, Replay replay)
     : QObject(parent)
     , m_access(access)
-    , m_tryAgain(tryAgain)
+    , m_replay(replay)
 {
 }
 
@@ -566,8 +566,8 @@ void ScriptRequests::http(const QString& address, const QVariantMap& options, QJ
             return rejectWith(engine, reject, "header_denied");
         request.setRawHeader(name, value);
     }
-    const bool replayable = m_tryAgain && options.value(QStringLiteral("retry"), true).toBool() && body.isEmpty()
-        && (method == "GET" || method == "HEAD");
+    const bool replayable = m_replay != Replay::Never && options.value(QStringLiteral("retry"), true).toBool()
+        && body.isEmpty() && (method == "GET" || method == "HEAD");
     // Past the cap a request waits its turn rather than failing; its own
     // deadline starts when it is sent.
     m_queuedHttp.push_back(std::make_shared<HttpCall>(HttpCall { std::move(request), method, body,
@@ -644,7 +644,8 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
             emit overflowed();
             return rejectWith(engine, call->reject, "response_limit");
         }
-        const auto delay = call->replayable ? Http::retryDelay(reply, call->attempts) : std::nullopt;
+        const auto delay
+            = call->replayable && m_replay == Replay::Reads ? Http::retryDelay(reply, call->attempts) : std::nullopt;
         if (delay && call->deadline.remainingTime() > *delay) {
             ++call->attempts;
             auto *timer = new QTimer(this);
@@ -847,13 +848,13 @@ void ScriptRequests::probeLocalHttp(const QVariantMap& options, QJSValue resolve
 namespace {
     // A provider can implement a write with GET. The operation owns its
     // retry policy even then, as do the reporter and outbox above it.
-    bool changesState(const QString& method)
+    ScriptRequests::Replay replayPolicy(const QString& method, const QString& scope)
     {
         static const QSet<QString> writes { "played", "favorite", "rating", "progress", "report", "pastPlays",
-            "collectionMove", "collectionRemove", "runItemAction", "resolve", "download", "downloadRelease",
-            "preferencesWrite", "dataWrite", "dataDelete", "remoteCommand", "remoteConnect", "groupCreate", "groupJoin",
-            "groupLeave", "groupSend", "activate", "signOut" };
-        return writes.contains(method);
+            "collectionMove", "collectionRemove", "downloadRelease", "remoteCommand" };
+        if (writes.contains(method))
+            return ScriptRequests::Replay::Never;
+        return scope == SingleTryScope ? ScriptRequests::Replay::SingleTry : ScriptRequests::Replay::Reads;
     }
 }
 
@@ -863,7 +864,7 @@ ScriptOperation::ScriptOperation(
     , m_access(access)
     , m_sink(std::move(sink))
     , m_scope(std::move(scope))
-    , m_requests(access, this, m_scope != SingleTryScope && !changesState(method))
+    , m_requests(access, this, replayPolicy(method, m_scope))
     , m_activationOperation(method == QStringLiteral("activate"))
 {
     m_deadline.setSingleShot(true);

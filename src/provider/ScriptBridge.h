@@ -120,7 +120,8 @@ inline constexpr QLatin1StringView SingleTryScope("single-try");
 class ScriptRequests final : public QObject {
     Q_OBJECT
 public:
-    ScriptRequests(ScriptAccess *access, QObject *parent, bool tryAgain = true);
+    enum class Replay { Reads, SingleTry, Never };
+    ScriptRequests(ScriptAccess *access, QObject *parent, Replay replay = Replay::Reads);
     ~ScriptRequests() override;
     void http(const QString& address, const QVariantMap& options, QJSValue resolve, QJSValue reject);
     void speedTest(const QVariantMap& options, QJSValue resolve, QJSValue reject);
@@ -142,7 +143,7 @@ private:
     void sendHttp(const std::shared_ptr<HttpCall>& call);
     void startQueuedHttp();
     ScriptAccess *m_access;
-    const bool m_tryAgain;
+    const Replay m_replay;
     const char *m_networkCause = nullptr;
     QHash<QNetworkReply *, QJSValue> m_replies;
     QHash<QTimer *, QJSValue> m_httpRetries;
