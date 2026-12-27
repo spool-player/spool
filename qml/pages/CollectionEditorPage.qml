@@ -181,8 +181,9 @@ FocusScope {
         return true
     }
     function selectionKey(action) {
-        return InputKeys.actionKey(CollectionEditing.entries[CollectionEditing.selectedIndex], action, holdsBack ?
-                                       !dropPending : actionEnabled(action), CollectionEditing.containerId)
+        const entry = action === "refresh" ? null : CollectionEditing.entries[CollectionEditing.selectedIndex]
+        return InputKeys.actionKey(entry, action, holdsBack ? !dropPending : actionEnabled(action),
+                                   CollectionEditing.containerId)
     }
 
     function activationKey() {
