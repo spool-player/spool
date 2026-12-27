@@ -343,6 +343,42 @@ TestCase {
         compare(closedSpy.count, 4)
     }
 
+    function test_detailsFollowsTheResumeItem() {
+        const a = film({
+                           movieId: "a"
+                       })
+        const b = film({
+                           movieId: "b"
+                       })
+        list.rows = [a, b]
+        let opened = ""
+        menu.shell = {
+            openDetailsAt: (model, index) => {
+                opened = model.get(index).movieId
+            },
+            openDetailsRoute: request => {
+                opened = request.itemId
+            }
+        }
+        open(a, {
+                 source: "resumeItems",
+                 model: list,
+                 index: 0
+             })
+        list.rows = [b, a]
+        choose("details")
+        compare(opened, "a")
+        opened = ""
+        open(a, {
+                 source: "resumeItems",
+                 model: list,
+                 index: 1
+             })
+        list.rows = [b]
+        choose("details")
+        compare(opened, "a")
+    }
+
     function test_playKeepsTheListItWasOpenedFrom() {
         const twice = film({
                                playlistItemId: "second"
@@ -882,6 +918,24 @@ TestCase {
         compare(Array.from(providerSpy.signalArguments[0]), ["custom", "fixture-film", "Movie", "", ""])
         compare(sources.cancellations, 1)
         verify(!menu.opened)
+    }
+
+    Component {
+        id: keysComponent
+        Shell.KeyRouter {
+            webOsScanCodes: true
+        }
+    }
+
+    function test_releaseOnlyBackClosesItemMenu() {
+        open()
+        settle()
+        const keys = createTemporaryObject(keysComponent, testCase, {
+                                               activeTarget: menu
+                                           })
+        verify(keys.routeBack("release", false))
+        compare(closedSpy.count, 1)
+        verify(returnFocus.activeFocus)
     }
 
     function test_remoteNavigationAndBackFocus_data() {

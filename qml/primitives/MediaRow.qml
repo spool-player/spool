@@ -265,8 +265,7 @@ FocusScope {
     function routeKey(key, phase, repeat) {
         if (moveMode) {
             if (InputKeys.isBack(key, false)) {
-                if (phase !== "release")
-                    finishMove()
+                finishMove()
                 return true
             }
             if (phase !== "release") {
@@ -318,6 +317,12 @@ FocusScope {
         pointerSelected()
         currentIndex = index
         return index
+    }
+
+    function activationKey() {
+        const header = hasHeaderAction && (count <= 0 || headerButton.activeFocus)
+        const action = header ? "header" : moveMode ? "drop" : trailingFocused ? "trailing" : cardKind
+        return InputKeys.actionKey(itemAt(currentIndex), action, enabledRow, itemContextSource)
     }
 
     function activate() {
@@ -484,7 +489,7 @@ FocusScope {
             Accessible.role: Accessible.Button
             Accessible.name: reader.active ? spokenName() : ""
             Accessible.focusable: true
-            Accessible.focused: focused
+            Accessible.focused: focused && listView.activeFocus
             Accessible.onPressAction: root.activateIndex(index)
             // Qt supplies a live role object for our native models, and the
             // element itself for a QVariantList/JS array. Read the item role
@@ -531,7 +536,7 @@ FocusScope {
             useSeriesPoster: root.useSeriesPoster
             preferEpisodeTitle: root.preferEpisodeTitle
             focused: root.keyboardFocusActive && root.focusVisible && card.index === listView.currentIndex
-            pressed: cardTap.showPressed && cardTap.pressedIndex === card.index
+            pressed: cardTap.pressedIndex === card.index
             moving: (root.moveMode && card.index === root.currentIndex) || (root.dragActive && card.index
                                                                             === root.dragTargetIndex)
             opacity: root.dragActive && card.index === root.dragSourceIndex ? 0.3 : 1
@@ -749,67 +754,27 @@ FocusScope {
             onScrolled: root.verticalWheelScrolled(wheelHandler)
         }
 
-        Item {
+        GridPointerArea {
+            id: cardTap
             objectName: "mediaRowPointerArea"
-            // Like GridPointerArea, observe taps passively on the viewport so
-            // Flickable retains the drag and cancels activation past threshold.
-            parent: listView
-            width: listView.width
-            height: listView.height
-            z: 3
-
-            TouchTapHandler {
-                id: cardTap
-                enabled: !root.moveMode
-                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                longPressThreshold: Metrics.longPressSeconds
-                property int pressedIndex: -1
-                property string pressedIdentity: ""
-                property bool pressedWhileMoving: false
-                property bool held: false
-
-                // A live row can be refreshed while a finger rests on it. The
-                // gesture belongs to the card that was pressed, not its slot.
-                function identityAt(index) {
-                    const card = index >= 0 ? listView.itemAtIndex(index) : null
-                    const item = card && card.cardItem
-                    return item ? String(item.id || item.libraryId || item.name || "") : ""
-                }
-                function stillPressedCard() {
-                    return pressedIndex >= 0 && pressedIndex < root.count && identityAt(pressedIndex)
-                            === pressedIdentity
-
-                }
-
-                onPressedChanged: {
-                    if (pressed) {
-                        held = false
-                        pressedWhileMoving = listView.moving
-                        pressedIndex = listView.indexAt(point.position.x + listView.contentX, point.position.y
-                                                        + listView.contentY)
-                        pressedIdentity = identityAt(pressedIndex)
-                    } else if (held && root.shell) {
-                        root.shell.finishItemMenuOpeningGesture()
-                    }
-                }
-                onActivated: (eventPoint, button) => {
-                    if (held || pressedWhileMoving || listView.moving || !stillPressedCard())
-                        return
-                    root.pointerSelected()
-                    root.currentIndex = pressedIndex
-                    if (button === Qt.RightButton)
-                        root.openItemContext(pressedIndex, listView.itemAtIndex(pressedIndex))
-                    else
-                        root.activateIndex(pressedIndex)
-                }
-                onLongPressed: {
-                    if (pressedWhileMoving || listView.moving || !stillPressedCard())
-                        return
-                    root.pointerSelected()
-                    root.currentIndex = pressedIndex
-                    held = root.openItemContext(pressedIndex, listView.itemAtIndex(pressedIndex), true)
-                }
+            view: listView
+            enabled: !root.moveMode
+            scope: root.itemContextSource
+            onActivated: (index, button) => {
+                root.pointerSelected()
+                root.currentIndex = index
+                if (button === Qt.RightButton)
+                    root.openItemContext(index, listView.itemAtIndex(index))
+                else
+                    root.activateIndex(index)
             }
+            onContextRequested: index => {
+                root.pointerSelected()
+                root.currentIndex = index
+                root.openItemContext(index, listView.itemAtIndex(index), true)
+            }
+            onContextGestureEnded: if (root.shell)
+                                       root.shell.finishItemMenuOpeningGesture()
         }
 
         MouseArea {

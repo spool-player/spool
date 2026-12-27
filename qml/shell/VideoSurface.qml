@@ -58,7 +58,8 @@ FocusScope {
     }
 
     function focusInput() {
-        InputKeys.focus(inputShield)
+        if (inputShield.enabled)
+            InputKeys.focus(inputShield)
     }
 
     function back() {
@@ -211,7 +212,7 @@ FocusScope {
             id: inputShield
             anchors.fill: parent
             visible: root.active
-            enabled: visible && root.overlay !== null && !root.modalInputActive
+            enabled: visible && root.overlay !== null && !root.modalInputActive && !root.dialogOpen
             focus: enabled
             z: 3
 

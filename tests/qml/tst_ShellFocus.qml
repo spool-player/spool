@@ -995,6 +995,32 @@ TestCase {
         return shell.playbackTarget.overlay
     }
 
+    function test_dropOverPlayingVideoKeepsKeyboardFocus() {
+        Spool.Platform.isTV = false
+        Spool.Platform.hasDesktopPointer = true
+        try {
+            const shell = openHome()
+            Player.mediaKind = "video"
+            Player.sessionActive = Player.visible = Player.fileLoaded = true
+            tryVerify(() => shell.playbackTarget?.overlay && shell.playbackTarget.activeFocus)
+            const dialog = shell.fileDropDialog
+            verify(dialog)
+            dialog.showPhase("media")
+            tryVerify(() => dialog.visible && dialog.buttons.length >= 2)
+            // Let both the dialog's initial focus and any deferred regain run.
+            wait(50)
+            keyClick(Qt.Key_Right)
+            wait(50)
+            verify(dialog.buttons[1].activeFocus, "Play now keeps focus after Right")
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !dialog.visible && shell.playbackTarget.activeFocus)
+        } finally {
+            host.active = false
+            Spool.Platform.hasDesktopPointer = false
+            Spool.Platform.isTV = true
+        }
+    }
+
     function test_noticeClearsPlayerPanelsAndMenus() {
         const overlay = openPlayerWithNotice()
         const notice = findChild(host.item, "toastSurface")

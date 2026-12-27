@@ -2046,6 +2046,7 @@ FocusScope {
 
                 GridPointerArea {
                     id: gridPointer
+                    scope: Browse.containerId || ""
                     view: grid
                     onActivated: (index, button) => root.activatePointerIndex(index, button)
                     onContextRequested: index => {

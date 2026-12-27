@@ -734,6 +734,7 @@ qt_add_qml_module(spool
         qml/pages/LibraryGridPage.qml
         qml/pages/LibraryNavigation.js
         qml/pages/SourceChoices.js
+        qml/pages/RemoteVisibility.js
         qml/pages/PlayProblem.js
         qml/pages/LiveTvGuide.qml
         qml/pages/LiveTvProgrammeSheet.qml

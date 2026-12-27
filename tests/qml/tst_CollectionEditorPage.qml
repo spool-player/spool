@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
 import "../../qml/pages" as Pages
+import "../../qml/shell" as Shell
 import "../../qml/theme" as Theme
 import "SurfaceTestUtils.js" as Utils
 
@@ -94,6 +95,10 @@ TestCase {
         id: pageComponent
         Pages.CollectionEditorPage {
             anchors.fill: parent
+            // RouteStack offers a long press, so KeyRouter waits for release.
+            function longPress() {
+                return false
+            }
             visible: router.route === "collectionEditor"
         }
     }
@@ -131,6 +136,51 @@ TestCase {
         touch.press(0, item, x, y).commit()
         touch.release(0, item, x, y).commit()
     }
+    Component {
+        id: keysComponent
+        Shell.KeyRouter {}
+    }
+
+    function test_removeCannotCarryAcrossReload() {
+        const keys = createTemporaryObject(keysComponent, testCase, {
+                                               activeTarget: page
+                                           })
+        page.actionIndex = page.actions.findIndex(action => action.id === "remove")
+        keys.pressAccept(Qt.Key_Return, false)
+        keys.releaseAccept(Qt.Key_Return, false)
+        compare(editor.removed, ["0"])
+        verify(editor.busy)
+        keys.pressAccept(Qt.Key_Return, false)
+        editor.entries = editor.entries.slice(1)
+        editor.selectedEntryId = "1"
+        editor.entriesUpdated(true)
+        editor.busy = false
+        editor.changed()
+        keys.releaseAccept(Qt.Key_Return, false)
+        compare(editor.removed, ["0"])
+    }
+
+    function test_busyRemoveCannotArm() {
+        const keys = createTemporaryObject(keysComponent, testCase, {
+                                               activeTarget: page
+                                           })
+        page.actionIndex = page.actions.findIndex(action => action.id === "remove")
+        editor.busy = true
+        keys.pressAccept(Qt.Key_Return, false)
+        editor.busy = false
+        keys.releaseAccept(Qt.Key_Return, false)
+        compare(editor.removed, [])
+    }
+
+    function test_pressedRemoveKeepsItsEntry() {
+        const remove = Utils.find(page, item => item.label === "Remove")
+        verify(waitForPolish(remove.Window.window))
+        mousePress(remove)
+        editor.selectEntry("1")
+        mouseRelease(remove)
+        compare(editor.removed, [])
+    }
+
     function test_remoteMove() {
         const list = Utils.list(page)
         page.activate()

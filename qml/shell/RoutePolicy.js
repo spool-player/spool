@@ -112,8 +112,9 @@ function detailsContext(args, browse) {
 function normalizeDetailsRoute(request, browse, currentRoute) {
     const nextModel = request && request.model ? request.model : browse ? browse.items : null
     const focusIndex = Math.max(0, Number(request && request.focusIndex !== undefined ? request.focusIndex : 0))
-    const fallbackItem = modelItem(nextModel, focusIndex)
+    const row = modelItem(nextModel, focusIndex)
     const requestedItemId = request ? String(request.itemId || "") : ""
+    const fallbackItem = !requestedItemId || itemIdFor(row) === requestedItemId ? row : ({})
     const itemId = requestedItemId.length > 0 ? requestedItemId : itemIdFor(fallbackItem)
     if (itemId.length <= 0)
         return null

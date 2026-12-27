@@ -12,6 +12,10 @@ TapHandler {
     readonly property bool showPressed: pressed ? settled && !scrolling : flash.running
     property bool scrolling: false
     property bool settled: false
+    property var pressedKey
+    function sameActivation() {
+        return pressedKey === InputKeys.keyFor(parent)
+    }
 
     signal activated(var eventPoint, int button)
 
@@ -27,6 +31,7 @@ TapHandler {
 
     onPressedChanged: {
         if (pressed) {
+            pressedKey = InputKeys.keyFor(parent)
             const finger = Boolean(point.device && point.device.type === PointerDevice.TouchScreen)
             const view = finger ? scrollView() : null
             flash.stop()
@@ -40,7 +45,7 @@ TapHandler {
     }
 
     onTapped: (eventPoint, button) => {
-        if (scrolling)
+        if (scrolling || !sameActivation())
             return
         if (!settled)
             flash.restart()

@@ -213,6 +213,12 @@ TestCase {
         compare(libraryRow.beginDrag(1, 180, 20, 10, 20), false, "finishing returns to scrolling")
     }
 
+    function test_releaseOnlyBackEndsMove() {
+        verify(libraryRow.beginMove(0))
+        verify(libraryRow.routeKey(Qt.Key_Back, "release", false))
+        verify(!libraryRow.moveMode)
+    }
+
     function test_moveEndsOnActivationOrModelChange() {
         verify(libraryRow.beginMoveById("bbbbbbbb:movies"))
         libraryRow.activate()
@@ -490,6 +496,75 @@ TestCase {
         compare(activatedSpy.signalArguments[0][1].libraryId, "aaaaaaaa:movies")
     }
 
+    function test_okCannotOpenReplacementEpisode() {
+        const router = createTemporaryObject(rowStackComponent, testCase, {
+                                                 width: 640,
+                                                 height: 240
+                                             })
+        const stack = router.stack
+        const entries = createTemporaryObject(libraryOwnerComponent, testCase)
+        entries.append({
+                           movieId: "show:1",
+                           playlistItemId: "first",
+                           title: "A"
+                       })
+        stack.sections = [
+                    {
+                        key: "episodes",
+                        kind: "landscape",
+                        model: entries
+                    }
+                ]
+        tryVerify(() => stack.rowAt(0) !== null)
+        verify(stack.focusPreferred("episodes"))
+        let opened = 0
+        stack.activated.connect(() => ++opened)
+        router.pressAccept(Qt.Key_Return, false)
+        entries.setProperty(0, "playlistItemId", "second")
+        router.releaseAccept(Qt.Key_Return, false)
+        compare(opened, 0)
+        router.pressAccept(Qt.Key_Return, false)
+        router.releaseAccept(Qt.Key_Return, false)
+        compare(opened, 1)
+    }
+
+    function test_pressCannotOpenReplacementMovie() {
+        // Both fixtures have passive handlers and their viewports overlap.
+        libraryRow.model = []
+        recycledRow.cardKind = "poster"
+        recycledRow.model = [
+                    {
+                        movieId: "aaaaaaaa:1",
+                        title: "A",
+                        itemType: "Movie"
+                    }
+                ]
+        tryVerify(() => recycledRow.currentCard()?.cardItem.movieId === "aaaaaaaa:1")
+        verify(waitForPolish(recycledRow.Window.window))
+        const area = findChild(recycledRow, "mediaRowPointerArea")
+        mousePress(area, 40, 24, Qt.RightButton)
+        recycledRow.model = [
+                    {
+                        movieId: "aaaaaaaa:2",
+                        title: "B",
+                        itemType: "Movie"
+                    }
+                ]
+        tryVerify(() => recycledRow.currentCard()?.cardItem.movieId === "aaaaaaaa:2")
+        mouseRelease(area, 40, 24, Qt.RightButton)
+        compare(openedContext, null)
+        mouseClick(area, 40, 24, Qt.RightButton)
+        compare(openedContext.item.movieId, "aaaaaaaa:2")
+    }
+
+    function test_inactiveRowDoesNotClaimReaderFocus() {
+        libraryRow.focusList()
+        tryVerify(() => libraryRow.currentCard() && libraryRow.currentCard().Accessible.focused)
+        testCase.forceActiveFocus()
+        verify(!libraryRow.activeFocus)
+        verify(!libraryRow.currentCard().Accessible.focused)
+    }
+
     function test_touchPressDoesNotMoveSelectionBeforeClick() {
         libraryRow.currentIndex = 0
         libraryRow.beginPointerSelection(1)
@@ -506,6 +581,39 @@ TestCase {
         })
         compare(libraryRow.currentCard().focused, false)
         libraryRow.keyboardFocusActive = true
+    }
+
+    function test_posterTallerThanOuterViewportAllowsRepeatedRight() {
+        const router = createTemporaryObject(rowStackComponent, testCase, {
+                                                 width: 640,
+                                                 height: 160
+                                             })
+        const stack = router.stack
+        const cards = ["A", "B", "C"].map(id => ({
+            movieId: id,
+            title: id,
+            itemType: "Movie"
+        }))
+        stack.sections = [
+                    {
+                        key: "movies",
+                        title: "Movies",
+                        kind: "poster",
+                        model: cards
+                    }
+                ]
+        tryVerify(() => stack.rowAt(0) !== null)
+        const row = stack.rowAt(0)
+        row.cardWidth = 186
+        verify(stack.focusPreferred("movies"))
+        tryVerify(() => row.currentCard() !== null && row.activeFocus)
+        verify(waitForPolish(row.Window.window))
+        verify(row.cardHeight * 0.7 > stack.height)
+        for (let i = 0; i < 3; ++i) {
+            stack.routeKey(Qt.Key_Right, "press", false)
+            stack.routeKey(Qt.Key_Right, "release", false)
+        }
+        compare(row.currentIndex, 2)
     }
 
     function test_offscreenLibraryRecoveryConsumesHoldUntilPhysicalRelease() {

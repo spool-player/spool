@@ -297,6 +297,32 @@ TestCase {
         tryVerify(() => Utils.text(page, "No matches. Try fewer words or another spelling.") !== null)
     }
 
+    function test_zoomedResultCanReturnToInput() {
+        const metrics = ThemeModule.Metrics
+        Screenshots.applySize(metrics, {
+                                  width: 960,
+                                  height: 540,
+                                  touch: false
+                              })
+        metrics.zoomPercent = 150
+        try {
+            page.width = 960
+            page.height = 447
+            start("focus")
+            verify(SurfaceFixture.finishSearch("focus"))
+            tryVerify(() => Utils.text(page, "focus Movie") !== null)
+            verify(page.routeKey(Qt.Key_Down, "press", false))
+            tryVerify(() => page.results.activeFocus)
+            verify(waitForPolish(page.Window.window))
+            verify(page.results.currentRow().cardHeight > page.results.height)
+            verify(page.routeKey(Qt.Key_Up, "press", false))
+            tryVerify(() => field.editing)
+        } finally {
+            metrics.zoomPercent = 100
+            Screenshots.resetMetrics(metrics)
+        }
+    }
+
     function test_resultFocusAndBackNavigation() {
         start("focus")
         verify(SurfaceFixture.finishSearch("focus"))

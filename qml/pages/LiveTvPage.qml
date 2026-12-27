@@ -413,6 +413,36 @@ FocusScope {
                 model: LiveTv.channels
                 Accessible.name: qsTr("Channels")
 
+                // The lineup's airing is a snapshot. Ask the guide for just
+                // the channels on screen, without resetting the lineup.
+                property real nowMs: Date.now()
+                readonly property real slotStart: guide.alignToHalfHour(nowMs)
+                function requestAirings() {
+                    if (!visible || cellHeight <= 0 || height <= 0)
+                        return
+                    const top = Math.max(0, contentY - originY)
+                    const first = Math.floor(top / cellHeight) * cellHeight
+                    const end = Math.ceil((top + height) / cellHeight) * cellHeight
+                    LiveTv.guide.showViewport(first * columns, (end - first) * columns, cellHeight, 0, slotStart,
+                                              slotStart + guide.halfHourMs)
+                }
+                onVisibleChanged: if (visible)
+                                      Qt.callLater(requestAirings)
+                onSlotStartChanged: Qt.callLater(requestAirings)
+                onContentYChanged: Qt.callLater(requestAirings)
+                onHeightChanged: Qt.callLater(requestAirings)
+                onCellHeightChanged: Qt.callLater(requestAirings)
+                onColumnsChanged: Qt.callLater(requestAirings)
+                onCountChanged: Qt.callLater(requestAirings)
+                Timer {
+                    objectName: "channelClock"
+                    running: channelList.visible
+                    repeat: true
+                    triggeredOnStart: true
+                    interval: 30000
+                    onTriggered: channelList.nowMs = Date.now()
+                }
+
                 FastWheelHandler {
                     flickable: channelList
                 }
@@ -422,9 +452,10 @@ FocusScope {
                     required property int index
                     required property var item
                     Accessible.role: Accessible.ListItem
-                    Accessible.name: !reader.active ? "" : [item.channelNumber, item.title, item.airingTitle,
-                                                            item.favorite ? qsTr("Favorite") : ""].filter(Boolean).join(
-                                                          " · ")
+                    Accessible.name: !reader.active ? "" : [item.channelNumber, item.title, airingTitle, item.favorite ? qsTr(
+                                                                                                                             "Favorite") :
+                                                                                                                         ""].filter(
+                                                          Boolean).join(" · ")
                     Accessible.focusable: true
                     Accessible.focused: chosen
                     Accessible.onPressAction: play()
@@ -433,10 +464,19 @@ FocusScope {
                         LiveTv.playChannel(index)
                     }
                     readonly property bool chosen: GridView.isCurrentItem && channelList.activeFocus
+                    readonly property var airing: {
+                        if (item.airingTitle && (!item.airingEndMs || item.airingEndMs > channelList.nowMs))
+                            return null
+                        // Re-read when the guide block arrives.
+                        return channelList.visible && guide.guideRevision >= 0 ? LiveTv.guide.programmeAt(index,
+                                                                                                          channelList.nowMs) :
+                                                                                 ({})
+                    }
+                    readonly property string airingTitle: String((airing ? airing.title : item.airingTitle) || "")
                     readonly property real progress: {
-                        const start = Number(item.airingStartMs || 0)
-                        const end = Number(item.airingEndMs || 0)
-                        return end > start ? Math.max(0, Math.min(1, (Date.now() - start) / (end - start))) : 0
+                        const start = Number((airing ? airing.startMs : item.airingStartMs) || 0)
+                        const end = Number((airing ? airing.endMs : item.airingEndMs) || 0)
+                        return end > start ? Math.max(0, Math.min(1, (channelList.nowMs - start) / (end - start))) : 0
                     }
 
                     width: channelList.cellWidth - channelList.gap
@@ -494,7 +534,7 @@ FocusScope {
                             SecondaryText {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                text: String(channelRow.item.airingTitle || "")
+                                text: channelRow.airingTitle
                                 visible: text.length > 0
                                 font.pixelSize: Metrics.metaSizePx
                                 wrapMode: channelList.columns > 1 ? Text.Wrap : Text.NoWrap

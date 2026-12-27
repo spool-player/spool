@@ -860,6 +860,12 @@ FocusScope {
             })
         }
     }
+    function activationKey() {
+        const action = focusZone === "actions" ? orderedActions()[actionIndex] : null
+        return InputKeys.actionKey(currentMediaItem(), [focusZone, action?.objectName, actionIndex, overflowIndex],
+                                   !action || action.enabled, actionEntryId)
+    }
+
     function currentMediaItem() {
         return focusedRowMediaItem || item
     }

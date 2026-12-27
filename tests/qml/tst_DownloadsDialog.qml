@@ -332,6 +332,22 @@ TestCase {
                     }
                 ]
     }
+    function test_pressedRowCannotChangeAction() {
+        downloads.jobs = [job("a", "downloading")]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(0))
+        const row = list.itemAtIndex(0)
+        verify(waitForPolish(dialog.Window.window))
+        mousePress(row, 30, 20)
+        downloads.jobs = [job("a", "paused")]
+        tryVerify(() => row.modelData.state === "paused")
+        mouseRelease(row, 30, 20)
+        compare(downloads.calls, [])
+        mouseClick(row, 30, 20)
+        compare(downloads.calls, ["resume:a"])
+    }
+
     function test_statusAndTap(data) {
         downloads.jobs = [data.job]
         const dialog = createTemporaryObject(dialogComponent, testCase)

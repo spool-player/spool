@@ -223,6 +223,16 @@ FocusScope {
     // KeyRouter defers activation to key release for any target that owns a
     // longPress member, so VideoSurface only advertises one while this panel is
     // open. Returning false here leaves the press behaving normally.
+    function activationKey() {
+        if (shuffleButton.activeFocus)
+            return InputKeys.actionKey(null, "shuffle", shuffleAvailable)
+        if (addButton.activeFocus)
+            return "add"
+        const current = list.currentItem
+        const action = grabbedRow >= 0 ? "drop" : current?.folded ? "expand" : removeFocused ? "remove" : "play"
+        return InputKeys.actionKey(current?.entry, action, Boolean(current), list.currentIndex)
+    }
+
     function longPress() {
         if (!editable || grabbedRow >= 0 || list.count < 2)
             return false

@@ -413,8 +413,22 @@ FocusScope {
                                 === "playFromStart")
 
         } else if (action === "details") {
-            shell.openDetailsAt(context.model, Number(context.index || 0), "resume", String(context.returnRoute
-                                                                                            || "home"))
+            const index = RoutePolicy.modelIndexForItemId(context.model, itemId, context.index, entryId)
+            const returnRoute = String(context.returnRoute || "home")
+            if (index >= 0)
+                shell.openDetailsAt(context.model, index, "resume", returnRoute)
+            else
+                shell.openDetailsRoute({
+                                           model: context.model,
+                                           itemId,
+                                           itemType,
+                                           title: item.title,
+                                           seriesId: item.seriesId,
+                                           seriesName: item.seriesName,
+                                           seasonId: item.seasonId,
+                                           source: "resume",
+                                           returnRoute
+                                       })
         } else if (action === "series") {
             const seriesId = String(item.seriesId || "")
             if (seriesId.length > 0)
