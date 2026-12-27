@@ -15,6 +15,7 @@
 #include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
+#include "player/PlayQueueController.h"
 #include "provider/ItemStateLedger.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderStore.h"
@@ -3134,6 +3135,16 @@ void libraryItemKeepsItsPlaceWhenAFileTakesOver(const QString& directory, Native
         const auto sampled = player.sampledPositionSeconds();
         return player.fileLoaded() && !player.seeking() && sampled && std::abs(*sampled - seconds) < 1.0;
     };
+
+    app.playLocalFiles({ QUrl(file.url) });
+    waitUntil([&] { return player.localPlaylist() && player.playbackStarted(); }, "the opened file plays first");
+    app.playItemId(itemId);
+    waitUntil([&] { return player.playbackStarted() && player.playbackItemId() == itemId; }, "the library takes over");
+    require(app.playQueue()->currentItem().id == itemId, "closing the file keeps the library queue");
+    app.playQueue()->flushPersistence();
+    require(QCoro::waitFor(database.loadSettingAsync("playback/localQueue")).contains(itemId),
+        "the library queue is saved again");
+    app.stopPlayback();
 
     app.playItemId(itemId);
     waitUntil([&] { return player.fileLoaded() && app.playingItemId() == itemId; }, "the library item plays");

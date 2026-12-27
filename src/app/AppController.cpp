@@ -211,9 +211,15 @@ AppController::AppController(
         m_provider->setPlaybackQueue(std::move(entries), m_playQueue->nowPlayingIndex());
     };
     connect(m_playQueue, &PlayQueueController::queueChanged, this, updateReportingQueue);
-    connect(m_player, &PlayerController::localPlaylistChanged, this, [this] {
+    connect(m_player, &PlayerController::localPlaylistChanged, this, [this, updateReportingQueue] {
         if (m_shuttingDown)
             return;
+        // A library queue has taken over while the last file was still playing.
+        // Neither a late playlist read nor its closing notification owns that queue.
+        if (!m_activePlaybackItem.id.isEmpty()) {
+            updateReportingQueue();
+            return;
+        }
         if (!m_player->localPlaylist()) {
             m_playQueue->clear();
             m_playQueue->setPersistenceEnabled(!inGroup());
@@ -1924,6 +1930,8 @@ void AppController::playQueuedItems(const std::vector<MovieItem>& items, int sta
         showErrorToast(tr("Leave Watch together before playing from local history."));
         return;
     }
+    // playNow records who owns the new queue, even when it replaces loose files.
+    m_playQueue->setPersistenceEnabled(!inGroup());
     if (!m_playQueue->playNow(items, startIndex)) {
         endAttempt();
         showErrorToast(tr("Spool couldn’t add this to the queue. Refresh the list and try again."));

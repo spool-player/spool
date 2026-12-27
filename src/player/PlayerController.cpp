@@ -2224,7 +2224,7 @@ void PlayerController::playSession(
     m_sessionRequestHeaders = localFiles.isEmpty() && m_api ? m_api->mediaRequestHeaders() : QByteArray();
     m_sessionNetworkProfile = localFiles.isEmpty() && m_api ? m_api->playbackNetworkProfile() : QVariantMap();
     m_sessionTrustCertificate = m_tlsTrust ? m_tlsTrust->trustedCertificate(m_networkOrigin) : QSslCertificate();
-    m_localPlaylist = !localFiles.isEmpty();
+    const bool wasLocalPlaylist = std::exchange(m_localPlaylist, !localFiles.isEmpty());
     m_localEntryStarted = false;
     m_localEntryId = -1;
     m_localPlaylistEntries.clear();
@@ -2240,10 +2240,10 @@ void PlayerController::playSession(
     m_mpvEndError = 0;
     const double startSeconds
         = session.startTimeTicks > 0 ? static_cast<double>(session.startTimeTicks) / 10000000.0 : 0.0;
-    if (m_localPlaylist) {
+    if (m_localPlaylist)
         loadLocalFiles(localFiles, m_timeline.streamSeconds(startSeconds));
+    if (m_localPlaylist || wasLocalPlaylist)
         emit localPlaylistChanged();
-    }
     if (m_trickplay)
         m_trickplay->setSession(session.trickplay, startSeconds);
     // Seed the position and runtime from the session so a restart, such as a
