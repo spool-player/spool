@@ -5,6 +5,7 @@
 #include "../common/AsyncTask.h"
 #include "../common/LentFile.h"
 #include "../common/StorageSpace.h"
+#include "../common/TrimHeap.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/PlatformPaths.h"
 #include "../player/PlayQueueController.h"
@@ -40,6 +41,7 @@
 #include <QRandomGenerator>
 #include <QSet>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUuid>
 #include <QVariantMap>
@@ -49,9 +51,6 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
-#if defined(__GLIBC__)
-#include <malloc.h>
-#endif
 
 namespace Spool {
 
@@ -2570,11 +2569,11 @@ void AppController::onMemoryPressure(const QString& level)
     if (m_artwork)
         m_artwork->releaseMemory(aggressive);
     QPixmapCache::clear();
-#if defined(__GLIBC__)
-    malloc_trim(0);
-#endif
     if (aggressive)
         emit aggressiveMemoryPressure();
+#if defined(__GLIBC__)
+    QThreadPool::globalInstance()->start(trimHeap);
+#endif
 }
 
 void AppController::shutdown()

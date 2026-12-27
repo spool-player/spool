@@ -2,16 +2,21 @@
 
 #include <mpv/client.h>
 
+#include <QThreadPool>
+
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace Spool;
 using namespace std::chrono_literals;
@@ -299,6 +304,7 @@ void rendererDestroysTheCoreItStillHolds()
         "a successor must not wait for a core its renderer keeps");
     require(!lifecycle.handle() && !lifecycle.core(), "teardown must withdraw a core its renderer keeps");
     require(handle.command == "stop", "a core its renderer keeps must not play on");
+    require(MpvCore::threads().waitForDone(60000), "the unload worker releases the core");
     waitFor(handle, [&] { return renderer.use_count() == 1; }, "a core its renderer keeps must have no other owner");
     // mpv is slow to end here, and the renderer draws: it must not wait.
     renderer.reset();
@@ -310,6 +316,49 @@ void rendererDestroysTheCoreItStillHolds()
     waitFor(handle, [&] { return handle.destroyed == 1; }, "the renderer must destroy the core it held last");
 }
 
+#if defined(__GLIBC__) && defined(__linux__)
+// glibc still counts pages it has returned with madvise as free arena space.
+// Count the pages the process actually keeps instead.
+long privateDirtyKiB()
+{
+    std::ifstream rollup("/proc/self/smaps_rollup");
+    std::string line;
+    while (std::getline(rollup, line)) {
+        if (line.starts_with("Private_Dirty:"))
+            return std::stol(line.substr(line.find(':') + 1));
+    }
+    return -1;
+}
+
+void returnsFilmMemory(bool keepRenderer)
+{
+    const long before = privateDirtyKiB();
+    if (before < 0)
+        return; // No smaps_rollup on older kernels.
+
+    mpv_handle handle;
+    auto core = MpvCore::own(&handle);
+    // Three short-lived decoders leave 48 MiB between small live allocations.
+    // The live blocks keep the arena from shrinking at the top on free.
+    std::vector<std::shared_ptr<int>> pins;
+    for (int i = 0; i < 3; ++i) {
+        std::thread([&] {
+            for (int j = 0; j < 512; ++j) {
+                core->keep(std::make_shared<std::array<char, 32 * 1024>>());
+                pins.push_back(std::make_shared<int>());
+            }
+        }).join();
+    }
+    auto renderer = keepRenderer ? core : nullptr;
+    MpvCore::retire(std::move(core));
+    require(MpvCore::threads().waitForDone(60000), "film teardown finishes");
+    const long after = privateDirtyKiB();
+    require(after >= 0 && after < before + 16 * 1024, "the unloaded film returns its pages to the system");
+    renderer.reset();
+    require(MpvCore::threads().waitForDone(60000), "the renderer releases the core");
+}
+#endif
+
 } // namespace
 
 int main()
@@ -320,5 +369,9 @@ int main()
     asynchronousDestroyJoinsCallbacksThenAllowsReuse();
     asynchronousDestroyReportsRetirement();
     rendererDestroysTheCoreItStillHolds();
+#if defined(__GLIBC__) && defined(__linux__)
+    returnsFilmMemory(false);
+    returnsFilmMemory(true);
+#endif
     return EXIT_SUCCESS;
 }

@@ -848,7 +848,7 @@ void PlayerController::prepareForShutdown()
         mpvCommand({ QByteArrayLiteral("stop") });
 }
 
-void PlayerController::teardownMpv()
+void PlayerController::teardownMpv(MpvCore::Retirement reason)
 {
     releaseMpvKeys();
     Diagnostics::Phase phase(QStringLiteral("shutdown"), QStringLiteral("player_teardown_mpv"));
@@ -867,7 +867,7 @@ void PlayerController::teardownMpv()
         core->keep(std::move(lent));
     // The next core's preparation waits for this one, so that they never
     // compete for media resources. The GUI thread never does.
-    if (const auto unloaded = m_mpvLifecycle.retire(); unloaded.valid()) {
+    if (const auto unloaded = m_mpvLifecycle.retire(reason); unloaded.valid()) {
         m_retiringMpv = unloaded;
         // On a TV a core that wakes up late would take the next film's picture.
         m_retiringLimit = m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS
@@ -2126,7 +2126,7 @@ void PlayerController::playSession(
 
     if (m_mpvLifecycle.handle()) {
         qInfo() << "player: retiring stale mpv before play";
-        teardownMpv();
+        teardownMpv(MpvCore::Retirement::Replace);
         if (generation != m_playGeneration)
             return;
     }
@@ -3614,7 +3614,7 @@ quint64 PlayerController::releaseLiveStream()
     // The old core's events retire with it, so its end of file is not read
     // as the channel dropping.
     if (m_mpvLifecycle.handle())
-        teardownMpv();
+        teardownMpv(MpvCore::Retirement::Replace);
     return reportId;
 }
 

@@ -33,7 +33,7 @@ bool MpvLifecycle::adopt(std::shared_ptr<MpvCore> core, EventHandler eventHandle
     return true;
 }
 
-std::shared_future<void> MpvLifecycle::retire()
+std::shared_future<void> MpvLifecycle::retire(MpvCore::Retirement reason)
 {
     mpv_handle *handle = m_handle.exchange(nullptr);
     if (m_stopFlag)
@@ -47,7 +47,7 @@ std::shared_future<void> MpvLifecycle::retire()
     m_stopFlag.reset();
     m_pendingFileLoads = 0;
 
-    return m_core ? MpvCore::retire(std::move(m_core)) : std::shared_future<void>();
+    return m_core ? MpvCore::retire(std::move(m_core), reason) : std::shared_future<void>();
 }
 
 void MpvLifecycle::beginFileLoad()

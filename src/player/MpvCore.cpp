@@ -1,5 +1,7 @@
 #include "MpvCore.h"
 
+#include "../common/TrimHeap.h"
+
 extern "C" {
 #include <mpv/client.h>
 }
@@ -51,7 +53,16 @@ QThreadPool& MpvCore::threads()
 
 std::shared_ptr<MpvCore> MpvCore::own(mpv_handle *handle)
 {
-    return { new MpvCore(handle), [](MpvCore *core) { threads().start([core] { delete core; }); } };
+    return { new MpvCore(handle), [](MpvCore *core) {
+                threads().start([core] {
+                    // Destruction releases what mpv borrowed and wakes its successor
+                    // before we enter the allocator.
+                    const bool trim = core->m_trimOnDestroy;
+                    delete core;
+                    if (trim)
+                        trimHeap();
+                });
+            } };
 }
 
 MpvCore::MpvCore(mpv_handle *handle)
@@ -113,10 +124,15 @@ bool MpvCore::has(const char *name) const
     return value != nullptr;
 }
 
-std::shared_future<void> MpvCore::retire(std::shared_ptr<MpvCore> core)
+std::shared_future<void> MpvCore::retire(std::shared_ptr<MpvCore> core, Retirement reason)
 {
     auto unloaded = core->m_unloaded.future();
     core->m_retired = true;
+#if defined(__GLIBC__)
+    core->m_trimOnDestroy = reason == Retirement::Stop;
+#else
+    Q_UNUSED(reason)
+#endif
     std::erase_if(g_retired, [](const auto& earlier) { return !waiting(earlier.first); });
     g_retired.emplace_back(unloaded, QDeadlineTimer(kUnloadLimitMs));
     if (auto *app = QCoreApplication::instance())
@@ -133,7 +149,18 @@ std::shared_future<void> MpvCore::retire(std::shared_ptr<MpvCore> core)
                     core->m_borrowed.clear();
                     core->m_unloaded.set();
                     qInfo() << "player: unloaded an mpv core its renderer still holds";
-                    break;
+                    if (!core->m_trimOnDestroy)
+                        return;
+                    // Give the renderer time to free its surfaces before we
+                    // take arena locks. A hidden window may never draw again.
+                    const QDeadlineTimer grace(250);
+                    while (core.use_count() > 1 && !grace.hasExpired())
+                        QThread::msleep(10);
+                    if (core.use_count() > 1) {
+                        core->m_trimOnDestroy = false;
+                        trimHeap();
+                    }
+                    return;
                 }
             }
         });

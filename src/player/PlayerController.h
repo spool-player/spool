@@ -574,7 +574,7 @@ public:
     // stops accepting render jobs. Safe to call repeatedly. Pass async from
     // playback paths: the core is then destroyed on a worker, and the next
     // core's preparation waits for it there rather than on the GUI thread.
-    void teardownMpv();
+    void teardownMpv(MpvCore::Retirement reason = MpvCore::Retirement::Stop);
 
 private:
     friend struct GroupPlaybackControllerTestAccess;

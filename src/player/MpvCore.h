@@ -37,7 +37,8 @@ public:
     // For the player, which has stopped reading the core's events. The core
     // unloads what it plays even while a renderer keeps it. The future is ready
     // once that is done, or once the core is gone. On the GUI thread.
-    static std::shared_future<void> retire(std::shared_ptr<MpvCore> core);
+    enum class Retirement { Stop, Replace };
+    static std::shared_future<void> retire(std::shared_ptr<MpvCore> core, Retirement reason = Retirement::Stop);
 
     // For the renderer: mpv frees a render context only once the core has let
     // go of it, however long that takes. Ready, and told, once it has.
@@ -109,6 +110,7 @@ private:
     mpv_handle *const m_handle;
     std::atomic<uint64_t> m_hook { 0 };
     std::atomic_bool m_retired { false };
+    bool m_trimOnDestroy = false;
     bool m_stopSent = false;
     bool m_stopped = false;
     // The order matters: first mpv goes, then what it borrowed, then the word.
