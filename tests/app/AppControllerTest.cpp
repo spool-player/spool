@@ -664,6 +664,18 @@ void remoteControlSwitchRefusesOtherDevices()
     waitUntil([&] { return f.app->playQueue()->count() == 20 && !f.busy(); }, "and plays");
 }
 
+void connectRemote(Fixture& f, RemoteTargetsController& remote)
+{
+    // An offscreen application never becomes active.
+    remote.setForeground(true);
+    remote.setChooserVisible(true);
+    waitUntil([&] { return remote.targets().size() > 1 && !remote.busy(); }, "the remote target is listed");
+    remote.setChooserVisible(false);
+    remote.selectTarget(f.scoped(QStringLiteral("tv")));
+    waitUntil([&] { return !remote.busy() && !remote.selectedTargetId().isEmpty(); }, "the remote target connects");
+    f.app->attachRemoteTargets(&remote);
+}
+
 // A shuffled play sent to a remote target leaves this device's queue as it
 // was, order included.
 void shuffleToRemoteKeepsLocalQueue()
@@ -677,14 +689,7 @@ void shuffleToRemoteKeepsLocalQueue()
     require(before.size() == 20 && !f.app->playQueue()->shuffled(), "the local queue is the list in order");
 
     RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
-    // An offscreen application never becomes active.
-    remote.setForeground(true);
-    remote.setChooserVisible(true);
-    waitUntil([&] { return remote.targets().size() > 1 && !remote.busy(); }, "the remote target is listed");
-    remote.setChooserVisible(false);
-    remote.selectTarget(f.scoped(QStringLiteral("tv")));
-    waitUntil([&] { return !remote.busy() && !remote.selectedTargetId().isEmpty(); }, "the remote target connects");
-    f.app->attachRemoteTargets(&remote);
+    connectRemote(f, remote);
     f.app->playModel(&model, true);
     waitUntil(
         [&] {
@@ -1822,6 +1827,25 @@ void staleSourcesAreReadOnceABurst()
     require(reads() == second, "one read answers the whole burst");
 }
 
+void transferRepeatedTitle()
+{
+    Fixture f;
+    f.enableAudio();
+    const auto items = f.movies(2);
+    auto *queue = f.app->playQueue();
+    require(queue->playNow({ items[1], items[0], items[1] }, 2), "the same song is queued twice");
+    f.app->playQueueItem(2);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the second occurrence plays");
+    RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
+    connectRemote(f, remote);
+    f.app->transferPlaybackToRemote();
+    waitUntil([&] { return !remote.commandBusy(); }, "the transfer settles");
+    const auto sent = f.stats().value("remoteCommands").toList().value(0).toMap();
+    require(sent.value("action") == "play" && sent.value("index").toInt() == 2
+            && sent.value("itemIds").toStringList() == QStringList { "m1", "m0", "m1" },
+        "the playing occurrence of a repeated title transfers at the cursor");
+}
+
 void transferAfterFailedNext()
 {
     Fixture f;
@@ -1840,17 +1864,22 @@ void transferAfterFailedNext()
     require(f.player->playbackItemId() == f.scoped("m0"), "the first track is still playing");
 
     RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
-    // An offscreen application never becomes active.
-    remote.setForeground(true);
-    remote.setChooserVisible(true);
-    waitUntil([&] { return remote.targets().size() > 1 && !remote.busy(); }, "the remote target is listed");
-    remote.setChooserVisible(false);
-    remote.selectTarget(f.scoped(QStringLiteral("tv")));
-    waitUntil([&] { return !remote.busy() && !remote.selectedTargetId().isEmpty(); }, "the remote target connects");
-    f.app->attachRemoteTargets(&remote);
+    connectRemote(f, remote);
+    const int errors = f.errorToasts;
+    f.app->playQueue()->playNow({ items[0], items[1], items[0] }, 1);
+    f.app->transferPlaybackToRemote();
+    require(f.errorToasts > errors && f.stats().value("remoteCommands").toList().isEmpty(),
+        "an ambiguous playing row away from the cursor is explained instead of guessed");
+    const int afterAmbiguous = f.errorToasts;
+    f.app->playQueue()->playNow(items[1]);
+    f.app->transferPlaybackToRemote();
+    require(f.errorToasts > afterAmbiguous && f.stats().value("remoteCommands").toList().isEmpty(),
+        "a missing playing row is explained too");
+    items[0].playlistItemId = "new-entry";
+    f.app->playQueue()->playNow(items, 1);
     f.app->transferPlaybackToRemote();
     waitUntil([&] { return !remote.commandBusy(); }, "the transfer settles");
-    const auto sent = f.stats().value("remoteCommands").toList().constLast().toMap();
+    const auto sent = f.stats().value("remoteCommands").toList().value(0).toMap();
     require(sent.value("action") == "play" && sent.value("index").toInt() == 0
             && sent.value("itemIds").toStringList().value(0) == "m0"
             && sent.value("positionTicks").toLongLong() >= 240'000'000,
@@ -3079,6 +3108,7 @@ SPOOL_TEST_MAIN("app-controller")
     continueWatchingWaitsWithWhatWasAnnounced();
     reportAnswersReachTheCards();
     staleSourcesAreReadOnceABurst();
+    transferRepeatedTitle();
     transferAfterFailedNext();
     advancingSaysSo();
     sourceEndedPlayExplainsItself();

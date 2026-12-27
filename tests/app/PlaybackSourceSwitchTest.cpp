@@ -124,7 +124,8 @@ public:
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
         require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "fixture database");
         require(QDir::setCurrent(directory.path()), "the fixture directory is the working directory");
-        auto package = ProviderFixture::package(QStringLiteral("fixture.source-switch"));
+        auto package = ProviderFixture::withManifest(ProviderFixture::package(QStringLiteral("fixture.source-switch")),
+            { { "capabilities", QJsonArray { "search", "reporting", "remoteTargets" } } });
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
 // No video stream: this test has no surface to show one on.
 const sourceStreams = [{index: 1, type: 'Audio', codec: 'ac3', language: 'eng', title: 'English - AC3 - 5.1', default: true},
@@ -134,6 +135,7 @@ const sourceStreams = [{index: 1, type: 'Audio', codec: 'ac3', language: 'eng', 
 const textFile = {index: 5, type: 'Subtitle', codec: 'srt', language: 'eng', title: 'English text', external: true};
 export function createSource(configuration, host) {
     const log = [];
+    let transfer = {};
     let runtime = '1000000000';
     let failing = false;
     let detailsWait = false;
@@ -173,7 +175,15 @@ export function createSource(configuration, host) {
             mode.silent || mode.answer === 'DirectPlay' ? {} : {audioStreamIndex: audio, subtitleStreamIndex: drawn});
     };
     return {
-        describe() { return {capabilities: {search: true, reporting: true}}; },
+        describe() { return {capabilities: {search: true, reporting: true, remoteTargets: true}}; },
+        remoteTargets() {
+            return {targets: [{id: 'tv', name: 'TV', commands: ['play'], origins: [], queueEditing: 'none',
+                customControls: false}]};
+        },
+        remoteConnect() { return {state: 'stopped', commands: ['play']}; },
+        remoteState() { return {state: 'stopped', commands: ['play']}; },
+        remoteCommand(args) { transfer = args.command; return {}; },
+        transfer() { return transfer; },
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
         search() { return {items: [film()], exhausted: true}; },
         details(args) {
@@ -1186,6 +1196,9 @@ SPOOL_TEST_MAIN("playback-source-switch")
     f.hub->setPlaybackPreferenceResolver({});
     f.configure(f.second, "failResolves", { { QStringLiteral("failing"), false } });
 
+    auto queued = f.app->playQueue()->currentItem();
+    queued.playlistItemId = "first-entry";
+    f.app->playQueue()->replaceCurrent(queued);
     // The other copy is a longer cut: the switch keeps the moment, not the second.
     f.configure(f.second, "setRuntime", { { QStringLiteral("runtime"), QStringLiteral("1500000000") } });
     f.configure(f.second, "setAnswer", { { "answer", "Transcode" }, { "fromPosition", true } });
@@ -1226,6 +1239,25 @@ SPOOL_TEST_MAIN("playback-source-switch")
     require(f.app->playQueue()->currentItem().id == b, "the queue now holds the copy that plays");
     require(f.resolves(f.first).size() == firstResolves, "the first server is not asked again");
     waitUntil([&] { return !f.app->property("busy").toBool(); }, "the switch finishes");
+
+    {
+        require(f.app->playQueue()->currentItem().playlistItemId.isEmpty(), "the new copy replaces the old entry ID");
+        RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
+        remote.setForeground(true);
+        remote.setChooserVisible(true);
+        waitUntil([&] { return remote.targets().size() > 1 && !remote.busy(); }, "the remote targets are listed");
+        remote.setChooserVisible(false);
+        remote.selectTarget(f.hub->scoped(f.second, "tv"));
+        waitUntil([&] { return !remote.busy() && !remote.selectedTargetId().isEmpty(); }, "the other account connects");
+        f.app->attachRemoteTargets(&remote);
+        f.app->transferPlaybackToRemote();
+        waitUntil([&] { return !remote.commandBusy(); }, "transfer after switching copies settles");
+        const auto sent = QCoro::waitFor(f.hub->call(f.second, "transfer"));
+        require(sent.value("action") == "play" && sent.value("itemIds").toStringList() == QStringList { "b" }
+                && sent.value("index").toInt() == 0 && sent.value("positionTicks").toLongLong() >= 29 * second,
+            "the other account receives its copy at the new position");
+        f.app->attachRemoteTargets(nullptr);
+    }
 
     // Replacing the offline download library while a download is playing must keep
     // that play running while still clearing stale playback account tracking.
