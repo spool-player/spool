@@ -865,6 +865,8 @@ void SettingsSyncController::setAudioFilterRecoveryEnabled(bool enabled)
 {
     if (m_accountId.isEmpty() || !audioFilterRecoveryAvailable() || audioFilterRecoveryEnabled() == enabled)
         return;
+    if (!enabled)
+        invalidate();
     auto recovery = m_audioFilterRecovery.value(m_accountId).toMap();
     if (enabled || recovery.contains(QStringLiteral("key"))) {
         recovery.insert(QStringLiteral("enabled"), enabled);

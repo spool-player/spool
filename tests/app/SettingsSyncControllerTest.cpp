@@ -1423,8 +1423,20 @@ void audioLibrarySyncsByChainAndOutputsByDevice()
             "after consent a reinstall recovers its output stacks and names them from its own outputs");
     }
 
+    const auto writes = [&] { return server.stats(account).value("keyWrites").toMap().value(deviceKey).toInt(); };
+    const int before = writes();
+    server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList { deviceKey } } } } });
+    auto changed = profileOf(first);
+    changed.outputs[output].entries.first().enabled = false;
+    first.edit(key, AudioFilters::encodeProfile(changed));
+    first.sync->retry();
+    waitUntil([&] { return server.stats(account).value("blockedResponses").toMap().contains(deviceKey); },
+        "the backup read is in flight");
     first.sync->setAudioFilterRecoveryEnabled(false);
-    first.cycle();
+    server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList {} } } } });
+    waitUntil([&] { return server.stats(account).value("snapshotDeletes").toInt() == 1 && !first.sync->busy(); },
+        "revocation still schedules deletion");
+    require(writes() == before, "revoking recovery during a read prevents a new backup write");
     stats = server.stats(account);
     require(!stats.value("snapshots").toMap().contains(deviceKey) && stats.value("snapshotDeletes").toInt() == 1
             && first.settings->hasAudioFilterStack(output),
