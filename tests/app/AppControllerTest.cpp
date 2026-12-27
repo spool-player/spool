@@ -1777,6 +1777,41 @@ void staleSourcesAreReadOnceABurst()
     require(reads() == second, "one read answers the whole burst");
 }
 
+void transferAfterFailedNext()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { "m0" });
+    auto items = f.movies(2);
+    for (auto& item : items)
+        item.itemType = "Audio";
+    f.app->playQueue()->playNow(items, 0);
+    f.app->playQueueItem(0);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the first track plays");
+    f.app->setProperty("playerMinimized", true);
+    f.player->seek(25);
+    waitUntil([&] { return f.player->sampledPositionSeconds().value_or(0) >= 24; }, "the track advances");
+    f.app->stepLocalPlaybackQueue(1);
+    waitUntil([&] { return !f.retryMessage().isEmpty(); }, "the second track fails to resolve");
+    require(f.player->playbackItemId() == f.scoped("m0"), "the first track is still playing");
+
+    RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
+    // An offscreen application never becomes active.
+    remote.setForeground(true);
+    remote.setChooserVisible(true);
+    waitUntil([&] { return remote.targets().size() > 1 && !remote.busy(); }, "the remote target is listed");
+    remote.setChooserVisible(false);
+    remote.selectTarget(f.scoped(QStringLiteral("tv")));
+    waitUntil([&] { return !remote.busy() && !remote.selectedTargetId().isEmpty(); }, "the remote target connects");
+    f.app->attachRemoteTargets(&remote);
+    f.app->transferPlaybackToRemote();
+    waitUntil([&] { return !remote.commandBusy(); }, "the transfer settles");
+    const auto sent = f.stats().value("remoteCommands").toList().constLast().toMap();
+    require(sent.value("action") == "play" && sent.value("index").toInt() == 0
+            && sent.value("itemIds").toStringList().value(0) == "m0"
+            && sent.value("positionTicks").toLongLong() >= 240'000'000,
+        "the transfer names the playing track and its position");
+}
+
 // A source is told which plays the viewer did not ask for.
 void advancingSaysSo()
 {
@@ -2997,6 +3032,7 @@ SPOOL_TEST_MAIN("app-controller")
     continueWatchingWaitsWithWhatWasAnnounced();
     reportAnswersReachTheCards();
     staleSourcesAreReadOnceABurst();
+    transferAfterFailedNext();
     advancingSaysSo();
     sourceEndedPlayExplainsItself();
     quittingFinishesReports();

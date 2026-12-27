@@ -129,10 +129,21 @@ void AppController::transferPlaybackToRemote()
         return;
     std::vector<MovieItem> items;
     items.reserve(size_t(m_playQueue->count()));
-    for (int row = 0; row < m_playQueue->count(); ++row)
-        items.push_back(m_playQueue->itemAt(row));
-    dispatchRemotePlay(destination, items, m_playQueue->currentIndex(), false, QStringLiteral("now"),
-        playbackPositionTicks(m_player->positionSeconds()));
+    // The cursor can already point to a title that has yet to open, or failed.
+    // Only transfer a position if it identifies one playing occurrence.
+    int playing = -1;
+    for (int row = 0; row < m_playQueue->count(); ++row) {
+        const auto& item = items.emplace_back(m_playQueue->itemAt(row));
+        if (item.id != m_player->playbackItemId() || item.playlistItemId != m_historyPlaybackItem.playlistItemId)
+            continue;
+        if (playing >= 0)
+            return;
+        playing = row;
+    }
+    if (playing < 0)
+        return;
+    dispatchRemotePlay(
+        destination, items, playing, false, QStringLiteral("now"), playbackPositionTicks(m_player->positionSeconds()));
 }
 
 bool AppController::inGroup() const
