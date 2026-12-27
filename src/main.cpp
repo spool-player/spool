@@ -1440,6 +1440,7 @@ int main(int argc, char **argv)
         }
         g_logFile = openAppLogFile(appRootPath);
     });
+    auto router = std::make_unique<Spool::RouterController>(QStringLiteral("home"));
     // Subscribe before playback teardown, which can process socket events.
     Spool::LocalCommandServer localCommands(controller.get(), router.get(), &window, &downloads, &hub, &openRequests);
     // A desktop close event arrives while the scene graph is still rendering.
@@ -1569,7 +1570,6 @@ int main(int argc, char **argv)
             store.startUpdateSchedule();
         });
     controller->initialize();
-    auto router = std::make_unique<Spool::RouterController>(QStringLiteral("home"));
     router->followAccounts(&providers);
     Spool::ApplicationHooks applicationHooks;
     applicationHooks.player = player.get();
