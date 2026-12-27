@@ -203,6 +203,7 @@ public:
     void setPlaybackQueue(std::vector<ReportingQueueEntry> items, int index);
     // Idle-only probes are serialized so accounts do not benchmark each other.
     void setPlaybackActive(bool active);
+    void setMetered(bool metered);
     void refreshSpeedTests();
     QString speedTestDescription() const;
     // Automation-safe numeric observations only; never account names or origins.
@@ -380,6 +381,7 @@ private:
         bool browse = true;
         enum class SpeedState { Pending, Running, Complete, Failed };
         SpeedState speedState = SpeedState::Pending;
+        bool speedTestRequested = false;
         qint64 measuredBitrate = 0;
         struct RemotePreview {
             QString urlTemplate;
@@ -462,7 +464,7 @@ private:
     QString m_playbackAccount;
     quint64 m_speedTestGeneration = 0;
     bool m_playbackActive = false;
-    bool m_explicitSpeedTest = false;
+    bool m_metered = false;
     QString m_lastDetailsAccount;
     QHash<QString, QStringList> m_alternates; // by every member's scoped ID
     QHash<QString, SourceCandidate> m_sourceDetails; // file facts by scoped ID
