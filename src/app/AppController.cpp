@@ -641,6 +641,14 @@ AppController::AppController(
                     m_historyPlaybackAccount, m_historyPlaybackItem, positionTicks, durationTicks, watched);
         });
     connect(m_player, &PlayerController::playbackStopped, this, &AppController::handlePlaybackStopped);
+    connect(m_player, &PlayerController::playbackSeekInsideStream, this, [this] {
+        // Only a seek has a fixed target. Quality and track changes follow the new position.
+        if (!m_seekGeneration || !m_playbackLoadGeneration.isCurrent(m_seekGeneration))
+            return;
+        m_playbackLoadGeneration.invalidate();
+        m_retryPositionTicks = playbackPositionTicks(m_player->positionSeconds());
+        playsOn();
+    });
     connect(m_player, &PlayerController::playbackSeekOutsideStream, this,
         [this](const QString& itemId, qint64 positionTicks) {
             if (itemId != m_activePlaybackItem.id || !m_player->sessionActive() || replacing())
@@ -2323,6 +2331,8 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     const QPointer<AppController> guard(this);
     const RequestGeneration::Token generation = m_playbackLoadGeneration.next();
     const bool restartActive = start != PlayStart::Fresh && start != PlayStart::Rejoin;
+    if (start == PlayStart::Seek)
+        m_seekGeneration = generation;
     const bool parkedSeek = start == PlayStart::Seek && m_player->pauseRequested();
     const auto quiet = asking(m_provider->accountOf(playItem.id));
 
@@ -2631,6 +2641,8 @@ void AppController::setBusy(bool busy, const QString& busyText)
     if (m_busy == busy && m_busyText == busyText)
         return;
     m_busy = busy;
+    if (!busy)
+        m_seekGeneration = 0;
     m_busyText = busyText;
     emit busyChanged();
 }

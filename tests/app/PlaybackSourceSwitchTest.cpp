@@ -40,6 +40,10 @@ struct PlaybackSourceSwitchTestAccess {
     {
         app.handleRemoteCommand(account, command);
     }
+    static bool awaitingReply(const AppController& app)
+    {
+        return !app.m_askedAccounts.isEmpty();
+    }
     static void forgetOffers(AppController& app)
     {
         app.m_offeredSourcePrompts.clear();
@@ -821,6 +825,29 @@ void discoveryEnds(Fixture& f)
     c.noMoreRequests("without a third request");
 }
 
+void newerSeekWins(Fixture& f)
+{
+    Converted c(f);
+    c.answer({ { QStringLiteral("fromPosition"), true } });
+    f.app->playItemIdFrom(c.episode, 300'000'000, 1'000'000'000);
+    c.settles("the stream starts at thirty seconds");
+    f.player->setPaused(true);
+    waitUntil([&] { return f.player->paused() && f.player->sampledPositionSeconds().value_or(0) >= 29; },
+        "paused in the stream");
+    c.catchUp();
+    c.hold(true);
+    f.player->seek(10);
+    c.asked(1, "going back needs a new stream");
+    f.player->seek(45);
+    waitUntil([&] { return std::abs(f.player->sampledPositionSeconds().value_or(0) - 45) < 0.5; },
+        "the later seek lands inside the old stream");
+    require(!f.app->property("busy").toBool(), "the accepted seek ends the wait before the old reply");
+    c.hold(false);
+    waitUntil([&] { return !Access::awaitingReply(*f.app); }, "the earlier stream reply comes back");
+    c.settles("the player settles");
+    require(f.player->positionSeconds() > 44, "the newer seek stands");
+}
+
 // The film runs on while the server answers.
 void positionAtTheHandover(Fixture& f)
 {
@@ -1254,6 +1281,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
     choicesAgainstAnOlderList(f);
     fallbackAfterARefusal(f);
     discoveryEnds(f);
+    newerSeekWins(f);
     positionAtTheHandover(f);
     choicesWhileSomethingFails(f);
     markedSubtitles(f);

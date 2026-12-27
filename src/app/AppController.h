@@ -688,6 +688,7 @@ private:
     int m_librarySourceOffset = 0;
     RequestGeneration m_libraryListGeneration;
     RequestGeneration m_playbackLoadGeneration;
+    RequestGeneration::Token m_seekGeneration = 0;
     // Accounts with a request out whose failure gets, or no longer needs, an
     // answer of its own. An entry lasts as long as what asking() returned.
     std::shared_ptr<void> asking(const QString& accountId);

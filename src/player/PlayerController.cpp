@@ -4764,6 +4764,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
         m_pendingSeek = true;
         m_pendingSeekTargetSeconds = clampedTarget;
         m_pendingSeekFlags = flags;
+        emit playbackSeekInsideStream();
         qInfo() << "player: deferring seek until initial playback restart target=" << clampedTarget
                 << "flags=" << flags;
         return true;
@@ -4772,8 +4773,10 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_seekWatchdogTimer.start();
-    if (mpvCommand(buildSeekCommand(clampedTarget, flags), kSeekReply | m_positionTracker.issuedSeeks()))
+    if (mpvCommand(buildSeekCommand(clampedTarget, flags), kSeekReply | m_positionTracker.issuedSeeks())) {
+        emit playbackSeekInsideStream();
         return true;
+    }
 
     m_seeking = false;
     m_seekWatchdogTimer.stop();
