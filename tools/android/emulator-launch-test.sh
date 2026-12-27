@@ -119,7 +119,8 @@ wait_adb_online() {
 }
 
 # Android TV API 36 can transiently drop adbd to offline right after
-# sys.boot_completed transitions to 1 while system services settle.
+# sys.boot_completed transitions to 1 while system services settle. An install
+# cut off that way fails without a reason; a refused one always names it.
 adb_retry() {
   local attempt err status
   for attempt in 1 2 3; do
@@ -132,7 +133,7 @@ adb_retry() {
       return 0
     fi
     if [[ "$attempt" -lt 3 ]] &&
-      { grep -qiE 'offline|closed|not found' "$err" || [[ "$("$ADB" -s "$ANDROID_SERIAL" get-state 2>/dev/null)" != device ]]; }; then
+      { grep -qiE 'offline|closed|not found|^adb: failed to install [^:]+: *$' "$err" || [[ "$("$ADB" -s "$ANDROID_SERIAL" get-state 2>/dev/null)" != device ]]; }; then
       rm -f "$err"
       sleep 2
       continue
