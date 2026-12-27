@@ -664,13 +664,18 @@ QCoro::Task<void> ProviderRegistry::loadApprovals()
     const QVariantMap read = co_await m_database->loadValuesAsync({ kApprovalsKey, QString(ProviderOriginsKey) });
     // A failed read is not "never saved": this session saves no approvals
     // over the ones it could not read.
-    if (!guard || read.isEmpty())
+    if (!guard)
         co_return;
-    const QString approvals = read.value(kApprovalsKey).toString();
+    const QByteArray approvals = read.value(kApprovalsKey).toByteArray();
+    const auto document = QJsonDocument::fromJson(approvals);
+    if (read.isEmpty() || (!approvals.isEmpty() && !document.isObject())) {
+        reportProblem(tr("Spool couldn’t read your provider permissions. Optional features are off."));
+        co_return;
+    }
     const QString origins = read.value(QString(ProviderOriginsKey)).toString();
     // Anything installed while these were read is newer than what they say.
     const QHash<QString, Approval> installed = std::exchange(m_approvals, {});
-    const QJsonObject saved = QJsonDocument::fromJson(approvals.toUtf8()).object();
+    const QJsonObject saved = document.object();
     for (auto it = saved.begin(); it != saved.end(); ++it) {
         const QJsonObject row = it.value().toObject();
         Approval& approval = m_approvals[it.key()];
@@ -721,7 +726,7 @@ QStringList ProviderRegistry::grantedCapabilities(const QString& moduleId) const
     for (const QString& name : owner->manifest.knownOptionalCapabilities()) {
         if (official
             || (approval.approved ? approval.approved->contains(name)
-                                  : ProviderCapabilityContract::knownBeforeApprovalRecords(name)))
+                                  : m_approvalsLoaded && ProviderCapabilityContract::knownBeforeApprovalRecords(name)))
             granted.append(name);
     }
     return granted;
