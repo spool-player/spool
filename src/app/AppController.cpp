@@ -1463,62 +1463,36 @@ bool AppController::playExternalFiles(
 
 void AppController::stepLocalPlaybackQueue(int direction)
 {
-    if (m_player->localPlaylist())
-        m_player->stepLocalPlaylist(direction);
-    else if (direction > 0)
-        playLocalQueueNext(true);
-    else
-        playLocalQueuePrevious(true);
+    stepPlaybackQueue(direction, true);
 }
 
 void AppController::playQueueNext()
 {
-    if (m_player->localPlaylist()) {
-        cancelPendingPlaybackRequests();
-        m_player->stepLocalPlaylist(1);
-        return;
-    }
-    if (m_remoteTargets && !m_remoteTargets->selection().targetId.isEmpty()) {
-        cancelPendingPlaybackRequests();
-        m_remoteTargets->send({ { QStringLiteral("action"), QStringLiteral("next") } });
-        return;
-    }
-    playLocalQueueNext(false);
-}
-
-void AppController::playLocalQueueNext(bool local, PlayAttempt::Asker asker)
-{
-    if (!m_playQueue->canGoNext())
-        playAdjacentEpisode(1, local, asker);
-    else if (inGroup())
-        playGroupRow(m_playQueue->nextIndex(), true, asker);
-    else if (m_playQueue->next())
-        playQueueStep(false, true, false, asker);
+    stepPlaybackQueue(1, false);
 }
 
 void AppController::playQueuePrevious()
 {
-    if (m_player->localPlaylist()) {
-        cancelPendingPlaybackRequests();
-        m_player->stepLocalPlaylist(-1);
-        return;
-    }
-    if (m_remoteTargets && !m_remoteTargets->selection().targetId.isEmpty()) {
-        cancelPendingPlaybackRequests();
-        m_remoteTargets->send({ { QStringLiteral("action"), QStringLiteral("previous") } });
-        return;
-    }
-    playLocalQueuePrevious(false);
+    stepPlaybackQueue(-1, false);
 }
 
-void AppController::playLocalQueuePrevious(bool local, PlayAttempt::Asker asker)
+void AppController::stepPlaybackQueue(int direction, bool local, PlayAttempt::Asker asker)
 {
-    if (!m_playQueue->canGoPrevious())
-        playAdjacentEpisode(-1, local, asker);
-    else if (inGroup())
-        playGroupRow(m_playQueue->currentIndex() - 1, false, asker);
-    else if (m_playQueue->previous())
-        playQueueStep(true, false, false, asker);
+    const bool next = direction > 0;
+    if (m_player->localPlaylist()) {
+        cancelPendingPlaybackRequests();
+        m_player->stepLocalPlaylist(direction);
+    } else if (!local && m_remoteTargets && !m_remoteTargets->selection().targetId.isEmpty()) {
+        cancelPendingPlaybackRequests();
+        m_remoteTargets->send(
+            { { QStringLiteral("action"), next ? QStringLiteral("next") : QStringLiteral("previous") } });
+    } else if (!(next ? m_playQueue->canGoNext() : m_playQueue->canGoPrevious())) {
+        playAdjacentEpisode(next ? 1 : -1, local, asker);
+    } else if (inGroup()) {
+        playGroupRow(next ? m_playQueue->nextIndex() : m_playQueue->currentIndex() - 1, next, asker);
+    } else if (next ? m_playQueue->next() : m_playQueue->previous()) {
+        playQueueStep(!next, next, false, asker);
+    }
 }
 
 void AppController::playAdjacentEpisode(int direction, bool local, PlayAttempt::Asker asker)

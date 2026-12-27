@@ -2907,6 +2907,35 @@ int partialAppend(int argc, char **argv)
 [[maybe_unused]] const bool partialRegistered = SpoolTests::registerTest("player-playlist-add", partialAppend);
 #endif
 
+void looseFileControls(const QString& directory, NativeAppWindow& window)
+{
+    DatabaseManager database;
+    require(database.initialize(directory + "/controls.sqlite"), "controls database");
+    ProviderRegistry registry(&database);
+    SourceHub hub(&registry);
+    PlayerController player(&window, hub.playback(), nullptr, {});
+    AppController app(&database, &hub, nullptr, &player);
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const QUrl file(audioSession(directory, "step", 60).url);
+    app.settings()->setValue("remote/acceptCommands", true);
+    app.playLocalFiles({ file, file });
+    waitUntil([&] { return player.playbackStarted() && app.playQueue()->count() == 2; }, "two files open");
+    const auto step = [&](const QString& command, int row) {
+        const QString expected = app.playQueue()->itemAt(row).id;
+        emit hub.accountEvent({}, "remote", { { "command", command } });
+        waitUntil(
+            [&] {
+                return (player.playbackStarted() && player.playbackItemId() == expected)
+                    || !app.playbackRetryMessage().isEmpty();
+            },
+            "the remote step settles");
+        require(player.playbackItemId() == expected && player.localPlaylist(), "the remote steps through mpv entries");
+    };
+    step("next", 1);
+    step("previous", 0);
+    app.stopPlayback();
+}
+
 void retryFailedLooseFile(const QString& directory, NativeAppWindow& window)
 {
     DatabaseManager database;
@@ -5290,6 +5319,7 @@ SPOOL_TEST_MAIN("player-controller")
     customCacheBudgetDuringPreparation(directory.path(), window);
 #endif
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    looseFileControls(directory.path(), window);
     retryFailedLooseFile(directory.path(), window);
     localPlaylistLifecycle(directory.path(), window);
     runningOutOfDataStopsPlayback(directory.path(), window);

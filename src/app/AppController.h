@@ -537,8 +537,7 @@ private:
     // A uniformly random playable row, or -1 when there is none.
     static int randomPlayableIndex(const std::vector<MovieItem>& items);
     void playAdjacentEpisode(int direction, bool local, PlayAttempt::Asker asker);
-    void playLocalQueueNext(bool local, PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
-    void playLocalQueuePrevious(bool local, PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
+    void stepPlaybackQueue(int direction, bool local, PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
     // AppControllerRemote.cpp: commands another client sent through a source.
     void handleRemoteCommand(const QString& accountId, const QVariantMap& command);
     void playRemoteItems(const QString& accountId, const QVariantMap& command);
