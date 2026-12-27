@@ -965,6 +965,28 @@ struct PlayerControllerTestAccess {
         return bytes;
     }
 
+    static void runIdleMemoryContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        using WindowSystem = QWindowSystemInterface;
+        require(!player.m_idleStreamingMemoryTimer.isActive(), "a hidden window has no idle memory timer");
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+        require(!player.m_memorySamplePending, "activation alone cannot sample a hidden window");
+        window.show();
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+        require(player.m_idleStreamingMemoryTimer.isActive() && player.m_memorySamplePending,
+            "a visible active window samples immediately and starts the idle timer");
+        SpoolTests::waitUntil([&] { return !player.m_memorySamplePending; }, "the first idle sample returns");
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationInactive);
+        require(!player.m_idleStreamingMemoryTimer.isActive(), "the idle timer stops in the background");
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+        require(player.m_idleStreamingMemoryTimer.isActive() && player.m_memorySamplePending,
+            "returning to the foreground takes a sample without waiting five seconds");
+        window.hide();
+        require(!player.m_idleStreamingMemoryTimer.isActive(), "hiding the window stops idle samples");
+    }
+
     static void runCacheContract(NativeAppWindow& window)
     {
         using SpoolTests::require;
@@ -5252,6 +5274,9 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runPreconnectContract(window);
     PlayerControllerTestAccess::runUnconfirmedStartContract(
         window, QUrl(audioSession(directory.path(), QStringLiteral("unconfirmed-start"), 20).url).toLocalFile());
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    PlayerControllerTestAccess::runIdleMemoryContract(window);
+#endif
     PlayerControllerTestAccess::runCacheContract(window);
     PlayerControllerTestAccess::runMemorySampleContract(window);
     PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(window, directory.path());

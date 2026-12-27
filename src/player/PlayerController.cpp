@@ -686,15 +686,22 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     // Measure spare headroom before playback as well: the startup sample can
     // confirm an idle observation before any fixed socket profile connects.
     m_idleStreamingMemoryTimer.setInterval(5000);
-    connect(&m_idleStreamingMemoryTimer, &QTimer::timeout, this, [this] {
-        if (!m_sessionActive)
-            sampleStreamingMemory();
-    });
-    m_idleStreamingMemoryTimer.start();
-    QTimer::singleShot(0, this, [this] {
-        if (!m_sessionActive)
-            sampleStreamingMemory();
-    });
+    if (m_window) {
+        const auto updateIdleSampling = [this] {
+            if (m_sessionActive || QGuiApplication::applicationState() != Qt::ApplicationActive
+                || !m_window->isVisible() || m_window->visibility() == QWindow::Minimized) {
+                m_idleStreamingMemoryTimer.stop();
+            } else if (!m_idleStreamingMemoryTimer.isActive()) {
+                m_idleStreamingMemoryTimer.start();
+                sampleStreamingMemory();
+            }
+        };
+        connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, updateIdleSampling);
+        connect(m_window, &QWindow::visibilityChanged, this, updateIdleSampling);
+        connect(this, &PlayerController::sessionActiveChanged, this, updateIdleSampling);
+        connect(&m_idleStreamingMemoryTimer, &QTimer::timeout, this, &PlayerController::sampleStreamingMemory);
+        updateIdleSampling();
+    }
     connect(&m_backgroundTeardownTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive)
             return;
