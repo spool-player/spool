@@ -994,7 +994,8 @@ void backCallsOffAPendingPlay()
         f.app->playItemId(f.scoped("m1"));
         waitUntil([&] { return !f.busy(); }, "the first attempt finishes");
         f.hold(call);
-        emit f.player->playbackLoadFailed(f.scoped("m1"), 0, QStringLiteral("Unsupported codec"), true, std::nullopt);
+        emit f.player->playbackLoadFailed(
+            f.scoped("m1"), 0, QStringLiteral("Unsupported codec"), true, std::nullopt, false);
         waitUntil([&] { return f.heldCalls(call) == 1; }, "a second version is requested");
         require(f.app->property("busyText").toString() == QStringLiteral("Trying another version…")
                 && f.app->cancelPendingPlayback(),
@@ -2918,7 +2919,7 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
 
     // A break further into the same item supersedes its original resume point.
     emit f.player->playbackLoadFailed(
-        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Stream lost"), false, std::nullopt);
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Stream lost"), false, std::nullopt, false);
     require(!f.app->playbackRetrying() && !f.retryMessage().isEmpty(), "a broken stream offers a manual retry");
     require(QMetaObject::invokeMethod(f.app.get(), "retryPlayback"), "AppController exposes retryPlayback()");
     waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "manual retry re-resolves the failed item");
@@ -2935,7 +2936,7 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
         = QObject::connect(f.app.get(), &AppController::toastMessage, [&](const QString&, bool) { ++extraToasts; });
     f.hold(QStringLiteral("resolve:m1"));
     emit f.player->playbackLoadFailed(
-        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Unsupported codec"), true, std::nullopt);
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Unsupported codec"), true, std::nullopt, false);
     waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "codec fallback auto-retry started");
     require(f.app->property("playbackRetrying").toBool(), "playbackRetrying is true while Spool retries on its own");
     QObject::disconnect(notice);

@@ -897,24 +897,30 @@ void choicesWhileSomethingFails(Fixture& f)
 {
     constexpr int kGood = 6'000'000;
     constexpr int kBad = 1'500'000;
-    for (const char *problem : { "badQuality", "brokenQuality" }) {
-        Converted c(f);
-        f.app->selectStreamingQuality(kGood, 1080);
-        c.answer({ { QLatin1String(problem), kBad } });
-        c.play(c.episode);
-        c.resolvedWith(c.none, c.none, "English plays");
-        c.hold(true);
-        f.app->selectStreamingQuality(kBad, 480);
-        c.asked(1, "another quality is asked for");
-        f.player->selectAudio(kFrench);
-        c.hold(false);
-        const QVariantMap last
-            = c.resolvedWith(2, -1, "the choice is asked for with that quality, then with the one before", 2);
-        require(last.value(QStringLiteral("bitrate")).toInt() == kGood, "the quality is restored");
-        require(f.player->selectedAudioIndex() == kFrench && !f.player->awaitedTracks().any()
-                && f.app->playbackRetryMessage().isEmpty(),
-            "and the chosen audio plays");
-    }
+    for (const bool paused : { false, true })
+        for (const char *problem : { "badQuality", "brokenQuality" }) {
+            Converted c(f);
+            f.app->selectStreamingQuality(kGood, 1080);
+            c.answer({ { QLatin1String(problem), kBad } });
+            c.play(c.episode);
+            c.resolvedWith(c.none, c.none, "English plays");
+            if (paused) {
+                f.player->setPaused(true);
+                waitUntil([&] { return f.player->paused(); }, "the viewer pauses before changing quality");
+            }
+            c.hold(true);
+            f.app->selectStreamingQuality(kBad, 480);
+            c.asked(1, "another quality is asked for");
+            f.player->selectAudio(kFrench);
+            c.hold(false);
+            const QVariantMap last
+                = c.resolvedWith(2, -1, "the choice is asked for with that quality, then with the one before", 2);
+            require(last.value(QStringLiteral("bitrate")).toInt() == kGood, "the quality is restored");
+            require(f.player->paused() == paused, "the restored quality keeps the pause state");
+            require(f.player->selectedAudioIndex() == kFrench && !f.player->awaitedTracks().any()
+                    && f.app->playbackRetryMessage().isEmpty(),
+                "and the chosen audio plays");
+        }
 
     // Try again repeats what was asked for, a choice from another device
     // included: in the dialog of a press, and in the player after any other start.

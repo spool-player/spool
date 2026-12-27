@@ -795,7 +795,7 @@ AppController::AppController(
         });
     connect(m_player, &PlayerController::playbackLoadFailed, this,
         [this](const QString& itemId, qint64 positionTicks, const QString& message, bool retryableCodecFailure,
-            std::optional<bool> retryMute) {
+            std::optional<bool> retryMute, bool paused) {
             // A newer start took its place, on its way or failed since.
             if (replacing() || m_openingReplaced)
                 return;
@@ -818,7 +818,7 @@ AppController::AppController(
                 continueAttempt(tr("Restoring the previous quality…"));
                 setPlaybackRetrying(true);
                 Async::runScoped(
-                    this, startPlayback(resumeItem, false, false, PlayStart::Rejoin, retryMute), []() {},
+                    this, startPlayback(resumeItem, paused, false, PlayStart::Rejoin, retryMute), []() {},
                     [this](const std::exception_ptr& error) { startFailed(error); }, "playback quality restore");
                 return;
             }
@@ -841,7 +841,7 @@ AppController::AppController(
             continueAttempt(tr("Trying another version…"));
             setPlaybackRetrying(true);
             Async::runScoped(
-                this, startPlayback(retryItem, false, true, PlayStart::Rejoin, retryMute), []() {},
+                this, startPlayback(retryItem, paused, true, PlayStart::Rejoin, retryMute), []() {},
                 [this](const std::exception_ptr& error) { startFailed(error); }, "playback codec fallback");
         });
 }

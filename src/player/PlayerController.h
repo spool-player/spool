@@ -531,7 +531,7 @@ signals:
     void playbackSeekInsideStream();
     void playbackSeekOutsideStream(const QString& itemId, qint64 positionTicks);
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
-        bool retryableCodecFailure, std::optional<bool> retryMute);
+        bool retryableCodecFailure, std::optional<bool> retryMute, bool paused);
     // What the viewer waits for changed: see awaitedTracks().
     void awaitedTracksChanged(TrackKind kind);
     // The server was asked for a track and sent another.

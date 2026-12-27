@@ -4574,6 +4574,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     const auto session = m_session;
     const auto generation = m_playGeneration;
     const qint64 retryTicks = resumeTicks();
+    const bool paused = pauseRequested();
     const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
     const bool codecFailure
         = failed && PlaybackFailurePolicy::isRetryableCodecFailure(session.playMethod, !m_fileLoaded, m_mpvEndError);
@@ -4627,7 +4628,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
         if (m_picture == Picture::Failed)
             emit pictureFailed(m_errorText, retryTicks);
         else
-            emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, retryMute);
+            emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, retryMute, paused);
     }
 }
 
