@@ -146,13 +146,14 @@ TestCase {
         compare(dialog.statusText(downloads.jobs[0]), "Paused · 1.5 KB of 2.0 GB")
     }
 
-    Item {
+    Shell.KeyRouter {
         id: phone
         width: 411
         height: 860
     }
 
     function cleanup() {
+        phone.activeTarget = null
         Metrics.mobileLayout = false
         Metrics.coarsePointer = false
         Metrics.keyboardFocusActive = true
@@ -550,6 +551,67 @@ TestCase {
     }
     function rowMenu(dialog) {
         return findChild(dialog, "downloadRowMenu").item
+    }
+
+    function test_jobChangesDuringPress_data() {
+        const cases = []
+        for (const input of ["touch", "mouse", "OK", "button", "hold"]) {
+            for (const state of ["preparing", "queued", "downloading", "replaced"]) {
+                cases.push({
+                               tag: input + "-" + state,
+                               input: input,
+                               state: state
+                           })
+            }
+        }
+        return cases
+    }
+
+    function test_jobChangesDuringPress(data) {
+        const replaced = data.state === "replaced"
+        const finished = data.state === "downloading"
+        downloads.jobs = [job("a", replaced ? "downloading" : data.state, {
+                                  waiting: data.state === "queued" ? "wifi" : ""
+                              }), job("b", "downloading")]
+        const dialog = phoneDialog()
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(0))
+        const row = list.itemAtIndex(0)
+        const button = data.input === "button"
+        const hold = data.input === "hold"
+        const target = button ? findChild(row, "downloadRowMenuButton") : row
+        let taps = 0
+        row.activated.connect(() => ++taps)
+        verify(waitForPolish(dialog.Window.window))
+        const point = target.mapToItem(phone, target.width / 2, 20)
+        const touch = data.input === "touch" || hold ? touchEvent(phone) : null
+        if (data.input === "OK") {
+            phone.activeTarget = dialog
+            list.forceActiveFocus()
+            keyPress(Qt.Key_Return)
+        } else if (touch) {
+            touch.press(0, phone, point.x, point.y).commit()
+        } else {
+            mousePress(phone, point.x, point.y)
+        }
+        if (replaced)
+            // OK follows the selection through a reorder, so remove its job.
+            downloads.jobs = data.input === "OK" ? downloads.jobs.slice(1) : downloads.jobs.slice().reverse()
+        else
+            downloads.jobs = [job("a", finished ? "complete" : "downloading"), downloads.jobs[1]]
+        tryVerify(() => list.itemAtIndex(0)?.modelData.id === downloads.jobs[0].id && list.itemAtIndex(
+                            0).modelData.state === downloads.jobs[0].state)
+        if (hold)
+            wait(Metrics.longPressSeconds * 1000 + 150)
+        if (data.input === "OK")
+            keyRelease(Qt.Key_Return)
+        else if (touch)
+            touch.release(0, phone, point.x, point.y).commit()
+        else
+            mouseRelease(phone, point.x, point.y)
+        compare(downloads.calls, [])
+        compare(taps, !replaced && !finished && !button && !hold ? 1 : 0)
+        compare(dialog.menuJobId, !replaced && (!finished || button || hold) ? "a" : "")
     }
 
     function test_phoneListFillsTheScreen() {
