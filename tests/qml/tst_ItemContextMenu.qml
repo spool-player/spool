@@ -884,6 +884,24 @@ TestCase {
         verify(!menu.opened)
     }
 
+    Component {
+        id: keysComponent
+        Shell.KeyRouter {
+            webOsScanCodes: true
+        }
+    }
+
+    function test_releaseOnlyBackClosesItemMenu() {
+        open()
+        settle()
+        const keys = createTemporaryObject(keysComponent, testCase, {
+                                               activeTarget: menu
+                                           })
+        verify(keys.routeBack("release", false))
+        compare(closedSpy.count, 1)
+        verify(returnFocus.activeFocus)
+    }
+
     function test_remoteNavigationAndBackFocus_data() {
         return [
                     {

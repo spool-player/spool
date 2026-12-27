@@ -213,6 +213,12 @@ TestCase {
         compare(libraryRow.beginDrag(1, 180, 20, 10, 20), false, "finishing returns to scrolling")
     }
 
+    function test_releaseOnlyBackEndsMove() {
+        verify(libraryRow.beginMove(0))
+        verify(libraryRow.routeKey(Qt.Key_Back, "release", false))
+        verify(!libraryRow.moveMode)
+    }
+
     function test_moveEndsOnActivationOrModelChange() {
         verify(libraryRow.beginMoveById("bbbbbbbb:movies"))
         libraryRow.activate()

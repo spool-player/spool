@@ -265,8 +265,7 @@ FocusScope {
     function routeKey(key, phase, repeat) {
         if (moveMode) {
             if (InputKeys.isBack(key, false)) {
-                if (phase !== "release")
-                    finishMove()
+                finishMove()
                 return true
             }
             if (phase !== "release") {
