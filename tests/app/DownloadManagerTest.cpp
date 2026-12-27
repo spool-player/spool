@@ -893,6 +893,7 @@ export function createSource(config, sourceHost) {
 
         toasts.clear();
         const QString running = begin("queue-away-3");
+        waitUntil([&] { return field(running, "received").toLongLong() == 64; }, "a transfer runs");
         const QString oversized = begin("resume-no-space");
         const QStringList behind { begin("queue-away-4"), begin("queue-away-5") };
         waitUntil([&] { return field(oversized, "state") == "failed"; }, "a download that cannot fit fails");
