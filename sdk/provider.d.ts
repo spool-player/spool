@@ -28,7 +28,7 @@ export type SetupContext = {
  * the manifest's `optionalCapabilities` may be newer than the running host:
  * offer only names present in `host.capabilities`.
  */
-export type Capability = 'search' | 'userState' | 'reporting' | 'segments' | 'groupPlayback'
+export type Capability = 'search' | 'searchItemTypes' | 'userState' | 'reporting' | 'segments' | 'groupPlayback'
     | 'remoteControl' | 'streamQuality' | 'trickplay' | 'speedTest' | 'downloads' | 'downloadTranscode'
     | 'discovery' | 'artworkOwners' | 'suggestions' | 'playbackPreferences' | 'settingsStorage'
     | 'itemActions' | 'collectionEditing' | 'playbackQueueReporting' | 'remoteTargets' | 'httpMetadata'
@@ -528,7 +528,9 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     browse?: Operation<PageArgs & { parentId?: string; collectionType?: string; recursive?: boolean; genre?: string;
         studio?: string; sortBy?: SortBy; sortOrder?: 'Ascending' | 'Descending'; filters?: BrowseFilters }, Page>;
     items?: Operation<PageArgs & { ids: string[] }, Page>;
-    search?: Operation<PageArgs & { query: string }, Page>;
+    /** With searchItemTypes, restrict to includeItemTypes then omit excludeItemTypes.
+     *  Use Item.type names. A search can request up to 301 matches including one overflow check. */
+    search?: Operation<PageArgs & { query: string; includeItemTypes?: string[]; excludeItemTypes?: string[] }, Page>;
     /** Omit preview-only metadata fields/prefetch when videoPreviews is false. */
     details?: Operation<{ itemId: string; videoPreviews: boolean }, { item: Item }>;
     seasons?: Operation<PageArgs & { seriesId: string }, Page>;

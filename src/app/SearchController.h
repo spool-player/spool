@@ -125,6 +125,12 @@ public:
         return &m_suggestions;
     }
 
+    void showKind(const QString& query, const QString& kind, MovieGridModel *grid)
+    {
+        m_grid = grid;
+        m_kind = kind;
+        search(query);
+    }
     Q_INVOKABLE void setQuery(const QString& query);
     Q_INVOKABLE void submit();
     Q_INVOKABLE void retry();
@@ -152,7 +158,9 @@ private:
     void start(bool retry);
     void clearStatus();
     void clearResults();
-    void setResults(std::vector<MovieItem> items);
+    void setResults(SearchSource::Results& results);
+    MovieGridModel *m_grid = nullptr;
+    QString m_kind;
     SearchSource *m_api = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     MovieGridModel m_movieResults;

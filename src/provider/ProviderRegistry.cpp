@@ -323,6 +323,7 @@ namespace {
     {
         static const QHash<QString, Provider::Capability> names {
             { QStringLiteral("search"), Provider::Search },
+            { QStringLiteral("searchItemTypes"), Provider::SearchItemTypes },
             { QStringLiteral("userState"), Provider::UserItemState },
             { QStringLiteral("reporting"), Provider::PlaybackReporting },
             { QStringLiteral("segments"), Provider::Segments },

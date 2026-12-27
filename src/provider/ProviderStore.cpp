@@ -206,6 +206,7 @@ namespace {
     {
         static const QHash<QString, QString> sentences {
             { QStringLiteral("search"), QStringLiteral("Can now search your libraries") },
+            { QStringLiteral("searchItemTypes"), QStringLiteral("Can now search by kind of title") },
             { QStringLiteral("userState"),
                 QCoreApplication::translate("Spool::ProviderStore", "Can now mark things watched or favourite") },
             { QStringLiteral("reporting"), QStringLiteral("Can now tell the server what you watch") },

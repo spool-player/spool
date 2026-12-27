@@ -119,6 +119,7 @@ def fake_server(media, version):
                 episode = episodes_by_key[path.rsplit('/', 1)[-1]]
                 return self.reply(200, {'size': 1, 'totalSize': 1, 'Metadata': [episode]})
             if path == '/hubs/search':
+                time.sleep(0.35)
                 return self.reply(200, {'Hub': [{'type': 'movie', 'Metadata': [item]}]})
             if path == '/:/rate' and query.get('key') == ['1']:
                 state['rating'] = int(query['rating'][0])

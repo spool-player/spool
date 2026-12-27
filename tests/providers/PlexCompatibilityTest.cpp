@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 
 using namespace Spool;
 using SpoolTests::awaitCall;
@@ -90,6 +91,15 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
         rejected = true;
     }
     require(rejected, "surface a missing item from the local server");
+    if (serverId == "spool-fixture-server") {
+        auto first = hub.searchItems("Synthetic");
+        QEventLoop delay;
+        QTimer::singleShot(80, &delay, &QEventLoop::quit);
+        delay.exec();
+        const auto again = awaitCall("Plex repeat after cancel", hub.searchItems("Synthetic"));
+        require(!again.empty() && again.front().id == item.id, "retyping a cancelled search finds the film");
+        QCoro::waitFor(std::move(first));
+    }
     const auto results = awaitCall("plex searchItems", hub.searchItems(QStringLiteral("Synthetic")));
     require(!results.empty() && results.front().id == item.id, "search finds the same local movie");
     require(hub.capabilities().testFlag(Provider::UserItemState)

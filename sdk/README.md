@@ -48,7 +48,7 @@ assets/            icon and anything else the screens show
   remain opaque transport names; existing `.tar.zst` releases stay valid.
 - `format: 3` is the only package schema gate. The manifest has no `api` or
   `extensions` fields; packages containing either are rejected.
-- `capabilities` is required: an array of at most 25 known names, with no
+- `capabilities` is required: an array of at most 26 known names, with no
   duplicate or non-string entries. A host that does not know one refuses the
   package. Use `[]` when the provider needs none.
   Account availability is reported separately; see [Capabilities](#capabilities).
@@ -552,11 +552,11 @@ missing rows.
 
 ## Capabilities
 
-Manifest `capabilities` declares package features using these 25 names:
+Manifest `capabilities` declares package features using these 26 names:
 
 | Area | Names |
 | --- | --- |
-| Baseline account features | `search`, `userState`, `reporting`, `segments`, `groupPlayback`, `remoteControl`, `streamQuality`, `trickplay`, `speedTest`, `downloads`, `downloadTranscode`, `discovery` |
+| Baseline account features | `search`, `searchItemTypes`, `userState`, `reporting`, `segments`, `groupPlayback`, `remoteControl`, `streamQuality`, `trickplay`, `speedTest`, `downloads`, `downloadTranscode`, `discovery` |
 | Catalogue and queue | `artworkOwners`, `suggestions`, `itemActions`, `collectionEditing`, `playbackQueueReporting` |
 | Preferences and storage | `playbackPreferences`, `settingsStorage` |
 | Network and account | `remoteTargets`, `httpMetadata`, `originGrants`, `lanProbe`, `accountActivation` |
@@ -744,7 +744,13 @@ library, so a provider can use it without a host version check.
 
 `suggestions` provides a bounded recommendation set. No effective capability means
 no suggestions section; Continue Watching is not substituted. Search remains
-a bounded top-N query with progressive account delivery.
+a bounded top-N query with progressive account delivery; offering `searchItemTypes`
+says `search` honours both `includeItemTypes` and `excludeItemTypes` using
+`Item.type` names. Apply exclusions after inclusions, before the limit. Omitted
+inclusions allow every type. Spool requests up to 301 matches, including one
+extra match to tell whether the viewer has seen the entire result. When several kinds
+match, give each a place before one fills the answer. A full mixed answer
+can leave any kind incomplete.
 
 `itemActions` fetches permission-aware actions when a menu opens.
 `collectionEditing` edits container-local occurrence IDs, preserving

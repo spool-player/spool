@@ -312,7 +312,7 @@ QString LocalProvider::displayName() const
 
 Provider::Capabilities LocalProvider::capabilities() const
 {
-    return Capabilities(Search | UserItemState | PlaybackReporting);
+    return Capabilities(Search | SearchItemTypes | UserItemState | PlaybackReporting);
 }
 
 PlaybackSource *LocalProvider::playback()
@@ -953,12 +953,19 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList i
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItems(QString searchTerm, int limit)
 {
+    return searchItemsInScope(std::move(searchTerm), limit, {});
+}
+
+QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItemsInScope(
+    QString searchTerm, int limit, QString, SearchTypes types)
+{
     const QString term = searchTerm.trimmed();
     std::vector<MovieItem> matches;
     for (const Record& entry : m_records) {
         if (limit > 0 && static_cast<int>(matches.size()) >= limit)
             break;
-        if (term.isEmpty() || entry.item.title.contains(term, Qt::CaseInsensitive))
+        if (types.accepts(entry.item.itemType)
+            && (term.isEmpty() || entry.item.title.contains(term, Qt::CaseInsensitive)))
             matches.push_back(entry.item);
     }
     co_return matches;

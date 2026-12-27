@@ -48,7 +48,7 @@ public:
     {
         return QStringLiteral("Study");
     }
-    QCoro::Task<void> searchProgressively(QString query, int limit, SearchUpdate update, bool retry) override
+    QCoro::Task<void> searchProgressively(QString query, int limit, SearchUpdate update, bool retry, QString) override
     {
         Results result;
         result.value = co_await searchItems(query, limit);

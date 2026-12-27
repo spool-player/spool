@@ -4,6 +4,7 @@
 #include "../media/MediaTypes.h"
 #include "../models/MovieGridModel.h"
 #include "BrowseIndex.h"
+#include "SearchController.h"
 
 #include <QHash>
 #include <QObject>
@@ -15,6 +16,7 @@
 
 #include <deque>
 #include <map>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -25,6 +27,7 @@ class LibraryPrefetchController;
 class BrowseSessionController final : public QObject {
     Q_OBJECT
     Q_PROPERTY(Spool::MovieGridModel *items READ items CONSTANT)
+    Q_PROPERTY(Spool::SearchController *gridSearch READ gridSearch NOTIFY changed)
     Q_PROPERTY(bool loadingMore READ loadingMore NOTIFY pagingChanged)
     Q_PROPERTY(bool loadFailed READ loadFailed NOTIFY loadErrorChanged)
     Q_PROPERTY(QString loadError READ loadError NOTIFY loadErrorChanged)
@@ -214,6 +217,11 @@ public:
     void enterLibrary(const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery = {});
     bool enterItem(const MovieItem& item);
     void enterNamedCollection(const QString& viewKind, const QString& name, const QString& collectionType = {});
+    void enterSearch(SearchSource *source, const QString& query, const QString& kind, const QString& title);
+    SearchController *gridSearch() const
+    {
+        return m_gridSearch.get();
+    }
     Q_INVOKABLE void setSort(const QString& sortBy, const QString& sortOrder);
     Q_INVOKABLE void setQueryListValue(const QString& key, const QString& value, bool enabled);
     Q_INVOKABLE void setYearRange(int from, int to);
@@ -261,6 +269,7 @@ private:
     void markStale();
     void clearStale();
 
+    std::unique_ptr<SearchController> m_gridSearch;
     ItemStateLedger *m_ledger = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     bool m_showing = false;

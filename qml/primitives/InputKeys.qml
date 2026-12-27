@@ -117,8 +117,8 @@ QtObject {
         return view.currentIndex === index
     }
 
-    function selectionVisiblyUsable(view, clipItem) {
-        const selected = view.itemAtIndex(view.currentIndex)
+    function selectionVisiblyUsable(view, clipItem, footer) {
+        const selected = footer || view.itemAtIndex(view.currentIndex)
         if (!view.activeFocus || !selected)
             return false
         const rect = selected.mapToItem(clipItem, 0, 0, selected.width, selected.height)
@@ -133,7 +133,7 @@ QtObject {
         // existing preferred partial-candidate fallback usable in that case.
         if ((rect.height > view.height || rect.width > view.width) && width > 0 && height > 0) {
             const candidate = topLeftVisibleCandidate(view, clipItem)
-            return Boolean(candidate && candidate.index === view.currentIndex)
+            return Boolean(footer || (candidate && candidate.index === view.currentIndex))
         }
         return false
     }

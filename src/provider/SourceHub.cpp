@@ -179,7 +179,11 @@ struct SourceHub::SearchRun final : ItemStateFollower {
     quint64 serial = 0;
     SearchUpdate update;
     QSet<QString> unanswered;
-    QSet<QString> atLimit;
+    QSet<size_t> unansweredSlots;
+    QMap<QString, int> atLimit;
+    bool moreEpisodes = false;
+    QSet<size_t> answeredSlots;
+    QString rowKind;
     bool answered = false;
 
     // Rank before merging: the best answer wins deterministically and keeps
@@ -196,9 +200,10 @@ struct SourceHub::SearchRun final : ItemStateFollower {
         };
         std::vector<Ranked> ranked;
         QSet<QString> seen;
-        for (size_t target = 0; target < found.size(); ++target) {
-            for (size_t position = 0; position < found[target].size(); ++position) {
-                const MovieItem& item = found[target][position];
+        for (size_t slot = 0; slot < found.size(); ++slot) {
+            const size_t target = slot / 2;
+            for (size_t position = 0; position < found[slot].size(); ++position) {
+                const MovieItem& item = found[slot][position];
                 if (item.id.isEmpty() || (!kind.isEmpty() && item.itemType.compare(kind, Qt::CaseInsensitive) != 0))
                     continue;
                 const QString key = plan[target].server + QLatin1Char('\n') + SourceHub::rawId(item.id);
@@ -261,6 +266,8 @@ struct SourceHub::SearchRun final : ItemStateFollower {
         };
         std::vector<Identity> identities;
         identities.reserve(ranked.size());
+        using Key = std::pair<QString, QString>; // empty namespace for title and year
+        QMultiHash<Key, size_t> byKey;
         for (size_t index = 0; index < ranked.size(); ++index) {
             const MovieItem& item = *ranked[index].item;
             Identity candidate { index, item.itemType.toCaseFolded(), {}, {}, { index } };
@@ -284,31 +291,41 @@ struct SourceHub::SearchRun final : ItemStateFollower {
             if ((candidate.type == QStringLiteral("movie") || candidate.type == QStringLiteral("series"))
                 && item.year > 0 && !item.title.isEmpty())
                 candidate.titles.insert(item.title.toCaseFolded() + QLatin1Char('\n') + QString::number(item.year));
-            for (auto previous = identities.begin(); previous != identities.end();) {
-                bool sharedId = false;
-                bool conflict = candidate.type != previous->type;
-                for (auto id = candidate.ids.cbegin(); !conflict && id != candidate.ids.cend(); ++id) {
-                    const auto known = previous->ids.constFind(id.key());
-                    if (known != previous->ids.cend()) {
-                        conflict = known.value() != id.value();
-                        sharedId |= !conflict;
+            const auto keys = [&](auto visit) {
+                for (auto [name, id] : std::as_const(candidate.ids).asKeyValueRange())
+                    visit(Key { name, id });
+                for (const auto& title : std::as_const(candidate.titles))
+                    visit(Key { {}, title });
+            };
+            // A joined group may add keys that connect an earlier one. Keep the
+            // original order when two groups share a title but disagree on IDs.
+            for (;;) {
+                size_t match = identities.size();
+                keys([&](const Key& key) {
+                    for (size_t pos : byKey.values(key)) {
+                        const auto& other = identities[pos];
+                        if (pos >= match || other.members.empty() || other.type != candidate.type)
+                            continue;
+                        bool conflict = false;
+                        for (auto [name, id] : std::as_const(candidate.ids).asKeyValueRange())
+                            conflict |= other.ids.value(name, id) != id;
+                        if (!conflict)
+                            match = pos;
                     }
-                }
-                const bool sameTitle = candidate.titles.intersects(previous->titles);
-                if (conflict || (!sharedId && !sameTitle)) {
-                    ++previous;
-                    continue;
-                }
-                candidate.winner = std::min(candidate.winner, previous->winner);
-                candidate.ids.insert(previous->ids);
-                candidate.titles.unite(previous->titles);
-                candidate.members.insert(candidate.members.end(), previous->members.begin(), previous->members.end());
-                previous = identities.erase(previous);
-                // IDs contributed by this group can connect an earlier group.
-                previous = identities.begin();
+                });
+                if (match == identities.size())
+                    break;
+                auto& previous = identities[match];
+                candidate.winner = std::min(candidate.winner, previous.winner);
+                candidate.ids.insert(previous.ids);
+                candidate.titles.unite(previous.titles);
+                candidate.members.insert(candidate.members.end(), previous.members.begin(), previous.members.end());
+                previous.members.clear();
             }
+            keys([&](const Key& key) { byKey.insert(key, identities.size()); });
             identities.push_back(std::move(candidate));
         }
+        std::erase_if(identities, [](const Identity& group) { return group.members.empty(); });
         // A merged title keeps its best member's place, but is shown and
         // played by default from a copy that can play: lookups come last.
         const auto lookupLast = [&](size_t a, size_t b) {
@@ -2383,36 +2400,41 @@ QString SourceHub::searchSourceName(const QString& accountId) const
     return name;
 }
 
-QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, SearchUpdate update, bool retry)
+QCoro::Task<void> SourceHub::searchProgressively(
+    QString searchTerm, int limit, SearchUpdate update, bool retry, QString rowKind)
 {
     const QPointer<SourceHub> guard(this);
-    const quint64 serial = ++m_searchSerial;
-    auto previous = std::exchange(m_retrySearch, {});
+    const bool grid = !rowKind.isEmpty();
+    const QString scope = grid ? QStringLiteral("search-grid") : QStringLiteral("search");
+    const quint64 serial = ++m_searchSerial[grid];
+    auto previous = std::exchange(m_retrySearch[grid], {});
     for (const Entry& entry : std::as_const(m_entries))
-        m_registry->cancelSourceScope(entry.accountId, QStringLiteral("search"));
+        m_registry->cancelSourceScope(entry.accountId, scope);
     auto plan = co_await searchPlan();
-    if (!guard || serial != m_searchSerial)
+    if (!guard || serial != m_searchSerial[grid])
         co_return;
     // Retain each successful account's original rows so a retry still ranks
     // and merges all copies together. Never reuse another viewer's rows.
-    const bool resume
-        = retry && previous && !previous->update && previous->plan == plan && previous->query == folded(searchTerm);
+    const bool resume = retry && previous && !previous->update && previous->plan == plan && previous->rowKind == rowKind
+        && previous->query == folded(searchTerm);
     auto run = resume ? std::move(previous) : std::make_shared<SearchRun>(m_ledger);
     run->plan = std::move(plan);
     run->query = folded(searchTerm);
     run->limit = limit;
     run->providerLimit = limit;
     run->serial = serial;
+    run->scope = scope;
+    run->rowKind = std::move(rowKind);
     run->update = std::move(update);
     if (run->plan.empty()) {
         run->update({});
         co_return;
     }
-    m_retrySearch = run;
+    m_retrySearch[grid] = run;
     co_await runSearch(run, std::move(searchTerm));
     run->update = {};
-    if (guard && serial == m_searchSerial && run->unanswered.isEmpty())
-        m_retrySearch.reset();
+    if (guard && serial == m_searchSerial[grid] && run->unanswered.isEmpty())
+        m_retrySearch[grid].reset();
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::searchForControl(
@@ -2443,21 +2465,47 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::searchForControl(
 QCoro::Task<void> SourceHub::runSearch(std::shared_ptr<SearchRun> run, QString searchTerm)
 {
     const QPointer<SourceHub> guard(this);
-    run->found.resize(run->plan.size());
+    run->found.resize(run->plan.size() * 2);
     // Every account is asked before any answer is awaited, and each answer
     // is shown as it lands rather than when the slowest server is done.
     std::vector<QCoro::Task<void>> pending;
-    const auto retry = run->unanswered;
     for (size_t index = 0; guard && index < run->plan.size(); ++index) {
-        if (retry.isEmpty() || retry.contains(run->plan[index].accountId))
-            pending.push_back(searchOne(run, index, searchTerm));
+        auto *p = source(run->plan[index].accountId);
+        const bool typed = p && p->capabilities().testFlag(Provider::SearchItemTypes);
+        auto ask = [&](size_t slot, SearchTypes types) {
+            // A server that was still opening may now accept both questions.
+            if (!run->answeredSlots.contains(slot))
+                pending.push_back(searchOne(run, slot, searchTerm, std::move(types)));
+        };
+        SearchTypes types;
+        if (typed && !run->kind.isEmpty()) {
+            QString type = run->kind;
+            for (const auto& names : searchKinds)
+                for (const auto& name : names)
+                    if (name.compare(type, Qt::CaseInsensitive) == 0)
+                        type = name;
+            types.include = { type };
+        } else if (typed && !run->rowKind.isEmpty()) {
+            if (run->rowKind == "other") {
+                for (auto [kind, names] : searchKinds.asKeyValueRange())
+                    if (kind != "other")
+                        types.exclude.append(names);
+            } else
+                types.include = searchKinds.value(run->rowKind);
+        } else if (typed) {
+            types.exclude = searchKinds.value("episodes");
+            ask(index * 2 + 1, { types.exclude, {} });
+        }
+        ask(index * 2, types);
     }
     for (auto& task : pending)
         co_await std::move(task);
 }
 
-QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t index, QString searchTerm)
+QCoro::Task<void> SourceHub::searchOne(
+    std::shared_ptr<SearchRun> run, size_t slot, QString searchTerm, SearchTypes types)
 {
+    const size_t index = slot / 2;
     const QString accountId = run->plan[index].accountId;
     const QPointer<Provider> provider = source(accountId);
     const QPointer<SourceHub> guard(this);
@@ -2465,12 +2513,25 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
     std::optional<std::vector<MovieItem>> items;
     if (provider && provider->search()) {
         try {
+            const int limit = run->providerLimit;
             items = co_await provider->search()->searchItemsInScope(
-                searchTerm, run->providerLimit, run->scope.isEmpty() ? QStringLiteral("search") : run->scope);
+                searchTerm, limit + (run->serial && limit > 0), run->scope, types);
+            std::erase_if(*items, [&](const auto& item) { return !types.accepts(item.itemType); });
+            const bool full = limit > 0 && int(items->size()) > limit;
+            if (full)
+                items->resize(size_t(limit));
+            if (!run->rowKind.isEmpty())
+                std::erase_if(*items, [&](const auto& item) { return searchKindOf(item.itemType) != run->rowKind; });
+            if (full) {
+                if (slot % 2 == 0)
+                    run->atLimit.insert(accountId, int(items->size()));
+                if (types.exclude.isEmpty() && run->rowKind.isEmpty())
+                    run->moreEpisodes = true;
+            }
         } catch (const std::exception& error) {
-            if (!run->scope.isEmpty() && run->plan.size() == 1)
+            if (!run->serial && run->plan.size() == 1)
                 throw;
-            if (!guard || (run->serial && run->serial != m_searchSerial))
+            if (!guard || (run->serial && run->serial != m_searchSerial[!run->rowKind.isEmpty()]))
                 co_return;
             const auto code = QString::fromUtf8(error.what());
             if (provider && source(accountId) == provider
@@ -2479,24 +2540,26 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
             qWarning().noquote() << "hub: search results unavailable from" << failureSource(guard, accountId, error);
         }
     }
-    if (!guard || (run->serial && run->serial != m_searchSerial))
+    if (!guard || (run->serial && run->serial != m_searchSerial[!run->rowKind.isEmpty()]))
         co_return;
     // A stopped source can finish with either a stale reply or a cancellation.
     if (!items || !provider || source(accountId) != provider) {
+        run->unansweredSlots.insert(slot);
         run->unanswered.insert(accountId);
     } else {
-        if (run->providerLimit > 0 && items->size() >= size_t(run->providerLimit))
-            run->atLimit.insert(accountId);
+        run->answeredSlots.insert(slot);
         // The always-present downloads library only contributes when it has a match.
         run->answered |= run->plan[index].saved || !items->empty();
-        run->found[index] = scopedRows(std::move(*items), accountId, read);
-        run->unanswered.remove(accountId);
+        run->found[slot] = scopedRows(std::move(*items), accountId, read);
+        run->unansweredSlots.remove(slot);
+        if (!run->unansweredSlots.contains(index * 2) && !run->unansweredSlots.contains(index * 2 + 1))
+            run->unanswered.remove(accountId);
     }
     if (run->update) {
         QHash<QString, QStringList> alternates;
         auto merged = run->merged(&alternates);
         rememberAlternates(*run, alternates);
-        QSet<QString> signIn;
+        QSet<QString> signIn, stopped;
         if (!run->unanswered.isEmpty()) {
             for (const auto& value : m_registry->accounts()) {
                 const auto account = value.toMap();
@@ -2504,14 +2567,14 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
                 if (run->unanswered.contains(id) && account.value(QStringLiteral("needsSignIn")).toBool())
                     signIn.insert(id);
             }
+            for (const auto& id : std::as_const(run->unanswered))
+                if (!source(id))
+                    stopped.insert(id);
         }
-        QSet<QString> stopped;
-        for (const auto& id : std::as_const(run->unanswered)) {
-            if (!source(id))
-                stopped.insert(id);
-        }
-        run->update(
-            { std::move(merged), run->unanswered, std::move(signIn), run->answered, run->atLimit, std::move(stopped) });
+        const bool partial = std::any_of(run->unansweredSlots.cbegin(), run->unansweredSlots.cend(),
+            [&](size_t slot) { return run->answeredSlots.contains(slot ^ 1); });
+        run->update({ std::move(merged), run->unanswered, std::move(signIn), run->answered, run->atLimit,
+            std::move(stopped), run->moreEpisodes, partial });
     }
 }
 

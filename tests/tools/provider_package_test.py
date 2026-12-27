@@ -85,7 +85,7 @@ class ValidateTest(unittest.TestCase):
                 self.rejects(with_optional(invalid), "apabilit")
 
     def test_capability_declarations_are_known_unique_strings(self):
-        declarations = ["search", "speedTest", "suggestions", "settingsStorage"]
+        declarations = ["search", "searchItemTypes", "speedTest", "suggestions", "settingsStorage"]
         package = files(**{"manifest.json": json.dumps(manifest(capabilities=declarations)).encode()})
         self.assertEqual(tool.validate(package)["capabilities"], declarations)
         for invalid in (None, {}, True, "speedTest", ["unknown"], ["search", "search"],
