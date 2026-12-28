@@ -12,6 +12,11 @@ ListView {
     // ListView converts JavaScript arrays into an opaque instance model.
     // Supply a lookup callback when navigation needs to inspect their entries.
     property var entryProvider: null
+    // Instead of a model, for an array that is made anew while the list is
+    // open: a new model puts a ListView on its first row, and the selection
+    // belongs on its entry, wherever that is now.
+    property var entries: null
+    property var shownEntries: []
     property var rowEnabled: function (entry, index) {
         return !(entry && (entry.section || entry.enabled === false || entry.actionable === false))
     }
@@ -115,6 +120,17 @@ ListView {
         return true
     }
 
+    onEntriesChanged: {
+        if (!entries)
+            return
+        const nameOf = entry => entry && entry.label || entry
+        const row = currentIndex
+        const name = nameOf(shownEntries[row])
+        model = shownEntries = entries
+        const now = nameOf(entries[row]) === name ? row : entries.findIndex(entry => nameOf(entry) === name)
+        currentIndex = now < 0 ? Math.min(row, count - 1) : now
+        clampEnabled()
+    }
     onCountChanged: clampEnabled()
     onCurrentIndexChanged: if (autoPositionCurrentItem && currentIndex >= 0 && height > 0)
                                positionViewAtIndex(currentIndex, ListView.Contain)

@@ -44,6 +44,10 @@ TestCase {
             created = name
         }
         signal groupChanged
+        property string currentGroupName: "Film night"
+        property string groupState: "Playing"
+        property int participantCount: 2
+        property var participants: ["Anna", "Ben"]
         function refreshGroups() {
             ++refreshCount
         }
@@ -556,6 +560,78 @@ TestCase {
         touch.press(0, testCase, 300, 600).commit()
         touch.release(0, testCase, 300, 600).commit()
         compare(page.opened, 1, "with the menu gone the page has its touches back")
+    }
+
+    // Somebody joins, the group pauses, another account answers: the row the
+    // viewer is on stays, and OK runs what it says.
+    function test_groupMenuKeepsItsRow() {
+        capabilities.groupPlayback = true
+        group.enabled = true
+        bar.openGroupMenu()
+        tryVerify(() => bar.groupMenuOpen)
+        const menu = findChild(bar, "groupMenu")
+        const list = findChild(bar, "groupMenuList")
+        tryVerify(() => list.activeFocus)
+        const selected = () => {
+            compare(menu.currentIndex, list.currentIndex)
+            return menu.entries[list.currentIndex]
+        }
+        compare(selected().kind, "repeat")
+        menu.routeKey(Qt.Key_Down, "press", false)
+        menu.routeKey(Qt.Key_Down, "press", false)
+        compare(selected().kind, "ignoreWait")
+        group.groupState = "Paused"
+        group.groupChanged()
+        compare(selected().kind, "ignoreWait")
+        group.participants = []
+        group.groupChanged()
+        compare(selected().kind, "ignoreWait", "a line less above it")
+        menu.closeMenu()
+        group.enabled = false
+        const found = id => ({
+            id: id,
+            name: id,
+            participants: ["Anna"],
+            accountLabel: "Cinema"
+        })
+        providers.accounts = [
+                    {
+                        id: "a",
+                        label: "",
+                        providerName: "Cinema",
+                        running: true,
+                        enabled: true,
+                        capabilities: capabilities
+                    }
+                ]
+        bar.openGroupMenu()
+        compare(selected().kind, "create")
+        group.groups = [found("one"), found("two")]
+        compare(selected().groupId, "one", "the groups that opening asked for are there")
+        menu.routeKey(Qt.Key_Down, "press", false)
+        group.groups = [found("new"), found("one"), found("two")]
+        compare(selected().groupId, "two")
+        menu.routeKey(Qt.Key_Down, "press", false)
+        group.groups = []
+        compare(selected().kind, "create")
+    }
+
+    function test_moreMenuKeepsItsRow() {
+        capabilities.groupPlayback = true
+        remote.available = true
+        bar.downloadsAvailable = true
+        bar.openFilesAvailable = true
+        bar.width = 285
+        bar.openMoreMenu()
+        const list = findChild(bar, "navMoreMenuList")
+        compare(list.count, 4)
+        for (let step = 0; step < 3; ++step)
+            list.routeKey(Qt.Key_Down, "press", false)
+        compare(bar.moreEntries[list.currentIndex].id, "openFiles")
+        bar.width = 300
+        compare(list.count, 3, "Downloads have a button of their own now")
+        compare(bar.moreEntries[list.currentIndex].id, "openFiles")
+        bar.closeMoreMenu(false)
     }
 
     function cleanup() {
