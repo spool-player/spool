@@ -48,6 +48,8 @@ ListView {
             return null
         if (entryProvider)
             return entryProvider(index)
+        if (entries)
+            return shownEntries[index]
         if (model && model.get)
             return model.get(index)
         return null

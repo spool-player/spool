@@ -638,6 +638,9 @@ TestCase {
         bar.width = 300
         compare(list.count, 3, "Downloads have a button of their own now")
         compare(bar.moreEntries[list.currentIndex].id, "openFiles")
+        bar.openFilesEnabled = false
+        compare(bar.moreEntries[list.currentIndex].id, "group", "the selected action became unavailable")
+        bar.openFilesEnabled = true
         bar.closeMoreMenu(false)
     }
 
