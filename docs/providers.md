@@ -690,9 +690,11 @@ an artificial download endpoint. It never falls back to downloading a whole
 file when a server ignores Range.
 
 `SourceHub` probes enabled accounts one at a time after five idle seconds.
-Starting playback or other foreground loading cancels an in-flight probe;
+Starting playback, a download or other foreground loading cancels an in-flight probe;
 pending probes resume when idle. Account removal/restart discards its result.
-Probe and playback evidence expires after 24 hours. Spool reuses it for the
+Probe and playback evidence expires after 24 hours. A start of the app measures
+again when the last test is over an hour old, unless the server was faster than
+any film needs. Spool reuses it for the
 same origin and network medium when the platform reports one.
 Failure leaves playback usable and keeps earlier valid evidence.
 
@@ -706,7 +708,10 @@ set. Memory-cache artwork hits and local-file decoding do not set it.
 
 The benchmark warms 512 KiB and always measures one, two and four requests.
 Generated endpoints use adaptive 4/8/16/32 MiB batches, preserving common server
-buffer size classes. Range batches adapt from 256 KiB to 4 MiB.
+buffer size classes. Range batches start between 256 KiB and 4 MiB and grow with
+the link, up to the size of the file or 64 MiB. HTTP/2 carries all of these over
+one connection, so a slow or distant HTTP/2 server gets one more round of four
+requests over separate HTTP/1.1 connections.
 Each operating point aims for 400 ms locally and 800 ms on higher-latency
 links with sustained delivery, up to 64 MiB or 2.5 seconds per point inside
 the 15-second operation deadline. Spool measures payload delivered after

@@ -2342,6 +2342,17 @@ bool ProviderRegistry::updatePlaybackNetworkProfile(
     return true;
 }
 
+bool ProviderRegistry::speedTestRecent(const QString& accountId) const
+{
+    const qint64 since = QDateTime::currentMSecsSinceEpoch() - 60 * 60 * 1000;
+    return std::ranges::any_of(playbackNetworkProfile(accountId).value(QStringLiteral("transport-samples")).toList(),
+        [&](const QVariant& point) {
+            const auto sample = point.toMap();
+            return sample.value(QStringLiteral("source")).toInt() == 1
+                && sample.value(QStringLiteral("updated-at-ms")).toLongLong() > since;
+        });
+}
+
 bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantMap& result)
 {
     const QUrl origin(result.value(QStringLiteral("origin")).toString());

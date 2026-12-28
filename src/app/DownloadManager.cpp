@@ -1852,6 +1852,8 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
     job->reply = reply;
     reply->setReadBufferSize(64 * 1024);
     Http::watchDownloadStall(reply, 60000);
+    if (m_sources)
+        m_sources->holdSpeedTests(reply);
     // Downloads may be throttled by the server or storage. They can prove
     // the link is faster than a probe, never that it is slower.
     connect(reply, &QNetworkReply::downloadProgress, this,

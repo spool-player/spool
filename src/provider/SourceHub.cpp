@@ -871,7 +871,8 @@ void SourceHub::addSource(Provider *provider)
     const auto profile = m_registry->playbackNetworkProfile(accountId);
     auto& restored = m_entries[prefixOf(accountId)];
     restored.measuredBitrate = profile.value(QStringLiteral("measured-bitrate")).toLongLong();
-    if (restored.measuredBitrate > 0)
+    // Above any film's rate there is nothing to gain from asking again.
+    if (restored.measuredBitrate > 200'000'000 || m_registry->speedTestRecent(accountId))
         restored.speedState = Entry::SpeedState::Complete;
     connect(provider, &Provider::capabilitiesChanged, this, [this, accountId, provider] {
         if (!provider->capabilities().testFlag(Provider::SpeedTest)) {
@@ -1725,6 +1726,17 @@ void SourceHub::setPlaybackActive(bool active)
     emit streamingQualityChanged();
 }
 
+void SourceHub::holdSpeedTests(QObject *transfer)
+{
+    ++m_transfers;
+    cancelSpeedTest();
+    connect(transfer, &QObject::destroyed, this, [this] {
+        if (--m_transfers == 0)
+            m_speedTestTimer.start(5000);
+    });
+    emit streamingQualityChanged();
+}
+
 void SourceHub::noteDownloadSpeed(const QString& itemId, const QUrl& url, qint64 bitsPerSecond)
 {
     const QString account = accountOf(itemId);
@@ -1766,7 +1778,7 @@ void SourceHub::refreshSpeedTests()
 
 void SourceHub::startNextSpeedTest()
 {
-    if (m_playbackActive || !m_speedTestAccount.isEmpty())
+    if (m_playbackActive || m_transfers > 0 || !m_speedTestAccount.isEmpty())
         return;
     for (Provider *provider : sources()) {
         if (!provider->capabilities().testFlag(Provider::SpeedTest))

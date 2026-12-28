@@ -9,6 +9,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QNetworkInformation>
 #include <QTemporaryDir>
 
 #include <algorithm>
@@ -168,6 +169,11 @@ export function createSource(configuration) {
         require(!SpoolTests::waitForEvent([&] { return started > 0; }, 500),
             "even an explicit refresh waits for unmetered data");
         hub.setMetered(false);
+        auto *transfer = new QObject(&hub);
+        hub.holdSpeedTests(transfer);
+        hub.refreshSpeedTests();
+        require(!SpoolTests::waitForEvent([&] { return started > 0; }, 500), "no test runs beside a download");
+        delete transfer;
         waitUntil(settled, "idle explicit probes complete serially and commit their results");
         require(active == 0, "all probes settle");
         require(started == 3, "Measure again tests every account when unmetered");
@@ -566,6 +572,46 @@ export function createSource(configuration) {
                                     { "ttfb-ms", 10.0 } },
                             } } }),
             "invalid http-version in probe sample must be rejected");
+    }
+    {
+        DatabaseManager database;
+        require(database.initialize(databasePath), "database opens for an earlier evening's speed");
+        auto root = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync("providers/accounts/2")).toUtf8())
+                        .object();
+        auto profiles = root.value("networkProfiles").toObject();
+        const qint64 measured = QDateTime::currentMSecsSinceEpoch() - 2LL * 60 * 60 * 1000;
+        QVariantMap sample = transportSample(330'000);
+        sample["source"] = 1;
+        sample["updated-at-ms"] = measured;
+        const int medium
+            = QNetworkInformation::instance() ? int(QNetworkInformation::instance()->transportMedium()) : 0;
+        profiles.insert(melbourneEndpoint,
+            QJsonObject { { "format", 3 }, { "medium", medium }, { "last-selected-requests", 1 },
+                { "updated-at-ms", measured },
+                { "transport-samples", QJsonArray { QJsonObject::fromVariantMap(sample) } } });
+        root.insert("networkProfiles", profiles);
+        QVariantMap settings { { "providers/accounts/2",
+            QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)) } };
+        QCoro::waitFor(database.saveSettings(std::move(settings)));
+    }
+    {
+        DatabaseManager database;
+        require(database.initialize(databasePath), "database reopens with an earlier evening's speed");
+        ProviderRegistry registry(&database);
+        registry.setInstallDirectory(installs);
+        registry.loadModules();
+        SourceHub hub(&registry);
+        QCoro::waitFor(registry.restore());
+        hub.setPlaybackActive(true);
+        waitUntil([&] { return hub.sources().size() == 3; }, "accounts restore with an earlier evening's speed");
+        require(hub.speedTestDescription().contains("Connection speed: 2.6 Mbps"), "it still counts until then");
+        bool again = false;
+        QObject::connect(&hub, &SourceHub::accountEvent, &hub, [&](const QString& account, const QString& type) {
+            again |= account == melbourne && type == "probeFinished";
+        });
+        hub.setPlaybackActive(false);
+        waitUntil([&] { return again && hub.speedTestDescription().contains("Connection speed: 168 Mbps"); },
+            "a speed from hours ago is measured again and gives way to the better one");
     }
     return 0;
 }
