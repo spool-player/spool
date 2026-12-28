@@ -54,6 +54,39 @@ SPOOL_TEST_MAIN("source-hub")
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
     {
         SpoolTests::SearchFixture fixture;
+        fixture.add("Viewer", "Study", { { "failureCode", "offline" } });
+        const auto fallback = [&] {
+            QCoro::waitFor(fixture.hub.fetchLibraryListing());
+            return fixture.hub.serversUnavailable();
+        };
+        require(!fallback(), "no downloads keeps the usual server warning");
+        fixture.downloads.setDownloadedFiles({ QVariantMap { { "path", "content://test/film" } } });
+        require(fallback(), "Downloads alone cannot count as a server answering");
+        fixture.add("Other", "Kitchen", { { "libraries", QVariantList {} } });
+        require(!fallback(), "one server answering restores the usual Home");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        const auto id = fixture.add("Viewer", "Study");
+        fixture.registry.updateConfiguration(id, { { "describeFailure", "offline" } });
+        waitUntil([&] { return CredentialStore::load(id).contains("describeFailure"); }, "failed startup saved");
+        ProviderRegistry restored(&fixture.database);
+        restored.setInstallDirectory(fixture.directory.filePath("providers"));
+        restored.loadModules();
+        SourceHub hub(&restored);
+        fixture.downloads.setDownloadedFiles({ QVariantMap { { "path", "content://test/film" } } });
+        hub.addSource(&fixture.downloads);
+        QCoro::waitFor(restored.restore());
+        QCoro::waitFor(hub.fetchLibraryListing());
+        require(!hub.source(id) && hub.serversUnavailable(), "failed starts count without a catalog");
+        bool retried = false;
+        QObject::connect(&restored, &ProviderRegistry::accountChanged, &hub,
+            [&](const AccountTransition& change) { retried |= change.to == AccountPhase::Starting; });
+        hub.retryServers();
+        waitUntil([&] { return retried && hub.serversUnavailable(); }, "retry attempts a fresh start");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
         const auto id = fixture.add("Viewer", "Study", { { "saved", true } });
         waitUntil([&] { return CredentialStore::load(id).contains("saved"); }, "saved before restart");
         ProviderRegistry restored(&fixture.database);

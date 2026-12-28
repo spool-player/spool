@@ -172,7 +172,8 @@ KeyRouter {
     readonly property var routeArgs: Router.args || ({})
     // Routes that stand outside browsing: no rail, no now-playing chrome.
     readonly property bool setupRoute: chromeRoute === "addProvider" || chromeRoute === "providerScreen"
-    readonly property bool signedIn: Providers.hasAccounts || Downloads.jobs.some(job => job.state === "complete")
+    readonly property bool signedIn: Providers.offline || Providers.hasAccounts || Downloads.jobs.some(job => job.state
+                                                                                                              === "complete")
     onRouteChanged: {
         pageBack.exitArmedAt = 0
         if (itemMenuOpen)
@@ -235,14 +236,17 @@ KeyRouter {
     readonly property bool otherOverlayInputOwned: navBar.menuOpen || layerInputOwned
     // A source installed again can bring its viewers back: ask as at a start.
     readonly property bool choicePending: Providers.startupChoicePending
-    onChoicePendingChanged: if (choicePending && App.initialized && Providers.restored)
+    onChoicePendingChanged: if (choicePending && !Providers.offline && App.initialized && Providers.restored)
                                 goHome()
-    readonly property bool layerInputOwned: startupFailurePending || Providers.startupChoicePending
-                                            || startupSplash.visible || updateDialog.open || tlsTrustPending
-                                            || networkConsentPending || remoteGroupConfirmationPending
-                                            || providerOverlay !== null || playProblemPending || Downloads.opened
-                                            || itemMenuOpen || mediaInfoVisible || pageInputOwned || (
-                                                videoSurface.active && videoSurface.modalInputActive) || openMenu.opened
+    // A deferred viewer choice can wait until the next visit to Accounts.
+    readonly property bool choosingViewer: choicePending && route === "accounts"
+    readonly property bool layerInputOwned: startupFailurePending || choosingViewer || startupSplash.visible
+                                            || updateDialog.open || tlsTrustPending || networkConsentPending
+                                            || remoteGroupConfirmationPending || providerOverlay !== null
+                                            || playProblemPending || Downloads.opened || itemMenuOpen
+                                            || mediaInfoVisible || pageInputOwned || (videoSurface.active
+                                                                                      && videoSurface.modalInputActive)
+                                            || openMenu.opened
     // Something opened from another app plays over a form; a drop waits for it.
     readonly property bool formInputOwned: shortcutsHelpOpen || (!(fileDropDialog && fileDropDialog.openingFromOutside)
                                                                  && (textInputActive || setupRoute))
@@ -618,6 +622,12 @@ KeyRouter {
 
     Connections {
         target: Providers
+        function onOfflineChanged() {
+            if (Providers.restored && !Providers.offline && root.route === "home" && !root.signedIn &&
+                    !root.overlayInputOwned)
+
+                Router.reset(root.defaultRoute())
+        }
         function onRestoredChanged() {
             if (App.initialized)
                 root.applyInitializedRoute()
@@ -755,7 +765,9 @@ KeyRouter {
         if (!Providers.restored)
             return
         // A recovered page must never bypass a server's startup viewer choice.
-        if (Providers.startupChoicePending)
+        if (Providers.offline)
+            Router.reset("home")
+        else if (Providers.startupChoicePending)
             Router.reset("accounts", {
                              "startup": true
                          })
@@ -1031,7 +1043,7 @@ KeyRouter {
     }
 
     function goHome() {
-        if (Providers.startupChoicePending) {
+        if (Providers.startupChoicePending && !Providers.offline) {
             Router.reset("accounts", {
                              "startup": true
                          })
@@ -1408,7 +1420,7 @@ KeyRouter {
     }
 
     function focusNavBar() {
-        if (setupRoute || Providers.startupChoicePending || !navBar.visible)
+        if (setupRoute || root.choosingViewer || !navBar.visible)
             return
         const page = routeStack.activeItem
         if (page && page.revealHeader)
@@ -1604,20 +1616,20 @@ KeyRouter {
                 openFilesEnabled: !root.openEntryBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left
-                width: !root.navBarAtSide ? parent.width : root.setupRoute || Providers.startupChoicePending ? 0 :
-                                                                                                               Math.max(Metrics.topBarHeightPx,
-                                                                                                                        Metrics.touchTargetPx
-                                                                                                                        + Metrics.scaled(
-                                                                                                                            10))
+                width: !root.navBarAtSide ? parent.width : root.setupRoute || root.choosingViewer ? 0 : Math.max(
+                                                                                                        Metrics.topBarHeightPx,
+                                                                                                        Metrics.touchTargetPx
+                                                                                                        + Metrics.scaled(
+                                                                                                            10))
                 // Keep this as ordinary geometry. Conditional anchor bindings are
                 // not ordered when the initial compact lane settles to the real
                 // window lane; top and bottom can briefly coexist and leave the
                 // bar stretched across the viewport.
                 y: root.navBarAtBottom ? Math.max(0, parent.height - height) : 0
-                height: root.setupRoute || Providers.startupChoicePending ? 0 : root.navBarAtSide ? parent.height :
-                                                                                                    Metrics.topBarHeightPx
+                height: root.setupRoute || root.choosingViewer ? 0 : root.navBarAtSide ? parent.height :
+                                                                                         Metrics.topBarHeightPx
                 edge: root.navBarAtSide ? "left" : root.navBarAtBottom ? "bottom" : "top"
-                visible: !root.setupRoute && !Providers.startupChoicePending
+                visible: !root.setupRoute && !root.choosingViewer
                 z: 1
                 // Same reason as the height above: the rail marks where you are,
                 // not where you are going, so it does not blink its selection off
@@ -1671,7 +1683,7 @@ KeyRouter {
                 group: ProviderCapabilities.groupPlayback && Group.enabled ? Group : null
                 localItem: PlayQueue.currentEntry
                 isTV: Platform.isTV
-                browsing: !root.setupRoute && !Providers.startupChoicePending
+                browsing: !root.setupRoute && !root.choosingViewer
                 keyboardVisible: Qt.inputMethod.visible
                 playbackTransition: App.playbackTransition
                 remoteControlsOpen: root.chromeRoute === "remoteControl" || navBar.remoteMenuOpen

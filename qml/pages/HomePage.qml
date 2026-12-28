@@ -13,17 +13,23 @@ FocusScope {
     property var shell
     property var uiTransitionToken: 0
     readonly property bool directionRelease: rows.directionRelease
-    readonly property bool pendingContent: !Providers.restored || Home.loading || (Providers.accounts || []).some(
-                                               account => account.enabled && !account.removing && !account.needsSignIn
-                                                          && account.connectionState === "starting")
+    readonly property bool downloadsOnly: Providers.offline || Sources.serversUnavailable
+    readonly property bool pendingContent: {
+        if (downloadsOnly)
+            return false
+        return !Providers.restored || Home.loading || (Providers.accounts || []).some(account => {
+            return account.enabled && !account.removing && !account.needsSignIn && account.connectionState
+                    === "starting"
+        })
+    }
     readonly property bool hasHomeContent: Home.libraries.count > 0 || Home.resumeItems.count > 0 || Home.nextUpItems.count
                                            > 0 || latestRows.some(row => row.model && row.model.count > 0)
     readonly property bool initialLoading: pendingContent && !hasHomeContent && !hasRetry
     readonly property var homeRows: buildSections()
     readonly property bool hasRetry: homeRows.retryAccounts.size > 0
-    readonly property bool noLibraries: Providers.hasAccounts && !pendingContent && !hasHomeContent &&
-                                        !hasHiddenLibraries && !hasRetry && !LiveTv.onNow.count
-    readonly property string connectionWarning: (Providers.accounts || []).filter(account => {
+    readonly property bool noLibraries: !downloadsOnly && Providers.hasAccounts && !pendingContent && !hasHomeContent
+                                        && !hasHiddenLibraries && !hasRetry && !LiveTv.onNow.count
+    readonly property string connectionWarning: downloadsOnly ? "" : (Providers.accounts || []).filter(account => {
         return account.enabled && (account.needsSignIn || (!pendingContent && account.connectionState === "failed" &&
                                                            !homeRows.retryAccounts.has(account.id)))
     }).map(account => {
@@ -125,7 +131,7 @@ FocusScope {
                           })
         }
         const retryAccounts = new Set()
-        const failed = Home.failedRows
+        const failed = downloadsOnly ? {} : Home.failedRows
         const eligible = new Set((Providers.accounts || []).filter(a => a.enabled && !a.needsSignIn).map(a => a.id))
         sections.forEach((section, index) => {
             if (!failed[section.key] || section.enabled === false || section.model.count || section.reserveWhenEmpty)
@@ -260,10 +266,18 @@ FocusScope {
         return rows.routeKey(key, phase, repeat)
     }
 
+    function headerClicked() {
+        if (Providers.offline)
+            Providers.tryToConnect()
+        else if (Sources.serversUnavailable)
+            Sources.retryServers()
+        else if (shell)
+            shell.pushRoute("accounts")
+    }
+
     function activate() {
         if (accountsButton.activeFocus) {
-            if (shell)
-                shell.pushRoute("accounts")
+            headerClicked()
             return
         }
         if (allProvidersButton.activeFocus) {
@@ -287,6 +301,14 @@ FocusScope {
         return rows.activeFocus ? rows.currentItem() : ({})
     }
     Component.onCompleted: rows.reset()
+
+    function repairFocus() {
+        if (activeFocus && (!rows.activeFocus || !rows.repair()) && !(headerAction && headerAction.activeFocus))
+            focusInitial()
+    }
+    onHeaderActionChanged: Qt.callLater(repairFocus)
+    onHasHomeContentChanged: Qt.callLater(repairFocus)
+    onInitialLoadingChanged: Qt.callLater(repairFocus)
 
     function refreshOnNow() {
         if (ProviderCapabilities.liveTv)
@@ -325,7 +347,10 @@ FocusScope {
         RowLayout {
             Layout.fillWidth: true
             AppText {
-                text: qsTr("Home")
+                text: Providers.offline ? qsTr("You are offline") : qsTr("Home")
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+                wrapMode: Text.WordWrap
                 font.pixelSize: Metrics.titleSizePx
                 Layout.fillWidth: true
             }
@@ -346,14 +371,14 @@ FocusScope {
             }
             ActionButton {
                 id: allProvidersButton
-                visible: Home.providerScopeMessage.length > 0
+                visible: !root.downloadsOnly && Home.providerScopeMessage.length > 0
                 text: qsTr("See all")
                 onClicked: Home.showAllProviders()
             }
         }
         SecondaryText {
             Layout.fillWidth: true
-            visible: Home.providerScopeMessage.length > 0
+            visible: !root.downloadsOnly && Home.providerScopeMessage.length > 0
             text: Home.providerScopeMessage
             wrapMode: Text.WordWrap
             maximumLineCount: 4
@@ -362,21 +387,25 @@ FocusScope {
         }
         RowLayout {
             Layout.fillWidth: true
-            visible: root.connectionWarning.length > 0 || root.noLibraries
+            visible: root.downloadsOnly || root.connectionWarning.length > 0 || root.noLibraries
             spacing: Metrics.gapPx
             SecondaryText {
                 Layout.fillWidth: true
-                text: root.connectionWarning || qsTr(
-                          "No libraries available. Check library access on your server or add a source in Accounts.")
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+                text: Providers.offline ? qsTr("Showing only what you have downloaded.") : Sources.serversUnavailable
+                                          ? qsTr("None of your servers is answering. Here is what you have downloaded.") :
+                                            root.connectionWarning || qsTr(
+                                                "No libraries available. Check library access on your server or add a source in Accounts.")
                 font.pixelSize: Metrics.bodySizePx
                 color: root.connectionWarning ? Theme.errorText : Theme.textSecondary
                 wrapMode: Text.WordWrap
             }
             ActionButton {
                 id: accountsButton
-                text: qsTr("Accounts")
-                onClicked: if (root.shell)
-                               root.shell.pushRoute("accounts")
+                text: Providers.offline ? qsTr("Try to connect") : Sources.serversUnavailable ? qsTr("Try again") : qsTr(
+                                                                                                    "Accounts")
+                onClicked: root.headerClicked()
             }
         }
     }
@@ -413,7 +442,7 @@ FocusScope {
         anchors.topMargin: Metrics.scaled(8)
         shell: root.shell
         sections: root.homeRows.sections
-        loading: Home.loading
+        loading: !root.downloadsOnly && Home.loading
         refreshable: true
         onRefreshRequested: App.refreshHome()
         contextReturnRoute: "home"

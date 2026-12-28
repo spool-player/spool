@@ -578,7 +578,8 @@ AppController::AppController(
         // the library list and home rows are rebuilt too.
         m_home->invalidate();
         loadLibraries();
-        refreshBrowse();
+        if (!m_provider->offline())
+            refreshBrowse();
     });
     connect(m_provider, &Provider::userStateChanged, this, [this](const QString& itemId, const UserState& state) {
         // Every copy shows it already; only rows it may join or leave are
@@ -3011,10 +3012,16 @@ void AppController::refreshBrowse()
         return search->submit();
     const QString libraryId = m_browse->libraryId();
     const QString containerId = m_browse->containerId();
+    // A different server may have returned first. Keep the open page until
+    // its own account can refresh it.
+    const QString owner = m_provider->ownerOf(libraryId.isEmpty() ? containerId : libraryId);
+    if (!owner.isEmpty() && m_provider->accountEnabled(owner) && !m_provider->source(owner))
+        return;
     // Rows stay up while their replacements load, unless what they came from is gone.
     const bool available = libraryId.isEmpty()
         ? !containerId.isEmpty() && m_provider->source(m_provider->accountOf(containerId))
-        : !m_libraries.libraryById(libraryId).id.isEmpty();
+        : !m_libraries.libraryById(libraryId).id.isEmpty()
+            || (m_librariesLoading && m_provider->source(m_provider->accountOf(libraryId)));
     beginBrowse(available ? BrowseLoad::Refresh : BrowseLoad::Reset);
 }
 

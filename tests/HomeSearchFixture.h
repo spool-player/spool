@@ -48,6 +48,8 @@ private:
 class HomeSearchFixture final : public QObject, public Spool::SearchSource {
     Q_OBJECT
     Q_PROPERTY(QVariantList accounts MEMBER accounts NOTIFY accountsChanged)
+    Q_PROPERTY(bool offline MEMBER offline NOTIFY accountsChanged)
+    Q_PROPERTY(bool serversUnavailable MEMBER serversUnavailable NOTIFY accountsChanged)
     Q_PROPERTY(bool restored MEMBER restored NOTIFY restoredChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts CONSTANT)
     Q_PROPERTY(bool multipleSources READ multipleSources CONSTANT)
@@ -57,6 +59,35 @@ public:
     QVariantList accounts;
     Q_SIGNAL void restoredChanged();
     bool restored = false;
+    bool offline = false;
+    bool serversUnavailable = false;
+    Q_INVOKABLE void tryToConnect()
+    {
+        offline = false;
+        emit accountsChanged();
+    }
+    Q_INVOKABLE void retryServers()
+    {
+        serversUnavailable = false;
+        emit accountsChanged();
+    }
+    Q_INVOKABLE void showDownloads()
+    {
+        Spool::LibraryItem library;
+        library.id = "fixture:downloads";
+        library.name = "Downloads";
+        library.collectionType = "movies";
+        m_libraries.setLibraries({ library });
+        Spool::HomeModelControllerTestAccess::setLatest(
+            m_home, library, { movie("The Last Train"), movie("Summer Rain"), movie("Midnight Sun") });
+    }
+    Q_INVOKABLE void clearDownloads()
+    {
+        offline = serversUnavailable = false;
+        m_libraries.clear();
+        Spool::HomeModelControllerTestAccess::clearLatest(m_home);
+        emit accountsChanged();
+    }
     bool hasAccounts() const
     {
         return true;
