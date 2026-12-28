@@ -1157,6 +1157,10 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
     }
     if (checkPublication(job))
         return;
+    // Check a known size before creating a part or truncating one on resume.
+    const qint64 savedBytes = job->received;
+    if (!checkSpace(job))
+        return;
     const bool document = job->temporary.startsWith(QStringLiteral("content://"));
     if (!document)
         job->file.setFileName(job->temporary);
@@ -1195,7 +1199,7 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
         finish(job, tr("Could not resume the partial download."), true);
         return;
     }
-    if (!checkSpace(job))
+    if (job->received != savedBytes && !checkSpace(job))
         return;
     QNetworkRequest request(job->plan.url);
     if (!Http::validUrl(request.url())) {
@@ -1504,7 +1508,8 @@ bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
     const QStorageInfo drive(folder);
     const auto volume = m_volume ? m_volume(folder) : DownloadVolume { true, drive.fileSystemType() };
     if (volume.tooLarge(job->total)) {
-        finish(job, tr("FAT32 can only store files smaller than 4 GB. Choose another drive."), true);
+        finish(job, tr("FAT32 can only store files smaller than 4 GB. Choose another drive."),
+            !job->file.isOpen() || job->received > 0);
         return false;
     }
     // Leave the low-storage reserve free: on webOS and Android the download

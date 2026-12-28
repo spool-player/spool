@@ -605,6 +605,7 @@ export function createSource(config, sourceHost) {
         const auto error = fat.statusFor(film).value("error").toString();
         require(requests["/resume-fat.mp4"].isEmpty() && error.contains("FAT32") && error.contains("4 GB"),
             "a single film at the FAT32 limit is refused before the first request");
+        require(QDir(destination).entryList(QDir::Files).isEmpty(), "the size check leaves no empty part behind");
     }
     QString completedId;
     QString completedPath;
