@@ -1941,7 +1941,9 @@ jobs:
       - name: Build portable and installer packages
         if: ${{ !inputs.cache_only }}
         shell: pwsh
-        run: tools\windows\package.ps1
+        run: |
+          tools\windows\test-packages.ps1
+          tools\windows\package.ps1
 
       - name: Upload portable executable
         if: ${{ !inputs.cache_only }}

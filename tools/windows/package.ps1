@@ -22,12 +22,13 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') {
     throw "VERSION is not a three-part semantic version: $version"
 }
 
-$fingerprintLines = Get-ChildItem -LiteralPath $stage -Recurse -File |
+$files = Get-ChildItem -LiteralPath $stage -Recurse -File -Force |
     Sort-Object FullName |
-    ForEach-Object {
-        $relative = $_.FullName.Substring($stage.TrimEnd('\').Length + 1).Replace('\', '/')
-        "$relative`:$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)"
-    }
+    ForEach-Object { [IO.Path]::GetRelativePath($stage, $_.FullName) }
+$fingerprintLines = foreach ($file in $files) {
+    $relative = $file.Replace('\', '/')
+    "$relative`:$((Get-FileHash -LiteralPath (Join-Path $stage $file) -Algorithm SHA256).Hash)"
+}
 $fingerprintBytes = [Text.Encoding]::UTF8.GetBytes(($fingerprintLines -join "`n"))
 $sha256 = [Security.Cryptography.SHA256]::Create()
 try {
@@ -63,6 +64,7 @@ function Invoke-NsisPackage {
         "/DVERSION=$version",
         "/DPAYLOAD_ID=$payloadId",
         "/DSTAGE_DIR=$stage",
+        "/DFILE_LIST=$fileList",
         "/DSOURCE_ROOT=$root",
         "/DOUTPUT_FILE=$Artifact",
         (Join-Path $PSScriptRoot $Script)
@@ -76,8 +78,15 @@ function Invoke-NsisPackage {
     }
 }
 
-Invoke-NsisPackage -Script 'portable.nsi' -Artifact $portable
-Invoke-NsisPackage -Script 'installer.nsi' -Artifact $installer
+$fileList = [IO.Path]::GetTempFileName()
+try {
+    # FileReadUTF16LE expects one relative path per line, without a BOM.
+    [IO.File]::WriteAllLines($fileList, [string[]]$files, [Text.UnicodeEncoding]::new($false, $false))
+    Invoke-NsisPackage -Script 'portable.nsi' -Artifact $portable
+    Invoke-NsisPackage -Script 'installer.nsi' -Artifact $installer
+} finally {
+    Remove-Item -LiteralPath $fileList -Force
+}
 
 $sevenZip = (Get-Command 7z.exe -ErrorAction Stop).Source
 $stageFiles = @(Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object {
