@@ -161,11 +161,11 @@ namespace {
 #endif
         return false;
     }
+}
 
-    DownloadVolume downloadVolume(const QString& path)
-    {
-        return { !usbDriveAway(path), {} };
-    }
+bool DownloadManager::driveConnected(const QString& folder) const
+{
+    return m_volume ? m_volume(folder).connected : !usbDriveAway(folder);
 }
 
 DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustController *trust, QObject *parent,
@@ -178,7 +178,7 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     , m_network(new QNetworkAccessManager(this))
     , m_androidStorage(new AndroidDownloadStorage(this))
     , m_findDocuments(lookup ? lookup : AndroidDownloadStorage::findFiles)
-    , m_volume(volume ? volume : downloadVolume)
+    , m_volume(volume)
 {
     if (trust)
         trust->attachNetworkAccessManager(m_network, QStringLiteral("Download"));
@@ -917,7 +917,7 @@ void DownloadManager::startQueued()
         const auto job = nextQueued();
         if (!job)
             break;
-        if (!m_volume(job->destination).connected) {
+        if (!driveConnected(job->destination)) {
             waitForDrive(job->destination);
             notifyChanged();
             if (!guard)
@@ -1106,7 +1106,7 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
     job->headersChecked = false;
     job->responseEnd = -1;
     // Negotiation may have taken long enough for the viewer to unplug the drive.
-    if (!m_volume(job->destination).connected || usbDriveAway(job->path)) {
+    if (!driveConnected(job->destination) || usbDriveAway(job->path)) {
         const QPointer<DownloadManager> guard(this);
         waitForDrive(job->destination);
         requeue(job);
@@ -1465,10 +1465,17 @@ bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
 {
     if (job->total <= 0 || job->temporary.startsWith(QStringLiteral("content://")))
         return true;
+    const auto folder = QFileInfo(job->temporary).absolutePath();
+    const QStorageInfo drive(folder);
+    const auto volume = m_volume ? m_volume(folder) : DownloadVolume { true, drive.fileSystemType() };
+    if (volume.tooLarge(job->total)) {
+        finish(job, tr("FAT32 can only store files smaller than 4 GB. Choose another drive."), true);
+        return false;
+    }
     // Leave the low-storage reserve free: on webOS and Android the download
     // folder shares a volume with accounts and settings.
     const qint64 needed = std::max<qint64>(0, job->total - job->received);
-    const qint64 available = StorageSpace::availableBytes(QFileInfo(job->temporary).absolutePath());
+    const qint64 available = drive.isReady() && drive.isValid() ? drive.bytesAvailable() : -1;
     if (available >= 0 && available < needed + StorageSpace::LowThresholdBytes) {
         stopForSpace(job, needed, available);
         return false;
@@ -1937,7 +1944,7 @@ void DownloadManager::setDestination(const QUrl& folder)
                 [&folder](const QVariant& row) { return row.toMap().value(QStringLiteral("url")).toUrl() == folder; }))
             return;
     }
-    if (!m_volume(path).connected) {
+    if (!driveConnected(path)) {
         m_problem = tr("Plug in the drive to continue.");
     } else if (!QFileInfo(path).isAbsolute() || !QDir().mkpath(path)) {
         m_problem = tr("The download folder is unavailable.");

@@ -518,6 +518,8 @@ export function createSource(config, sourceHost) {
             })};
         },
         download: function(args, host) {
+            if (args.itemId === 'resume-fat')
+                return {url:config.origin + '/resume-fat.mp4',container:'mp4',size:'4294967296',headers:{Authorization:'Download account-secret'}};
             if (args.itemId === 'resume-no-space')
                 return {url:config.origin + '/resume-no-space.mp4',container:'mp4',size:'9000000000000000',headers:{Authorization:'Download account-secret'},cleanup:{id:args.itemId}};
             if (args.itemId.indexOf('refused-') === 0)
@@ -591,6 +593,18 @@ export function createSource(config, sourceHost) {
             manager.remove(manager.statusFor(film).value("id").toString());
             require(requests["/resume-usb.mp4"].size() == 1, "a drive returning starts one transfer");
         }
+    }
+    {
+        const auto film = hub.scoped(account, "resume-fat");
+        DownloadManager fat(&hub, root.filePath("fat-ledger"), nullptr, nullptr, DownloadManager::Storage::Selectable,
+            nullptr, [](const QString&) { return DownloadVolume { true, "vfat" }; });
+        fat.start(film, hub.downloadOptions(film).front().toMap());
+        waitUntil(
+            [&] { return fat.statusFor(film).value("state") == "failed" || !requests["/resume-fat.mp4"].isEmpty(); },
+            "check the FAT32 limit before asking for media");
+        const auto error = fat.statusFor(film).value("error").toString();
+        require(requests["/resume-fat.mp4"].isEmpty() && error.contains("FAT32") && error.contains("4 GB"),
+            "a single film at the FAT32 limit is refused before the first request");
     }
     QString completedId;
     QString completedPath;

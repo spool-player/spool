@@ -162,6 +162,7 @@ private:
     struct Job;
     QCoro::Task<void> prepare(std::shared_ptr<Job> job, int generation);
     void startQueued();
+    bool driveConnected(const QString& folder) const;
     void waitForDrive(const QString& folder);
     void stop(const std::shared_ptr<Job>& job);
     // Says why nothing may start, or false.

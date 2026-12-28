@@ -124,6 +124,14 @@ SPOOL_TEST_MAIN("storage-space")
             && Spool::DownloadVolume::usbMounted(usb, "/tmp/usb/sda/sda1")
             && Spool::DownloadVolume::usbMounted("/tmp/usb/sda/sda1", "/tmp/usb/sda/sda1"),
         "a USB path needs a mount of its own and not the temporary filesystem");
+    constexpr qint64 limit = 1LL << 32;
+    for (const auto& type : { "FAT32", "vfat", "msdos", "msdosfs", "FAT" }) {
+        const Spool::DownloadVolume volume { true, type };
+        require(!volume.tooLarge(limit - 1) && volume.tooLarge(limit) && !volume.tooLarge(-1),
+            "FAT accepts up to 2^32 minus one bytes");
+    }
+    for (const auto& type : { "exfat", "NTFS", "ext4", "" })
+        require(!Spool::DownloadVolume { true, type }.tooLarge(limit + 1), "a non-FAT drive has no FAT limit");
 
     QTemporaryDir directory;
     require(directory.isValid(), "storage directory should exist");
