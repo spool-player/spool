@@ -24,7 +24,7 @@ SilentInstall silent
 AutoCloseWindow true
 ManifestDPIAware true
 SetCompressor /SOLID lzma
-InstallDir "$LocalAppData\spool-jellyfin\portable\${VERSION}-${PAYLOAD_ID}"
+!define PAYLOAD_DIR "$LocalAppData\spool-jellyfin\portable\${VERSION}-${PAYLOAD_ID}"
 
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Spool Portable"
@@ -34,6 +34,9 @@ VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Spool contributors"
 
 Section
+    ; /D belongs to NSIS. It must not redirect the portable cache.
+    StrCpy $InstDir "${PAYLOAD_DIR}"
+    System::Call 'kernel32::GetCurrentDirectoryW(i ${NSIS_MAX_STRLEN}, w .r9)'
     IfFileExists "$InstDir\.payload-complete" launch
 
     SetOutPath "$InstDir"
@@ -44,9 +47,35 @@ Section
     FileClose $0
 
 launch:
-    ClearErrors
-    Exec '"$InstDir\spool.exe"'
-    IfErrors launch_failed
+    ; Keep the original quoting and Unicode, even when a selection is longer
+    ; than an NSIS string. Remove only NSIS switches at argument boundaries.
+    System::Call 'kernel32::GetCommandLineW() p.r0'
+    System::Call 'shlwapi::PathGetArgsW(p r0) p.r0'
+    System::Call 'shlwapi::StrDupW(p r0) p.r0'
+    StrCpy $1 $0
+argument:
+    System::Call 'kernel32::lstrcpynW(w .r2, p r1, i 8)'
+    StrCmp $2 "" start
+    StrCpy $3 "$2 " 3
+    StrCmpS $3 "/D=" end_args
+    StrCmpS $3 "/S " skip
+    StrCpy $3 "$2 " 6
+    StrCmpS $3 "/NCRC " skip
+    System::Call 'shlwapi::PathGetArgsW(p r1) p.r1'
+    Goto argument
+skip:
+    System::Call 'shlwapi::PathGetArgsW(p r1) p.r3'
+    System::Call 'kernel32::lstrlenW(p r3) i.r4'
+    IntOp $4 $4 + 1
+    IntOp $4 $4 * 2
+    System::Call 'kernel32::RtlMoveMemory(p r1, p r3, i r4)'
+    Goto argument
+end_args:
+    System::Call '*$1(&i2 0)'
+start:
+    System::Call 'shell32::ShellExecuteW(p 0, w "open", w "$InstDir\spool.exe", p r0, w r9, i 1) p.r1'
+    System::Call 'kernel32::LocalFree(p r0)'
+    IntCmp $1 32 launch_failed launch_failed
     Call PruneOldPayloads
     Goto done
 
