@@ -8,6 +8,7 @@ import "../theme"
 import "../primitives"
 import "../primitives/Artwork.js" as Artwork
 import "../shell"
+import "RemoteVisibility.js" as RemoteVisibility
 
 FocusScope {
     id: root
@@ -31,7 +32,18 @@ FocusScope {
     property var pendingEdit: null
     readonly property bool editingQueue: pendingEdit !== null && (remote.commandBusy || remote.queueBusy)
     // OK may go down on one occurrence and come up on its replacement.
-    readonly property string activationKey: focusedRow?.entry ? queueAction + ":" + focusedKey : ""
+    function activationKey() {
+        if (focusedKey === "seek" || transport.includes(focusedKey))
+            return InputKeys.actionKey(snapshot, [focusedKey === "toggle" ? toggleAction : focusedKey, editingKey,
+                                                  playingEntryId], focusedKey === "seek" ? seekKnown &&
+                                                                                           !remote.seekBlocked :
+                                                                                           transportEnabled(focusedKey),
+                                       targetId)
+        const allowed = queueAction ? hasAction(focusedRow, queueAction) && !remote.queueBusy && !remote.commandBusy : actionable(
+                                          focusedRow)
+        return InputKeys.actionKey(focusedRow?.entry, [focusedKey, queueAction, focusedRow?.command, focusedRow
+                                                       ?.[queueAction], editingKey], allowed, targetId)
+    }
     property bool moveMenuOpen: false
     readonly property var focusedRow: rows[focusedIndex]
     onFocusedKeyChanged: {
@@ -43,7 +55,23 @@ FocusScope {
     property real editedValue: 0
     readonly property var snapshot: remote.state || ({})
     readonly property var selected: remote.selectedTarget || ({})
-    readonly property bool attached: remote.selectedTargetId.length > 0
+    readonly property string playingItemId: snapshot.itemId || ""
+    readonly property string playingEntryId: snapshot.currentEntryId || ""
+    onPlayingItemIdChanged: cancelSeek()
+    onPlayingEntryIdChanged: cancelSeek()
+    function cancelSeek() {
+        if (editingKey === "seek")
+            editingKey = ""
+    }
+    readonly property string targetId: remote.selectedTargetId
+    readonly property bool attached: targetId.length > 0
+    onTargetIdChanged: {
+        pendingEdit = null
+        editingKey = ""
+        if (customContext)
+            customContext.close()
+        customContext = null
+    }
     readonly property var commands: snapshot.commands || []
     readonly property bool canSkip: supports("seek") && Boolean(remote.positionTicks)
     readonly property bool seekKnown: supports("seek") && Number(remote.runtimeTicks) > 0
@@ -271,8 +299,7 @@ FocusScope {
         return result
     }
     function syncVisibility() {
-        remote.setChooserVisible(visible && choosing)
-        remote.setQueueVisible(visible && attached && queueOpen)
+        RemoteVisibility.update(root, visible)
     }
     onVisibleChanged: syncVisibility()
     onChoosingChanged: syncVisibility()
@@ -307,12 +334,6 @@ FocusScope {
                         root.pendingEdit = null
                 })
         }
-        function onSelectionChanged() {
-            root.pendingEdit = null
-            root.editingKey = ""
-            root.customContext = null
-            root.syncVisibility()
-        }
     }
     Component.onCompleted: {
         syncVisibility()
@@ -322,8 +343,7 @@ FocusScope {
     Component.onDestruction: {
         if (customContext)
             customContext.close()
-        remote.setChooserVisible(false)
-        remote.setQueueVisible(false)
+        RemoteVisibility.update(root, false)
     }
     // ListView owns the same model throughout discovery, polls and button
     // presses. Only structural changes touch it. Delegates read live data by
@@ -893,6 +913,7 @@ FocusScope {
                             required property int index
                             readonly property var dataRow: root.rows[index] || ({})
                             readonly property var media: dataRow.entry || ({})
+                            activationItem: media
                             width: list.width
                             dp: Metrics.scaled
                             actionSize: Math.max(48, Metrics.controlHeightPx)
@@ -1001,6 +1022,9 @@ FocusScope {
                         MenuRow {
                             required property int index
                             readonly property var entry: root.rows[index] || ({})
+                            function activationKey() {
+                                return InputKeys.actionKey(null, [entry.key, entry.command], actionable, root.targetId)
+                            }
                             width: list.width
                             label: entry.label || ""
                             detail: entry.detail || ""

@@ -2224,7 +2224,7 @@ void PlayerController::playSession(
     m_sessionRequestHeaders = localFiles.isEmpty() && m_api ? m_api->mediaRequestHeaders() : QByteArray();
     m_sessionNetworkProfile = localFiles.isEmpty() && m_api ? m_api->playbackNetworkProfile() : QVariantMap();
     m_sessionTrustCertificate = m_tlsTrust ? m_tlsTrust->trustedCertificate(m_networkOrigin) : QSslCertificate();
-    m_localPlaylist = !localFiles.isEmpty();
+    const bool wasLocalPlaylist = std::exchange(m_localPlaylist, !localFiles.isEmpty());
     m_localEntryStarted = false;
     m_localEntryId = -1;
     m_localPlaylistEntries.clear();
@@ -2240,10 +2240,10 @@ void PlayerController::playSession(
     m_mpvEndError = 0;
     const double startSeconds
         = session.startTimeTicks > 0 ? static_cast<double>(session.startTimeTicks) / 10000000.0 : 0.0;
-    if (m_localPlaylist) {
+    if (m_localPlaylist)
         loadLocalFiles(localFiles, m_timeline.streamSeconds(startSeconds));
+    if (m_localPlaylist || wasLocalPlaylist)
         emit localPlaylistChanged();
-    }
     if (m_trickplay)
         m_trickplay->setSession(session.trickplay, startSeconds);
     // Seed the position and runtime from the session so a restart, such as a
@@ -4574,6 +4574,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     const auto session = m_session;
     const auto generation = m_playGeneration;
     const qint64 retryTicks = resumeTicks();
+    const bool paused = pauseRequested();
     const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
     const bool codecFailure
         = failed && PlaybackFailurePolicy::isRetryableCodecFailure(session.playMethod, !m_fileLoaded, m_mpvEndError);
@@ -4627,7 +4628,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
         if (m_picture == Picture::Failed)
             emit pictureFailed(m_errorText, retryTicks);
         else
-            emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, retryMute);
+            emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, retryMute, paused);
     }
 }
 
@@ -4764,6 +4765,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
         m_pendingSeek = true;
         m_pendingSeekTargetSeconds = clampedTarget;
         m_pendingSeekFlags = flags;
+        emit playbackSeekInsideStream();
         qInfo() << "player: deferring seek until initial playback restart target=" << clampedTarget
                 << "flags=" << flags;
         return true;
@@ -4772,8 +4774,10 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_seekWatchdogTimer.start();
-    if (mpvCommand(buildSeekCommand(clampedTarget, flags), kSeekReply | m_positionTracker.issuedSeeks()))
+    if (mpvCommand(buildSeekCommand(clampedTarget, flags), kSeekReply | m_positionTracker.issuedSeeks())) {
+        emit playbackSeekInsideStream();
         return true;
+    }
 
     m_seeking = false;
     m_seekWatchdogTimer.stop();
@@ -5645,7 +5649,10 @@ void PlayerController::handleMpvEvent(
                     }
                     if (completed)
                         m_positionTracker.accept();
-                    emit localEntryEnded(QString::number(m_localEntryId),
+                    // A sleep timer can stop the playlist from the end notification.
+                    // Retire the entry first so Stop cannot announce it a second time.
+                    const auto ended = std::exchange(m_localEntryId, -1);
+                    emit localEntryEnded(QString::number(ended),
                         playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);
                 }
                 if (generation != m_mpvEventGeneration)

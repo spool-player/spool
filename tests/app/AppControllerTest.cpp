@@ -550,6 +550,50 @@ void turn(int milliseconds)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 }
 
+void remoteShuffleKeepsPositionWithItsItem()
+{
+    Fixture f;
+    emit f.hub->accountEvent(f.account, "remote",
+        { { "command", "play" }, { "mode", "shuffle" }, { "index", 0 }, { "itemIds", QVariantList { "missing", "m1" } },
+            { "positionTicks", "300000000" } });
+    waitUntil([&] { return !f.asked().isEmpty() && !f.busy(); }, "the shuffle settles");
+    require(f.stats().value("resolved").toList().isEmpty() && f.errorToasts > 0,
+        "a missing title is refused without giving its position to another title");
+    emit f.hub->accountEvent(f.account, "remote",
+        { { "command", "play" }, { "mode", "shuffle" }, { "index", 2 },
+            { "itemIds", QVariantList { "missing", "m1", "m2" } }, { "positionTicks", "300000000" } });
+    waitUntil(
+        [&] { return !f.stats().value("resolved").toList().isEmpty() && !f.busy(); }, "the named shuffle settles");
+    require(f.stats().value("resolved").toStringList() == QStringList { "m2@300000000" }
+            && f.app->playQueue()->shuffled() && f.app->playQueue()->currentIndex() == 1,
+        "the requested row keeps its position when an earlier title is gone");
+}
+
+void remoteShuffleWithDefaultIndex()
+{
+    Fixture f;
+    // Some sources fill in zero even when the sender did not choose a row.
+    QVariantMap command { { "command", "play" }, { "mode", "shuffle" }, { "index", 0 },
+        { "itemIds", QVariantList { "m0", "m1", "m2" } } };
+    for (const bool withPosition : { false, true }) {
+        if (withPosition)
+            command.insert("positionTicks", "0");
+        QSet<int> starts;
+        for (int trial = 0; trial < 80 && starts.size() < 3; ++trial) {
+            f.app->playQueue()->clear();
+            emit f.hub->accountEvent(f.account, "remote", command);
+            waitUntil([&] { return f.app->playQueue()->count() == 3 && !f.busy(); }, "the remote shuffle settles");
+            starts.insert(f.app->playQueue()->currentIndex());
+        }
+        require(starts == QSet<int> { 0, 1, 2 }, "every row can start when the sender supplies only defaults");
+    }
+    command.insert("index", 2);
+    f.app->playQueue()->clear();
+    emit f.hub->accountEvent(f.account, "remote", command);
+    waitUntil([&] { return f.app->playQueue()->count() == 3 && !f.busy(); }, "the targeted shuffle settles");
+    require(f.app->playQueue()->currentIndex() == 2, "a nonzero row is a target even at the beginning");
+}
+
 // Shuffle on a season, album or playlist page starts anywhere. The shuffled
 // order keeps the playing item first, so a shuffle that started at row 0
 // opened with the same item every time.
@@ -620,6 +664,18 @@ void remoteControlSwitchRefusesOtherDevices()
     waitUntil([&] { return f.app->playQueue()->count() == 20 && !f.busy(); }, "and plays");
 }
 
+void connectRemote(Fixture& f, RemoteTargetsController& remote)
+{
+    // An offscreen application never becomes active.
+    remote.setForeground(true);
+    remote.setChooserVisible(true);
+    waitUntil([&] { return remote.targets().size() > 1 && !remote.busy(); }, "the remote target is listed");
+    remote.setChooserVisible(false);
+    remote.selectTarget(f.scoped(QStringLiteral("tv")));
+    waitUntil([&] { return !remote.busy() && !remote.selectedTargetId().isEmpty(); }, "the remote target connects");
+    f.app->attachRemoteTargets(&remote);
+}
+
 // A shuffled play sent to a remote target leaves this device's queue as it
 // was, order included.
 void shuffleToRemoteKeepsLocalQueue()
@@ -633,14 +689,7 @@ void shuffleToRemoteKeepsLocalQueue()
     require(before.size() == 20 && !f.app->playQueue()->shuffled(), "the local queue is the list in order");
 
     RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
-    // An offscreen application never becomes active.
-    remote.setForeground(true);
-    remote.setChooserVisible(true);
-    waitUntil([&] { return remote.targets().size() > 1 && !remote.busy(); }, "the remote target is listed");
-    remote.setChooserVisible(false);
-    remote.selectTarget(f.scoped(QStringLiteral("tv")));
-    waitUntil([&] { return !remote.busy() && !remote.selectedTargetId().isEmpty(); }, "the remote target connects");
-    f.app->attachRemoteTargets(&remote);
+    connectRemote(f, remote);
     f.app->playModel(&model, true);
     waitUntil(
         [&] {
@@ -975,7 +1024,8 @@ void backCallsOffAPendingPlay()
         f.app->playItemId(f.scoped("m1"));
         waitUntil([&] { return !f.busy(); }, "the first attempt finishes");
         f.hold(call);
-        emit f.player->playbackLoadFailed(f.scoped("m1"), 0, QStringLiteral("Unsupported codec"), true, std::nullopt);
+        emit f.player->playbackLoadFailed(
+            f.scoped("m1"), 0, QStringLiteral("Unsupported codec"), true, std::nullopt, false);
         waitUntil([&] { return f.heldCalls(call) == 1; }, "a second version is requested");
         require(f.app->property("busyText").toString() == QStringLiteral("Trying another version…")
                 && f.app->cancelPendingPlayback(),
@@ -1775,6 +1825,65 @@ void staleSourcesAreReadOnceABurst()
     const int second = reads();
     turn(1500);
     require(reads() == second, "one read answers the whole burst");
+}
+
+void transferRepeatedTitle()
+{
+    Fixture f;
+    f.enableAudio();
+    const auto items = f.movies(2);
+    auto *queue = f.app->playQueue();
+    require(queue->playNow({ items[1], items[0], items[1] }, 2), "the same song is queued twice");
+    f.app->playQueueItem(2);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the second occurrence plays");
+    RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
+    connectRemote(f, remote);
+    f.app->transferPlaybackToRemote();
+    waitUntil([&] { return !remote.commandBusy(); }, "the transfer settles");
+    const auto sent = f.stats().value("remoteCommands").toList().value(0).toMap();
+    require(sent.value("action") == "play" && sent.value("index").toInt() == 2
+            && sent.value("itemIds").toStringList() == QStringList { "m1", "m0", "m1" },
+        "the playing occurrence of a repeated title transfers at the cursor");
+}
+
+void transferAfterFailedNext()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { "m0" });
+    auto items = f.movies(2);
+    for (auto& item : items)
+        item.itemType = "Audio";
+    f.app->playQueue()->playNow(items, 0);
+    f.app->playQueueItem(0);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the first track plays");
+    f.app->setProperty("playerMinimized", true);
+    f.player->seek(25);
+    waitUntil([&] { return f.player->sampledPositionSeconds().value_or(0) >= 24; }, "the track advances");
+    f.app->stepLocalPlaybackQueue(1);
+    waitUntil([&] { return !f.retryMessage().isEmpty(); }, "the second track fails to resolve");
+    require(f.player->playbackItemId() == f.scoped("m0"), "the first track is still playing");
+
+    RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
+    connectRemote(f, remote);
+    const int errors = f.errorToasts;
+    f.app->playQueue()->playNow({ items[0], items[1], items[0] }, 1);
+    f.app->transferPlaybackToRemote();
+    require(f.errorToasts > errors && f.stats().value("remoteCommands").toList().isEmpty(),
+        "an ambiguous playing row away from the cursor is explained instead of guessed");
+    const int afterAmbiguous = f.errorToasts;
+    f.app->playQueue()->playNow(items[1]);
+    f.app->transferPlaybackToRemote();
+    require(f.errorToasts > afterAmbiguous && f.stats().value("remoteCommands").toList().isEmpty(),
+        "a missing playing row is explained too");
+    items[0].playlistItemId = "new-entry";
+    f.app->playQueue()->playNow(items, 1);
+    f.app->transferPlaybackToRemote();
+    waitUntil([&] { return !remote.commandBusy(); }, "the transfer settles");
+    const auto sent = f.stats().value("remoteCommands").toList().value(0).toMap();
+    require(sent.value("action") == "play" && sent.value("index").toInt() == 0
+            && sent.value("itemIds").toStringList().value(0) == "m0"
+            && sent.value("positionTicks").toLongLong() >= 240'000'000,
+        "the transfer names the playing track and its position");
 }
 
 // A source is told which plays the viewer did not ask for.
@@ -2865,7 +2974,7 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
 
     // A break further into the same item supersedes its original resume point.
     emit f.player->playbackLoadFailed(
-        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Stream lost"), false, std::nullopt);
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Stream lost"), false, std::nullopt, false);
     require(!f.app->playbackRetrying() && !f.retryMessage().isEmpty(), "a broken stream offers a manual retry");
     require(QMetaObject::invokeMethod(f.app.get(), "retryPlayback"), "AppController exposes retryPlayback()");
     waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "manual retry re-resolves the failed item");
@@ -2882,7 +2991,7 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
         = QObject::connect(f.app.get(), &AppController::toastMessage, [&](const QString&, bool) { ++extraToasts; });
     f.hold(QStringLiteral("resolve:m1"));
     emit f.player->playbackLoadFailed(
-        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Unsupported codec"), true, std::nullopt);
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Unsupported codec"), true, std::nullopt, false);
     waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "codec fallback auto-retry started");
     require(f.app->property("playbackRetrying").toBool(), "playbackRetrying is true while Spool retries on its own");
     QObject::disconnect(notice);
@@ -2966,6 +3075,8 @@ SPOOL_TEST_MAIN("app-controller")
     minimizedQueueGap();
     groupTrackTransitions();
     replaceMinimizedAudio();
+    remoteShuffleWithDefaultIndex();
+    remoteShuffleKeepsPositionWithItsItem();
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();
@@ -2998,6 +3109,8 @@ SPOOL_TEST_MAIN("app-controller")
     continueWatchingWaitsWithWhatWasAnnounced();
     reportAnswersReachTheCards();
     staleSourcesAreReadOnceABurst();
+    transferRepeatedTitle();
+    transferAfterFailedNext();
     advancingSaysSo();
     sourceEndedPlayExplainsItself();
     quittingFinishesReports();

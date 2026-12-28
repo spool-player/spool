@@ -471,6 +471,16 @@ TestCase {
         compare(control("primaryButton:set-a1").text, data.label)
     }
 
+    function test_heldOkCannotOpenAnotherSource() {
+        mixedSources()
+        open()
+        compare(focusedKey(), "card:set-a2")
+        keys.pressAccept(Qt.Key_Return, false)
+        control("sourceCard:set-a1").forceActiveFocus()
+        keys.releaseAccept(Qt.Key_Return, false)
+        compare(fixture.called("pushRoute"), [])
+    }
+
     function test_okAndTapRunThePrimaryAction() {
         mixedSources()
         open()

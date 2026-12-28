@@ -5,6 +5,33 @@ import "../theme"
 
 QtObject {
     readonly property real focusRecoveryVisibleThreshold: 0.7
+    // Read on press and again on completion. A model can replace a row in
+    // place, without changing the delegate, its index, or the model count.
+    function actionKey(item, action, allowed = true, scope = "") {
+        return JSON.stringify([scope, item?.movieId || item?.itemId || item?.libraryId || item?.id || item?.name || "",
+                               item?.playlistItemId || item?.entryId || "", action, allowed])
+    }
+
+    function keyFor(control) {
+        if (typeof control.activationKey === "function")
+            return control.activationKey()
+        if (control.focusKey !== undefined)
+            return actionKey(null, control.focusKey, control.enabled)
+        return control.activationKey
+    }
+
+    // A page may forward OK to a row or a panel several levels below it.
+    // Ask the focused control first, without binding every delegate to its model.
+    function focusedKey(target) {
+        const page = target.activationTarget || target
+        for (let item = page.activeFocus ? page.Window.activeFocusItem : null; item && item !== page; item
+                                                                                                      = item.parent) {
+            if (item.activationKey !== undefined || item.focusKey !== undefined)
+                return keyFor(item)
+        }
+        return keyFor(page)
+    }
+
     function focus(item) {
         if (item && (Metrics.keyboardFocusActive || isTextInputItem(item)))
             item.forceActiveFocus()
@@ -37,6 +64,16 @@ QtObject {
         })
     }
 
+    // At high zoom a card may exceed the outer viewport even when it fits
+    // its own list. Measure against the part that could fit on screen.
+    function visibleAreaLimit(rect, viewport, clipItem) {
+        // A shelf header can take part of the outer viewport as well.
+        const height = rect.height > clipItem.height ? Math.min(clipItem.height, viewport.y + viewport.height)
+                                                       - Math.max(0, viewport.y) : Math.min(rect.height,
+                                                                                            viewport.height)
+        return Math.max(1, Math.min(rect.width, viewport.width, clipItem.width) * height)
+    }
+
     function topLeftVisibleCandidate(view, clipItem) {
         if (!view || !clipItem || !Number.isFinite(Number(view.count)) || view.count <= 0)
             return null
@@ -66,7 +103,7 @@ QtObject {
             const bottom = Math.min(viewportBottom, rect.y + rect.height)
             if (right <= left || bottom <= top)
                 continue
-            const itemArea = Math.max(1, rect.width * rect.height)
+            const itemArea = visibleAreaLimit(rect, viewport, clipItem)
             const visibleFraction = (right - left) * (bottom - top) / itemArea
             const fullyVisible = rect.x >= viewportLeft - 0.5 && rect.y >= viewportTop - 0.5 && rect.x + rect.width
                   <= viewportRight + 0.5 && rect.y + rect.height <= viewportBottom + 0.5
@@ -127,7 +164,7 @@ QtObject {
                                    rect.x, viewport.x, 0))
         const height = Math.max(0, Math.min(rect.y + rect.height, viewport.y + viewport.height, clipItem.height) - Math.max(
                                     rect.y, viewport.y, 0))
-        if (width * height / Math.max(1, rect.width * rect.height) >= focusRecoveryVisibleThreshold)
+        if (width * height / visibleAreaLimit(rect, viewport, clipItem) >= focusRecoveryVisibleThreshold)
             return true
         // Large zoom can make one control exceed the viewport. Keep the
         // existing preferred partial-candidate fallback usable in that case.

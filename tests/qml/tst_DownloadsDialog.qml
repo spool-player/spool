@@ -332,6 +332,22 @@ TestCase {
                     }
                 ]
     }
+    function test_pressedRowCannotChangeAction() {
+        downloads.jobs = [job("a", "downloading")]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(0))
+        const row = list.itemAtIndex(0)
+        verify(waitForPolish(dialog.Window.window))
+        mousePress(row, 30, 20)
+        downloads.jobs = [job("a", "paused")]
+        tryVerify(() => row.modelData.state === "paused")
+        mouseRelease(row, 30, 20)
+        compare(downloads.calls, [])
+        mouseClick(row, 30, 20)
+        compare(downloads.calls, ["resume:a"])
+    }
+
     function test_statusAndTap(data) {
         downloads.jobs = [data.job]
         const dialog = createTemporaryObject(dialogComponent, testCase)
@@ -350,6 +366,24 @@ TestCase {
             compare(downloads.calls, ["downloadNow:a"])
             tryVerify(() => findChild(dialog, "pauseDownloadButton").activeFocus, 1000, "the focus goes on")
         }
+    }
+
+    function test_signInToResume() {
+        downloads.jobs = [job("a", "queued", {
+                                  waiting: "signIn",
+                                  accountId: "viewer"
+                              })]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(0))
+        compare(list.itemAtIndex(0).detail, "Waiting for sign-in")
+        let target = ""
+        dialog.signIn.connect(id => target = id)
+        const button = findChild(dialog, "signInDownloadButton")
+        verify(button.visible)
+        InputKeys.focus(button)
+        dialog.activate()
+        compare(target, "viewer")
     }
 
     // A tap plays a finished file, so deleting it needs another way to choose

@@ -1180,6 +1180,21 @@ export function createSource(config, sourceHost) {
     QCoro::waitFor(database.schemaVersionAsync());
     const QString recorded = QCoro::waitFor(database.loadSettingAsync(approvals));
 
+    database.saveSetting(approvals, QStringLiteral("{invalid"));
+    {
+        ProviderRegistry registry(&database);
+        int notices = 0;
+        QObject::connect(&registry, &ProviderRegistry::problem, [&] { ++notices; });
+        open(registry);
+        waitUntil([&] { return registry.sourceRunning(alice); }, "the account runs with damaged approvals");
+        require(!registry.grantedCapabilities(id).contains("lanProbe"),
+            "losing the saved decision cannot turn on a declined feature");
+        registry.declineCapabilities(id, { "lanProbe" });
+        require(notices == 1 && QCoro::waitFor(database.loadSettingAsync(approvals)) == "{invalid",
+            "unreadable approvals are reported once and left intact");
+    }
+    database.saveSetting(approvals, recorded);
+
     // A host update: the host that installed the package recorded the names it
     // knew, and liveTv was not among them.
     const QString older = QStringLiteral(R"({"fixture.test":{"approved":["search"],"declined":[]}})");

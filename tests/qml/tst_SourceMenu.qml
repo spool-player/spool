@@ -30,6 +30,7 @@ TestCase {
     QtObject {
         id: sources
         property int requests: 0
+        signal alternatesChanged(var itemIds)
         signal sourceChoicesReady(int requestId, string itemId, var rows)
         signal itemActionsReady(int requestId, var actions, string problem)
         signal capabilitySupportChanged(string accountId)

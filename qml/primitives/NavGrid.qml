@@ -1,9 +1,14 @@
 import QtQuick
 import Spool
 import "../theme"
+import "ModelAccess.js" as ModelAccess
 
 GridView {
     id: root
+
+    function activationKey() {
+        return InputKeys.actionKey(ModelAccess.at(model, currentIndex), "open", enabled && currentIndex >= 0)
+    }
 
     property var shell
     property int fallbackColumns: 1

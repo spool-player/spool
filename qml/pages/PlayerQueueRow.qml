@@ -22,6 +22,12 @@ Item {
     // The whole MovieItem. Art.url() reads every artwork tag off the gadget,
     // where a plain map would only carry the handful ArtworkService unpacks.
     property var entry: null
+    property var activationItem: entry
+    function activationKey() {
+        return InputKeys.actionKey(activationItem, [outlineKind, actionFocus, loadAdjacent], enabled && activatable,
+                                   position)
+
+    }
     required property string entryType
     required property string title
     required property string subtitle
@@ -261,7 +267,11 @@ Item {
 
         TapHandler {
             enabled: row.pointerEnabled || !Platform.isTV
-            onTapped: row.toggleRequested()
+            property string pressedKey
+            onPressedChanged: if (pressed)
+                                  pressedKey = row.activationKey()
+            onTapped: if (pressedKey === row.activationKey())
+                          row.toggleRequested()
         }
     }
 
@@ -450,10 +460,13 @@ Item {
             TapHandler {
                 property bool longPressHandled: false
                 enabled: row.activatable && !row.reordering
-                onPressedChanged: if (pressed)
+                property string pressedKey
+                onPressedChanged: if (pressed) {
                                       longPressHandled = false
+                                      pressedKey = row.activationKey()
+                                  }
                 onLongPressed: {
-                    if (!row.selectOnHold)
+                    if (!row.selectOnHold || pressedKey !== row.activationKey())
                         return
                     longPressHandled = true
                     row.selectRequested()
@@ -463,13 +476,17 @@ Item {
                         longPressHandled = false
                         return
                     }
-                    row.activated()
+                    if (pressedKey === row.activationKey())
+                        row.activated()
                 }
             }
         }
     }
 
     component QueueButton: IconButton {
+        function activationKey() {
+            return row.activationKey()
+        }
         Accessible.ignored: !visible
         width: row.actionSize
         height: width

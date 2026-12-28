@@ -64,6 +64,12 @@ ColumnLayout {
         id: body
         objectName: "sourceCard:" + root.source.key
         readonly property string focusKey: "card:" + root.source.key
+        function activationKey() {
+            return InputKeys.actionKey(SourceActions.settingsAccount(root.source), [root.primary.action,
+                                                                                    root.primary.issue?.action,
+                                                                                    root.primary.person?.key], enabled,
+                                       focusKey)
+        }
         Layout.fillWidth: true
         implicitHeight: cardLayout.implicitHeight + padding * 2
         readonly property int padding: Metrics.scaled(root.compact ? 14 : 18)
@@ -87,7 +93,11 @@ ColumnLayout {
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.RightButton
+            property string pressedKey
+            onPressed: pressedKey = body.activationKey()
             onClicked: mouse => {
+                if (pressedKey !== body.activationKey())
+                    return
                 InputKeys.focus(body)
                 if (mouse.button === Qt.RightButton)
                     root.moreRequested(moreButton)
@@ -95,6 +105,8 @@ ColumnLayout {
                     root.primaryRequested()
             }
             onPressAndHold: {
+                if (pressedKey !== body.activationKey())
+                    return
                 InputKeys.focus(body)
                 root.moreRequested(moreButton)
             }
@@ -190,6 +202,9 @@ ColumnLayout {
                     focusPolicy: Qt.NoFocus
                     kind: root.primary.action === "manage" ? "secondary" : "primary"
                     text: root.primary.label
+                    function activationKey() {
+                        return body.activationKey()
+                    }
                     Accessible.ignored: true
                     onClicked: {
                         InputKeys.focus(body)

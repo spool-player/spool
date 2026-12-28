@@ -122,10 +122,6 @@ void AppController::switchPlaybackSource(const QString& itemId)
     }
     if (!m_player->sessionActive() || !playbackAlternates().contains(itemId))
         return;
-    const qint64 positionTicks = playbackPositionTicks(m_player->positionSeconds());
-    const qint64 runtimeTicks = m_activePlaybackItem.runtimeTicks;
-    const SeriesTrackPreferences tracks = m_player->selectedTrackPreferences();
-    const bool paused = m_player->paused();
     setBufferingPrompt({});
     if (!beginAttempt({ .asker = PlayAttempt::Asker::Queue, .itemId = itemId, .local = true }))
         return;
@@ -135,16 +131,15 @@ void AppController::switchPlaybackSource(const QString& itemId)
     setStage(PlayAttempt::Stage::Starting);
     Async::runLatest(
         this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
-        [this, current, positionTicks, runtimeTicks, tracks, paused](const MovieItem& details) {
+        [this, current](const MovieItem& details) {
             if (!playbackStarting() || m_activePlaybackItem.id != current || !m_player->sessionActive()) {
                 endAttempt();
                 return;
             }
-            // Another cut of the film: the same moment, not the same second,
-            // and never past its end.
-            const MovieItem next = PlaybackFailurePolicy::retryItem(
-                details, SourceRanking::mapPosition(positionTicks, runtimeTicks, details.runtimeTicks));
             const MovieItem previous = m_activePlaybackItem;
+            const auto position = playbackPositionTicks(m_player->positionSeconds());
+            const MovieItem next = PlaybackFailurePolicy::retryItem(
+                details, SourceRanking::mapPosition(position, previous.runtimeTicks, details.runtimeTicks));
             const bool queued = m_playQueue->currentItem().id == current;
             if (queued)
                 m_playQueue->replaceCurrent(next);
@@ -152,7 +147,10 @@ void AppController::switchPlaybackSource(const QString& itemId)
             m_attempt->playedId = next.id;
             m_upNextPolicy = {};
             Async::runScoped(
-                this, startPlayback(next, paused, false, PlayStart::Fresh, {}, tracks), []() {},
+                this,
+                startPlayback(next, false, false, PlayStart::Fresh, {}, m_player->selectedTrackPreferences(), false,
+                    false, previous.runtimeTicks),
+                []() {},
                 [this, previous, next, queued](const std::exception_ptr& error) {
                     // The copy that was playing still is: everything goes back to it.
                     if (m_player->sessionActive() && m_activePlaybackItem.id == next.id) {

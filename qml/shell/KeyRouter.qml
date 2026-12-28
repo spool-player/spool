@@ -356,6 +356,10 @@ FocusScope {
         awaitsRelease = false
     }
 
+    function sameActivation() {
+        return armedTarget && inputTarget === armedTarget && InputKeys.focusedKey(armedTarget) === armedActivationKey
+    }
+
     function pressAccept(key, repeat) {
         if (repeat || armedTarget)
             return true
@@ -363,7 +367,7 @@ FocusScope {
         if (!target || (!target.activate && !target.longPress))
             return router.deliver(target, key, "press", false)
         armedTarget = target
-        armedActivationKey = target.activationKey
+        armedActivationKey = InputKeys.focusedKey(target)
         armedKey = key
         longPressHandled = false
         pressActivated = false
@@ -388,7 +392,7 @@ FocusScope {
         longPressTimer.stop()
         const swallowed = longPressHandled
         // A list may have replaced the selected row while OK was held.
-        const sameAction = target.activationKey === armedActivationKey
+        const sameAction = sameActivation()
         const activatedOnPress = pressActivated
         clearAccept()
         if (swallowed && inputTarget && inputTarget.finishOpeningGesture)
@@ -603,7 +607,12 @@ FocusScope {
         repeat: false
         onTriggered: {
             const target = router.armedTarget
-            router.longPressHandled = Boolean(target && target.longPress && target.longPress())
+            if (!router.sameActivation()) {
+                // Consume the release even if the original row returns.
+                router.pressActivated = true
+                return
+            }
+            router.longPressHandled = Boolean(target.longPress && target.longPress())
         }
     }
 }

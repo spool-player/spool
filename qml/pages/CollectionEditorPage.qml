@@ -180,6 +180,16 @@ FocusScope {
             return index + 1 < CollectionEditing.entries.length || CollectionEditing.hasMore
         return true
     }
+    function selectionKey(action) {
+        return InputKeys.actionKey(CollectionEditing.entries[CollectionEditing.selectedIndex], action, holdsBack ?
+                                       !dropPending : actionEnabled(action), CollectionEditing.containerId)
+    }
+
+    function activationKey() {
+        return selectionKey(holdsBack ? "drop" : actions[actionIndex]?.id || (CollectionEditing.movable ? "move" :
+                                                                                                          "actions"))
+    }
+
     function perform(id) {
         if (!actionEnabled(id))
             return
@@ -304,6 +314,9 @@ FocusScope {
                 required property int index
                 // Media IDs may repeat; this identity is the exact occurrence.
                 required property string entryId
+                function activationKey() {
+                    return InputKeys.actionKey(this, "select", pointerActivationEnabled, CollectionEditing.containerId)
+                }
                 required property string title
                 width: list.width - list.grip
                 pointerActivationEnabled: !root.holdsBack
@@ -388,6 +401,9 @@ FocusScope {
                     iconName: modelData.icon
                     highlighted: root.actionIndex === index
                     actionable: root.actionEnabled(modelData.id)
+                    function activationKey() {
+                        return root.selectionKey(modelData.id)
+                    }
                     onActivated: {
                         root.actionIndex = Metrics.keyboardFocusActive ? index : -1
                         root.perform(modelData.id)

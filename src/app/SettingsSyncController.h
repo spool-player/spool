@@ -135,6 +135,7 @@ public:
 
     // No I/O: SettingsController includes these serialized rows in its commit.
     QVariantMap prepareLocalCommit(const QVariantMap& normalizedValues);
+    QCoro::Task<void> saveWithLedger(QVariantMap values, SettingChanges changes = {});
     bool remoteApplicationAllowed(const QString& key, const QString& account) const;
     bool remoteApplicationReady() const
     {
@@ -253,6 +254,7 @@ private:
     QVariantMap m_savedControls;
     SavedChanges::Object m_savedOverrides;
     SavedChanges::Object m_savedRecovery;
+    std::shared_ptr<QJsonObject> m_savedLedger = std::make_shared<QJsonObject>();
     QVariantMap m_keys;
     // Only observed account entries belong here. Pending local stamps live
     // with their intents so a pause cannot hide the last account clock.

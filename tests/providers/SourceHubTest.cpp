@@ -165,7 +165,13 @@ SPOOL_TEST_MAIN("source-hub")
         SpoolTests::SearchFixture shared;
         shared.add("Jo", "Study", { { "searchItems", crowdedWithId }, { "searchItemTypes", true } });
         shared.add("Alex", "Kitchen", { { "searchItems", duplicate }, { "searchItemTypes", true } });
+        QList<QStringList> changes;
+        QObject::connect(
+            &shared.hub, &SourceHub::alternatesChanged, [&](const QStringList& ids) { changes.append(ids); });
         shared.run("Pilot");
+        require(changes.size() == 1 && changes.first().size() == 2
+                && changes.first().contains(shared.search.movieResults()->get(0).id),
+            "both copies are announced together only when the second one arrives");
         require(shared.search.movieResults()->count() == 3 && shared.search.episodeResults()->count() == 80
                 && shared.hub.alternatesOf(shared.search.movieResults()->get(0).id).size() == 2
                 && shared.search.limitNotice().isEmpty(),

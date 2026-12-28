@@ -129,10 +129,22 @@ void AppController::transferPlaybackToRemote()
         return;
     std::vector<MovieItem> items;
     items.reserve(size_t(m_playQueue->count()));
-    for (int row = 0; row < m_playQueue->count(); ++row)
-        items.push_back(m_playQueue->itemAt(row));
-    dispatchRemotePlay(destination, items, m_playQueue->currentIndex(), false, QStringLiteral("now"),
-        playbackPositionTicks(m_player->positionSeconds()));
+    // The cursor identifies a repeated title. If it has moved on to a title
+    // that never opened, only a unique match can take the playing position.
+    const QString& id = m_player->playbackItemId();
+    int playing = -1;
+    int matches = 0;
+    for (int row = 0; row < m_playQueue->count(); ++row) {
+        const auto& item = items.emplace_back(m_playQueue->itemAt(row));
+        if (item.id == id) {
+            playing = row;
+            ++matches;
+        }
+    }
+    if (matches > 1)
+        playing = m_playQueue->currentItem().id == id ? m_playQueue->currentIndex() : -1;
+    dispatchRemotePlay(
+        destination, items, playing, false, QStringLiteral("now"), playbackPositionTicks(m_player->positionSeconds()));
 }
 
 bool AppController::inGroup() const
@@ -205,9 +217,9 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
     } else if (name == QStringLiteral("fastForward")) {
         inGroup() ? m_group->requestRelativeSeek(10.0) : m_player->seekForward();
     } else if (name == QStringLiteral("next")) {
-        playLocalQueueNext(true, PlayAttempt::Asker::Device);
+        stepPlaybackQueue(1, true, PlayAttempt::Asker::Device);
     } else if (name == QStringLiteral("previous")) {
-        playLocalQueuePrevious(true, PlayAttempt::Asker::Device);
+        stepPlaybackQueue(-1, true, PlayAttempt::Asker::Device);
     } else if (name == QStringLiteral("volume")) {
         m_player->setVolume(command.value(QStringLiteral("value"), m_player->volume()).toInt());
     } else if (name == QStringLiteral("volumeStep")) {
@@ -226,7 +238,8 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
             || mode == QStringLiteral("RepeatOne"))
             setRepeatMode(mode);
     } else if (name == QStringLiteral("shuffle")) {
-        m_playQueue->setShuffled(command.value(QStringLiteral("value")).toBool());
+        if (!m_player->localPlaylist())
+            m_playQueue->setShuffled(command.value(QStringLiteral("value")).toBool());
     } else if (name == QStringLiteral("quality")) {
         selectStreamingQuality(
             command.value(QStringLiteral("bitrate")).toLongLong(), command.value(QStringLiteral("height")).toInt());
@@ -354,9 +367,10 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
                     // row even when some items could not be fetched.
                     int index = -1;
                     std::vector<MovieItem> ordered = inRequestedOrder(itemIds, items, requestedIndex, &index);
-                    if (shuffled)
+                    // Sources may fill in zero for both fields on a plain shuffle.
+                    if (shuffled && requestedIndex == 0 && startTicks == 0)
                         index = randomPlayableIndex(ordered);
-                    if (index < 0) {
+                    if (index < 0 || !isPlayableItem(ordered[size_t(index)])) {
                         endAttempt();
                         showErrorToast(tr("That item isn’t available here."));
                         return;

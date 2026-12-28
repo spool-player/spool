@@ -1130,7 +1130,7 @@ void everyFailureHasOneAnswer()
 
     // Playback that had started and broke.
     f.player->stopWithReason(QStringLiteral("the stream broke"));
-    emit f.player->playbackLoadFailed(b, 250'000'000, QStringLiteral("Stream lost"), false, std::nullopt);
+    emit f.player->playbackLoadFailed(b, 250'000'000, QStringLiteral("Stream lost"), false, std::nullopt, false);
     turn(100);
     require(f.toasts.size() == 1 && !f.app->playbackRetryMessage().isEmpty() && f.problem().isEmpty(),
         "a stream that breaks offers Try again once, without the dialog");

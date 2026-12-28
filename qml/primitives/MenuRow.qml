@@ -365,7 +365,7 @@ Item {
         onActivated: root.activated()
         longPressThreshold: Metrics.longPressSeconds
         // A finger that stopped a coasting list holds nothing yet.
-        onLongPressed: if (!scrolling)
+        onLongPressed: if (!scrolling && sameActivation())
                            root.held()
     }
 }

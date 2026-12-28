@@ -40,6 +40,10 @@ struct PlaybackSourceSwitchTestAccess {
     {
         app.handleRemoteCommand(account, command);
     }
+    static bool awaitingReply(const AppController& app)
+    {
+        return !app.m_askedAccounts.isEmpty();
+    }
     static void forgetOffers(AppController& app)
     {
         app.m_offeredSourcePrompts.clear();
@@ -120,7 +124,8 @@ public:
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
         require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "fixture database");
         require(QDir::setCurrent(directory.path()), "the fixture directory is the working directory");
-        auto package = ProviderFixture::package(QStringLiteral("fixture.source-switch"));
+        auto package = ProviderFixture::withManifest(ProviderFixture::package(QStringLiteral("fixture.source-switch")),
+            { { "capabilities", QJsonArray { "search", "reporting", "remoteTargets" } } });
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
 // No video stream: this test has no surface to show one on.
 const sourceStreams = [{index: 1, type: 'Audio', codec: 'ac3', language: 'eng', title: 'English - AC3 - 5.1', default: true},
@@ -130,6 +135,7 @@ const sourceStreams = [{index: 1, type: 'Audio', codec: 'ac3', language: 'eng', 
 const textFile = {index: 5, type: 'Subtitle', codec: 'srt', language: 'eng', title: 'English text', external: true};
 export function createSource(configuration, host) {
     const log = [];
+    let transfer = {};
     let runtime = '1000000000';
     let failing = false;
     let detailsWait = false;
@@ -169,7 +175,15 @@ export function createSource(configuration, host) {
             mode.silent || mode.answer === 'DirectPlay' ? {} : {audioStreamIndex: audio, subtitleStreamIndex: drawn});
     };
     return {
-        describe() { return {capabilities: {search: true, reporting: true}}; },
+        describe() { return {capabilities: {search: true, reporting: true, remoteTargets: true}}; },
+        remoteTargets() {
+            return {targets: [{id: 'tv', name: 'TV', commands: ['play'], origins: [], queueEditing: 'none',
+                customControls: false}]};
+        },
+        remoteConnect() { return {state: 'stopped', commands: ['play']}; },
+        remoteState() { return {state: 'stopped', commands: ['play']}; },
+        remoteCommand(args) { transfer = args.command; return {}; },
+        transfer() { return transfer; },
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
         search() { return {items: [film()], exhausted: true}; },
         details(args) {
@@ -821,6 +835,29 @@ void discoveryEnds(Fixture& f)
     c.noMoreRequests("without a third request");
 }
 
+void newerSeekWins(Fixture& f)
+{
+    Converted c(f);
+    c.answer({ { QStringLiteral("fromPosition"), true } });
+    f.app->playItemIdFrom(c.episode, 300'000'000, 1'000'000'000);
+    c.settles("the stream starts at thirty seconds");
+    f.player->setPaused(true);
+    waitUntil([&] { return f.player->paused() && f.player->sampledPositionSeconds().value_or(0) >= 29; },
+        "paused in the stream");
+    c.catchUp();
+    c.hold(true);
+    f.player->seek(10);
+    c.asked(1, "going back needs a new stream");
+    f.player->seek(45);
+    waitUntil([&] { return std::abs(f.player->sampledPositionSeconds().value_or(0) - 45) < 0.5; },
+        "the later seek lands inside the old stream");
+    require(!f.app->property("busy").toBool(), "the accepted seek ends the wait before the old reply");
+    c.hold(false);
+    waitUntil([&] { return !Access::awaitingReply(*f.app); }, "the earlier stream reply comes back");
+    c.settles("the player settles");
+    require(f.player->positionSeconds() > 44, "the newer seek stands");
+}
+
 // The film runs on while the server answers.
 void positionAtTheHandover(Fixture& f)
 {
@@ -870,24 +907,30 @@ void choicesWhileSomethingFails(Fixture& f)
 {
     constexpr int kGood = 6'000'000;
     constexpr int kBad = 1'500'000;
-    for (const char *problem : { "badQuality", "brokenQuality" }) {
-        Converted c(f);
-        f.app->selectStreamingQuality(kGood, 1080);
-        c.answer({ { QLatin1String(problem), kBad } });
-        c.play(c.episode);
-        c.resolvedWith(c.none, c.none, "English plays");
-        c.hold(true);
-        f.app->selectStreamingQuality(kBad, 480);
-        c.asked(1, "another quality is asked for");
-        f.player->selectAudio(kFrench);
-        c.hold(false);
-        const QVariantMap last
-            = c.resolvedWith(2, -1, "the choice is asked for with that quality, then with the one before", 2);
-        require(last.value(QStringLiteral("bitrate")).toInt() == kGood, "the quality is restored");
-        require(f.player->selectedAudioIndex() == kFrench && !f.player->awaitedTracks().any()
-                && f.app->playbackRetryMessage().isEmpty(),
-            "and the chosen audio plays");
-    }
+    for (const bool paused : { false, true })
+        for (const char *problem : { "badQuality", "brokenQuality" }) {
+            Converted c(f);
+            f.app->selectStreamingQuality(kGood, 1080);
+            c.answer({ { QLatin1String(problem), kBad } });
+            c.play(c.episode);
+            c.resolvedWith(c.none, c.none, "English plays");
+            if (paused) {
+                f.player->setPaused(true);
+                waitUntil([&] { return f.player->paused(); }, "the viewer pauses before changing quality");
+            }
+            c.hold(true);
+            f.app->selectStreamingQuality(kBad, 480);
+            c.asked(1, "another quality is asked for");
+            f.player->selectAudio(kFrench);
+            c.hold(false);
+            const QVariantMap last
+                = c.resolvedWith(2, -1, "the choice is asked for with that quality, then with the one before", 2);
+            require(last.value(QStringLiteral("bitrate")).toInt() == kGood, "the quality is restored");
+            require(f.player->paused() == paused, "the restored quality keeps the pause state");
+            require(f.player->selectedAudioIndex() == kFrench && !f.player->awaitedTracks().any()
+                    && f.app->playbackRetryMessage().isEmpty(),
+                "and the chosen audio plays");
+        }
 
     // Try again repeats what was asked for, a choice from another device
     // included: in the dialog of a press, and in the player after any other start.
@@ -1153,27 +1196,68 @@ SPOOL_TEST_MAIN("playback-source-switch")
     f.hub->setPlaybackPreferenceResolver({});
     f.configure(f.second, "failResolves", { { QStringLiteral("failing"), false } });
 
+    auto queued = f.app->playQueue()->currentItem();
+    queued.playlistItemId = "first-entry";
+    f.app->playQueue()->replaceCurrent(queued);
     // The other copy is a longer cut: the switch keeps the moment, not the second.
     f.configure(f.second, "setRuntime", { { QStringLiteral("runtime"), QStringLiteral("1500000000") } });
-    // Far past anything played so far: the film runs on while this waits.
-    f.player->seek(60.0);
-    waitUntil([&] { return f.player->positionSeconds() > 59.5 && !f.player->seeking(); },
-        "the first copy reaches one minute");
+    f.configure(f.second, "setAnswer", { { "answer", "Transcode" }, { "fromPosition", true } });
+    f.configure(f.second, "hold", { { "holding", true } });
     const qsizetype firstResolves = f.resolves(f.first).size();
     const qsizetype secondResolves = f.resolves(f.second).size();
-    const qint64 at = playbackPositionTicks(f.player->positionSeconds());
-    f.opens([&] { f.app->switchPlaybackSource(b); }, "the other copy plays");
-    require(f.app->playingItemId() == b && f.resolves(f.second).size() == secondResolves + 1,
-        "the other server resolves its copy once");
-    const QVariantMap resolved = f.resolves(f.second).constLast().toMap();
+    f.configure(f.second, "holdDetails", { { QStringLiteral("holding"), true } });
+    f.opens(
+        [&] {
+            f.app->switchPlaybackSource(b);
+            f.player->setPaused(true);
+            waitUntil([&] { return f.player->paused(); }, "the viewer pauses while the other copy is found");
+            f.player->seek(60);
+            waitUntil([&] { return std::abs(f.player->sampledPositionSeconds().value_or(0) - 60) < 0.5; },
+                "the first copy reaches one minute");
+            f.configure(f.second, "holdDetails", { { QStringLiteral("holding"), false } });
+            waitUntil([&] { return f.resolves(f.second).size() > secondResolves; }, "the other stream is requested");
+            f.player->seek(20);
+            waitUntil([&] { return std::abs(f.player->sampledPositionSeconds().value_or(0) - 20) < 0.5; },
+                "the viewer goes back while the other server answers");
+            f.configure(f.second, "hold", { { "holding", false } });
+        },
+        "the other copy plays");
+    require(f.player->paused(), "the new copy keeps the pause");
+    const auto requests = f.resolves(f.second);
+    require(f.app->playingItemId() == b && requests.size() == secondResolves + 2,
+        "a new position before the stream starts needs a second stream");
+    const QVariantMap resolved = requests.at(secondResolves).toMap();
     require(resolved.value(QStringLiteral("itemId")).toString() == QStringLiteral("b")
             // A minute and a half into this one, not a minute.
-            && std::llabs(resolved.value(QStringLiteral("positionTicks")).toString().toLongLong() - at * 3 / 2)
-                < second,
-        "the other copy starts at the same point of its longer cut");
+            && std::llabs(resolved.value("positionTicks").toLongLong() - 90 * second) < second,
+        "the details lookup follows the seek to one minute");
+    require(std::llabs(requests.constLast().toMap().value("positionTicks").toLongLong() - 30 * second) < second
+            && std::abs(f.player->positionSeconds() - 30) < 0.5,
+        "the other copy starts at the latest point of its longer cut");
+    f.player->setPaused(false);
+    f.configure(f.second, "setAnswer", {});
     require(f.app->playQueue()->currentItem().id == b, "the queue now holds the copy that plays");
     require(f.resolves(f.first).size() == firstResolves, "the first server is not asked again");
     waitUntil([&] { return !f.app->property("busy").toBool(); }, "the switch finishes");
+
+    {
+        require(f.app->playQueue()->currentItem().playlistItemId.isEmpty(), "the new copy replaces the old entry ID");
+        RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
+        remote.setForeground(true);
+        remote.setChooserVisible(true);
+        waitUntil([&] { return remote.targets().size() > 1 && !remote.busy(); }, "the remote targets are listed");
+        remote.setChooserVisible(false);
+        remote.selectTarget(f.hub->scoped(f.second, "tv"));
+        waitUntil([&] { return !remote.busy() && !remote.selectedTargetId().isEmpty(); }, "the other account connects");
+        f.app->attachRemoteTargets(&remote);
+        f.app->transferPlaybackToRemote();
+        waitUntil([&] { return !remote.commandBusy(); }, "transfer after switching copies settles");
+        const auto sent = QCoro::waitFor(f.hub->call(f.second, "transfer"));
+        require(sent.value("action") == "play" && sent.value("itemIds").toStringList() == QStringList { "b" }
+                && sent.value("index").toInt() == 0 && sent.value("positionTicks").toLongLong() >= 29 * second,
+            "the other account receives its copy at the new position");
+        f.app->attachRemoteTargets(nullptr);
+    }
 
     // Replacing the offline download library while a download is playing must keep
     // that play running while still clearing stale playback account tracking.
@@ -1254,6 +1338,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
     choicesAgainstAnOlderList(f);
     fallbackAfterARefusal(f);
     discoveryEnds(f);
+    newerSeekWins(f);
     positionAtTheHandover(f);
     choicesWhileSomethingFails(f);
     markedSubtitles(f);

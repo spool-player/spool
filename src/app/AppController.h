@@ -437,7 +437,7 @@ private:
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         PlayStart start = PlayStart::Fresh, std::optional<bool> initialMute = {},
         std::optional<SeriesTrackPreferences> carriedTracks = {}, bool resumeQueueItem = false,
-        bool autoAdvance = false);
+        bool autoAdvance = false, std::optional<qint64> switchingFromRuntime = {});
     QCoro::Task<SeriesTrackPreferences> rememberedTracks(SeriesTrackScope scope);
     void restartForTracks();
     void playsOn();
@@ -537,8 +537,7 @@ private:
     // A uniformly random playable row, or -1 when there is none.
     static int randomPlayableIndex(const std::vector<MovieItem>& items);
     void playAdjacentEpisode(int direction, bool local, PlayAttempt::Asker asker);
-    void playLocalQueueNext(bool local, PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
-    void playLocalQueuePrevious(bool local, PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
+    void stepPlaybackQueue(int direction, bool local, PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
     // AppControllerRemote.cpp: commands another client sent through a source.
     void handleRemoteCommand(const QString& accountId, const QVariantMap& command);
     void playRemoteItems(const QString& accountId, const QVariantMap& command);
@@ -688,6 +687,7 @@ private:
     int m_librarySourceOffset = 0;
     RequestGeneration m_libraryListGeneration;
     RequestGeneration m_playbackLoadGeneration;
+    RequestGeneration::Token m_seekGeneration = 0;
     // Accounts with a request out whose failure gets, or no longer needs, an
     // answer of its own. An entry lasts as long as what asking() returned.
     std::shared_ptr<void> asking(const QString& accountId);

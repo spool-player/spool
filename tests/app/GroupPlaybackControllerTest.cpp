@@ -1866,6 +1866,30 @@ void removedGroupAccount()
         "no group membership, list or late join survives removal");
 }
 
+void groupShuffle()
+{
+    Fixture f;
+    f.group.reset();
+    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    app.group()->joinGroup(f.hub->scoped(f.account, QStringLiteral("room")));
+    waitUntil([&] { return app.group()->enabled(); }, "app group joins");
+    const auto items = QCoro::waitFor(f.hub->fetchItemsByIds(
+        { f.hub->scoped(f.account, QStringLiteral("a")), f.hub->scoped(f.account, QStringLiteral("b")) }));
+    require(items.size() == 2, "two titles found");
+    auto again = items[1];
+    again.resumeTicks = 300'000'000;
+    require(app.playQueue()->playNow({ items[0], items[1], again }, 2), "start at the second occurrence");
+    app.playQueue()->setShuffled(true);
+    app.playQueueItem(2);
+    const auto action = QStringLiteral("setQueue");
+    waitUntil([&] { return !f.lastAction(action).isEmpty(); }, "the group receives the shuffled queue");
+    const auto sent = f.lastAction(action);
+    const auto ids = sent.value(QStringLiteral("itemIds")).toStringList();
+    require(ids.size() == 3 && ids.first() == SourceHub::rawId(again.id) && ids.count(ids.first()) == 2
+            && sent.value("index").toInt() == 0 && sent.value("positionTicks").toLongLong() == again.resumeTicks,
+        "the selected occurrence leads the group queue with its own position");
+}
+
 void appRoutesRepeatAndSuppressesSleep()
 {
     Fixture f;
@@ -2005,6 +2029,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     groupPolicyAndEndOfItem();
     survivingGroupReply();
     removedGroupAccount();
+    groupShuffle();
     appRoutesRepeatAndSuppressesSleep();
     groupRestartOfThePlayingItem();
     appRemoteAppendGoesToGroup();

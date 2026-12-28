@@ -1066,18 +1066,18 @@ void ProviderStore::uninstall(const QString& id)
         co_await self->loadOrigins();
         if (!guard || !self->m_registry)
             co_return;
-        if (self->m_originsLoaded) {
-            self->m_origins.remove(id);
-            self->m_records.remove(id);
-        }
         self->m_reviews.remove(id);
         self->m_approved.remove(id);
         self->m_lastInstalls.remove(id);
         self->m_waiting.remove(id);
         self->m_requested.remove(id);
         self->m_checks.remove(id);
-        self->saveOrigins();
-        co_await self->m_registry->uninstall(id);
+        const bool removed = co_await self->m_registry->uninstall(id);
+        if (removed && guard && self->m_originsLoaded) {
+            self->m_origins.remove(id);
+            self->m_records.remove(id);
+            self->saveOrigins();
+        }
     };
     Async::runScoped(this, remove(this, id), [] { }, [](const std::exception_ptr&) { }, "provider remove");
 }

@@ -146,6 +146,41 @@ void unchangedPositionIsNotWritten()
     require(pool->waitForDone(10000) && storedStates(state).isEmpty(), "an unchanged position costs no write");
 }
 
+void clearDownloadedProgressBeforeFirstPlay(bool favorite)
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    const auto path = fixture.filePath("film.mp4");
+    writeMedia(path);
+    const auto state = fixture.filePath("state");
+    const QVariantMap metadata { { "title", "Film" }, { "resumeTicks", "600000000" } };
+    const QVariantList files { QVariantMap { { "path", path }, { "metadata", metadata } } };
+    {
+        LocalProvider first("spool-downloads", {}, nullptr, files, state);
+        first.scan();
+        const auto rows = QCoro::waitFor(first.fetchResumeItems());
+        require(rows.size() == 1, "the download inherits its original position");
+        QCoro::waitFor(first.setItemPlaybackPosition(rows.front().id, rows.front().resumeTicks));
+        require(QThreadPool::globalInstance()->waitForDone(10000) && storedStates(state).isEmpty(),
+            "an unchanged imported position costs no write");
+        if (favorite)
+            QCoro::waitFor(first.setItemFavorite(rows.front().id, true));
+        else
+            QCoro::waitFor(first.setItemPlaybackPosition(rows.front().id, 0));
+    }
+    if (favorite) {
+        LocalProvider reopened("spool-downloads", {}, nullptr, files, state);
+        reopened.scan();
+        const auto rows = QCoro::waitFor(reopened.fetchResumeItems());
+        require(rows.size() == 1 && rows.front().favorite, "a sparse local edit keeps the imported position");
+        QCoro::waitFor(reopened.setItemPlaybackPosition(rows.front().id, 0));
+    }
+    require(QThreadPool::globalInstance()->waitForDone(10000), "local saves settle");
+    LocalProvider next("spool-downloads", {}, nullptr, files, state);
+    next.scan();
+    require(QCoro::waitFor(next.fetchResumeItems()).empty(), "cleared download progress stays cleared");
+}
+
 void persistentFoldersAndBrowsing()
 {
     using namespace Spool;
@@ -522,6 +557,8 @@ SPOOL_TEST_MAIN("local-provider")
     using namespace Spool;
 
     savesWithoutAnEventLoop();
+    clearDownloadedProgressBeforeFirstPlay(false);
+    clearDownloadedProgressBeforeFirstPlay(true);
     unchangedPositionIsNotWritten();
     const QString fixtures = SpoolTests::fixturePath("tests/media/fixtures");
     LocalProvider provider(QStringLiteral("local-account"), { fixtures });

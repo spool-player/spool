@@ -12,7 +12,7 @@ export function createSource(config, sourceHost) {
     let options = config.options || {};
     let storageReads = 0, preferenceReads = 0, snapshotReads = 0, snapshotDeletes = 0;
     let writes = [], preferenceWrites = [];
-    const keyReads = {};
+    const keyReads = {}, keyWrites = {};
     const pendingResponses = {};
     const capabilities = config.capabilities || {playbackPreferences: true, settingsStorage: true};
     const delay = (host, ms, result) => ms ? host.delay(ms).then(() => result) : result;
@@ -53,7 +53,7 @@ export function createSource(config, sourceHost) {
             for (const operation of Object.keys(pendingResponses))
                 blockedResponses[operation] = pendingResponses[operation].length;
             return {document: doc, native, writes, preferenceWrites, storageReads, preferenceReads, revision,
-                blockedResponses, snapshots, snapshotReads, snapshotDeletes, keyReads};
+                blockedResponses, snapshots, snapshotReads, snapshotDeletes, keyReads, keyWrites};
         },
         dataInfo() {
             return {maxBytes: config.maxBytes || 65536, conditionalWrites: !!config.cas,
@@ -65,7 +65,8 @@ export function createSource(config, sourceHost) {
                 ++snapshotReads;
                 keyReads[args.key] = (keyReads[args.key] || 0) + 1;
                 const snapshot = snapshots[args.key];
-                return snapshot ? {found: true, value: clone(snapshot.value), revision: String(snapshot.revision)} : {found: false};
+                const result = snapshot ? {found: true, value: clone(snapshot.value), revision: String(snapshot.revision)} : {found: false};
+                return respond(args.key, host, 0, result);
             }
             ++storageReads;
             const snapshot = found ? {found: true, value: clone(doc), revision: String(revision)} : {found: false};
@@ -91,6 +92,7 @@ export function createSource(config, sourceHost) {
                     && Object.keys(snapshots).length >= options.documentLimit)
                     throw new Error('storage_full');
                 const next = {revision: snapshot ? snapshot.revision + 1 : 1, value: clone(args.value)};
+                keyWrites[args.key] = (keyWrites[args.key] || 0) + 1;
                 snapshots[args.key] = next;
                 return respond('documentWrite', host, 0, config.cas ? {revision: String(next.revision)} : {});
             }

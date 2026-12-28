@@ -87,7 +87,7 @@ ListView {
 
     function routeKey(key, phase, repeat) {
         if (phase === "release")
-            return true
+            return !InputKeys.isBack(key, false, false)
         if (dismissOnBack && InputKeys.isBack(key, false, false)) {
             dismissed()
             return true

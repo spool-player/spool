@@ -24,7 +24,7 @@ FocusScope {
     // Editing works in a SyncPlay group too: AppController publishes the change
     // to the server and the group's broadcast settles everyone's queue.
     readonly property bool editable: true
-    readonly property bool shuffleAvailable: Boolean(root.queue && root.queue.count > 1 && !root.overlay.syncPlayActive)
+    readonly property bool shuffleAvailable: root.overlay.shuffleAvailable
 
     // A picked-up block, whether by remote or by pointer. Both funnel through
     // the same preview/commit pair so there is one reorder path to reason
@@ -223,6 +223,16 @@ FocusScope {
     // KeyRouter defers activation to key release for any target that owns a
     // longPress member, so VideoSurface only advertises one while this panel is
     // open. Returning false here leaves the press behaving normally.
+    function activationKey() {
+        if (shuffleButton.activeFocus)
+            return InputKeys.actionKey(null, "shuffle", shuffleAvailable)
+        if (addButton.activeFocus)
+            return "add"
+        const current = list.currentItem
+        const action = grabbedRow >= 0 ? "drop" : current?.folded ? "expand" : removeFocused ? "remove" : "play"
+        return InputKeys.actionKey(current?.entry, action, Boolean(current), list.currentIndex)
+    }
+
     function longPress() {
         if (!editable || grabbedRow >= 0 || list.count < 2)
             return false

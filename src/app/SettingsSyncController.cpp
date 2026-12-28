@@ -515,6 +515,79 @@ QVariantMap SettingsSyncController::serializedLedger() const
     return { { stateKey(m_accountId), serialized } };
 }
 
+// Each window has its own replica. Compare with this window's last snapshot,
+// but apply the changed keys to the row under the database writer lock.
+QCoro::Task<void> SettingsSyncController::saveWithLedger(QVariantMap values, SettingChanges changes)
+{
+    const auto key = stateKey(m_accountId);
+    const auto text = values.value(key).toByteArray();
+    if (!text.isEmpty()) {
+        values.remove(key);
+        changes.insert(key,
+            [before = m_savedLedger, now = QJsonDocument::fromJson(text).object()](
+                const QString& stored) -> std::optional<QString> {
+                if (*before == now)
+                    return stored;
+                const auto saved = QJsonDocument::fromJson(stored.toUtf8()).object();
+                if (!stored.isEmpty()
+                    && (saved.value("format").toInt() != 1
+                        || saved.value("replica").toObject().value("format").toInt() != 1
+                        || !Doc::validClock(saved.value("counter").toString()) || !saved.value("keys").isObject()
+                        || !saved.value("replica").toObject().value("entries").isObject()))
+                    return std::nullopt;
+                auto next = now;
+                if (!saved.isEmpty() && saved != *before) {
+                    const auto entries = [](const QJsonObject& ledger) {
+                        return ledger.value("replica").toObject().value("entries").toObject();
+                    };
+                    const auto previous = before->value("keys").toObject();
+                    const auto current = now.value("keys").toObject();
+                    const auto oldEntries = entries(*before);
+                    const auto newEntries = entries(now);
+                    const auto savedKeys = saved.value("keys").toObject();
+                    const auto savedEntries = entries(saved);
+                    auto keys = SavedChanges::apply(savedKeys, previous, current);
+                    auto replica = SavedChanges::apply(savedEntries, oldEntries, newEntries);
+                    // A reset or acknowledgement cannot retire another window's pending edit.
+                    for (auto it = savedKeys.begin(); it != savedKeys.end(); ++it) {
+                        const auto id = it.key();
+                        const auto old = previous.value(id).toObject();
+                        const auto row = it.value().toObject();
+                        if (row.value("intent") != old.value("intent")
+                            && current.value(id).toObject().value("generation") == old.value("generation")) {
+                            keys.insert(id, row);
+                            replica.insert(id, savedEntries.value(id));
+                        }
+                    }
+                    // A later read in this window may have seen an earlier remote winner.
+                    for (auto it = savedEntries.begin(); it != savedEntries.end(); ++it) {
+                        const auto id = it.key();
+                        if (it.value() == oldEntries.value(id) || it.value() == replica.value(id))
+                            continue;
+                        const auto held = mapEntry(it.value().toObject().toVariantMap());
+                        if (!Doc::validClock(held.clock) || !Doc::validNonce(held.nonce))
+                            return std::nullopt;
+                        if (!replica.contains(id)
+                            || Doc::compareStamps(held, mapEntry(replica.value(id).toObject().toVariantMap())) > 0)
+                            replica.insert(id, it.value());
+                    }
+                    next.insert("keys", keys);
+                    next.insert("replica", QJsonObject { { "format", 1 }, { "entries", replica } });
+                    if (now.value("library") == before->value("library"))
+                        next.insert("library", saved.value("library"));
+                    if (Doc::compareClocks(saved.value("counter").toString(), now.value("counter").toString()) > 0)
+                        next.insert("counter", saved.value("counter"));
+                }
+                const auto result = QJsonDocument(next).toJson(QJsonDocument::Compact);
+                if (result.size() > 256 * 1024)
+                    return std::nullopt;
+                *before = now;
+                return next == saved ? stored : QString::fromUtf8(result);
+            });
+    }
+    return m_database->saveSettings(std::move(values), std::move(changes));
+}
+
 QVariantMap SettingsSyncController::controlValues() const
 {
     return { { QStringLiteral("settingsSync/enabled"), m_enabled ? QStringLiteral("true") : QStringLiteral("false") },
@@ -539,6 +612,7 @@ SettingChanges SettingsSyncController::controlChanges() const
 void SettingsSyncController::restoreLedger(const QString& serialized)
 {
     const auto state = parseMap(serialized);
+    m_savedLedger = std::make_shared<QJsonObject>(QJsonObject::fromVariantMap(state));
     if (state.isEmpty())
         return;
     if (state.value(QStringLiteral("format")).toInt() != 1)
@@ -696,6 +770,7 @@ void SettingsSyncController::selectAccount(const QString& id)
         cleared.insert(stateKey(m_accountId), QString());
     m_settings->cancelRemoteApplications();
     m_accountId = id;
+    m_savedLedger = std::make_shared<QJsonObject>();
     m_conflicts.clear();
     m_keys.clear();
     m_replica.clear();
@@ -865,6 +940,8 @@ void SettingsSyncController::setAudioFilterRecoveryEnabled(bool enabled)
 {
     if (m_accountId.isEmpty() || !audioFilterRecoveryAvailable() || audioFilterRecoveryEnabled() == enabled)
         return;
+    if (!enabled)
+        invalidate();
     auto recovery = m_audioFilterRecovery.value(m_accountId).toMap();
     if (enabled || recovery.contains(QStringLiteral("key"))) {
         recovery.insert(QStringLiteral("enabled"), enabled);
@@ -908,7 +985,7 @@ void SettingsSyncController::persistControls(QVariantMap extra)
         serialized.insert(it.key(), it.value());
     ++m_controlWrites;
     Async::runScoped(
-        this, m_database->saveSettings(serialized, controlChanges()),
+        this, saveWithLedger(serialized, controlChanges()),
         [this] {
             --m_controlWrites;
             schedule();
@@ -1826,7 +1903,7 @@ QCoro::Task<void> SettingsSyncController::libraryCycle(Token token)
         co_await m_settings->applyValues(
             { { AudioFilterKey, composed->profile } }, ChangeOrigin::RemoteSync, serializedLedger());
     else
-        co_await m_database->saveSettings(serializedLedger());
+        co_await saveWithLedger(serializedLedger());
     if (!guard || !current(token))
         co_return;
     m_libraryConfirmed = converged;
@@ -1916,7 +1993,7 @@ QCoro::Task<void> SettingsSyncController::deviceCycle(Token token, Entries repli
         co_await m_settings->applyValues(
             { { AudioFilterKey, composed->profile } }, ChangeOrigin::RemoteSync, serializedLedger());
     else
-        co_await m_database->saveSettings(serializedLedger());
+        co_await saveWithLedger(serializedLedger());
 }
 
 QCoro::Task<void> SettingsSyncController::storageCycle(Token token)

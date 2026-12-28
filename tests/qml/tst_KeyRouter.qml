@@ -604,6 +604,27 @@ TestCase {
         }
     }
 
+    function test_holdCannotOpenReplacement() {
+        let opened = false
+        const page = {
+            activationKey: "first",
+            longPress: () => {
+                opened = true
+                return true
+            },
+            activate: () => ++activateCalls
+        }
+        keyRouter.activeTarget = page
+        keyRouter.longPressInterval = 10
+        keyRouter.pressAccept(Qt.Key_Return, false)
+        page.activationKey = "second"
+        wait(100)
+        keyRouter.releaseAccept(Qt.Key_Return, false)
+        keyRouter.longPressInterval = 520
+        verify(!opened)
+        compare(activateCalls, 0)
+    }
+
     function test_longPressReleaseFinishesOpeningGesture() {
         verify(keyRouter.pressAccept(Qt.Key_Return, false))
         keyRouter.longPressHandled = true

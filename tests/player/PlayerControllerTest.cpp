@@ -15,6 +15,7 @@
 #include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
+#include "player/PlayQueueController.h"
 #include "provider/ItemStateLedger.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderStore.h"
@@ -2906,6 +2907,46 @@ int partialAppend(int argc, char **argv)
 [[maybe_unused]] const bool partialRegistered = SpoolTests::registerTest("player-playlist-add", partialAppend);
 #endif
 
+void looseFileControls(const QString& directory, NativeAppWindow& window)
+{
+    DatabaseManager database;
+    require(database.initialize(directory + "/controls.sqlite"), "controls database");
+    ProviderRegistry registry(&database);
+    SourceHub hub(&registry);
+    PlayerController player(&window, hub.playback(), nullptr, {});
+    AppController app(&database, &hub, nullptr, &player);
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const QUrl file(audioSession(directory, "step", 60).url);
+    app.settings()->setValue("remote/acceptCommands", true);
+    app.playLocalFiles({ file, file });
+    waitUntil([&] { return player.playbackStarted() && app.playQueue()->count() == 2; }, "two files open");
+    const auto step = [&](const QString& command, int row) {
+        const QString expected = app.playQueue()->itemAt(row).id;
+        emit hub.accountEvent({}, "remote", { { "command", command } });
+        waitUntil(
+            [&] {
+                return (player.playbackStarted() && player.playbackItemId() == expected)
+                    || !app.playbackRetryMessage().isEmpty();
+            },
+            "the remote step settles");
+        require(player.playbackItemId() == expected && player.localPlaylist(), "the remote steps through mpv entries");
+    };
+    app.setSleepTimerMinutes(-1);
+    step("next", 1);
+    require(app.sleepTimerMode() == "off", "a manual step leaves the timer with the old file");
+    step("previous", 0);
+    app.stopPlayback();
+
+    const QUrl shortFile(audioSession(directory, "before-sleep", 2).url);
+    app.playLocalFiles({ shortFile, file });
+    waitUntil([&] { return player.playbackStarted() && app.playQueue()->count() == 2; }, "the first file plays");
+    const QString first = player.playbackItemId();
+    app.setSleepTimerMinutes(-1);
+    require(app.sleepTimerMode() == "afterCurrent", "End of this item arms on the current file");
+    waitUntil([&] { return !player.sessionActive() || player.playbackItemId() != first; }, "the first file ends");
+    require(!player.sessionActive() && app.sleepTimerMode() == "off", "sleep stops before the second file");
+}
+
 void retryFailedLooseFile(const QString& directory, NativeAppWindow& window)
 {
     DatabaseManager database;
@@ -3134,6 +3175,16 @@ void libraryItemKeepsItsPlaceWhenAFileTakesOver(const QString& directory, Native
         const auto sampled = player.sampledPositionSeconds();
         return player.fileLoaded() && !player.seeking() && sampled && std::abs(*sampled - seconds) < 1.0;
     };
+
+    app.playLocalFiles({ QUrl(file.url) });
+    waitUntil([&] { return player.localPlaylist() && player.playbackStarted(); }, "the opened file plays first");
+    app.playItemId(itemId);
+    waitUntil([&] { return player.playbackStarted() && player.playbackItemId() == itemId; }, "the library takes over");
+    require(app.playQueue()->currentItem().id == itemId, "closing the file keeps the library queue");
+    app.playQueue()->flushPersistence();
+    require(QCoro::waitFor(database.loadSettingAsync("playback/localQueue")).contains(itemId),
+        "the library queue is saved again");
+    app.stopPlayback();
 
     app.playItemId(itemId);
     waitUntil([&] { return player.fileLoaded() && app.playingItemId() == itemId; }, "the library item plays");
@@ -5279,6 +5330,7 @@ SPOOL_TEST_MAIN("player-controller")
     customCacheBudgetDuringPreparation(directory.path(), window);
 #endif
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    looseFileControls(directory.path(), window);
     retryFailedLooseFile(directory.path(), window);
     localPlaylistLifecycle(directory.path(), window);
     runningOutOfDataStopsPlayback(directory.path(), window);

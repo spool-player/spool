@@ -260,6 +260,7 @@ TestCase {
 
     QtObject {
         id: sourcesMock
+        signal alternatesChanged(var itemIds)
         signal sourceChoicesReady(int requestId, string itemId, var rows)
         function sourceNames() {
             return []

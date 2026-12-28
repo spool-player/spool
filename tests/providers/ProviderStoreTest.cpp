@@ -322,6 +322,31 @@ SPOOL_TEST_MAIN("provider-store")
             "destroying the store aborts and deletes its feed reply");
     }
 
+    {
+        DatabaseManager isolated;
+        require(isolated.initialize(directory.filePath("removal.sqlite")), "removal database opens");
+        ProviderRegistry owner(&isolated);
+        owner.setInstallDirectory(directory.filePath("removal"));
+        owner.loadModules();
+        QCoro::waitFor(owner.restore());
+        const QString id = "fixture.retained";
+        QCoro::waitFor(owner.install(ProviderFixture::package(id)));
+        const auto viewer = owner.finishSetup({},
+            { { "module", id }, { "account", "viewer" }, { "label", "Viewer" }, { "configuration", QVariantMap {} } });
+        waitUntil([&] { return owner.accountSaved(viewer); }, "the account is on disk");
+        const QString origins = "providers/origins/1";
+        const QString saved = R"({"fixture.retained":{"channel":"file"}})";
+        QCoro::waitFor(isolated.saveSettings(
+            { { origins, saved }, { "providers/accounts/2", R"({"format":3,"accounts":{"shape":"unknown"}})" } }));
+        ProviderStore store(&owner, &isolated, &network, QUrl("https://store.test/"));
+        bool refused = false;
+        QObject::connect(&owner, &ProviderRegistry::problem, &store, [&] { refused = true; });
+        store.uninstall(id);
+        waitUntil([&] { return refused && !owner.removingAccount(viewer); }, "the account removal was refused");
+        require(owner.module(id) && QCoro::waitFor(isolated.loadSettingAsync(origins)) == saved,
+            "a refused removal keeps the installed provider's update origin");
+    }
+
     const QByteArray v1 = ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.test")));
     const QByteArray v2
         = ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.test"), QStringLiteral("1.1.0")));
