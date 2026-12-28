@@ -1157,6 +1157,13 @@ struct PlayerControllerTestAccess {
         using SpoolTests::require;
         PlayerController player(&window, nullptr, nullptr, {});
         using WindowSystem = QWindowSystemInterface;
+        // A fast probe can finish inside show(). Keep each sample pending
+        // until we have checked that the transition started it.
+        QSemaphore release;
+        player.m_memoryProbe = [&] {
+            release.acquire();
+            return PlatformStreamingMemoryState {};
+        };
         require(!player.m_idleStreamingMemoryTimer.isActive(), "a hidden window has no idle memory timer");
         WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
         require(!player.m_memorySamplePending, "activation alone cannot sample a hidden window");
@@ -1164,6 +1171,7 @@ struct PlayerControllerTestAccess {
         WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
         require(player.m_idleStreamingMemoryTimer.isActive() && player.m_memorySamplePending,
             "a visible active window samples immediately and starts the idle timer");
+        release.release();
         SpoolTests::waitUntil([&] { return !player.m_memorySamplePending; }, "the first idle sample returns");
         WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationInactive);
         require(!player.m_idleStreamingMemoryTimer.isActive(), "the idle timer stops in the background");
@@ -1172,6 +1180,8 @@ struct PlayerControllerTestAccess {
             "returning to the foreground takes a sample without waiting five seconds");
         window.hide();
         require(!player.m_idleStreamingMemoryTimer.isActive(), "hiding the window stops idle samples");
+        release.release();
+        SpoolTests::waitUntil([&] { return !player.m_memorySamplePending; }, "the foreground sample returns");
     }
 
     static void runCacheLogContract(NativeAppWindow& window, const QString& film)
