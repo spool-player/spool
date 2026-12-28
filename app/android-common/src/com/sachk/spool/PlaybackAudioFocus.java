@@ -42,15 +42,20 @@ final class PlaybackAudioFocus extends BroadcastReceiver {
     {
         if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
             return false;
-        if (!listening) {
-            IntentFilter noisy = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
-            if (Build.VERSION.SDK_INT >= 33)
-                context.registerReceiver(this, noisy, Context.RECEIVER_NOT_EXPORTED);
-            else
-                context.registerReceiver(this, noisy);
-            listening = true;
-        }
+        watchRoute();
         return true;
+    }
+
+    void watchRoute()
+    {
+        if (listening)
+            return;
+        IntentFilter noisy = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        if (Build.VERSION.SDK_INT >= 33)
+            context.registerReceiver(this, noisy, Context.RECEIVER_NOT_EXPORTED);
+        else
+            context.registerReceiver(this, noisy);
+        listening = true;
     }
 
     @Override public void onReceive(Context context, Intent intent)

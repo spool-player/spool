@@ -210,6 +210,20 @@ struct PlayerControllerTestAccess {
         focus.update(true);
         focus.changed(first, AndroidVideoFocus::Loss, true);
         require(!player.paused() && token && token != first, "a stale loss cannot pause a new request");
+        const auto interrupted = token;
+        focus.changed(interrupted, AndroidVideoFocus::TransientLoss, true);
+        player.setPaused(false);
+        focus.update(true);
+        const auto duringCall = token;
+        require(duringCall && duringCall != interrupted && !player.paused(), "Play during a call requests focus again");
+        // Android can refuse without sending a focus change.
+        focus.update(true);
+        require(token == duringCall && !player.paused(), "playback continues without polling for focus");
+        player.setPaused(true);
+        focus.update(true);
+        player.setPaused(false);
+        focus.update(true);
+        require(token && token != duringCall, "the next Play retries focus");
         focus.changed(token, AndroidVideoFocus::TransientLoss, true);
         player.setPaused(true);
         focus.changed(token, AndroidVideoFocus::Gain, true);
