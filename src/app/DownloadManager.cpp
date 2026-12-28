@@ -152,7 +152,7 @@ namespace {
     {
 #ifdef SPOOL_WEBOS
         return DownloadManager::tr(
-            "Spool can't see a USB drive at this folder. Some TVs don't let apps use USB drives.");
+            "Spool can’t see a USB drive at this folder. Some TVs don’t let apps use USB drives.");
 #else
         return DownloadManager::tr("Plug in the drive to continue.");
 #endif

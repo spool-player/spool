@@ -255,7 +255,7 @@ TestCase {
     }
 
     function test_statusAndTap_data() {
-        const usbNotice = "Spool can't see a USB drive at this folder. Some TVs don't let apps use USB drives."
+        const usbNotice = "Spool can’t see a USB drive at this folder. Some TVs don’t let apps use USB drives."
         return [
                     {
                         tag: "waiting",
