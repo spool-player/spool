@@ -172,8 +172,7 @@ KeyRouter {
     readonly property var routeArgs: Router.args || ({})
     // Routes that stand outside browsing: no rail, no now-playing chrome.
     readonly property bool setupRoute: chromeRoute === "addProvider" || chromeRoute === "providerScreen"
-    readonly property bool signedIn: Providers.offline || Providers.hasAccounts || Downloads.jobs.some(job => job.state
-                                                                                                              === "complete")
+    readonly property bool signedIn: Providers.hasAccounts || Downloads.jobs.some(job => job.state === "complete")
     onRouteChanged: {
         pageBack.exitArmedAt = 0
         if (itemMenuOpen)
@@ -622,12 +621,6 @@ KeyRouter {
 
     Connections {
         target: Providers
-        function onOfflineChanged() {
-            if (Providers.restored && !Providers.offline && root.route === "home" && !root.signedIn &&
-                    !root.overlayInputOwned)
-
-                Router.reset(root.defaultRoute())
-        }
         function onRestoredChanged() {
             if (App.initialized)
                 root.applyInitializedRoute()
@@ -765,7 +758,7 @@ KeyRouter {
         if (!Providers.restored)
             return
         // A recovered page must never bypass a server's startup viewer choice.
-        if (Providers.offline)
+        if (Providers.offline && root.signedIn)
             Router.reset("home")
         else if (Providers.startupChoicePending)
             Router.reset("accounts", {
