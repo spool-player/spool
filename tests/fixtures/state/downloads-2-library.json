@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "destination": "/example/downloads",
+  "jobs": [
+    {
+      "id": "12345678-1234-4234-8234-123456789abc",
+      "itemId": "0123abcd:episode-1",
+      "title": "Crossing",
+      "destination": "/example/downloads",
+      "path": "/example/downloads/Crossing.mp4",
+      "metadata": {
+        "title": "Crossing",
+        "type": "Episode",
+        "seriesId": "0123abcd:show",
+        "seriesName": "Example Show",
+        "seriesYear": 2025,
+        "seriesOverview": "A crew at sea.",
+        "seasonNumber": 1,
+        "episodeNumber": 1,
+        "runtimeTicks": "1200000000",
+        "container": "mp4"
+      },
+      "state": "complete",
+      "received": "8",
+      "total": "8"
+    }
+  ]
+}

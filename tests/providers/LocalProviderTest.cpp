@@ -79,6 +79,65 @@ QJsonObject storedStates(const QString& root)
     return states;
 }
 
+void downloadedLibrary()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    QVariantList files;
+    for (int i : { 3, 1, 2, 4, 5 }) {
+        const QString id = QString::number(i);
+        const QString path = fixture.filePath(id + ".mp4");
+        writeMedia(path);
+        QVariantMap meta { { "type", i < 4 ? "Episode" : "Audio" }, { "title", QString::number(6 - i) },
+            { "seriesId", "account:show" }, { "seriesName", "Rain" }, { "seasonNumber", i == 3 ? 2 : 1 },
+            { "episodeNumber", i }, { "album", "Sun" }, { "artist", "Cloud" }, { "albumId", "account:album" } };
+        files.append(QVariantMap { { "path", path }, { "downloadId", id }, { "metadata", meta } });
+    }
+    LocalProvider local("downloads", {}, nullptr, files, fixture.filePath("state"));
+    const auto library = BrowseDescriptor::library("local", "movies");
+    auto roots = [&] { return QCoro::waitFor(local.fetchBrowsePage(library, 0, 30, {}, std::nullopt)).items; };
+    const auto entries = roots();
+    require(entries.size() == 2 && entries.front().itemType == "Series" && entries.back().itemType == "MusicAlbum",
+        "first browse groups downloaded series and albums");
+    const auto show = entries.front().id;
+    auto seasons = QCoro::waitFor(local.fetchSeasons(show));
+    require(seasons.size() == 2 && seasons.front().seasonNumber == 1, "only saved seasons in order");
+    auto episodes = QCoro::waitFor(local.fetchEpisodes(show, seasons.front().id));
+    require(episodes.size() == 2 && episodes.front().id == "1", "episodes in numeric order");
+    require(QCoro::waitFor(local.playback()->fetchSeriesEpisodes(show)).size() == 3, "series queue");
+    QCoro::waitFor(local.setItemPlayed("1", true, 0));
+    auto next = QCoro::waitFor(local.fetchNextUpEpisodes());
+    require(next.size() == 1 && next.front().id == "2", "next downloaded episode");
+    auto tracks = QCoro::waitFor(
+        local.fetchBrowsePage(BrowseDescriptor::folderChildren(entries.back().id), 0, 30, {}, std::nullopt))
+                      .items;
+    require(tracks.size() == 2 && tracks.front().id == "4" && tracks.front().albumArtist == "Cloud", "album order");
+    const auto seasonPage = QCoro::waitFor(
+        local.fetchBrowsePage(BrowseDescriptor::seasonEpisodes(show, seasons.front().id), 1, 1, {}, std::nullopt));
+    require(seasonPage.items.size() == 1 && seasonPage.items.front().id == "2", "season page uses episode order");
+    QCoro::waitFor(local.setItemPlaybackPosition("2", 1000));
+    require(QCoro::waitFor(local.fetchNextUpEpisodes()).empty(), "resume takes priority over next up");
+    {
+        LocalProvider reopened("downloads", {}, nullptr, files, fixture.filePath("state"));
+        const auto again = QCoro::waitFor(reopened.fetchEpisodes(show, seasons.front().id));
+        require(again.size() == 2 && again.front().played && again.back().resumeTicks == 1000,
+            "restored hierarchy retains watched and resume state");
+    }
+    auto other = files.front().toMap();
+    auto meta = other.value("metadata").toMap();
+    meta.insert("seriesId", "another:show");
+    other.insert("metadata", meta);
+    other.insert("path", "content://fixture/other");
+    other.insert("downloadId", "other");
+    local.setDownloadedFiles(files + QVariantList { other });
+    local.scan();
+    require(roots().size() == 3 && QCoro::waitFor(local.fetchEpisodes(show)).size() == 3,
+        "identically titled series from two sources stay separate");
+    local.setDownloadedFiles(files.mid(3));
+    local.scan();
+    require(roots().size() == 1 && QCoro::waitFor(local.fetchSeasons(show)).empty(), "last episode removes series");
+}
+
 void savesWithoutAnEventLoop()
 {
     using namespace Spool;
@@ -556,6 +615,7 @@ SPOOL_TEST_MAIN("local-provider")
     std::setlocale(LC_NUMERIC, "C");
     using namespace Spool;
 
+    downloadedLibrary();
     savesWithoutAnEventLoop();
     clearDownloadedProgressBeforeFirstPlay(false);
     clearDownloadedProgressBeforeFirstPlay(true);

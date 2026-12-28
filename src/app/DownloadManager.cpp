@@ -10,18 +10,22 @@
 #include "../platform/PlatformCapabilities.h"
 #include "../platform/PlatformPaths.h"
 #include "../provider/SourceHub.h"
+#include "ArtworkScheduling.h"
+#include <QBuffer>
 #include <QByteArrayView>
 #include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -373,11 +377,46 @@ namespace {
         return parts.join(QStringLiteral(" \u00B7 "));
     }
 
+    QString picturePath(const QString& root, const QString& id, const QString& slot)
+    {
+        const auto key = QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex();
+        return QDir(root).filePath(
+            QStringLiteral("download-art/") + QString::fromLatin1(key) + slot + QStringLiteral(".jpg"));
+    }
+
+    void removePictures(const QString& root, const QString& id)
+    {
+        QFile::remove(picturePath(root, id, QStringLiteral("poster")));
+        QFile::remove(picturePath(root, id, QStringLiteral("backdrop")));
+    }
+
+    // Absolute image tags can point to originals that ignore the requested dimensions.
+    QByteArray offlinePicture(QByteArray bytes, int width)
+    {
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&buffer);
+        reader.setDecideFormatFromContent(true);
+        const QSize size = reader.size();
+        if (size.isEmpty())
+            return {};
+        if (size.width() > width || size.height() > 1280)
+            reader.setScaledSize(size.scaled(width, 1280, Qt::KeepAspectRatio));
+        QBuffer output;
+        output.open(QIODevice::WriteOnly);
+        if (!reader.read().save(&output, "JPEG", 85))
+            return {};
+        return output.data();
+    }
+
     QVariantMap metadataOf(const MovieItem& item)
     {
         return { { QStringLiteral("title"), item.title }, { QStringLiteral("type"), item.itemType },
             { QStringLiteral("overview"), item.overview }, { QStringLiteral("year"), item.year },
             { QStringLiteral("runtimeTicks"), QString::number(item.runtimeTicks) },
+            { QStringLiteral("seriesId"), item.seriesId },
+            { QStringLiteral("account"), item.id.section(QLatin1Char(':'), 0, 0) },
+            { QStringLiteral("album"), item.album }, { QStringLiteral("albumId"), item.albumId },
             { QStringLiteral("seriesName"), item.seriesName }, { QStringLiteral("seasonNumber"), item.seasonNumber },
             { QStringLiteral("episodeNumber"), item.episodeNumber },
             { QStringLiteral("episodeNumberEnd"), item.episodeNumberEnd },
@@ -650,10 +689,17 @@ QVariantList DownloadManager::libraryFiles() const
     QVariantList files;
     for (const auto& id : m_order) {
         const auto job = m_jobs.value(id);
-        if (job->state == QStringLiteral("complete") && !job->unavailable)
-            files.push_back(QVariantMap { { QStringLiteral("path"), job->path },
+        if (job->state == QStringLiteral("complete") && !job->unavailable) {
+            const auto picture = [&](const QString& slot) {
+                const auto path = picturePath(m_dataRoot, id, slot);
+                return QFileInfo::exists(path) ? path : QString();
+            };
+            files.push_back(QVariantMap { { QStringLiteral("poster"), picture(QStringLiteral("poster")) },
+                { QStringLiteral("backdrop"), picture(QStringLiteral("backdrop")) },
+                { QStringLiteral("path"), job->path },
                 { QStringLiteral("downloadId"), m_storage == Storage::Selectable ? QString() : job->id },
                 { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("size"), job->received } });
+        }
     }
     m_libraryFilesSnapshot = files;
     m_libraryFilesSnapshotValid = true;
@@ -1259,6 +1305,62 @@ void DownloadManager::startQueued()
     }
     m_startingQueued = false;
 }
+void DownloadManager::savePictures(const std::shared_ptr<Job>& job, const MovieItem& item, const MovieItem& show)
+{
+    const auto fetch = [&](QString id, QString tag, QString type, bool backdrop) {
+        const auto path
+            = picturePath(m_dataRoot, job->id, backdrop ? QStringLiteral("backdrop") : QStringLiteral("poster"));
+        if (id.isEmpty() || tag.isEmpty() || QFileInfo::exists(path))
+            return;
+        ArtworkSource::ImageRequest image { id, tag, type, backdrop ? 1280 : 480, 0, 0, QStringLiteral("jpeg"), 85 };
+        const auto resource = m_sources->resolveImage(QUrl(m_sources->imageUrl(image)));
+        if (!Http::validUrl(resource.url))
+            return;
+        auto *reply = m_network->get(artworkNetworkRequest(resource.url, resource.headers));
+        Http::verifyRedirects(reply,
+            resource.headers.isEmpty() && !resource.url.hasQuery() ? Http::Redirects::Public
+                                                                   : Http::Redirects::SameOrigin);
+        Http::abortAfter(reply, 15000);
+        connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+            if (reply->bytesAvailable() > 8 * 1024 * 1024)
+                reply->abort();
+        });
+        connect(reply, &QNetworkReply::finished, this, [this, job, reply, path, width = image.maxWidth] {
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError || m_jobs.value(job->id) != job)
+                return;
+            Async::runScoped(
+                this, Async::deferred(Async::background([bytes = reply->readAll(), width] {
+                    return offlinePicture(bytes, width);
+                })),
+                [this, job, path](const QByteArray& bytes) {
+                    if (bytes.isEmpty() || m_jobs.value(job->id) != job
+                        || !QDir().mkpath(QFileInfo(path).absolutePath()))
+                        return;
+                    QSaveFile file(path);
+                    if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit()
+                        && job->state == QStringLiteral("complete")) {
+                        m_libraryFilesSnapshotValid = false;
+                        emit libraryChanged();
+                    }
+                },
+                [](const std::exception_ptr&) {}, "save download picture");
+        });
+    };
+    if (!show.posterTag.isEmpty() || !item.seriesPrimaryImageTag.isEmpty())
+        fetch(item.seriesId, show.posterTag.isEmpty() ? item.seriesPrimaryImageTag : show.posterTag,
+            QStringLiteral("Primary"), false);
+    else if (!item.albumPrimaryImageTag.isEmpty())
+        fetch(item.albumId, item.albumPrimaryImageTag, QStringLiteral("Primary"), false);
+    else if (!item.posterTag.isEmpty())
+        fetch(item.id, item.posterTag, QStringLiteral("Primary"), false);
+    else
+        fetch(item.id, item.thumbTag, QStringLiteral("Thumb"), false);
+    const auto& background = show.backdropTag.isEmpty() ? item : show;
+    fetch(background.backdropItemId.isEmpty() ? background.id : background.backdropItemId, background.backdropTag,
+        QStringLiteral("Backdrop"), true);
+}
+
 QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generation)
 {
     const QPointer<DownloadManager> guard(this);
@@ -1293,6 +1395,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         job->stopped = true;
         ++job->generation;
         m_queue.removeAll(job->id);
+        removePictures(m_dataRoot, job->id);
         m_jobs.remove(job->id);
         m_order.removeAll(job->id);
         persist();
@@ -1313,12 +1416,10 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         co_return;
     }
     // The episode year can be decades later than the show's premiere.
-    if (job->temporary.isEmpty() && item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty()
-        && !m_seriesYears.contains(item.seriesId)) {
-        int year = 0;
+    if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty() && !m_shows.contains(item.seriesId)) {
+        MovieItem show;
         try {
-            const auto show = co_await sources->fetchItemDetails(item.seriesId, job->id);
-            year = show.year;
+            show = co_await sources->fetchItemDetails(item.seriesId, job->id);
         } catch (const std::exception&) {
             // A missing series record need not block the episode.
         }
@@ -1328,8 +1429,12 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             finish(job, tr("Account unavailable. Sign in and try again."), true);
             co_return;
         }
-        m_seriesYears.insert(item.seriesId, year);
+        m_shows.insert(item.seriesId, show);
     }
+    const auto show = m_shows.value(item.seriesId);
+    job->metadata.insert(QStringLiteral("seriesYear"), show.year);
+    job->metadata.insert(QStringLiteral("seriesOverview"), show.overview);
+    savePictures(job, item, show);
     const QString destination = job->destination;
     DownloadRequest request { job->itemId,
         job->option.value(QStringLiteral("mode")).toString() == QStringLiteral("transcoded"),
@@ -1371,7 +1476,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         transfer(job, std::move(plan));
         co_return;
     }
-    auto names = downloadName(item, request, m_seriesYears.value(item.seriesId));
+    auto names = downloadName(item, request, show.year);
     const QString stem = names.takeLast();
     const bool android = AndroidDownloadStorage::isTree(QUrl(destination));
     if (android && job->tree.isEmpty())
@@ -2228,6 +2333,7 @@ bool DownloadManager::removeJob(const std::shared_ptr<Job>& job, bool listOnly)
                 QDir().rmdir(*it);
         }
     }
+    removePictures(m_dataRoot, job->id);
     m_jobs.remove(job->id);
     m_order.removeAll(job->id);
     return true;

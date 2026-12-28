@@ -121,6 +121,9 @@ private:
         MovieItem item;
         QString path;
         QDateTime modified;
+        QString poster;
+        QString backdrop;
+        QString parentId;
     };
     class Playback;
 
@@ -136,6 +139,8 @@ private:
     struct StateWrites;
     static void restoreState(MovieItem& item, const QJsonObject& state);
     // Watch and poll scans announce only real changes; explicit rescans always do.
+    QCoro::Task<bool> ensureScanned();
+    std::vector<const Record *> children(const QString& parentId, bool allEpisodes = false) const;
     void startScan(bool announce);
     void finishScan();
     // True when the visible library differs from the previous scan.

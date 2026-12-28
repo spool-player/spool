@@ -228,6 +228,7 @@ private:
     // the provider hub owns the acquisition and its normal release path.
     static QCoro::Task<void> release(SourceHub *sources, DownloadPlan plan);
     void transfer(const std::shared_ptr<Job>& job, DownloadPlan plan);
+    void savePictures(const std::shared_ptr<Job>& job, const MovieItem& item, const MovieItem& show);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
     void startOver(const std::shared_ptr<Job>& job);
     void consume(const std::shared_ptr<Job>& job);
@@ -281,7 +282,7 @@ private:
     VolumeLookup m_volume;
     int m_lookupTimeoutMs;
     QSet<QString> m_missingDrives;
-    QHash<QString, int> m_seriesYears;
+    QHash<QString, MovieItem> m_shows;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;
     QStringList m_queue;

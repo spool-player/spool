@@ -12,12 +12,14 @@
 #include "provider/ProviderUiContext.h"
 #include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -353,6 +355,17 @@ SPOOL_TEST_MAIN("download-manager")
                     return;
                 }
                 socket->setProperty("answered", true);
+                if (request.startsWith("GET /picture")) {
+                    QImage picture(16, 16, QImage::Format_RGB32);
+                    picture.fill(Qt::blue);
+                    QBuffer body;
+                    body.open(QIODevice::WriteOnly);
+                    require(picture.save(&body, "PNG"), "picture fixture encodes");
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: "
+                        + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body.data());
+                    socket->disconnectFromHost();
+                    return;
+                }
                 require(request.contains("Authorization: Download account-secret"),
                     "download uses this plan's account headers");
                 require(!request.toLower().contains("cookie:"), "download has no implicit cookies");
@@ -500,10 +513,12 @@ export function createSource(config, sourceHost) {
             return {capabilities: {downloads:true, downloadTranscode:true}};
         },
         details: function(args) {
+            if (args.itemId === 'split')
+                return {item:{id:'split',type:'Series',title:'Split Show',posterTag:config.origin+'/picture-cover',backdropTag:config.origin+'/picture-wide'}};
             if (args.itemId === 'multi-ep-1')
-                return {item:{id:args.itemId,title:'Part One / Part Two',type:'Episode',seriesName:'Split Show',season:1,episode:1,episodeEnd:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
+                return {item:{id:args.itemId,title:'Part One / Part Two',type:'Episode',seriesId:'split',seriesName:'Split Show',season:1,episode:1,episodeEnd:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
             if (args.itemId === 'multi-ep-2')
-                return {item:{id:args.itemId,title:'Part Two',type:'Episode',seriesName:'Split Show',season:1,episode:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
+                return {item:{id:args.itemId,title:'Part Two',type:'Episode',seriesId:'split',seriesName:'Split Show',season:1,episode:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
             if (args.itemId === 'queue-episode')
                 return {item:{id:args.itemId,title:'Station Keeping',type:'Episode',seriesName:'Orbital Watch',season:1,episode:2}};
             if (args.itemId === 'queue-film')
@@ -1749,15 +1764,38 @@ export function createSource(config, sourceHost) {
             require(downloads.originItemIds(downloads.offlineItemId(multiJobId)) == QStringList { multiEp1, multiEp2 }
                     && downloads.originItemIds(multiEp1).isEmpty() && downloads.originItemIds({}).isEmpty(),
                 "a download knows the items it holds, the one chosen first");
+            const auto pictures = [&] {
+                for (const auto& file : downloads.libraryFiles()) {
+                    auto row = file.toMap();
+                    if (row.value("metadata").toMap().value("seriesName") == "Split Show")
+                        return row;
+                }
+                return QVariantMap {};
+            };
+            waitUntil(
+                [&] {
+                    return !pictures().value("poster").toString().isEmpty()
+                        && !pictures().value("backdrop").toString().isEmpty();
+                },
+                "download keeps both pictures");
             LocalProvider multiOffline(
                 "spool-downloads", {}, nullptr, downloads.libraryFiles(), root.filePath("offline-state-multi"));
             multiOffline.scan();
             const MovieItem offlineMulti
                 = QCoro::waitFor(multiOffline.fetchItemDetails(SourceHub::rawId(downloads.offlineItemId(multiJobId))));
-            require(offlineMulti.episodeNumber == 1 && offlineMulti.episodeNumberEnd == 2
+            require(!offlineMulti.seriesId.isEmpty() && !offlineMulti.seasonId.isEmpty()
+                    && offlineMulti.episodeNumber == 1 && offlineMulti.episodeNumberEnd == 2
                     && offlineMulti.episodeCode() == QStringLiteral("S01E01\u2013E02"),
                 "offline local provider restores multi-episode range metadata");
+            const MovieItem show = QCoro::waitFor(multiOffline.fetchItemDetails(offlineMulti.seriesId));
+            const QUrl cover(multiOffline.imageUrl({ show.id, show.posterTag, "Primary" }));
+            const QUrl wide(multiOffline.imageUrl({ show.id, show.backdropTag, "Backdrop" }));
+            require(cover != wide && multiOffline.allowsLocalArtwork(cover) && multiOffline.allowsLocalArtwork(wide)
+                    && !QImage(cover.toLocalFile()).isNull() && !QImage(wide.toLocalFile()).isNull(),
+                "offline series pictures are readable private files");
             downloads.remove(multiJobId);
+            require(!QFileInfo::exists(cover.toLocalFile()) && !QFileInfo::exists(wide.toLocalFile()),
+                "removing the download deletes both pictures");
 
             // Opened from a row that names its file, a download of the other
             // item joins the job already holding that file: no second job

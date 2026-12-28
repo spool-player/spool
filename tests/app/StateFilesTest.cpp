@@ -380,6 +380,18 @@ void jsonSamples(SourceHub& hub, const QString& directory)
         require(paused.value(u"state"_s) == u"paused"_s, "what the viewer paused stays paused");
     }
 
+    write(list, sample("downloads-2-library.json"));
+    {
+        const QDir folder(QDir(qEnvironmentVariable("SPOOL_DATA_HOME")).filePath(u"downloads"_s));
+        require(folder.mkpath(u"."_s), "the offline library folder exists");
+        write(folder.filePath(u"Crossing.mp4"_s), "complete");
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Private);
+        const auto files = downloads.libraryFiles();
+        require(files.size() == 1
+                && files.front().toMap().value(u"metadata"_s).toMap().value(u"seriesId"_s) == u"0123abcd:show"_s,
+            "downloaded series identity survives restart");
+    }
+
     const auto awaitingName = sample("downloads-2-publication.json");
     write(list, awaitingName);
     {
