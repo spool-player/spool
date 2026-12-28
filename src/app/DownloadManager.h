@@ -3,9 +3,11 @@
 #include "../common/StateFile.h"
 #include "../media/MediaTypes.h"
 #include "../provider/DownloadSource.h"
+#include "DownloadVolume.h"
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QVariantList>
 #include <memory>
 #include <optional>
@@ -47,9 +49,11 @@ class DownloadManager final : public QObject {
 public:
     enum class Storage { Selectable, Private, Purgeable };
     static Storage platformStorage();
+    using VolumeLookup = DownloadVolume (*)(const QString& path);
     using DocumentLookup = QHash<QString, QUrl> (*)(const QUrl& folder, const QStringList& names);
     DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustController *trust = nullptr,
-        QObject *parent = nullptr, Storage storage = platformStorage(), DocumentLookup lookup = nullptr);
+        QObject *parent = nullptr, Storage storage = platformStorage(), DocumentLookup lookup = nullptr,
+        VolumeLookup volume = nullptr);
     ~DownloadManager() override;
     // Inventory rows are a snapshot of the last change: constructed once per
     // change (not per progress-driven status read) and shared implicitly.
@@ -158,6 +162,7 @@ private:
     struct Job;
     QCoro::Task<void> prepare(std::shared_ptr<Job> job, int generation);
     void startQueued();
+    void waitForDrive(const QString& folder);
     void stop(const std::shared_ptr<Job>& job);
     // Says why nothing may start, or false.
     bool refuseStart();
@@ -170,8 +175,7 @@ private:
     // started, or not at all.
     enum class Account { Ready, Starting, Gone };
     Account accountFor(const Job& job) const;
-    // What a queued download waits for besides its turn: "wifi", "network",
-    // or empty.
+    // What a queued download waits for besides its turn.
     QString waitingFor(const Job& job) const;
     // Back into the queue at its own place, keeping what it has.
     void requeue(const std::shared_ptr<Job>& job);
@@ -255,6 +259,8 @@ private:
     QNetworkAccessManager *m_network;
     AndroidDownloadStorage *m_androidStorage;
     DocumentLookup m_findDocuments;
+    VolumeLookup m_volume;
+    QSet<QString> m_missingDrives;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;
     QStringList m_queue;

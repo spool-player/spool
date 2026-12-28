@@ -40,6 +40,8 @@ function percent(job) {
 function waiting(job) {
     if (job.elsewhere)
         return qsTr("In your other Spool window")
+    if (job.waiting === "drive")
+        return qsTr("Plug in the drive to continue.")
     if (job.waiting === "signIn")
         return qsTr("Waiting for sign-in")
     if (job.waiting === "account")

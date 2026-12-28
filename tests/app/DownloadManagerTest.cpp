@@ -564,6 +564,34 @@ export function createSource(config, sourceHost) {
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Selectable);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Private);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Purgeable);
+    {
+        const auto ledger = root.filePath("usb-ledger");
+        const auto usb = root.filePath("usb-volume");
+        static bool connected = false;
+        const auto volume = [](const QString&) { return DownloadVolume { connected, "ext4" }; };
+        DownloadManager manager(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+        if (!DownloadManager::mobile()) {
+            manager.setDestination(QUrl::fromLocalFile(usb));
+            require(!QFileInfo::exists(usb) && manager.problem().contains("Plug in"),
+                "choosing an unplugged drive never creates a local folder");
+            connected = true;
+            manager.setDestination(QUrl::fromLocalFile(usb));
+            require(QDir().rmdir(usb), "disconnect the selected drive");
+            connected = false;
+            const auto film = hub.scoped(account, "resume-usb");
+            manager.start(film, hub.downloadOptions(film).front().toMap());
+            waitUntil(
+                [&] { return !manager.jobs().isEmpty() && manager.jobs().first().toMap().value("waiting") == "drive"; },
+                "a download waits for its USB drive");
+            require(!QFileInfo::exists(usb) && requests["/resume-usb.mp4"].isEmpty(),
+                "the absent mount gets neither files nor requests");
+            connected = true;
+            waitUntil([&] { return manager.statusFor(film).value("state") == "complete"; },
+                "a reconnected drive lets the queue continue");
+            manager.remove(manager.statusFor(film).value("id").toString());
+            require(requests["/resume-usb.mp4"].size() == 1, "a drive returning starts one transfer");
+        }
+    }
     QString completedId;
     QString completedPath;
     {

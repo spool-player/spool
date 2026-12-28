@@ -258,6 +258,14 @@ TestCase {
                         calls: []
                     },
                     {
+                        tag: "drive disconnected",
+                        job: job("a", "queued", {
+                                     waiting: "drive"
+                                 }),
+                        status: "Plug in the drive to continue.",
+                        calls: []
+                    },
+                    {
                         tag: "no connection",
                         job: job("a", "queued", {
                                      waiting: "network"
