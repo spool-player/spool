@@ -1063,7 +1063,7 @@ void phases()
         stands(registry, alice, AccountPhase::Choosing, shown("choose"), "a set that asks");
         stands(
             registry, carol, AccountPhase::NeedsSignIn, shown("failed", false, false, true), "unreadable credentials");
-        registry.restartAccount(carol, { { "label", "changed" } });
+        registry.restartAccount(carol, { { "folders", QStringList { device.directory.path() } } });
         require(registry.phase(carol) == AccountPhase::NeedsSignIn, "settings cannot replace a missing sign-in");
     }
     require(CredentialStore::load(carol).isEmpty(), "a settings change never writes over an unreadable sign-in");

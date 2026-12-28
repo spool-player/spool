@@ -3554,26 +3554,28 @@ void ProviderRegistry::restartAccount(const QString& accountId, const QVariantMa
     if (!entry)
         return;
     const ProviderModule *owner = module(entry->module);
-    // Native settings supply the whole folder selection. Scripted settings
-    // are only a patch and cannot stand in for a missing sign-in.
-    const bool folders = owner && owner->native && !changes.isEmpty();
-    if (!entry->enabled) {
-        if (folders) {
-            entry->configuration = changes;
-            m_unavailableConfigurations.remove(accountId);
-            m_failedAccounts.remove(accountId);
-            m_signedIn.insert(accountId);
-            persist(true);
-            transition(accountId);
-            emit accountsChanged();
-        }
-        return;
-    }
+    // Only a folder selection replaces the whole record. An ordinary
+    // settings patch must preserve a sign-in renewed in another window.
+    const bool folders = owner && owner->native && !changes.value(QStringLiteral("folders")).toStringList().isEmpty();
     ProviderAccount candidate = *entry;
     if (folders)
         candidate.configuration = changes;
     else
         candidate.configuration.insert(changes);
+    if (!entry->enabled) {
+        if (!owner || !owner->native)
+            return;
+        entry->configuration = candidate.configuration;
+        if (folders) {
+            m_unavailableConfigurations.remove(accountId);
+            m_failedAccounts.remove(accountId);
+            m_signedIn.insert(accountId);
+        }
+        persist(true);
+        transition(accountId);
+        emit accountsChanged();
+        return;
+    }
     clearGrants(entry->module, entry->activationFamily);
     Async::runScoped(
         this, start(accountId, folders ? QStringLiteral("settings") : QStringLiteral("restart"), false, candidate),
