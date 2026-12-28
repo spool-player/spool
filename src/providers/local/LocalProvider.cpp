@@ -418,6 +418,7 @@ bool LocalProvider::setRecords(ScanResult result)
             restoreState(item, m_states.value(item.id).toObject());
         m_index.insert(item.id, index);
     }
+    updateGroups();
 #ifndef Q_OS_WIN
     // Keep existing directory watches attached so platforms with asynchronous
     // watcher threads do not drop events during a rescan, while dropping stale
@@ -521,6 +522,19 @@ void LocalProvider::syncWindowsWatches()
         m_pollTimer.stop();
 }
 #endif
+
+void LocalProvider::updateGroups()
+{
+    QSet<QString> unwatched;
+    for (const Record& entry : m_records) {
+        if (!entry.path.isEmpty() && !entry.item.played)
+            unwatched << entry.parentId << entry.item.seriesId;
+    }
+    for (Record& entry : m_records) {
+        if (entry.path.isEmpty())
+            entry.item.played = !unwatched.contains(entry.item.id);
+    }
+}
 
 void LocalProvider::restoreState(MovieItem& item, const QJsonObject& state)
 {
@@ -804,16 +818,6 @@ LocalProvider::Record *LocalProvider::record(const QString& itemId)
     return found == m_index.cend() ? nullptr : &m_records[*found];
 }
 
-std::vector<MovieItem> LocalProvider::items(int startIndex, int limit) const
-{
-    std::vector<MovieItem> page;
-    const size_t begin = static_cast<size_t>(std::max(0, startIndex));
-    const size_t end = limit > 0 ? std::min(m_records.size(), begin + static_cast<size_t>(limit)) : m_records.size();
-    for (size_t index = begin; index < end; ++index)
-        page.push_back(m_records[index].item);
-    return page;
-}
-
 std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QVariantMap& options) const
 {
     const QStringList filters = stringListFromVariantMap(options, QStringLiteral("filters"));
@@ -825,7 +829,8 @@ std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QV
         if (!entry.parentId.isEmpty() && !types.contains(item.itemType))
             continue;
         if ((!types.isEmpty() && !types.contains(item.itemType)
-                && !(types.contains(QStringLiteral("Video")) && item.itemType != QStringLiteral("Audio")))
+                && !(types.contains(QStringLiteral("Video")) && item.itemType != QStringLiteral("Audio")
+                    && item.itemType != QStringLiteral("MusicAlbum")))
             || (filters.contains(QStringLiteral("IsPlayed")) && !item.played)
             || (filters.contains(QStringLiteral("IsUnplayed")) && item.played)
             || (filters.contains(QStringLiteral("IsFavorite")) && !item.favorite)
@@ -926,8 +931,12 @@ std::vector<const LocalProvider::Record *> LocalProvider::children(const QString
                         : entry.parentId == id)
             rows.push_back(&entry);
     }
-    std::sort(rows.begin(), rows.end(), [](const Record *a, const Record *b) {
-        const auto key = [](const MovieItem& item) { return std::tie(item.seasonNumber, item.episodeNumber, item.id); };
+    // Specials come after the seasons. What has no number stays in order of title.
+    std::stable_sort(rows.begin(), rows.end(), [](const Record *a, const Record *b) {
+        const auto key = [](const MovieItem& item) {
+            return std::tuple(
+                item.seasonNumber == 0 && !item.seasonId.isEmpty(), item.seasonNumber, item.episodeNumber);
+        };
         return key(a->item) < key(b->item);
     });
     return rows;
@@ -955,9 +964,11 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchEpisodes(QString seriesI
     co_return rows;
 }
 
+// Home waits for every account, so a slow folder answers with what it has and
+// announces its first scan. Downloads are a list of known files.
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchResumeItems(int limit)
 {
-    if (!co_await ensureScanned())
+    if (m_roots.isEmpty() && !co_await ensureScanned())
         co_return {};
     std::vector<MovieItem> resumable;
     for (const Record& entry : m_records) {
@@ -971,7 +982,7 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchResumeItems(int limit)
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchNextUpEpisodes(int limit)
 {
-    if (!co_await ensureScanned())
+    if (m_roots.isEmpty() && !co_await ensureScanned())
         co_return {};
     std::vector<MovieItem> rows;
     for (const auto& group : m_records) {
@@ -998,7 +1009,7 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchNextUpEpisodes(int limit
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchLatestItems(QString, int limit)
 {
-    if (!co_await ensureScanned())
+    if (m_roots.isEmpty() && !co_await ensureScanned())
         co_return {};
     std::vector<const Record *> byDate;
     byDate.reserve(m_records.size());
@@ -1151,7 +1162,14 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchSearchSuggestions(int li
 {
     if (!co_await ensureScanned())
         co_return {};
-    co_return items(0, limit);
+    std::vector<MovieItem> suggestions;
+    for (const Record& entry : m_records) {
+        if (limit > 0 && static_cast<int>(suggestions.size()) >= limit)
+            break;
+        if (entry.parentId.isEmpty())
+            suggestions.push_back(entry.item);
+    }
+    co_return suggestions;
 }
 
 QCoro::Task<void> LocalProvider::setItemFavorite(QString itemId, bool favorite)
@@ -1165,14 +1183,21 @@ QCoro::Task<void> LocalProvider::setItemFavorite(QString itemId, bool favorite)
 
 QCoro::Task<void> LocalProvider::setItemPlayed(QString itemId, bool played, qint64)
 {
-    if (Record *entry = record(itemId)) {
-        entry->item.played = played;
+    if (itemId.isEmpty())
+        co_return;
+    // A series, season or album stands for what is in it.
+    for (Record& entry : m_records) {
+        if (entry.path.isEmpty()
+            || (entry.item.id != itemId && entry.parentId != itemId && entry.item.seriesId != itemId))
+            continue;
+        entry.item.played = played;
         if (played) {
-            entry->item.resumeTicks = 0;
-            ++entry->item.playCount;
+            entry.item.resumeTicks = 0;
+            ++entry.item.playCount;
         }
-        persistState(*entry);
+        persistState(entry);
     }
+    updateGroups();
     co_return;
 }
 

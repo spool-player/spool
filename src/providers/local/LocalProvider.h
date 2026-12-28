@@ -146,11 +146,12 @@ private:
     // True when the visible library differs from the previous scan.
     bool setRecords(ScanResult result);
     void persistState(const Record& record);
+    // A series, season or album is watched when all in it is.
+    void updateGroups();
     void savePendingStates();
 
     const Record *record(const QString& itemId) const;
     Record *record(const QString& itemId);
-    std::vector<MovieItem> items(int startIndex, int limit) const;
     std::vector<const Record *> browseRecords(const QVariantMap& queryOptions) const;
 
     QString m_accountId;

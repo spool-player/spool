@@ -138,6 +138,71 @@ void downloadedLibrary()
     require(roots().size() == 1 && QCoro::waitFor(local.fetchSeasons(show)).empty(), "last episode removes series");
 }
 
+void downloadedOrder()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    QVariantList files;
+    const auto add = [&](const QString& id, QVariantMap meta) {
+        const QString path = fixture.filePath(id + ".mp4");
+        writeMedia(path);
+        meta.insert("seriesName", "Rain");
+        meta.insert("seriesId", "account:show");
+        files.append(QVariantMap { { "path", path }, { "downloadId", id }, { "metadata", meta } });
+    };
+    add("special", { { "type", "Episode" }, { "title", "Special" }, { "seasonNumber", 0 }, { "episodeNumber", 1 } });
+    add("one", { { "type", "Episode" }, { "title", "One" }, { "seasonNumber", 1 }, { "episodeNumber", 1 } });
+    // A gap: the second and third seasons are not here.
+    add("four", { { "type", "Episode" }, { "title", "Four" }, { "seasonNumber", 4 }, { "episodeNumber", 7 } });
+    for (const auto& [id, title] : { std::pair("a", "Cedar"), std::pair("b", "Birch"), std::pair("c", "Aspen") })
+        add(id, { { "type", "Audio" }, { "title", title }, { "album", "Trees" }, { "albumId", "account:album" } });
+    LocalProvider local("downloads", {}, nullptr, files, fixture.filePath("state"));
+    local.scan();
+    const auto ids = [](const std::vector<MovieItem>& items) {
+        QStringList result;
+        for (const auto& item : items)
+            result.append(item.id);
+        return result;
+    };
+    const auto browse = [&](const BrowseDescriptor& descriptor, const QVariantMap& options = {}) {
+        return QCoro::waitFor(local.fetchBrowsePage(descriptor, 0, 30, options, std::nullopt)).items;
+    };
+    const auto library = BrowseDescriptor::library("local", "movies");
+    const auto roots = browse(library);
+    require(roots.size() == 2, "one series and one album");
+    const QString show = roots.front().id;
+    require(ids(QCoro::waitFor(local.fetchEpisodes(show))) == QStringList { "one", "four", "special" },
+        "specials play after the seasons");
+    require(ids(QCoro::waitFor(local.fetchNextUpEpisodes())) == QStringList { "one" }, "a series starts at its first");
+    require(ids(browse(BrowseDescriptor::folderChildren(roots.back().id))) == QStringList { "c", "b", "a" },
+        "songs without a number are in order of title");
+    const auto videos = browse(library, { { "includeItemTypes", QStringList { "Video" } } });
+    require(videos.size() == 1 && videos.front().id == show, "an album is not a video");
+    for (const auto& item : QCoro::waitFor(local.fetchSearchSuggestions()))
+        require(item.itemType != "Season", "a season without its series says nothing");
+    const auto watched = [&] { return QCoro::waitFor(local.fetchItemDetails(show)).played; };
+    QCoro::waitFor(local.setItemPlayed(show, true, 0));
+    require(QCoro::waitFor(local.fetchItemDetails("four")).played && watched()
+            && QCoro::waitFor(local.fetchNextUpEpisodes()).empty(),
+        "a series marked watched marks its episodes");
+    QCoro::waitFor(local.setItemPlayed("one", false, 0));
+    require(!watched(), "a series with an unwatched episode is not watched");
+    QCoro::waitFor(local.setItemPlayed("one", true, 0));
+    require(watched(), "a series is watched with its last episode");
+}
+
+void homeDoesNotWaitForFolders()
+{
+    using namespace Spool;
+    QTemporaryDir media;
+    writeMedia(media.filePath("film.mkv"));
+    LocalProvider local("folders", { media.path() }, nullptr, {}, media.filePath("state"));
+    auto resume = local.fetchResumeItems();
+    auto next = local.fetchNextUpEpisodes();
+    auto latest = local.fetchLatestItems();
+    require(resume.isReady() && next.isReady() && latest.isReady(), "a slow folder does not hold up Home");
+}
+
 void savesWithoutAnEventLoop()
 {
     using namespace Spool;
@@ -616,6 +681,8 @@ SPOOL_TEST_MAIN("local-provider")
     using namespace Spool;
 
     downloadedLibrary();
+    downloadedOrder();
+    homeDoesNotWaitForFolders();
     savesWithoutAnEventLoop();
     clearDownloadedProgressBeforeFirstPlay(false);
     clearDownloadedProgressBeforeFirstPlay(true);
