@@ -257,6 +257,13 @@ AppController::AppController(
         else
             m_playQueue->clear();
     });
+    connect(m_player, &PlayerController::localFilesLoaded, this,
+        [this](const QList<QUrl>& added, const QStringList& refused, bool opening) {
+            if (!added.isEmpty())
+                setLastLocalFiles(opening ? added : m_lastLocalFiles + added);
+            if (!refused.isEmpty())
+                showErrorToast(tr("Could not add %1.").arg(refused.join(QStringLiteral(", "))));
+        });
     connect(m_player, &PlayerController::localEntrySkipped, this, [this](const QString& message) {
         showErrorToast(Diagnostics::userError(message, UserErrorFormatter::Context::Playback));
     });
@@ -1409,9 +1416,7 @@ bool AppController::playExternalFiles(
     }
     if (append) {
         const bool appended = m_player->appendLocalFiles(urls);
-        if (appended)
-            setLastLocalFiles(m_lastLocalFiles + urls);
-        else
+        if (!appended)
             showErrorToast(QStringLiteral("Add to queue is available during local file playback."));
         return appended;
     }
@@ -1770,10 +1775,10 @@ void AppController::dismissUpNext()
 // Previewed locally even in a group. Waiting on a round trip per step would
 // make a held D-pad key and a pointer drag both unusable; the group's own
 // PlayQueue broadcast is what settles the order a moment later.
-bool AppController::previewQueueMoveRange(int from, int count, int to)
+bool AppController::previewQueueMoveRange(int from, int count, int to, bool continuing)
 {
     if (m_player->localPlaylist())
-        return m_player->moveLocalPlaylistRange(from, count, to);
+        return m_player->moveLocalPlaylistRange(from, count, to, continuing);
     return m_playQueue->moveRange(from, count, to);
 }
 

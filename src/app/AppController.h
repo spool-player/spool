@@ -279,7 +279,7 @@ public:
     // drag that never passed a guard. A reorder gesture previews locally on
     // every step — waiting on a round trip per step would make a held D-pad key
     // unusable — and publishes once, on drop.
-    Q_INVOKABLE bool previewQueueMoveRange(int from, int count, int to);
+    Q_INVOKABLE bool previewQueueMoveRange(int from, int count, int to, bool continuing = false);
     Q_INVOKABLE void commitQueueMoveRange(int from, int count, int to);
     Q_INVOKABLE void removeQueueItem(int index);
     Q_INVOKABLE void playNextFromItem(const MovieItem& item);
