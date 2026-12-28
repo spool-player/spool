@@ -369,8 +369,6 @@ private:
             return false;
         const double elapsed = (monotonicNs() - fetch.sentNs) / 1e6;
         const bool overdue = elapsed > 2 * control.roundTripMs();
-        if (overdue)
-            control.cancelled(elapsed);
         return !overdue && fetch.reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() <= kPosterBytes;
     }
 

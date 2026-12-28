@@ -8,7 +8,6 @@ namespace Spool {
 // On reused connections the fastest recent fetch divided by the actual time
 // estimates the fraction of open requests the server is serving concurrently.
 // Aim just above that number, growing only if requests filled the limit.
-// Back off when scrolling cancels work that has already taken two trips.
 // When the server refuses, or pictures take over ten seconds, halve it for good.
 class ArtworkConcurrency final {
 public:
@@ -33,7 +32,6 @@ public:
     // it ran. Setup and first byte are both offsets from the start.
     void record(double durationMs, int inFlight, double setupMs = 0, double firstByteMs = -1);
 
-    void cancelled(double elapsedMs);
     // A fetch was one too many with `inFlight` open. Half of that is the most
     // at once from now on.
     void refused(int inFlight);

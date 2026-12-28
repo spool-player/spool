@@ -57,14 +57,6 @@ void ArtworkConcurrency::seed(double roundTripMs)
             = std::clamp(kDefault + roundTripMs / 10.0, static_cast<double>(kDefault), static_cast<double>(kMaximum));
 }
 
-void ArtworkConcurrency::cancelled(double elapsedMs)
-{
-    // An unanswered request past two trips may still occupy the scaler.
-    // Don't immediately replace a whole screen of these on the next scroll.
-    if (m_roundTripMs > 0 && elapsedMs > 2 * m_roundTripMs && m_limit > kDefault)
-        m_limit = std::max<double>(kDefault, m_limit - 1);
-}
-
 void ArtworkConcurrency::refused(int inFlight)
 {
     m_ceiling = std::clamp(inFlight / 2, kMinimum, m_ceiling);

@@ -63,9 +63,8 @@ double fillScreens(ArtworkConcurrency& control, const Server& server, int screen
 }
 
 // The viewer scrolls on every `dwellMs` before the screen has filled, then
-// stops. Cancelled fetches report nothing, but the server still does their
-// work, so whatever was sent past its capacity is a queue the final screen
-// waits behind. Returns how long that final screen took.
+// stops. Small downloads survive for up to two round trips. They occupy
+// slots until they finish but no longer contribute timing samples.
 double scrollThenStop(ArtworkConcurrency& control, const Server& server, int scrolls, double dwellMs)
 {
     double now = 0;
@@ -74,35 +73,54 @@ double scrollThenStop(ArtworkConcurrency& control, const Server& server, int scr
         double done;
         double started;
         int peakOpen;
+        bool visible = true;
+    };
+    std::vector<Fetch> open;
+    auto schedule = [&](double sent) {
+        auto worker = std::min_element(freeAt.begin(), freeAt.end());
+        *worker = std::max(sent + server.roundTripMs / 2, *worker) + server.serviceMs;
+        return *worker + server.roundTripMs / 2;
     };
     for (int scroll = 0;; ++scroll) {
         const bool last = scroll == scrolls;
         const double began = now;
         const double leaveAt = last ? 1e18 : now + dwellMs;
         int pending = server.demand;
-        std::vector<Fetch> open;
-        while (pending > 0 || !open.empty()) {
-            while (pending > 0 && static_cast<int>(open.size()) < control.limit()) {
+        const double resume = began + (scroll && control.automatic() ? 125 : 0);
+        while (pending > 0 || std::any_of(open.begin(), open.end(), [](const Fetch& f) { return f.visible; })) {
+            if (now < resume
+                && std::none_of(open.begin(), open.end(), [resume](const Fetch& f) { return f.done < resume; }))
+                now = resume;
+            while (now >= resume && pending > 0 && static_cast<int>(open.size()) < control.limit()) {
                 --pending;
-                auto worker = std::min_element(freeAt.begin(), freeAt.end());
-                const double start = std::max(now + server.roundTripMs / 2, *worker);
-                *worker = start + server.serviceMs;
-                open.push_back({ *worker + server.roundTripMs / 2, now, 0 });
+                open.push_back({ schedule(now), now, 0 });
                 for (Fetch& fetch : open)
                     fetch.peakOpen = std::max(fetch.peakOpen, static_cast<int>(open.size()));
             }
             const auto first = std::min_element(
                 open.begin(), open.end(), [](const Fetch& a, const Fetch& b) { return a.done < b.done; });
             if (first->done > leaveAt) {
-                for (const Fetch& abandoned : open)
-                    control.cancelled(leaveAt - abandoned.started);
+                // This scaler drops cancelled jobs still waiting for a worker.
+                // Keep work already started and requeue the survivors in order.
+                for (double& available : freeAt)
+                    while (available - server.serviceMs > leaveAt + server.roundTripMs / 2)
+                        available -= server.serviceMs;
+                std::erase_if(open, [&](const Fetch& f) {
+                    return f.visible && (!control.automatic() || leaveAt - f.started > 2 * server.roundTripMs);
+                });
+                for (Fetch& f : open) {
+                    if (f.done - server.serviceMs > leaveAt + server.roundTripMs)
+                        f.done = schedule(f.started);
+                    f.visible = false;
+                }
                 now = leaveAt;
                 break;
             }
             const Fetch fetch = *first;
             open.erase(first);
-            now = fetch.done;
-            control.record(now - fetch.started, fetch.peakOpen);
+            now = std::max(now, fetch.done);
+            if (fetch.visible)
+                control.record(now - fetch.started, fetch.peakOpen);
         }
         if (last)
             return now - began;
