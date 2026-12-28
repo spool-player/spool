@@ -303,6 +303,81 @@ static void reclaimedDownloads(Spool::SourceHub& hub, const QString& movie)
     qputenv("SPOOL_DATA_HOME", previous);
 }
 
+// Folders and files are named by title: a name can return, and a folder can go or be the viewer's own.
+static void titledDownloads(Spool::SourceHub& hub, const QString& account, const QTemporaryDir& root)
+{
+    using namespace Spool;
+    const QString ledger = root.filePath("titled-ledger");
+    const QString movies = root.filePath("downloads/Movies");
+    auto downloads = std::make_unique<DownloadManager>(&hub, ledger);
+    const auto fetch = [&](const char *name, bool converted = false) {
+        const QString item = hub.scoped(account, QString::fromLatin1(name));
+        downloads->start(item, hub.downloadOptions(item).at(converted ? 1 : 0).toMap());
+        return item;
+    };
+    const auto id = [&](const QString& item) { return downloads->statusFor(item).value("id").toString(); };
+    const auto completes = [&](const QString& item) {
+        waitUntil([&] { return downloads->statusFor(item).value("state") == "complete"; }, "the film downloads");
+    };
+
+    const QString film = fetch("resume-titled");
+    completes(film);
+    LocalProvider local("spool-downloads", {}, nullptr, downloads->libraryFiles(), root.filePath("titled-state"));
+    local.scan();
+    const auto position = [&] {
+        return QCoro::waitFor(local.fetchItemDetails(SourceHub::rawId(downloads->offlineItemId(id(film))))).resumeTicks;
+    };
+    QCoro::waitFor(local.setItemPlaybackPosition(SourceHub::rawId(downloads->offlineItemId(id(film))), 1000));
+    require(position() == 1000, "the download keeps its own position");
+    downloads->remove(id(film));
+    fetch("resume-titled");
+    completes(film);
+    local.setDownloadedFiles(downloads->libraryFiles());
+    local.scan();
+    require(position() == 0, "a new download of the same name does not take over the old position");
+
+    const QString other = fetch("resume-beside");
+    completes(other);
+    require(QDir(movies + "/Offline resume-titled").removeRecursively(), "the viewer deletes the film's folder");
+    downloads.reset();
+    downloads = std::make_unique<DownloadManager>(&hub, ledger);
+    require(downloads->statusFor(film).value("missing") == "file", "a deleted folder is no unplugged drive");
+    downloads->retry(id(film));
+    completes(film);
+    downloads->remove(id(film));
+    downloads->remove(id(other));
+    require(!QFileInfo::exists(movies), "the last film takes its folders along");
+
+#if !defined(Q_OS_WIN)
+    const QString elsewhere = root.filePath("other-disk");
+    require(QDir().mkpath(elsewhere) && QFile::link(elsewhere, movies), "the viewer keeps films on another disk");
+    const QString linked = fetch("resume-linked");
+    waitUntil(
+        [&] {
+            const auto state = downloads->statusFor(linked).value("state");
+            return state == "complete" || state == "failed";
+        },
+        "the film ends");
+    require(downloads->statusFor(linked).value("state") == "complete" && downloadFiles(elsewhere).size() == 1,
+        "a linked folder of the viewer takes the film");
+    require(QDir().rename(elsewhere, elsewhere + "-out"), "the other disk goes away");
+    downloads.reset();
+    downloads = std::make_unique<DownloadManager>(&hub, ledger);
+    require(downloads->statusFor(linked).value("missing") == "drive", "a link that leads nowhere is a disk away");
+    require(QDir().rename(elsewhere + "-out", elsewhere), "the other disk returns");
+    downloads->open();
+    downloads->remove(id(linked));
+    require(QFileInfo(movies).isSymLink() && downloadFiles(elsewhere).isEmpty() && QFile::remove(movies),
+        "the link stays the viewer's");
+#endif
+
+    // Only the start of this one ever arrives.
+    const QString wrong = fetch("queue-wrong-format", true);
+    waitUntil([&] { return downloads->statusFor(wrong).value("state") == "failed"; },
+        "a wrong format ends at its first bytes, not after the whole film");
+    downloads->remove(id(wrong));
+}
+
 SPOOL_TEST_MAIN("download-manager")
 {
     QCoreApplication app(argc, argv);
@@ -509,14 +584,24 @@ SPOOL_TEST_MAIN("download-manager")
     package.manifest = *ProviderManifest::parse(package.files["manifest.json"]);
     package.files["logic/provider.mjs"] = R"JS(
 export function createSource(config, sourceHost) {
+    let seriesAttempts = 0;
     return {
         describe: function() {
             if (config.offline) throw new Error('network_error');
             return {capabilities: {downloads:true, downloadTranscode:true, browserDownload:!config.legacy}};
         },
         details: function(args) {
+            if (args.itemId === 'late-series') {
+                if (++seriesAttempts === 1) throw new Error('network_error');
+                return {item:{id:'late-series',type:'Series',title:'Late Show',year:2008}};
+            }
+            if (args.itemId.startsWith('late-episode-'))
+                return {item:{id:args.itemId,title:'Story',type:'Episode',seriesId:'late-series',seriesName:'Late Show',
+                    season:1,episode:Number(args.itemId.slice(-1))}};
             if (args.itemId === 'split')
                 return {item:{id:'split',type:'Series',title:'Split Show',posterTag:config.origin+'/picture-cover',backdropTag:config.origin+'/picture-wide'}};
+            if (args.itemId === 'multi-ep-3')
+                return {item:{id:args.itemId,title:'Part Three',type:'Episode',seriesId:'split',seriesName:'Split Show',season:1,episode:3}};
             if (args.itemId === 'multi-ep-1')
                 return {item:{id:args.itemId,title:'Part One / Part Two',type:'Episode',seriesId:'split',seriesName:'Split Show',season:1,episode:1,episodeEnd:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
             if (args.itemId === 'multi-ep-2')
@@ -555,6 +640,8 @@ export function createSource(config, sourceHost) {
         download: function(args, host) {
             if (args.itemId === 'wrong-format')
                 return {url:config.origin + '/original.mp4',container:'mkv',headers:{Authorization:'Download account-secret'}};
+            if (args.itemId === 'queue-wrong-format')
+                return {url:config.origin + '/queue-wrong-format.mp4',container:'mkv',headers:{Authorization:'Download account-secret'}};
             if (args.itemId === 'resume-fat')
                 return {url:config.origin + '/resume-fat.mp4',container:'mp4',size:'4294967296',headers:{Authorization:'Download account-secret'}};
             if (args.itemId === 'resume-no-space')
@@ -657,6 +744,25 @@ export function createSource(config, sourceHost) {
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Selectable);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Private);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Purgeable);
+    {
+        DownloadManager episodes(&hub, root.filePath("late-episodes"));
+        for (const auto& raw : { "late-episode-1", "late-episode-2" }) {
+            const auto episode = hub.scoped(account, raw);
+            episodes.start(episode, hub.downloadOptions(episode).front().toMap());
+            waitUntil([&] { return episodes.statusFor(episode).value("state") == "complete"; }, "episode completes");
+        }
+        int year = 0;
+        for (const auto& file : episodes.libraryFiles()) {
+            require(file.toMap().value("path").toString().contains("/Shows/Late Show/Season 01/"),
+                "a later premiere year keeps the folder used by the first episode");
+            year = std::max(year, file.toMap().value("metadata").toMap().value("seriesYear").toInt());
+        }
+        require(year == 2008, "the next episode tries the series lookup again");
+        for (const auto& row : episodes.jobs())
+            episodes.remove(row.toMap().value("id").toString());
+    }
+    titledDownloads(hub, account, root);
+    queueRequests.clear();
     {
         const auto ledger = root.filePath("usb-ledger");
         const auto usb = root.filePath("usb-volume");
@@ -772,6 +878,23 @@ export function createSource(config, sourceHost) {
                 "a namesake of the same size survives download and removal");
             require(existing.remove() && QDir(folder).exists(), "keep a folder the viewer made");
         }
+        {
+            const QString film = start("resume-late-collision");
+            QFile namesake(manifestRow(idFor(film)).value("path").toString());
+            require(namesake.open(QIODevice::NewOnly | QIODevice::WriteOnly) && namesake.write("mine") == 4,
+                "another file takes the final name during transfer");
+            namesake.close();
+            waitUntil(
+                [&] {
+                    const auto state = downloads->statusFor(film).value("state");
+                    return state == "complete" || state == "failed";
+                },
+                "a late name collision settles");
+            require(downloads->statusFor(film).value("state") == "complete" && completedBytes(film) == media
+                    && readFile(namesake.fileName()) == "mine" && requests["/resume-late-collision.mp4"].size() == 1,
+                "publish once under a free name and preserve the viewer's file");
+            require(namesake.remove(), "remove the viewer's fixture file");
+        }
         for (const QByteArray& name : { QByteArray("resume-publish-retry"), QByteArray("resume-publish-restart"),
                  QByteArray("resume-publish-transient"), QByteArray("resume-publish-lost"),
                  QByteArray("resume-publish-short"), QByteArray("resume-publish-offline"),
@@ -800,23 +923,22 @@ export function createSource(config, sourceHost) {
             } else if (name.endsWith("renamed")) {
                 // The native rename succeeded just before Spool stopped, leaving the old list.
                 downloads.reset();
-                const auto folder = QFileInfo(part).absolutePath();
-                require(QFile::rename(part, finalPath) && QDir().rename(folder, folder + "-out"),
+                require(QFile::rename(part, finalPath) && QDir().rename(destination, destination + "-out"),
                     "disconnect after the rename and before saving the list");
                 downloads = std::make_unique<DownloadManager>(&hub, ledger);
                 waitUntil([&] { return downloads->statusFor(film).value("state") == "failed"; },
                     "the renamed movie is unavailable at the next start");
-                require(QDir().rename(folder + "-out", folder), "reconnect the drive with the renamed film");
+                require(QDir().rename(destination + "-out", destination), "reconnect the drive with the renamed film");
                 downloads->open();
             } else if (name.endsWith("offline")) {
-                const auto folder = QFileInfo(part).absolutePath();
-                require(QDir().rename(folder, folder + "-out"), "disconnect the folder holding a finished part");
+                require(
+                    QDir().rename(destination, destination + "-out"), "disconnect the drive holding a finished part");
                 downloads->retry(id);
                 waitUntil([&] { return downloads->statusFor(film).value("state") == "failed"; },
                     "the disconnected folder offers another retry");
                 require(manifestRow(id).value("readyToPublish").toBool() && requests["/" + name + ".mp4"].size() == 1,
                     "a disconnection keeps the marker without another transfer");
-                require(QDir().rename(folder + "-out", folder), "reattach the folder");
+                require(QDir().rename(destination + "-out", destination), "reattach the folder");
             }
             if (name.endsWith("restart")) {
                 downloads.reset();
@@ -1841,6 +1963,8 @@ export function createSource(config, sourceHost) {
                         && !pictures().value("backdrop").toString().isEmpty();
                 },
                 "download keeps both pictures");
+            require(QFileInfo(pictures().value("poster").toString()).fileName() == multiJobId + "poster.jpg",
+                "a picture is found by the download's ID alone");
             LocalProvider multiOffline(
                 "spool-downloads", {}, nullptr, downloads.libraryFiles(), root.filePath("offline-state-multi"));
             multiOffline.scan();
@@ -1856,7 +1980,24 @@ export function createSource(config, sourceHost) {
             require(cover != wide && multiOffline.allowsLocalArtwork(cover) && multiOffline.allowsLocalArtwork(wide)
                     && !QImage(cover.toLocalFile()).isNull() && !QImage(wide.toLocalFile()).isNull(),
                 "offline series pictures are readable private files");
+            QStringList changes;
+            QObject::connect(&multiOffline, &Provider::contentChanged, &multiOffline,
+                [&](const QString& id) { changes.append(id); });
+            multiOffline.setDownloadPicture(multiJobId, wide.toLocalFile(), false);
+            require(changes.contains(offlineMulti.seriesId) && !changes.contains(QString())
+                    && QCoro::waitFor(multiOffline.fetchItemDetails(offlineMulti.seriesId)).posterTag
+                        == QFileInfo(wide.toLocalFile()).fileName(),
+                "late artwork updates the series without invalidating Home");
+            const auto third = hub.scoped(account, "multi-ep-3");
+            downloads.start(third, multiOption);
+            waitUntil(
+                [&] { return downloads.statusFor(third).value("state") == "complete"; }, "another episode completes");
             downloads.remove(multiJobId);
+            require(pictures().value("poster") == cover.toLocalFile()
+                    && pictures().value("backdrop") == wide.toLocalFile() && QFileInfo::exists(cover.toLocalFile())
+                    && QFileInfo::exists(wide.toLocalFile()),
+                "another episode keeps the same series artwork after the first is removed");
+            downloads.remove(downloads.statusFor(third).value("id").toString());
             require(!QFileInfo::exists(cover.toLocalFile()) && !QFileInfo::exists(wide.toLocalFile()),
                 "removing the download deletes both pictures");
 
@@ -1950,6 +2091,36 @@ export function createSource(config, sourceHost) {
                     && manager.statusFor(movie + "queued").value("state") == "queued"
                     && manager.statusFor(movie + "paused").value("state") == "paused";
             };
+            {
+                QJsonArray separate;
+                for (const auto& value : jobs) {
+                    auto row = value.toObject();
+                    row["destination"] = tree + "/document/" + row.value("id").toString();
+                    separate.append(row);
+                }
+                require(list.open(QIODevice::WriteOnly)
+                        && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", separate } }).toJson())
+                            > 0,
+                    "write separate folders on a detached card");
+                list.close();
+                constexpr int deadline = 31001;
+                DownloadManager card(
+                    &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable,
+                    [](const QUrl&, const QStringList&) { return QHash<QString, QUrl>(); }, nullptr, deadline);
+                const auto timers = card.findChildren<QTimer *>();
+                require(std::ranges::count_if(timers, [](QTimer *timer) { return timer->interval() == deadline; }) == 1,
+                    "only one missing folder has a lookup in flight");
+                waitUntil(
+                    [&] {
+                        return card.statusFor(movie).value("state") == "failed"
+                            && card.statusFor(movie + "queued").value("state") == "failed";
+                    },
+                    "each missing folder gets a turn");
+            }
+            require(list.open(QIODevice::WriteOnly)
+                    && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()) > 0,
+                "restore the shared folder");
+            list.close();
             static std::atomic<int> listings, turns;
             {
                 DownloadManager detached(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable,
@@ -2124,10 +2295,11 @@ export function createSource(config, sourceHost) {
 
 #if !defined(Q_OS_WIN)
         {
+            // An older name holds the job's ID and is the key to its progress.
             // A symlinked downloads folder re-pointed at another drive changes
             // the canonical path LocalProvider keys items by, while the stored
             // path still opens. Each launch must follow the current target.
-            const QString fileName = QFileInfo(completedPath).fileName();
+            const QString fileName = QStringLiteral("Film-") + completedId + QStringLiteral(".mp4");
             const QString firstTarget = root.filePath("relinked-a");
             const QString secondTarget = root.filePath("relinked-b");
             const QString link = root.filePath("relinked-downloads");

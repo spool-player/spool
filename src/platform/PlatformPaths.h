@@ -15,6 +15,9 @@ QString startupCacheRoot(const QString& appRootPath);
 // directory whatever start-up does to the environment afterwards.
 QString pinStartupCacheRoot(const QString& appRootPath);
 QString persistentDataRoot();
+#if defined(Q_OS_IOS) || defined(Q_OS_TVOS)
+void excludeFromBackup(const QString& root);
+#endif
 // tvOS only allows files under Caches or tmp. Elsewhere preserve the caller's
 // choice, including the distinction between local and roaming data on Windows.
 QString appStorageLocation(QStandardPaths::StandardLocation location);

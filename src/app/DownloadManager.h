@@ -163,6 +163,7 @@ signals:
     void enabledChanged();
     void openedChanged();
     void libraryChanged();
+    void pictureReady(const QString& id, const QString& path, bool backdrop);
     void toastRequested(const QString& message, bool isError);
     // News of downloads the viewer may want to look at.
     void announced(const QString& message);
@@ -248,6 +249,7 @@ private:
     // The others leave those alone, and one takes over when it is gone.
     bool ownsTransfers();
     void stopAll();
+    bool keyedByPath(const Job& job) const;
     // Only that window may change this download.
     bool elsewhere(const Job& job) const;
     void restore();
@@ -278,10 +280,13 @@ private:
     StateFile::Status m_listStatus = StateFile::Status::Missing;
     QNetworkAccessManager *m_network;
     AndroidDownloadStorage *m_androidStorage;
+    DocumentFolders m_pendingFolders;
+    bool m_listing = false;
     DocumentLookup m_findDocuments;
     VolumeLookup m_volume;
     int m_lookupTimeoutMs;
     QSet<QString> m_missingDrives;
+    QSet<QString> m_fetchingPictures;
     QHash<QString, MovieItem> m_shows;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;

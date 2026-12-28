@@ -118,6 +118,14 @@ void diskCacheKeepsNoCredential()
 SPOOL_TEST_MAIN("storage-space")
 {
     const auto usb = QStringLiteral("/tmp/usb/sda/sda1/Films");
+    QTemporaryDir drives;
+    const QString first = drives.filePath("sda1/Spool"), second = drives.filePath("sdb1/Spool");
+    const QString film = "Movies/Film/Film.mp4";
+    writeFile(QDir(first).filePath(film), 12);
+    writeFile(QDir(second).filePath(film), 34);
+    require(Spool::DownloadVolume::locate(film, 34, { first, second }) == second,
+        "a remounted drive is identified by the relative file name and size");
+    require(Spool::DownloadVolume::locate(film, 34, { first }).isEmpty(), "ignore a different film with the same name");
     require(!Spool::DownloadVolume::usbMounted(usb, "/") && !Spool::DownloadVolume::usbMounted(usb, "/tmp")
             && !Spool::DownloadVolume::usbMounted(usb, "") && !Spool::DownloadVolume::usbMounted(usb, "/tmp/usb")
             && !Spool::DownloadVolume::usbMounted(usb, "/tmp/usb/sda/sda10")

@@ -29,11 +29,15 @@ QString persistentDataRoot()
     const QString root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
 #endif
     QDir().mkpath(root);
+    excludeFromBackup(root);
+    return root;
+}
+void excludeFromBackup(const QString& root)
+{
     if (NSString *nsRoot = [NSString stringWithUTF8String:root.toUtf8().constData()]) {
         NSURL *url = [NSURL fileURLWithPath:nsRoot];
         [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
     }
-    return root;
 }
 QStringList appLogDirectories(const QString&)
 {
