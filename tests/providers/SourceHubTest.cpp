@@ -26,6 +26,7 @@
 #include <QJsonObject>
 #include <QPersistentModelIndex>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include <cstdlib>
 #include <functional>
@@ -95,9 +96,9 @@ SPOOL_TEST_MAIN("source-hub")
         SourceHub hub(&restored);
         hub.addSource(&fixture.downloads);
         using Reach = QNetworkInformation::Reachability;
-        require(linkAvailable(Reach::Local) && linkAvailable(Reach::Site) && linkAvailable(Reach::Unknown)
+        require(linkAvailable(Reach::Local) && linkAvailable(Reach::Site) && !linkAvailable(Reach::Unknown)
                 && !linkAvailable(Reach::Disconnected),
-            "local networks and unknown reachability stay online");
+            "local networks count, and a connection still being made does not");
         restored.networkChanged(false);
         QCoro::waitFor(restored.restore());
         require(restored.offline() && !hub.source(id) && hub.sources().size() == 1 && hub.accountEnabled(id),
@@ -117,6 +118,27 @@ SPOOL_TEST_MAIN("source-hub")
             "loss keeps the playing download and pauses its remote account");
         restored.networkChanged(true);
         waitUntil([&] { return hub.source(id); }, "return restarts remote work without waiting for playback");
+    }
+    {
+        // The system's "disconnected" about a network it does not manage.
+        bool address = true;
+        QList<bool> told;
+        QObject context;
+        const auto system
+            = confirmLoss(&context, [&](bool, bool connected) { told.append(connected); }, [&] { return address; });
+        const auto look = [&] { QMetaObject::invokeMethod(context.findChild<QTimer *>(), "timeout"); };
+        system(false, false);
+        require(told == QList { true }, "an address outweighs the system's word");
+        look();
+        require(told.size() == 1, "nothing new is not told");
+        address = false;
+        look();
+        require(told == QList { true, false }, "an address that goes later is noticed");
+        address = true;
+        look();
+        require(told == QList { true, false, true }, "and one that comes back, without news from the system");
+        system(false, true);
+        require(!context.findChild<QTimer *>()->isActive(), "a connected system needs no second look");
     }
     {
         SpoolTests::SearchFixture fixture;
