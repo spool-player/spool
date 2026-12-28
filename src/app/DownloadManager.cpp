@@ -7,6 +7,7 @@
 #include "../common/TlsTrust.h"
 #include "../common/UserErrorFormatter.h"
 #include "../platform/AndroidDownloadStorage.h"
+#include "../platform/PlatformPaths.h"
 #include "../provider/SourceHub.h"
 #include <QByteArrayView>
 #include <QCryptographicHash>
@@ -110,11 +111,12 @@ QString DownloadManager::defaultDestination()
     // Mobile application storage requires neither a shared-storage permission
     // nor an expiring document-provider grant. iOS AppData is backup-excluded.
 #if defined(SPOOL_WEBOS) || defined(Q_OS_TVOS)
-    const auto location = QStandardPaths::AppDataLocation;
+    // On tvOS the app's writable data root is under Caches.
+    QString root = persistentDataRoot();
 #else
     const auto location = mobile() ? QStandardPaths::AppDataLocation : QStandardPaths::MoviesLocation;
-#endif
     QString root = QStandardPaths::writableLocation(location);
+#endif
     if (root.isEmpty())
         root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     return QDir(root).filePath(mobile() ? QStringLiteral("downloads") : QStringLiteral("Spool"));

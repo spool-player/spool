@@ -38,6 +38,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThreadPool>
 #include <QTimeZone>
@@ -1237,22 +1238,21 @@ void windowsTakeTurns(const QString& directory)
         SpoolTests::waitUntil([&] { return CredentialStore::load(viewer).contains("option"); }, "an option is saved");
         expect(CredentialStore::load(viewer).contains("newer"), "2: a sign-in renewed before an option changed");
 
-        // The store holds the newer sign-in, but this window cannot read it.
-        const auto credential = QDir(directory).filePath(
-            "credentials/" + QCryptographicHash::hash(viewer.toUtf8(), QCryptographicHash::Sha256).toHex());
-        const auto stored = read(credential);
-        write(credential, "?");
+        // Corrupt the stored document through the same backend the window
+        // uses. On Apple mobile the sign-in lives in Keychain, not a file.
+        const auto stored = CredentialStore::load(viewer);
+        require(CredentialStore::save(viewer, "?"), "make the saved sign-in unreadable");
         second.registry.restartAccount(viewer, { { "option", false } });
         settled();
-        expect(read(credential) == "?", "2: an unreadable sign-in is not replaced by an old one");
-        write(credential, stored);
+        expect(CredentialStore::load(viewer) == "?", "2: an unreadable sign-in is not replaced by an old one");
+        require(CredentialStore::save(viewer, stored), "restore the saved sign-in");
 
         // Nor can it read who is on the list.
         const auto database = QDir(directory).filePath("state.sqlite");
         alter(database, u"ALTER TABLE kv RENAME TO away"_s);
         second.registry.restartAccount(viewer, { { "option", "unlisted" } });
         settled();
-        expect(!read(credential).contains("unlisted"), "1: without the list of accounts no sign-in is saved");
+        expect(CredentialStore::load(viewer) == stored, "1: without the list of accounts no sign-in is saved");
         alter(database, u"ALTER TABLE away RENAME TO kv"_s);
         second.registry.restartAccount(viewer, { { "option", "listed" } });
         // A save is still in flight. Use the store's reader, which shares the
@@ -2438,6 +2438,13 @@ SPOOL_TEST_MAIN("state-files")
     require(database.initialize(QDir(directory(u"empty"_s)).filePath(u"cache.sqlite"_s)), "empty database opens");
     ProviderRegistry registry(&database);
     SourceHub hub(&registry);
+#ifdef Q_OS_TVOS
+    qunsetenv("SPOOL_DATA_HOME");
+    const auto destination = DownloadManager(&hub, directory("tv-downloads")).destination();
+    qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
+    require(destination.startsWith(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + u'/'),
+        "the default download folder is inside the writable tvOS cache");
+#endif
     downloadRules(hub, directory(u"downloads-rules"_s));
     jsonSamples(hub, directory(u"samples"_s));
     return 0;
