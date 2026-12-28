@@ -1403,6 +1403,8 @@ void AppController::retryPlayback()
     m_liveReconnects = 0;
     const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, live ? 0 : positionTicks);
     const StreamChoice awaited = m_player->awaitedTracks();
+    if (m_remoteTargets)
+        m_remoteTargets->cancelReconnect();
     cancelPendingPlaybackRequests();
     m_player->awaitTracks(awaited);
     setPlaybackRetrying(true);
@@ -1493,6 +1495,8 @@ void AppController::stepPlaybackQueue(int direction, bool local, PlayAttempt::As
 {
     const bool next = direction > 0;
     if (m_player->localPlaylist()) {
+        if (m_remoteTargets)
+            m_remoteTargets->cancelReconnect();
         cancelPendingPlaybackRequests();
         m_player->stepLocalPlaylist(direction);
     } else if (!local && m_remoteTargets && !m_remoteTargets->selection().targetId.isEmpty()) {
@@ -1563,6 +1567,8 @@ void AppController::playGroupRow(int index, bool autoAdvance, PlayAttempt::Asker
 void AppController::playQueueItem(int index)
 {
     if (m_player->localPlaylist()) {
+        if (m_remoteTargets)
+            m_remoteTargets->cancelReconnect();
         cancelPendingPlaybackRequests();
         m_player->selectLocalPlaylistEntry(queueEntryId(index));
         return;

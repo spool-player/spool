@@ -139,6 +139,7 @@ export function createSource(configuration, sourceHost) {
     let missingPage = false;
     let expired = false;
     let reads = 0;
+    let away = false;
     const remoteState = {state: 'playing', positionTicks: '0', runtimeTicks: '600000000', commands: ['play', 'stop', 'seek']};
     return {
         describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, groupPlayback: true, search: true}}; },
@@ -272,11 +273,12 @@ export function createSource(configuration, sourceHost) {
             delete items[args.itemId];
             return {changed: true, itemId: args.itemId};
         },
+        setAway(args) { away = args.away; return {}; },
         remoteTargets() {
-            return {targets: [{id: 'tv', name: 'TV', detail: 'Fixture target', commands: ['play', 'stop', 'seek'],
+            return {targets: away ? [] : [{id: 'tv', name: 'TV', detail: 'Fixture target', commands: ['play', 'stop', 'seek'],
                 origins: [], queueEditing: 'none', customControls: false}]};
         },
-        remoteConnect() { return remoteState; },
+        remoteConnect() { return gated('connect', () => remoteState); },
         remoteState() { return remoteState; },
         remoteCommand(args) { remoteCommands.push(args.command); return gated('remote:' + args.command.action, () => ({})); }
     };
@@ -733,6 +735,33 @@ void shuffleToRemoteKeepsLocalQueue()
     f.app->attachRemoteTargets(nullptr);
     require(!f.app->playQueue()->shuffled() && f.queue() == before,
         "a shuffled play sent elsewhere leaves the local queue's order alone");
+}
+
+void localPlayEndsReconnect(bool refused)
+{
+    Fixture f;
+    RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
+    connectRemote(f, remote);
+    const auto setAway = [&](bool away) {
+        QCoro::waitFor(f.hub->call(f.account, QStringLiteral("setAway"), { { QStringLiteral("away"), away } }));
+    };
+    setAway(true);
+    remote.setChooserVisible(true);
+    waitUntil([&] { return remote.selectedTargetId().isEmpty() && !remote.busy(); }, "the TV is lost");
+    remote.setChooserVisible(false);
+    if (!refused)
+        f.enableAudio();
+    f.hold("connect");
+    setAway(false);
+    remote.refreshTargets();
+    waitUntil([&] { return f.heldCalls("connect") == 1; }, "the TV is answering a reconnect probe");
+    require(!remote.problem().isEmpty(), "the viewer knows the TV is being sought");
+    f.app->playItemId(f.scoped("m1"));
+    require(remote.problem().isEmpty(), "Play here ends the search for the TV");
+    f.release("connect");
+    waitUntil([&] { return refused ? f.toldWhy() : f.player->playbackStarted(); }, "Play settles here");
+    require(remote.selectedTargetId().isEmpty(), "the returning TV leaves the controls here");
+    f.app->attachRemoteTargets(nullptr);
 }
 
 // A remote client adding to the queue cancels nothing this device is
@@ -3080,6 +3109,8 @@ SPOOL_TEST_MAIN("app-controller")
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();
+    localPlayEndsReconnect(false);
+    localPlayEndsReconnect(true);
     remoteAppendKeepsPendingPlays();
     failedResolveEndsLoading();
     remotePlayThenAppendInAnyReplyOrder();

@@ -254,6 +254,8 @@ bool AppController::beginAttempt(PlayAttempt attempt)
         m_group->press();
     // The dialog is about one attempt; whatever plays next takes it away.
     dismissPlayProblem();
+    if (guard && m_remoteTargets)
+        m_remoteTargets->cancelReconnect();
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return false;
     attempt.stage = PlayAttempt::Stage::LookingUp;

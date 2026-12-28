@@ -126,6 +126,7 @@ public:
     Q_INVOKABLE void refreshTargets();
     Q_INVOKABLE void selectTarget(QString targetId);
     Q_INVOKABLE void disconnectTarget();
+    void cancelReconnect();
     Q_INVOKABLE void seekRelativeMs(qint64 delta);
     Q_INVOKABLE void send(QVariantMap command);
     Q_INVOKABLE void requestQueuePage(bool reset);

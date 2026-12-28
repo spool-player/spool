@@ -512,6 +512,14 @@ void RemoteTargetsController::disconnectTarget()
     emit busyChanged();
     emit groupLeaveConfirmationChanged();
 }
+void RemoteTargetsController::cancelReconnect()
+{
+    if (!m_lost)
+        return;
+    cancelSelection();
+    updateTimers();
+    setProblem({});
+}
 void RemoteTargetsController::failTarget(const Selection& selection, const QString& problem)
 {
     if (!isCurrent(selection))
