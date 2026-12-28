@@ -63,14 +63,14 @@ public final class LocalMediaPlaybackService extends Service {
                                              .setUsage(AudioAttributes.USAGE_MEDIA)
                                              .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                                              .build();
-            videoFocus = new PlaybackAudioFocus(context, attributes, !television, change -> {
-                // A TV launcher or UI cue can take short focus. Android gives
-                // us the duration hint only, never the caller's identity.
+            // Android ducks the film's AudioTrack for notifications. A TV
+            // launcher can also take short, non-duckable focus for a UI cue.
+            videoFocus = new PlaybackAudioFocus(context, attributes, false, change -> {
                 if (change == AudioManager.AUDIOFOCUS_LOSS)
                     nativeControl(7, token);
                 else if (change == AudioManager.AUDIOFOCUS_GAIN)
                     nativeControl(8, token);
-                else if (!television)
+                else if (!television && change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
                     nativeControl(9, token);
             });
             if (!videoFocus.acquire())
