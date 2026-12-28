@@ -620,6 +620,42 @@ export function createSource(config, sourceHost) {
                 completedBytes(film) == media && !QFileInfo::exists(part) && requests["/" + name + ".mp4"].size() == 1,
                 "Try again and restart publish without contacting the server again");
         }
+#ifdef Q_OS_ANDROID
+        const auto folder = [&](const QString& tree) {
+            downloads->setDestination(QUrl(QStringLiteral("content://com.sachk.spool.tests.downloads/tree/") + tree));
+        };
+        const auto beginDocument = [&](const QString& name) {
+            const QString item = hub.scoped(account, name);
+            downloads->start(item, hub.downloadOptions(item).front().toMap());
+            return item;
+        };
+        const auto stateOf = [&](const QString& item) { return downloads->statusFor(item).value("state").toString(); };
+        const auto ended = [&](const QString& item) {
+            waitUntil(
+                [&] { return stateOf(item) == "complete" || stateOf(item) == "failed"; }, "document transfer ends");
+        };
+        folder("fixed");
+        const QString fixed = beginDocument("resume-fixed");
+        ended(fixed);
+        require(stateOf(fixed) == "failed" && requests["/resume-fixed.mp4"].isEmpty()
+                && downloads->statusFor(fixed).value("error").toString().contains("rename"),
+            "a folder that cannot rename refuses a download before any media request");
+        downloads->remove(idFor(fixed));
+
+        folder("locked");
+        const QString locked = beginDocument("resume-locked");
+        ended(locked);
+        const auto lockedRow = manifestRow(idFor(locked));
+        require(stateOf(locked) == "failed" && lockedRow.value("readyToPublish").toBool()
+                && readFile(lockedRow.value("temporary").toString()) == media,
+            "an Android rename failure keeps the complete document");
+        downloads.reset();
+        downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        require(completedBytes(locked) == media && requests["/resume-locked.mp4"].size() == 1,
+            "a restart publishes an Android document with no second transfer");
+
+        downloads->resetDestination();
+#endif
         const QByteArray path = "/resume-pause.mp4";
         QString item = start("resume-pause");
         const QString pausedId = idFor(item);

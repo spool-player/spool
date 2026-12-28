@@ -197,6 +197,17 @@ public class SpoolActivity extends QtActivity {
             && (provider.pathPermissions == null || provider.pathPermissions.length == 0);
     }
 
+    public static boolean canRenameDownload(ContentResolver resolver, Uri document)
+    {
+        final String[] columns = { DocumentsContract.Document.COLUMN_FLAGS };
+        try (Cursor file = resolver.query(document, columns, null, null, null)) {
+            return file != null && file.moveToFirst()
+                && (file.getInt(file.getColumnIndexOrThrow(columns[0])) & DocumentsContract.Document.FLAG_SUPPORTS_RENAME) != 0;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     // Document IDs are opaque. A rename can preserve the old ID or issue another.
     // One listing answers for every name. Null means the folder could not be
     // read as far as that name, an empty string means no match.

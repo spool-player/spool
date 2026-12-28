@@ -380,6 +380,21 @@ void jsonSamples(SourceHub& hub, const QString& directory)
         require(paused.value(u"state"_s) == u"paused"_s, "what the viewer paused stays paused");
     }
 
+    const auto awaitingName = sample("downloads-2-publication.json");
+    write(list, awaitingName);
+    {
+        const QDir folder(QDir(qEnvironmentVariable("SPOOL_DATA_HOME")).filePath(u"downloads"_s));
+        require(folder.mkpath(u"."_s), "the private download folder exists");
+        const auto row = QJsonDocument::fromJson(awaitingName).object().value("jobs").toArray().first().toObject();
+        const auto file = folder.filePath(QFileInfo(row.value("path").toString()).fileName());
+        write(file + u".part"_s, "complete");
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Private);
+        const auto state = [&] { return downloads.statusFor(u"0123abcd:finished"_s).value("state"); };
+        SpoolTests::waitUntil([&] { return state() != "downloading"; }, "a finished part gets its name");
+        require(
+            state() == "complete" && read(file) == "complete", "a saved finished part publishes without its account");
+    }
+
     const QString path = QDir(directory).filePath(u"watch-history.json"_s);
     write(path, sample("watch-history-1.json"));
     WatchHistoryModel history(path);

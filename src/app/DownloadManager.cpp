@@ -1005,6 +1005,11 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             co_return;
         }
         job->temporary = document.toString(QUrl::FullyEncoded);
+        if (!AndroidDownloadStorage::canRename(document)) {
+            job->plan = std::move(plan);
+            finish(job, tr("This folder can’t rename finished downloads. Choose another folder."));
+            co_return;
+        }
         job->path = filename;
     } else {
         job->path = QDir(destination).filePath(filename);
@@ -1457,19 +1462,9 @@ void DownloadManager::finish(
         if (job->file.error() != QFileDevice::NoError && job->error.isEmpty())
             job->error = tr("Could not close the downloaded media file safely.");
         if (job->error.isEmpty()) {
-            if (job->temporary.startsWith(QStringLiteral("content://"))) {
-                const QUrl renamed = AndroidDownloadStorage::renameFile(QUrl(job->temporary), job->path);
-                if (renamed.isEmpty())
-                    job->error = tr("Could not publish the downloaded file in the selected folder.");
-                else {
-                    job->path = renamed.toString(QUrl::FullyEncoded);
-                    job->temporary.clear();
-                }
-            } else {
-                job->readyToPublish = true;
-                publish(job);
-                return;
-            }
+            job->readyToPublish = true;
+            publish(job);
+            return;
         }
     } else {
         job->file.close();
@@ -1491,20 +1486,33 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt)
     // QFile::rename can fall back to copying the entire movie. Ask the file
     // engine for the native, non-overwriting move only. A scanner may still
     // have the part open immediately after we close it.
-    auto move = Async::background([part = job->temporary, path = job->path, bytes = job->received] {
-        const QFileInfo file(part);
-        return bytes > 0 && file.isFile() && file.size() == bytes && QFSFileEngine(part).rename(path);
-    });
+    auto move
+        = Async::background([part = job->temporary, path = job->path, bytes = job->received, folder = job->destination,
+                                lookup = m_findDocuments, check = job->restored || attempt > 0] {
+              if (part.startsWith(QStringLiteral("content://"))) {
+                  // A provider may have renamed it and lost the answer, or returned a new URI.
+                  QUrl finalUrl;
+                  if (check)
+                      finalUrl = lookup(QUrl(folder), { path }).value(path);
+                  if (finalUrl.isEmpty())
+                      finalUrl = AndroidDownloadStorage::renameFile(QUrl(part), path);
+                  return finalUrl.toString(QUrl::FullyEncoded);
+              }
+              const QFileInfo file(part);
+              return bytes > 0 && file.isFile() && file.size() == bytes && QFSFileEngine(part).rename(path) ? path
+                                                                                                            : QString();
+          });
     const QPointer<DownloadManager> guard(this);
-    Async::deferred(std::move(move)).then([this, guard, job, attempt](bool moved) {
+    Async::deferred(std::move(move)).then([this, guard, job, attempt](const QString& published) {
         if (!guard || !m_owner || m_jobs.value(job->id) != job)
             return;
         constexpr std::array delays { 100, 400, 1000 };
-        if (!moved && attempt < int(delays.size())) {
+        if (published.isEmpty() && attempt < int(delays.size())) {
             QTimer::singleShot(delays[attempt], this, [this, job, attempt] { publish(job, attempt + 1); });
             return;
         }
-        if (moved) {
+        if (!published.isEmpty()) {
+            job->path = published;
             job->temporary.clear();
             job->readyToPublish = false;
         } else {
@@ -2046,8 +2054,7 @@ void DownloadManager::restore()
             continue;
         const bool document = job->temporary.startsWith(QStringLiteral("content://"));
         job->restored = document;
-        job->readyToPublish
-            = !document && !job->temporary.isEmpty() && row.value(QStringLiteral("readyToPublish")).toBool();
+        job->readyToPublish = !job->temporary.isEmpty() && row.value(QStringLiteral("readyToPublish")).toBool();
         if (!job->temporary.isEmpty() && !job->readyToPublish) {
             QFile partial(job->temporary);
             // File length is authoritative if the process died between checkpoints.

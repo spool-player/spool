@@ -30,6 +30,10 @@
             <meta-data android:name="android.app.arguments" android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
             <meta-data android:name="android.app.background_running" android:value="true" />
         </activity>
+        <provider android:name="com.sachk.spool.DownloadDocuments"
+            android:authorities="@SPOOL_MOBILE_TEST_IDENTIFIER@.downloads"
+            android:exported="true" android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS" />
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="@SPOOL_MOBILE_TEST_IDENTIFIER@.lender"
             android:exported="false" android:grantUriPermissions="true">

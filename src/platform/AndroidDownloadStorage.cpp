@@ -200,6 +200,20 @@ QUrl AndroidDownloadStorage::createFile(const QUrl& tree, const QString& name)
 #endif
 }
 
+bool AndroidDownloadStorage::canRename(const QUrl& document)
+{
+#ifdef Q_OS_ANDROID
+    const auto uri = androidUri(document);
+    const auto resolver = contentResolver();
+    return uri.isValid() && resolver.isValid()
+        && QJniObject::callStaticMethod<jboolean>("com/sachk/spool/SpoolActivity", "canRenameDownload",
+            "(Landroid/content/ContentResolver;Landroid/net/Uri;)Z", resolver.object<jobject>(), uri.object<jobject>());
+#else
+    Q_UNUSED(document)
+    return false;
+#endif
+}
+
 QUrl AndroidDownloadStorage::renameFile(const QUrl& document, const QString& name)
 {
 #ifdef Q_OS_ANDROID
