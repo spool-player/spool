@@ -36,6 +36,7 @@ public:
     static bool removeFile(const QUrl& document);
 
 signals:
+    void cancelled();
     void folderSelected(const QUrl& tree);
     void problem(const QString& message);
 

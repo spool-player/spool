@@ -79,8 +79,10 @@ public:
             m_owner,
             [owner = m_owner, resultCode, intent]() {
                 owner->m_pickerOpen = false;
-                if (resultCode == 0) // Activity.RESULT_CANCELED
+                if (resultCode == 0) { // Activity.RESULT_CANCELED
+                    emit owner->cancelled();
                     return;
+                }
                 if (resultCode != -1 || !intent.isValid()) { // Activity.RESULT_OK
                     emit owner->problem(tr("The download folder could not be selected."));
                     return;

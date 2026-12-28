@@ -24,6 +24,8 @@ class DownloadManager final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList jobs READ jobs NOTIFY changed)
     Q_PROPERTY(QString destination READ destination NOTIFY changed)
+    Q_PROPERTY(bool askDestination READ askDestination NOTIFY changed)
+    Q_PROPERTY(QString folderLabel READ folderLabel NOTIFY changed)
     Q_PROPERTY(bool supported READ supported CONSTANT)
     Q_PROPERTY(bool enabled READ enabled NOTIFY enabledChanged)
     Q_PROPERTY(bool mobile READ mobile CONSTANT)
@@ -64,6 +66,9 @@ public:
     }
     QVariantList libraryFiles() const;
     static bool supported();
+    bool askDestination() const;
+    QString folderLabel() const;
+    Q_INVOKABLE void answerDestination(bool useFolder);
     bool enabled() const
     {
         return m_enabled;
@@ -78,7 +83,7 @@ public:
     static bool mobile();
     bool canChooseFolder() const
     {
-        return m_storage == Storage::Selectable;
+        return m_storage == Storage::Selectable || m_storage == Storage::Private;
     }
     static QVariantList destinationChoices();
     bool opened() const
@@ -148,6 +153,7 @@ public:
     Q_INVOKABLE void cancelAll();
     Q_INVOKABLE void clearFinished(const QStringList& listOnly = {});
 signals:
+    void destinationChosen();
     void changed();
     void enabledChanged();
     void openedChanged();
@@ -257,6 +263,8 @@ private:
     // The last save has to wait for another window.
     bool m_busy = false;
     QString m_destination;
+    bool m_answered = false;
+    bool m_firstPicker = false;
     QString m_problem;
     // Locked: the saved list stays as it is. Nothing is written and no download
     // starts, because neither could be remembered.

@@ -24,8 +24,17 @@ TestCase {
         property var selectionEpisodes: ({})
         property bool enabled: true
         property bool mobile: false
+        property bool askDestination: false
+        signal destinationChosen
+        function answerDestination(folder) {
+            askDestination = false
+            calls = calls.concat([folder ? "folder" : "keep"])
+            if (!folder)
+                destinationChosen()
+        }
         property bool canChooseFolder: true
         property string destination: "/downloads"
+        property string folderLabel: "In Spool"
         property string problem: ""
         property bool elsewhere: false
         property string lostNotice: ""
@@ -172,6 +181,7 @@ TestCase {
         sources.versions = []
         downloads.enabled = true
         downloads.mobile = false
+        downloads.askDestination = false
         downloads.elsewhere = false
         downloads.lostNotice = ""
         downloads.jobs = [
@@ -432,6 +442,38 @@ TestCase {
         mouseRelease(list.itemAtIndex(1))
         compare(downloads.calls, [])
         verify(findChild(dialog, "removeDownloadButton").visible)
+    }
+
+    function test_firstDestination() {
+        downloads.mobile = true
+        downloads.askDestination = true
+        downloads.selectionItemId = "another"
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        dialog.choose({
+                          label: "Original"
+                      })
+        compare(downloads.calls, [])
+        dialog.back()
+        compare(downloads.calls, ["keep", "start:another:Original"])
+        dialog.choose({
+                          label: "Converted"
+                      })
+        compare(downloads.calls[2], "start:another:Converted")
+    }
+
+    function test_firstFolderWaitsForPicker() {
+        downloads.mobile = true
+        downloads.askDestination = true
+        downloads.selectionItemId = "another"
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        dialog.choose({
+                          label: "Original"
+                      })
+        tryVerify(() => findChild(dialog, "downloadsQuestion").item)
+        findChild(dialog, "downloadsQuestion").item.alternativeChosen()
+        compare(downloads.calls, ["folder"])
+        downloads.destinationChosen()
+        compare(downloads.calls, ["folder", "start:another:Original"])
     }
 
     function test_startedDownloadIsTheSelectedRow() {

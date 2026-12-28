@@ -860,7 +860,7 @@ const QVector<SettingSpec>& settingSpecs()
                 SettingType::Action),
             pageSpec("action/downloadDestination", "Downloads", "Download folder", "Applies only to new downloads",
                 SettingType::Action),
-            pageSpec("action/mobileDownloadDestination", "Downloads", "Download storage",
+            pageSpec("action/mobileDownloadDestination", "Downloads", "Download folder",
                 "Applies only to new downloads", SettingType::Action)
                 .advanced(),
 

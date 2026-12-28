@@ -212,7 +212,33 @@ OverlayDialog {
                     Boolean).join(" · ")
     }
 
+    property var pendingDownload: null
+
     function choose(option) {
+        if (downloads.askDestination) {
+            pendingDownload = option
+            confirming = "destination"
+            return
+        }
+        startDownload(option)
+    }
+
+    function answerDestination(folder) {
+        confirming = ""
+        downloads.answerDestination(folder)
+    }
+
+    Connections {
+        target: root.downloads
+        function onDestinationChosen() {
+            const option = root.pendingDownload
+            root.pendingDownload = null
+            if (option)
+                root.startDownload(option)
+        }
+    }
+
+    function startDownload(option) {
         const id = root.itemId
         if (severalEpisodes) {
             root.downloads.startEpisodes(option)
@@ -386,7 +412,9 @@ OverlayDialog {
     }
 
     function back() {
-        if (confirming) {
+        if (confirming === "destination") {
+            answerDestination(false)
+        } else if (confirming) {
             const asked = {
                 "cancel": cancelButton,
                 "delete": removeButton,
@@ -506,11 +534,13 @@ OverlayDialog {
     Note {
         Layout.fillWidth: true
         visible: !root.downloads.mobile || root.destinationExpanded
-        text: qsTr("Save new downloads to: %1").arg(root.downloads.destination)
+        text: qsTr("Save new downloads to: %1").arg(root.downloads.mobile ? root.downloads.folderLabel :
+                                                                            root.downloads.destination)
         wrapMode: Text.WrapAnywhere
         maximumLineCount: 2
         elide: Text.ElideMiddle
-        Accessible.name: qsTr("Save new downloads to %1").arg(root.downloads.destination)
+        Accessible.name: qsTr("Save new downloads to %1").arg(root.downloads.mobile ? root.downloads.folderLabel :
+                                                                                      root.downloads.destination)
     }
 
     Note {
@@ -544,13 +574,13 @@ OverlayDialog {
             id: chooseFolderButton
             // As in OptionPickerDialog.
             readonly property bool activatesOnRelease: true
-            text: qsTr("Choose folder…")
+            text: root.downloads.mobile ? qsTr("Use a folder") : qsTr("Choose folder…")
             iconName: "folder"
             onClicked: root.chooseDestination()
         }
         ActionButton {
             id: resetFolderButton
-            text: qsTr("Use default folder")
+            text: root.downloads.mobile ? qsTr("Keep in Spool") : qsTr("Use default folder")
             onClicked: root.downloads.resetDestination()
         }
     }
@@ -590,7 +620,7 @@ OverlayDialog {
     Note {
         Layout.fillWidth: true
         visible: root.destinationExpanded && root.downloads.mobile
-        text: qsTr("Folder changes apply only to new downloads. App storage is removed when you uninstall Spool.")
+        text: qsTr("Where new downloads are saved. Downloads kept in Spool are removed with the app.")
         wrapMode: Text.WordWrap
     }
 
@@ -935,7 +965,10 @@ OverlayDialog {
             readonly property string loss: partial > 0 ? qsTr("%1 downloaded so far will be discarded.").arg(Format.bytes(
                                                                                                                  partial)) :
                                                          ""
+            readonly property bool destination: question === "destination"
+            focusConfirm: destination
             title: ({
+                        "destination": qsTr("Where should downloads go?"),
                         "cancel": qsTr("Cancel download?"),
                         "delete": qsTr("Delete downloaded file?"),
                         "remove": qsTr("Remove this download?"),
@@ -943,6 +976,8 @@ OverlayDialog {
                         "removeEnded": qsTr("Remove %n failed downloads from the list?", "", count)
                     })[question] || ""
             message: {
+                if (destination)
+                    return qsTr("Use a folder only if other apps or a computer should open them too.")
                 if (listOnly)
                     return qsTr(
                                 "Only the list entry will be removed. The file will stay on the drive if it reconnects.")
@@ -958,15 +993,23 @@ OverlayDialog {
                 return loss || qsTr("Nothing has been downloaded yet.")
             }
             confirmText: ({
+                              "destination": qsTr("Keep in Spool"),
                               "cancel": qsTr("Cancel download"),
                               "delete": qsTr("Delete file"),
                               "remove": qsTr("Remove"),
                               "cancelAll": qsTr("Cancel all"),
                               "removeEnded": qsTr("Remove")
                           })[question] || ""
-            cancelText: question === "cancel" || question === "cancelAll" ? qsTr("Keep downloading") : qsTr("Cancel")
-            destructive: true
+            alternativeText: destination ? qsTr("Use a folder") : ""
+            onAlternativeChosen: root.answerDestination(true)
+            cancelText: destination ? "" : question === "cancel" || question === "cancelAll" ? qsTr("Keep downloading") :
+                                                                                               qsTr("Cancel")
+            destructive: !destination
             onAccepted: {
+                if (destination) {
+                    root.answerDestination(false)
+                    return
+                }
                 const id = String(root.confirmedJob.id || "")
                 const keepFile = listOnly
                 const keepFiles = unavailable

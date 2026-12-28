@@ -7,6 +7,7 @@
 #include "../common/TlsTrust.h"
 #include "../common/UserErrorFormatter.h"
 #include "../platform/AndroidDownloadStorage.h"
+#include "../platform/PlatformCapabilities.h"
 #include "../platform/PlatformPaths.h"
 #include "../provider/SourceHub.h"
 #include <QByteArrayView>
@@ -30,6 +31,7 @@
 #include <QtCore/private/qfsfileengine_p.h>
 #include <algorithm>
 #include <array>
+#include <utility>
 #if defined(Q_OS_ANDROID)
 #include <QCoreApplication>
 #include <QJniObject>
@@ -94,6 +96,41 @@ struct DownloadManager::Job {
     // How far any try got: getting further means the transfer is alive.
     qint64 farthest = 0;
 };
+
+bool DownloadManager::askDestination() const
+{
+    return mobile() && !platformCapabilities().isTV && !m_answered && m_jobs.isEmpty();
+}
+
+QString DownloadManager::folderLabel() const
+{
+#if defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
+    if (m_destination == QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
+        return QStringLiteral("Spool");
+#endif
+    if (m_destination == defaultDestination())
+        return tr("In Spool");
+    if (AndroidDownloadStorage::isTree(QUrl(m_destination)))
+        return QUrl(m_destination).path().section(QLatin1Char('/'), -1).section(QLatin1Char(':'), -1);
+    return QFileInfo(m_destination).fileName();
+}
+
+void DownloadManager::answerDestination(bool useFolder)
+{
+    if (useFolder) {
+#ifdef Q_OS_ANDROID
+        m_firstPicker = true;
+        chooseFolder();
+        return;
+#else
+        chooseFolder();
+#endif
+    } else {
+        resetDestination();
+        emit toastRequested(tr("You can change this in Settings → Downloads."), false);
+    }
+    emit destinationChosen();
+}
 
 bool DownloadManager::supported()
 {
@@ -213,10 +250,20 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     });
     if (!ownsTransfers())
         restore();
-    connect(m_androidStorage, &AndroidDownloadStorage::folderSelected, this, &DownloadManager::setDestination);
+    connect(m_androidStorage, &AndroidDownloadStorage::folderSelected, this, [this](const QUrl& tree) {
+        setDestination(tree);
+        if (std::exchange(m_firstPicker, false))
+            emit destinationChosen();
+    });
+    connect(m_androidStorage, &AndroidDownloadStorage::cancelled, this, [this] {
+        if (std::exchange(m_firstPicker, false))
+            answerDestination(false);
+    });
     connect(m_androidStorage, &AndroidDownloadStorage::problem, this, [this](const QString& problem) {
         m_problem = problem;
         notifyChanged();
+        if (std::exchange(m_firstPicker, false))
+            answerDestination(false);
     });
     const auto checkAccounts = [this] {
         const QPointer<DownloadManager> guard(this);
@@ -555,7 +602,7 @@ QVariantList DownloadManager::libraryFiles() const
         const auto job = m_jobs.value(id);
         if (job->state == QStringLiteral("complete") && !job->unavailable)
             files.push_back(QVariantMap { { QStringLiteral("path"), job->path },
-                { QStringLiteral("downloadId"), canChooseFolder() ? QString() : job->id },
+                { QStringLiteral("downloadId"), m_storage == Storage::Selectable ? QString() : job->id },
                 { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("size"), job->received } });
     }
     m_libraryFilesSnapshot = files;
@@ -2151,7 +2198,7 @@ namespace {
 
 void DownloadManager::resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs)
 {
-    if (!canChooseFolder())
+    if (m_storage != Storage::Selectable)
         return;
     QList<std::weak_ptr<Job>> targets;
     QStringList paths;
@@ -2189,7 +2236,7 @@ QString DownloadManager::offlineItemId(const QString& id) const
     const auto job = m_jobs.value(id);
     if (!job || job->state != QStringLiteral("complete") || job->unavailable)
         return {};
-    if (!canChooseFolder())
+    if (m_storage != Storage::Selectable)
         return SourceHub::scoped(QStringLiteral("spool-downloads"), job->id);
     // Normally resolved at completion or launch; this covers a play that
     // arrives before that resolve lands, or after the job's path changed.
@@ -2220,6 +2267,9 @@ void DownloadManager::setDestination(const QUrl& folder)
 {
     if (!canChooseFolder() || !supported() || (!folder.isLocalFile() && !AndroidDownloadStorage::isTree(folder)))
         return;
+    if (m_storage != Storage::Selectable)
+        return;
+    m_answered = true;
     if (AndroidDownloadStorage::isTree(folder)) {
         const auto previous = m_destination;
         m_destination = folder.toString(QUrl::FullyEncoded);
@@ -2249,6 +2299,7 @@ void DownloadManager::setDestination(const QUrl& folder)
 }
 void DownloadManager::resetDestination()
 {
+    m_answered = true;
     const auto previous = m_destination;
     m_destination = defaultDestination();
     if (!persist())
@@ -2257,7 +2308,23 @@ void DownloadManager::resetDestination()
 }
 void DownloadManager::chooseFolder()
 {
+#if defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
+    const QString directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (directory.isEmpty() || !QDir().mkpath(directory)) {
+        emit toastRequested(tr("The download folder is unavailable."), true);
+        return;
+    }
+    m_answered = true;
+    const auto previous = m_destination;
+    m_destination = directory;
+    if (!persist())
+        m_destination = previous;
+    else
+        emit toastRequested(tr("Downloads go to the Spool folder in Files."), false);
+    notifyChanged();
+#else
     m_androidStorage->chooseFolder();
+#endif
 }
 StateFile DownloadManager::openList(int waitMs)
 {
@@ -2307,7 +2374,7 @@ QJsonObject DownloadManager::list() const
             { QStringLiteral("total"), QString::number(job->total) } }));
     }
     return { { QStringLiteral("version"), listVersion }, { QStringLiteral("destination"), m_destination },
-        { QStringLiteral("jobs"), rows } };
+        { QStringLiteral("answered"), m_answered }, { QStringLiteral("jobs"), rows } };
 }
 bool DownloadManager::persist(int waitMs)
 {
@@ -2435,19 +2502,32 @@ void DownloadManager::restore()
         root = list.root;
     } // Release the list before opening files on a potentially slow drive.
     const QString savedDestination = root.value(QStringLiteral("destination")).toString();
-    if (canChooseFolder() && !savedDestination.isEmpty()
+    m_answered
+        = root.value(QStringLiteral("answered")).toBool() || !root.value(QStringLiteral("jobs")).toArray().isEmpty();
+    if (m_storage == Storage::Selectable && !savedDestination.isEmpty()
         && (QFileInfo(savedDestination).isAbsolute() || AndroidDownloadStorage::isTree(QUrl(savedDestination))))
         m_destination = savedDestination;
-    // Apple may move the sandbox on update. Resolve private files by name in the current folder.
-    const auto filePath = [this](const QString& path, const QString& original) {
-        if (canChooseFolder())
+    // The sandbox can move between launches. Each job keeps its own choice.
+    const auto relocated = [](const QString& old) {
+#if defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
+        if (old.endsWith(QStringLiteral("/Documents")))
+            return QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+#else
+        Q_UNUSED(old)
+#endif
+        return defaultDestination();
+    };
+    if (m_storage != Storage::Selectable)
+        m_destination = relocated(savedDestination);
+    const auto filePath = [this, &relocated](const QString& path, const QString& original) {
+        if (m_storage == Storage::Selectable)
             return path;
         if (!original.isEmpty() && path.startsWith(original + QLatin1Char('/')) && QDir::cleanPath(path) == path)
-            return QDir(m_destination).filePath(path.mid(original.size() + 1));
+            return QDir(relocated(original)).filePath(path.mid(original.size() + 1));
         const QString name = QFileInfo(path).fileName();
         if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral(".."))
             return QString();
-        return QDir(m_destination).filePath(name);
+        return QDir(relocated(original)).filePath(name);
     };
     QList<std::shared_ptr<Job>> complete, published, pending;
     DocumentFolders documents;
@@ -2457,8 +2537,9 @@ void DownloadManager::restore()
         job->id = row.value(QStringLiteral("id")).toString();
         job->itemId = row.value(QStringLiteral("itemId")).toString();
         job->title = row.value(QStringLiteral("title")).toString();
-        if (canChooseFolder())
-            job->destination = row.value(QStringLiteral("destination")).toString();
+        job->destination = row.value(QStringLiteral("destination")).toString();
+        if (m_storage != Storage::Selectable)
+            job->destination = relocated(job->destination);
         if (job->destination.isEmpty())
             job->destination = m_destination;
         job->etag = row.value(QStringLiteral("etag")).toString().toLatin1();

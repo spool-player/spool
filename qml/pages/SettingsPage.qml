@@ -609,7 +609,9 @@ FocusScope {
         if (row.key === "action/downloads")
             return Downloads.jobs.length ? qsTr("%n downloads · Play downloads offline", "", Downloads.jobs.length) :
                                            qsTr("Manage downloads and play them offline")
-        if (row.key === "action/downloadDestination" || row.key === "action/mobileDownloadDestination")
+        if (row.key === "action/mobileDownloadDestination")
+            return qsTr("Where new downloads are saved. Downloads kept in Spool are removed with the app.")
+        if (row.key === "action/downloadDestination")
             return Downloads.destination + qsTr(" · Applies only to new downloads")
         if (row.key === "home/hiddenProviderIds")
             return qsTr("Choose which providers fill Home")
@@ -667,7 +669,9 @@ FocusScope {
             return String(settingsValue(row) || "")
         if (row.key === "action/connectionSpeed")
             return qsTr("Measure again")
-        if (row.key === "action/downloadDestination" || row.key === "action/mobileDownloadDestination")
+        if (row.key === "action/mobileDownloadDestination")
+            return Downloads.folderLabel
+        if (row.key === "action/downloadDestination")
             return qsTr("Change…")
         if (row.key === "action/clearLatencyStatistics" || row.key === "action/clearLogs")
             return qsTr("Clear")
