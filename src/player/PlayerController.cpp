@@ -14,6 +14,7 @@
 #include "../platform/PlatformSystemProbes.h"
 #include "../provider/PlaybackSource.h"
 #include "MpvOptionProfile.h"
+#include "MpvPath.h"
 #include "MpvVideoItem.h"
 #include "PlaybackFailurePolicy.h"
 #include "PlaybackTrackParser.h"
@@ -2416,7 +2417,7 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
     if (!applyPlatformSubtitlePreload(handle, session, m_subtitlePreferences.language, subtitlePreloadError))
         return failLoad(subtitlePreloadError);
 
-    QByteArray urlBytes = session.url.toUtf8();
+    QByteArray urlBytes = mpvPath(session.url).toUtf8();
     if (usesUserMpvConfig() || m_sessionRequestHeaders != m_appliedRequestHeaders) {
         if (!MpvOptionProfile::applyRequestHeaders(handle, m_sessionRequestHeaders, true))
             return failLoad(tr("libmpv rejected the authenticated media request."));
@@ -4964,7 +4965,7 @@ void PlayerController::handleMpvEvent(
                 if (!stream.isExternal || stream.deliveryUrl.isEmpty())
                     continue;
                 const QByteArray flags = stream.isForced ? QByteArrayLiteral("auto+forced") : QByteArrayLiteral("auto");
-                if (mpvCommand({ QByteArrayLiteral("sub-add"), stream.deliveryUrl.toUtf8(), flags,
+                if (mpvCommand({ QByteArrayLiteral("sub-add"), mpvPath(stream.deliveryUrl).toUtf8(), flags,
                                    stream.title.toUtf8(), stream.language.toUtf8() },
                         kInitialSubtitleAddReply))
                     ++m_initialSubtitleAdds;

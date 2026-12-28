@@ -1,4 +1,5 @@
 #include "PlaybackTrackParser.h"
+#include "MpvPath.h"
 
 extern "C" {
 #include <mpv/client.h>
@@ -299,7 +300,9 @@ namespace {
             insideRows += tracks.subtitleFiles.at(row).isEmpty();
         }
         const auto rowOfFile = [&tracks](const MediaStreamInfo& stream) {
-            return stream.deliveryUrl.isEmpty() ? -1 : int(tracks.subtitleFiles.indexOf(fileKey(stream.deliveryUrl)));
+            return stream.deliveryUrl.isEmpty()
+                ? -1
+                : int(tracks.subtitleFiles.indexOf(fileKey(mpvPath(stream.deliveryUrl))));
         };
         // The server names one it does not list: no row can stand for it, but it
         // is there all the same.
@@ -461,7 +464,7 @@ void PlaybackTrackParser::addSourceStreams(ParsedPlaybackTracks& tracks, const P
         const auto stream = file.isEmpty()
             ? std::find_if(inside, subtitles.cend(), [](const MediaStreamInfo& other) { return !other.isExternal; })
             : std::find_if(subtitles.cbegin(), subtitles.cend(), [&file](const MediaStreamInfo& other) {
-                  return !other.deliveryUrl.isEmpty() && fileKey(other.deliveryUrl) == file;
+                  return !other.deliveryUrl.isEmpty() && fileKey(mpvPath(other.deliveryUrl)) == file;
               });
         tracks.subtitleStreams.append(stream == subtitles.cend() ? -1 : stream->index);
         if (file.isEmpty())

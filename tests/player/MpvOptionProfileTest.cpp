@@ -1,5 +1,6 @@
 #include "player/MpvOptionProfile.h"
 #include "player/AndroidVideoPolicy.h"
+#include "player/MpvPath.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -360,6 +361,15 @@ void subtitlesKeepClearOfEdges()
 
 SPOOL_TEST_MAIN("mpv-option-profile")
 {
+    const auto share = QStringLiteral("//nas/share/film %23 #? 字.mkv");
+    require(mpvPath(QUrl::fromLocalFile(share).toString()) == share,
+        "mpv gets both leading slashes and literal filename characters");
+    const auto drive = QUrl(QStringLiteral("file:///C:/Film%20%231.srt"));
+    require(mpvPath(drive.toString()) == drive.toLocalFile(), "drive letters and external subtitles use native paths");
+    for (const auto& url : { QStringLiteral("content://documents/a%23b"), QStringLiteral("https://nas/a%25?x=%23"),
+             QStringLiteral("C:/a%20b.mp4") })
+        require(mpvPath(url) == url, "non-file locations pass through unchanged");
+
     QCoreApplication app(argc, argv);
     {
         using Profile = MpvOptionProfile;
