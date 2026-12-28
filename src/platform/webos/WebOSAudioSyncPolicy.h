@@ -4,6 +4,10 @@
 
 namespace Spool::AudioSyncPolicy {
 
+// HDMI can announce no more than this, and a longer latency from a control
+// means that it holds something else.
+inline constexpr int MaximumLatencyMs = 500;
+
 struct RouteLatencies {
     int displayMs;
     int outputMs;

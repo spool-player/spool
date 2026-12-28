@@ -93,6 +93,9 @@ public:
     // set at startup, or by the first durable write SQLite cannot make, and
     // never cleared.
     QString unsavedReason() const;
+    // What the viewer can do about it. webOS sometimes leaves an app's folder to
+    // root, and Spool cannot write there however often it is restarted.
+    static QString unsavedAdvice(int sqliteCode, bool webOS);
     bool hasInitializationFailed() const;
     QString initializationError() const;
 

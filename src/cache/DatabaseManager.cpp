@@ -437,6 +437,8 @@ signals:
     void savingStopped(QString reason);
 
 private:
+    friend class DatabaseManager;
+
     // SQLite primary result codes (sqlite3.h). Qt reports SQLite's extended
     // code as text; its low byte is the primary code.
     static constexpr int SqlitePermission = 3;
@@ -462,6 +464,15 @@ private:
         const int code = error.nativeErrorCode().toInt() & 0xff;
         const bool corrupt = code == SqliteCorrupt || code == SqliteNotADatabase;
         return { corrupt ? StoreStatus::Corrupt : StoreStatus::Unavailable, code, error.text() };
+    }
+
+    static QString advice(int sqliteCode)
+    {
+#if defined(SPOOL_WEBOS)
+        return DatabaseManager::unsavedAdvice(sqliteCode, true);
+#else
+        return DatabaseManager::unsavedAdvice(sqliteCode, false);
+#endif
     }
 
     // Whether a write failed for a reason outside its statement: the volume,
@@ -510,7 +521,7 @@ private:
                    << error.text();
         setUnsaved(code == SqliteFull || StorageSpace::isLow(m_database.databaseName())
                 ? QString(StorageSpace::FullNotice)
-                : QStringLiteral("Spool could not save its data and will not save changes. Restart to try again."));
+                : QStringLiteral("Spool could not save its data and will not save changes. ") + advice(code));
         if (m_initialized)
             emit savingStopped(m_unsavedReason);
         else
@@ -883,7 +894,7 @@ private:
                                   "Changes will not be saved until Spool is updated.");
         if (state.code == SqliteFull || StorageSpace::isLow(path))
             return QString(StorageSpace::FullNotice);
-        return QStringLiteral("Spool could not open its saved data and will not save changes. Restart to try again.");
+        return QStringLiteral("Spool could not open its saved data and will not save changes. ") + advice(state.code);
     }
 
     // Whether database holds a sign-in: a legacy profile or a saved provider
@@ -1232,8 +1243,8 @@ private:
             return true;
         }
         closeForRecovery(m_database);
-        setUnsaved(QStringLiteral(
-            "Spool could not reset its damaged saved data and will not save changes. Restart to try again."));
+        setUnsaved(QStringLiteral("Spool could not reset its damaged saved data and will not save changes. ")
+            + advice(SqliteCantOpen));
         addNotice(m_unsavedReason);
         return openState(QStringLiteral(":memory:")).ready();
     }
@@ -1251,7 +1262,8 @@ private:
     {
         closeForRecovery(m_database);
         setUnsaved(rows.isEmpty()
-                ? QStringLiteral("Local storage is unavailable, so Spool will not save changes. Restart to try again.")
+                ? QStringLiteral("Local storage is unavailable, so Spool will not save changes. ")
+                    + advice(SqliteCantOpen)
                 : QStringLiteral("Spool is using your saved copy for this session and cannot save changes. "
                                  "Free some space and restart to try again."));
         m_recoveryNotice = m_unsavedReason;
@@ -1512,6 +1524,21 @@ bool DatabaseManager::initialize(const QString& databasePath, std::shared_ptr<St
             Qt::QueuedConnection);
     });
     return true;
+}
+
+QString DatabaseManager::unsavedAdvice(int sqliteCode, bool webOS)
+{
+    switch (sqliteCode) {
+    case DatabaseWorker::SqliteBusy:
+    case DatabaseWorker::SqliteLocked:
+    case DatabaseWorker::SqliteNoMemory:
+    case DatabaseWorker::SqliteProtocol:
+        break;
+    default:
+        if (webOS)
+            return QStringLiteral("Unplug the TV for a minute, or reinstall Spool.");
+    }
+    return QStringLiteral("Restart to try again.");
 }
 
 QString DatabaseManager::unsavedReason() const

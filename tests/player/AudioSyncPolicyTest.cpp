@@ -50,6 +50,16 @@ SPOOL_TEST_MAIN("audio-sync-policy")
                 == AudioSyncPolicy::resolveRouteLatencies(route, 150, 0, -1).outputMs,
             "out-of-range firmware falls back to route calibration");
     }
+    require(AudioSyncPolicy::automaticBaseDelayMs(QStringLiteral("tv_speaker"), 48000, 74) == 76,
+        "an implausible display latency must not delay the audio");
+    require(AudioSyncPolicy::automaticBaseDelayMs(QStringLiteral("external_arc"), 150, 48000) == 97,
+        "an implausible output latency falls back to route calibration");
+    require(AudioSyncPolicy::resolveRouteLatencies(QStringLiteral("headphone"), 150, 501, 60).outputMs == 60,
+        "firmware takes the place of an implausible output latency");
+    require(AudioSyncPolicy::automaticBaseDelayMs(QStringLiteral("headphone"), 150, 48000) == 0,
+        "an unknown output latency leaves the audio alone");
+    require(AudioSyncPolicy::automaticBaseDelayMs(QStringLiteral("external_arc"), 150, 500) == -350,
+        "the longest latency HDMI can announce is still believed");
     require(AudioSyncPolicy::resolveRouteLatencies(QStringLiteral("unknown"), 150, 0, 3000).outputMs == 0,
         "invalid firmware cannot invent a measured latency for unknown routes");
 

@@ -47,6 +47,10 @@ QString delayStorageKey(const QString& output)
 RouteLatencies resolveRouteLatencies(const QString& output, int displayMs, int outputMs, int firmwareMediaMs)
 {
     const QString key = normalizedOutputKey(output);
+    if (displayMs > MaximumLatencyMs)
+        displayMs = -1;
+    if (outputMs > MaximumLatencyMs)
+        outputMs = -1;
     // The controls can return zero-filled payloads before the route is ready.
     // These fallbacks are the calibrated values from the webOS sync experiment.
     int fallbackOutput = firmwareMediaMs >= 0 && firmwareMediaMs <= 2000 ? firmwareMediaMs : -1;

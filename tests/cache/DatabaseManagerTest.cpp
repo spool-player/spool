@@ -659,11 +659,27 @@ void testEnvironmentalErrorsLeaveStateAlone()
 #endif
 }
 
+// A folder webOS left to root stays closed however often Spool restarts; a lock
+// or a lack of memory passes. Other systems say what they always said.
+void testAdviceForUnsavedChanges()
+{
+    const QString restart = QStringLiteral("Restart to try again.");
+    const QString television = QStringLiteral("Unplug the TV for a minute, or reinstall Spool.");
+    for (const int refused : { 0, 3, 8, 10, 14 }) {
+        require(DatabaseManager::unsavedAdvice(refused, true) == television,
+            "a TV should name what helps when a restart cannot");
+        require(DatabaseManager::unsavedAdvice(refused, false) == restart, "other systems keep their advice");
+    }
+    for (const int passing : { 5, 6, 7, 15 })
+        require(DatabaseManager::unsavedAdvice(passing, true) == restart, "a restart cures a lock on a TV too");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("database-manager")
 {
     QCoreApplication app(argc, argv);
+    testAdviceForUnsavedChanges();
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory should be available");
     const QString credentialPath = directory.filePath(QStringLiteral("credentials"));
