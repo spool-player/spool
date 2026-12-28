@@ -412,6 +412,32 @@ void jsonSamples(SourceHub& hub, const QString& directory)
             "a missing or short finished part no longer blocks a new transfer");
     }
 
+    {
+        const QString tree = u"content://fixture/tree/usb"_s;
+        const QString gone = tree + u"/document/missing"_s;
+        const QString away = tree + u"/document/unknown"_s;
+        const auto row = [&](const QString& path) {
+            return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", path },
+                { "path", path }, { "destination", tree }, { "state", "complete" } };
+        };
+        write(list,
+            QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { row(gone), row(away) } } }).toJson());
+        static int listings = 0;
+        listings = 0;
+        DownloadManager documents(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable,
+            [](const QUrl&, const QStringList& names) {
+                ++listings;
+                require(names.size() == 2, "one query includes both unreachable documents");
+                return QHash<QString, QUrl> { { u"content://fixture/tree/usb/document/missing"_s, QUrl() } };
+            });
+        const auto rows = documents.jobs();
+        require(listings == 1 && rows.size() == 2 && rows.front().toMap().value("missing") == "file"
+                && rows.back().toMap().value("missing") == "drive",
+            "restore lists a folder once and distinguishes a missing document from an unknown one");
+        documents.open();
+        require(listings == 2, "reopening Downloads also lists the folder only once");
+    }
+
     const QString path = QDir(directory).filePath(u"watch-history.json"_s);
     write(path, sample("watch-history-1.json"));
     WatchHistoryModel history(path);

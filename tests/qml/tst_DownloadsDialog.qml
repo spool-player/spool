@@ -249,12 +249,25 @@ TestCase {
                              }, more || {})
     }
 
+    function test_tvDriveExample() {
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        compare(findChild(dialog, "downloadFolderPath").placeholderText, "/tmp/usb/sda/sda1")
+    }
+
     function test_statusAndTap_data() {
         return [
                     {
                         tag: "waiting",
                         job: job("a", "queued"),
                         status: "Waiting",
+                        calls: []
+                    },
+                    {
+                        tag: "drive disconnected",
+                        job: job("a", "queued", {
+                                     waiting: "drive"
+                                 }),
+                        status: "Plug in the drive to continue.",
                         calls: []
                     },
                     {

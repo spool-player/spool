@@ -518,6 +518,8 @@ export function createSource(config, sourceHost) {
             })};
         },
         download: function(args, host) {
+            if (args.itemId === 'resume-fat')
+                return {url:config.origin + '/resume-fat.mp4',container:'mp4',size:'4294967296',headers:{Authorization:'Download account-secret'}};
             if (args.itemId === 'resume-no-space')
                 return {url:config.origin + '/resume-no-space.mp4',container:'mp4',size:'9000000000000000',headers:{Authorization:'Download account-secret'},cleanup:{id:args.itemId}};
             if (args.itemId.indexOf('refused-') === 0)
@@ -564,6 +566,47 @@ export function createSource(config, sourceHost) {
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Selectable);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Private);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Purgeable);
+    {
+        const auto ledger = root.filePath("usb-ledger");
+        const auto usb = root.filePath("usb-volume");
+        static bool connected = false;
+        const auto volume = [](const QString&) { return DownloadVolume { connected, "ext4" }; };
+        DownloadManager manager(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+        if (!DownloadManager::mobile()) {
+            manager.setDestination(QUrl::fromLocalFile(usb));
+            require(!QFileInfo::exists(usb) && manager.problem().contains("Plug in"),
+                "choosing an unplugged drive never creates a local folder");
+            connected = true;
+            manager.setDestination(QUrl::fromLocalFile(usb));
+            require(QDir().rmdir(usb), "disconnect the selected drive");
+            connected = false;
+            const auto film = hub.scoped(account, "resume-usb");
+            manager.start(film, hub.downloadOptions(film).front().toMap());
+            waitUntil(
+                [&] { return !manager.jobs().isEmpty() && manager.jobs().first().toMap().value("waiting") == "drive"; },
+                "a download waits for its USB drive");
+            require(!QFileInfo::exists(usb) && requests["/resume-usb.mp4"].isEmpty(),
+                "the absent mount gets neither files nor requests");
+            connected = true;
+            waitUntil([&] { return manager.statusFor(film).value("state") == "complete"; },
+                "a reconnected drive lets the queue continue");
+            manager.remove(manager.statusFor(film).value("id").toString());
+            require(requests["/resume-usb.mp4"].size() == 1, "a drive returning starts one transfer");
+        }
+    }
+    {
+        const auto film = hub.scoped(account, "resume-fat");
+        DownloadManager fat(&hub, root.filePath("fat-ledger"), nullptr, nullptr, DownloadManager::Storage::Selectable,
+            nullptr, [](const QString&) { return DownloadVolume { true, "vfat" }; });
+        fat.start(film, hub.downloadOptions(film).front().toMap());
+        waitUntil(
+            [&] { return fat.statusFor(film).value("state") == "failed" || !requests["/resume-fat.mp4"].isEmpty(); },
+            "check the FAT32 limit before asking for media");
+        const auto error = fat.statusFor(film).value("error").toString();
+        require(requests["/resume-fat.mp4"].isEmpty() && error.contains("FAT32") && error.contains("4 GB"),
+            "a single film at the FAT32 limit is refused before the first request");
+        require(QDir(destination).entryList(QDir::Files).isEmpty(), "the size check leaves no empty part behind");
+    }
     QString completedId;
     QString completedPath;
     {
