@@ -846,6 +846,14 @@ TestCase {
                         args: {
                             itemId: "00000000:film"
                         }
+                    },
+                    {
+                        tag: "a running source whose sign-in has expired",
+                        page: "itemDetails",
+                        args: {
+                            itemId: Integration.second.replace(/-/g, "").slice(0, 8) + ":film"
+                        },
+                        expire: true
                     }
                 ]
     }
@@ -854,6 +862,10 @@ TestCase {
         App.browsed = ""
         Integration.beginLibraries()
         Integration.bringBack(data.page, data.args)
+        if (data.expire) {
+            verify(Integration.expireSignIn())
+            compare(Sources.accountOf(data.args.itemId), Integration.second)
+        }
         platformBefore = [Spool.Platform.isTV, Spool.Platform.isMobile, Spool.Platform.hasDesktopPointer]
         routeBefore = "settingsSync"
         App.initialized = true
@@ -869,6 +881,8 @@ TestCase {
         tryVerify(() => stack.activeItem, 6000)
         compare(Router.route, data.answers || data.runs ? data.page : "home")
         compare(App.browsed, data.answers ? data.args.browseId : "", "the grid is filled first")
+        if (data.expire)
+            Providers.retryAccount(Integration.second)
         if (data.answers) {
             shellLoader.item.popRoute()
             compare(Router.route, "home", "and Back leads where it did")

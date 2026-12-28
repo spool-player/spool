@@ -294,6 +294,15 @@ public:
         router->beginSession(true);
         qml->setContextProperty("Router", router);
     }
+    Q_INVOKABLE bool expireSignIn()
+    {
+        try {
+            QCoro::waitFor(hub->call(second, "remoteTargets", { { "expire", true } }));
+        } catch (const std::exception&) {
+            return hub->signInExpired(second);
+        }
+        return false;
+    }
     Q_INVOKABLE void beginLibraries()
     {
         libraries.clear();

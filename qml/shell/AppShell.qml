@@ -727,8 +727,11 @@ KeyRouter {
         if (!Router.recoveryPending || !App.initialized || !Providers.restored || Providers.startupChoicePending)
             return
         const itemId = String(root.routeArgs.itemId || root.routeArgs.personId || "")
-        if (itemId.length > 0 && Sources.accountOf(itemId).length === 0)
-            return
+        if (itemId.length > 0) {
+            const account = Sources.accountOf(itemId)
+            if (!account || Providers.accounts.some(source => source.id === account && source.needsSignIn))
+                return
+        }
         if (root.route === "libraryGrid" && (Libraries.catalogCount === 0 || !App.returnToBrowse(root.routeArgs)))
             return
         Router.finishRecovery()
