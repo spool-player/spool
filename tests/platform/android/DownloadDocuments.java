@@ -16,6 +16,7 @@ import android.system.OsConstants;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 
 // Private to the test APK. Each tree exercises a different storage provider.
 public final class DownloadDocuments extends DocumentsProvider {
@@ -95,6 +96,18 @@ public final class DownloadDocuments extends DocumentsProvider {
     @Override public ParcelFileDescriptor openDocument(String id, String mode, CancellationSignal signal)
             throws FileNotFoundException {
         try {
+            if (mode.contains("w") && file(id).length() > 0) {
+                if (id.startsWith("pipe:")) {
+                    ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+                    pipe[1].close();
+                    return pipe[0];
+                }
+                if (id.startsWith("changed:")) {
+                    try (RandomAccessFile changed = new RandomAccessFile(file(id), "rw")) {
+                        changed.setLength(changed.length() + 1);
+                    }
+                }
+            }
             if (id.startsWith("full:") && mode.contains("w"))
                 return getContext().getSystemService(StorageManager.class).openProxyFileDescriptor(
                     ParcelFileDescriptor.MODE_READ_WRITE, new ProxyFileDescriptorCallback() {
@@ -105,7 +118,10 @@ public final class DownloadDocuments extends DocumentsProvider {
                         @Override public void onRelease() {}
                     }, new Handler(Looper.getMainLooper()));
             // As allowed by ContentResolver, "w" truncates while "rw" preserves the part.
-            return ParcelFileDescriptor.open(file(id), ParcelFileDescriptor.parseMode(mode));
+            int flags = ParcelFileDescriptor.parseMode(mode);
+            if (mode.equals("w"))
+                flags |= ParcelFileDescriptor.MODE_TRUNCATE;
+            return ParcelFileDescriptor.open(file(id), flags);
         } catch (IOException e) {
             throw new FileNotFoundException();
         }

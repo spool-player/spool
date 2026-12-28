@@ -209,6 +209,16 @@ public class SpoolActivity extends QtActivity {
         }
     }
 
+    public static int openDownload(ContentResolver resolver, Uri document)
+    {
+        // Opening with "w" can truncate a part before its length is checked.
+        try (ParcelFileDescriptor file = resolver.openFileDescriptor(document, "rw")) {
+            return file == null ? -1 : file.detachFd();
+        } catch (IOException | RuntimeException refused) {
+            return -1;
+        }
+    }
+
     public static Uri renameDownload(ContentResolver resolver, Uri document, String name)
     {
         try {

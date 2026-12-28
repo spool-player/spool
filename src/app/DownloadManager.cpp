@@ -1041,12 +1041,20 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
     }
     if (checkPublication(job))
         return;
-    job->file.setFileName(job->temporary);
-    if (!job->file.open(QIODevice::ReadWrite)) {
+    const bool document = job->temporary.startsWith(QStringLiteral("content://"));
+    if (!document)
+        job->file.setFileName(job->temporary);
+    if (!(document ? AndroidDownloadStorage::openFile(QUrl(job->temporary), job->file)
+                   : job->file.open(QIODevice::ReadWrite))) {
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
         return;
     }
-    job->received = job->file.size();
+    if (document && (job->file.isSequential() || !job->file.seek(0) || job->file.size() != job->received)) {
+        finish(job, tr("This folder couldn’t resume the download. Try again to restart it."));
+        return;
+    }
+    if (!document)
+        job->received = job->file.size();
     // Appending without a usable validator risks mixing different representations.
     if (job->received > 0 && job->etag.isEmpty() && job->lastModified.isEmpty()) {
         if (!job->file.resize(0)) {
@@ -1215,6 +1223,7 @@ void DownloadManager::startOver(const std::shared_ptr<Job>& job)
         return;
     }
     job->file.close();
+    job->received = 0;
     transfer(job, std::move(job->plan));
 }
 void DownloadManager::consume(const std::shared_ptr<Job>& job)
@@ -1256,7 +1265,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
             otherVersion = job->resumeOffset > 0;
             // If-Range mismatch or ignored Range: discard the old representation
             // before consuming a single byte of the new response.
-            if (!job->file.resize(0) || !job->file.seek(0)) {
+            if (job->received > 0 && (!job->file.resize(0) || !job->file.seek(0))) {
                 finish(job, tr("Could not restart the partial download."));
                 return;
             }

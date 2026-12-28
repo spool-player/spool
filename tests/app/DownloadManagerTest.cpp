@@ -654,6 +654,33 @@ export function createSource(config, sourceHost) {
         require(completedBytes(locked) == media && requests["/resume-locked.mp4"].size() == 1,
             "a restart publishes an Android document with no second transfer");
 
+        folder("resume");
+        const QString document = start("resume-document");
+        downloads->pause(idFor(document));
+        const auto length = downloads->statusFor(document).value("received").toLongLong();
+        downloads->resume(idFor(document));
+        require(completedBytes(document) == media && requests["/resume-document.mp4"].size() == 2
+                && requests["/resume-document.mp4"].last().value("range").toByteArray()
+                    == "bytes=" + QByteArray::number(length) + '-',
+            "the resolver reopens a document without truncating its prefix");
+
+        for (const auto& tree : { "pipe", "changed" }) {
+            folder(tree);
+            const QByteArray name = QByteArray("resume-document-") + tree;
+            const QString interrupted = start(name);
+            downloads->pause(idFor(interrupted));
+            downloads->resume(idFor(interrupted));
+            ended(interrupted);
+            const auto row = downloads->statusFor(interrupted);
+            require(stateOf(interrupted) == "failed" && row.value("received").toLongLong() == 0
+                    && row.value("error").toString().contains("restart") && requests["/" + name + ".mp4"].size() == 1,
+                "a pipe or changed length resets the partial download before requesting more bytes");
+            downloads->retry(idFor(interrupted));
+            require(completedBytes(interrupted) == media
+                    && requests["/" + name + ".mp4"].last().value("range").toByteArray().isEmpty(),
+                "a retry starts the document from zero");
+        }
+
         downloads->resetDestination();
 #endif
         const QByteArray path = "/resume-pause.mp4";

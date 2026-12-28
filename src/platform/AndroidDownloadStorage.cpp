@@ -9,6 +9,7 @@
 #include <QPointer>
 #include <QtCore/private/qjnihelpers_p.h>
 #include <QtCore/qnativeinterface.h>
+#include <unistd.h>
 #endif
 
 namespace Spool {
@@ -192,6 +193,27 @@ QUrl AndroidDownloadStorage::createFile(const QUrl& tree, const QString& name)
     Q_UNUSED(name)
     return {};
 #endif
+}
+
+bool AndroidDownloadStorage::openFile(const QUrl& document, QFile& file)
+{
+#ifdef Q_OS_ANDROID
+    const auto uri = androidUri(document);
+    const auto resolver = contentResolver();
+    if (!uri.isValid() || !resolver.isValid())
+        return false;
+    const int fd = QJniObject::callStaticMethod<jint>("com/sachk/spool/SpoolActivity", "openDownload",
+        "(Landroid/content/ContentResolver;Landroid/net/Uri;)I", resolver.object<jobject>(), uri.object<jobject>());
+    if (fd < 0)
+        return false;
+    if (file.open(fd, QIODevice::ReadWrite | QIODevice::Unbuffered, QFileDevice::AutoCloseHandle))
+        return true;
+    ::close(fd);
+#else
+    Q_UNUSED(document)
+    Q_UNUSED(file)
+#endif
+    return false;
 }
 
 bool AndroidDownloadStorage::canRename(const QUrl& document)
