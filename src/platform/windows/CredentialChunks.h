@@ -59,7 +59,7 @@ inline QList<QByteArray> splitPayload(const QByteArray& payload, const QByteArra
     return chunks;
 }
 
-inline QString load(auto& store, const QString& name)
+inline QString load(auto& store, const QString& name, bool retry = true)
 {
     QByteArray first;
     if (!store.read(name, first))
@@ -91,8 +91,10 @@ inline QString load(auto& store, const QString& name)
     assembled.reserve(static_cast<qsizetype>(chunkCount) * store.maxBytes);
     for (int index = 1; index < chunkCount; ++index) {
         QByteArray chunk;
+        // Another window may have published a new head and collected this
+        // generation since we read its head. Try the current generation once.
         if (!store.read(prefix + QString::number(index), chunk))
-            return {};
+            return retry ? load(store, name, false) : QString();
         assembled.append(chunk);
     }
     if (QCryptographicHash::hash(assembled, QCryptographicHash::Sha256).toHex() != expectedDigest)

@@ -14,6 +14,7 @@
 #include <QtGlobal>
 
 #include <cstdlib>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -32,6 +33,7 @@ struct FakeStore {
     using Entries = QMap<QString, QByteArray>;
     Entries entries;
     QList<Entries> before;
+    Entries afterRead;
     int failAt = 0;
 
     bool proceed()
@@ -45,6 +47,8 @@ struct FakeStore {
         if (!proceed() || !entries.contains(name))
             return false;
         value = entries.value(name);
+        if (!afterRead.isEmpty())
+            entries = std::exchange(afterRead, {});
         return true;
     }
     bool write(const QString& name, const QByteArray& value)
@@ -99,6 +103,15 @@ void interruptedUpdates()
         FakeStore saved;
         saved.entries = initial.entries;
         require(Chunks::save(saved, root, replacement), "write the next generation");
+        FakeStore reader;
+        reader.entries = initial.entries;
+        reader.afterRead = saved.entries;
+        require(Chunks::load(reader, root) == replacement,
+            "a second window retries when the first collects the old pieces after the head was read");
+        reader.entries = { { root, initial.entries.value(root) } };
+        reader.before.clear();
+        require(Chunks::load(reader, root).isEmpty() && reader.before.size() == 4,
+            "a truly missing piece causes only one reread of the head");
         const int steps = saved.before.size();
         for (int i = 0; i < steps; ++i) {
             FakeStore stopped;
