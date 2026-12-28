@@ -76,6 +76,14 @@ struct DownloadManager::Job {
     {
         return readyToPublish && state == QStringLiteral("downloading");
     }
+    // A provider can return a success page or a segment under the negotiated extension.
+    bool wrongContainer() const
+    {
+        if (option.value(QStringLiteral("mode")) != QStringLiteral("transcoded"))
+            return false;
+        const bool mp4 = metadata.value(QStringLiteral("container")) == QStringLiteral("mp4");
+        return mp4 ? prefix.mid(4, 4) != "ftyp" : !prefix.startsWith("\x1a\x45\xdf\xa3");
+    }
     bool unavailable = false;
     // Unavailable although its folder is there: deleted, not unplugged.
     bool gone = false;
@@ -379,9 +387,9 @@ namespace {
 
     QString picturePath(const QString& root, const QString& id, const QString& slot)
     {
-        const auto key = QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex();
+        // Asked for every file each time one ends, so no hash. The ID may come from the saved list.
         return QDir(root).filePath(
-            QStringLiteral("download-art/") + QString::fromLatin1(key) + slot + QStringLiteral(".jpg"));
+            QStringLiteral("download-art/") + QUuid(id).toString(QUuid::WithoutBraces) + slot + QStringLiteral(".jpg"));
     }
 
     void removePictures(const QString& root, const QString& id)
@@ -516,8 +524,15 @@ namespace {
         if (path.startsWith(QStringLiteral("content://")))
             return AndroidDownloadStorage::isMissing(QUrl(folder), QUrl(path));
         const QFileInfo file(path);
-        return !usbDriveAway(path) && !file.exists()
-            && (storage == DownloadManager::Storage::Purgeable || file.dir().exists());
+        if (usbDriveAway(path) || file.exists())
+            return false;
+        if (storage == DownloadManager::Storage::Purgeable || file.dir().exists())
+            return true;
+        // The viewer may delete a film with its folder. An empty download
+        // folder, or a link in it that leads nowhere, can be a disk that is away.
+        const QDir root(folder);
+        return !root.isEmpty()
+            && !QFileInfo(root.filePath(root.relativeFilePath(path).section(QLatin1Char('/'), 0, 0))).isSymLink();
     }
 
     bool removeDownloadFile(const QString& path, const QString& folder, DownloadManager::Storage storage)
@@ -682,6 +697,14 @@ QVariantList DownloadManager::jobs() const
     return rows;
 }
 
+// Files are named by title, so another film can get the same name later. Only
+// an older name, which holds the job's own ID, can be the key to its progress.
+bool DownloadManager::keyedByPath(const Job& job) const
+{
+    return m_storage == Storage::Selectable
+        && (job.path.startsWith(QStringLiteral("content://")) ? job.tree.isEmpty() : job.path.contains(job.id));
+}
+
 QVariantList DownloadManager::libraryFiles() const
 {
     if (m_libraryFilesSnapshotValid)
@@ -697,7 +720,7 @@ QVariantList DownloadManager::libraryFiles() const
             files.push_back(QVariantMap { { QStringLiteral("poster"), picture(QStringLiteral("poster")) },
                 { QStringLiteral("backdrop"), picture(QStringLiteral("backdrop")) },
                 { QStringLiteral("path"), job->path },
-                { QStringLiteral("downloadId"), m_storage == Storage::Selectable ? QString() : job->id },
+                { QStringLiteral("downloadId"), keyedByPath(*job) ? QString() : job->id },
                 { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("size"), job->received } });
         }
     }
@@ -1516,8 +1539,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             }
         } else {
             folder = QDir(folder).filePath(name);
-            const QFileInfo dir(folder);
-            if (dir.isSymLink() || (!dir.isDir() && !(created = QDir().mkdir(folder)))) {
+            if (!QFileInfo(folder).isDir() && !(created = QDir().mkdir(folder))) {
                 failed();
                 co_return;
             }
@@ -1880,6 +1902,10 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
                 finish(job, tr("Playlists cannot be saved as complete media files."));
                 return;
             }
+            if (job->prefix.size() >= 8 && job->wrongContainer()) {
+                finish(job, tr("The provider did not offer an approved complete media file."));
+                return;
+            }
             job->checked = job->prefix.size() >= 256;
         }
         // A full volume may accept a short write before reporting ENOSPC.
@@ -1903,12 +1929,6 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
     // validators and restore takes the offset from the part's length, so it is
     // not rewritten (and fsynced on the GUI thread) for progress.
     if (job->received - job->checkpoint >= 4 * 1024 * 1024) {
-        if (job->option.value(QStringLiteral("mode")) == QStringLiteral("transcoded")) {
-            // A provider can return a success page or a segment under the negotiated extension.
-            const bool mp4 = job->metadata.value(QStringLiteral("container")) == QStringLiteral("mp4");
-            if (mp4 ? job->prefix.mid(4, 4) != "ftyp" : !job->prefix.startsWith("\x1a\x45\xdf\xa3"))
-                job->error = tr("The provider did not offer an approved complete media file.");
-        }
         if (!job->file.flush()) {
             writeFailed(job);
             return;
@@ -2059,12 +2079,8 @@ void DownloadManager::finish(
     if (!guard)
         return;
     if (job->error.isEmpty() && !job->temporary.isEmpty()) {
-        if (job->option.value(QStringLiteral("mode")) == QStringLiteral("transcoded")) {
-            // A provider can return a success page or a segment under the negotiated extension.
-            const bool mp4 = job->metadata.value(QStringLiteral("container")) == QStringLiteral("mp4");
-            if (mp4 ? job->prefix.mid(4, 4) != "ftyp" : !job->prefix.startsWith("\x1a\x45\xdf\xa3"))
-                job->error = tr("The provider did not offer an approved complete media file.");
-        }
+        if (job->wrongContainer())
+            job->error = tr("The provider did not offer an approved complete media file.");
         if (!job->file.flush())
             job->error = tr("Could not finish writing the media file.");
         job->file.close();
@@ -2383,12 +2399,10 @@ namespace {
 
 void DownloadManager::resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs)
 {
-    if (m_storage != Storage::Selectable)
-        return;
     QList<std::weak_ptr<Job>> targets;
     QStringList paths;
     for (const auto& job : jobs) {
-        if (!job || job->path.isEmpty())
+        if (!job || job->path.isEmpty() || !keyedByPath(*job))
             continue;
         targets.push_back(job);
         paths.push_back(job->path);
@@ -2421,7 +2435,7 @@ QString DownloadManager::offlineItemId(const QString& id) const
     const auto job = m_jobs.value(id);
     if (!job || job->state != QStringLiteral("complete") || job->unavailable)
         return {};
-    if (m_storage != Storage::Selectable)
+    if (!keyedByPath(*job))
         return SourceHub::scoped(QStringLiteral("spool-downloads"), job->id);
     // Normally resolved at completion or launch; this covers a play that
     // arrives before that resolve lands, or after the job's path changed.

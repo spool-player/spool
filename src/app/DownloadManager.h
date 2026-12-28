@@ -248,6 +248,7 @@ private:
     // The others leave those alone, and one takes over when it is gone.
     bool ownsTransfers();
     void stopAll();
+    bool keyedByPath(const Job& job) const;
     // Only that window may change this download.
     bool elsewhere(const Job& job) const;
     void restore();
