@@ -1746,7 +1746,8 @@ jobs:
   windows-x64:
     name: Windows x64 portable and installer
     runs-on: windows-2025
-    timeout-minutes: 150
+    # Usually 45 minutes; one runner six times slower was still testing at 150.
+    timeout-minutes: 210
     needs: [lint, toolchain]
     if: ${{ inputs.cache_only || (github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)) }}
     env:
