@@ -2,8 +2,9 @@
 #include "../common/CredentialStoreFileBackend.h"
 #include "CredentialChunks.h"
 
-#include <wincred.h>
 #include <windows.h>
+
+#include <wincred.h>
 
 namespace Spool::CredentialStore {
 namespace {
