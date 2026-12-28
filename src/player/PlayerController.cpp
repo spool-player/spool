@@ -14,6 +14,7 @@
 #include "../platform/PlatformSystemProbes.h"
 #include "../provider/PlaybackSource.h"
 #include "MpvOptionProfile.h"
+#include "MpvPath.h"
 #include "MpvVideoItem.h"
 #include "PlaybackFailurePolicy.h"
 #include "PlaybackTrackParser.h"
@@ -244,6 +245,7 @@ namespace {
     constexpr uint64_t kSeekReply = 0x736b000000000000ULL;
     constexpr uint64_t kQueuedSetReply = MpvOptionProfile::QueuedSetReply;
     constexpr uint64_t kAudioFilterReply = 0x6166000000000000ULL;
+    constexpr uint64_t kAudioDriversReply = 0x616f000000000000ULL;
     constexpr uint64_t kAudioTrackReply = 0x6174000000000000ULL;
     constexpr uint64_t kSpeedReply = 0x7370000000000000ULL;
     constexpr uint64_t kSubtitleLayoutReply = 0x736c000000000000ULL;
@@ -2416,7 +2418,7 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
     if (!applyPlatformSubtitlePreload(handle, session, m_subtitlePreferences.language, subtitlePreloadError))
         return failLoad(subtitlePreloadError);
 
-    QByteArray urlBytes = session.url.toUtf8();
+    QByteArray urlBytes = mpvPath(session.url).toUtf8();
     if (usesUserMpvConfig() || m_sessionRequestHeaders != m_appliedRequestHeaders) {
         if (!MpvOptionProfile::applyRequestHeaders(handle, m_sessionRequestHeaders, true))
             return failLoad(tr("libmpv rejected the authenticated media request."));
@@ -3717,6 +3719,13 @@ void PlayerController::setPlatformAudioRoute(
         || (!id.isEmpty() && m_platformAudioRoutes.value(id) != description);
     if (!routeChanged && m_platformMixerLayouts == mixerLayouts)
         return;
+    // WASAPI can follow a device change, but mpv's null fallback cannot.
+    // Ask once on the missing-to-present edge, never on each route poll.
+    if (m_followPlatformDefaultAudioRoute && defaultOnly && m_platformAudioRoute.isEmpty()
+        && id.startsWith(QLatin1String("wasapi/")) && m_sessionActive && m_mpvAudioDriver == QLatin1String("null")) {
+        if (auto *handle = m_mpvLifecycle.handle())
+            mpv_get_property_async(handle, kAudioDriversReply, "options/ao", MPV_FORMAT_STRING);
+    }
     m_followPlatformDefaultAudioRoute = defaultOnly;
     m_platformAudioRoute = std::move(id);
     m_platformMixerLayouts = std::move(mixerLayouts);
@@ -4964,7 +4973,7 @@ void PlayerController::handleMpvEvent(
                 if (!stream.isExternal || stream.deliveryUrl.isEmpty())
                     continue;
                 const QByteArray flags = stream.isForced ? QByteArrayLiteral("auto+forced") : QByteArrayLiteral("auto");
-                if (mpvCommand({ QByteArrayLiteral("sub-add"), stream.deliveryUrl.toUtf8(), flags,
+                if (mpvCommand({ QByteArrayLiteral("sub-add"), mpvPath(stream.deliveryUrl).toUtf8(), flags,
                                    stream.title.toUtf8(), stream.language.toUtf8() },
                         kInitialSubtitleAddReply))
                     ++m_initialSubtitleAdds;
@@ -5180,6 +5189,19 @@ void PlayerController::handleMpvEvent(
         break;
     }
     case MPV_EVENT_GET_PROPERTY_REPLY: {
+        if (event->reply_userdata == kAudioDriversReply) {
+            const auto *property = static_cast<mpv_event_property *>(event->data);
+            if (event->error >= 0 && property && property->format == MPV_FORMAT_STRING && property->data) {
+                const QByteArray drivers(*static_cast<char **>(property->data));
+                postMpvEvent(generation, [this, drivers] {
+                    if (m_sessionActive && !m_platformAudioRoute.isEmpty()
+                        && PlaybackFailurePolicy::shouldReloadAudio(
+                            m_mpvAudioDriver, drivers, m_mpvAudioDeviceOption, muted() || m_volume.load() == 0))
+                        mpvCommand({ QByteArrayLiteral("ao-reload") });
+                });
+            }
+            break;
+        }
         if (event->reply_userdata == kAudioTrackReply) {
             const auto *property = static_cast<mpv_event_property *>(event->data);
             if (event->error < 0 || !property || !property->data || *static_cast<int64_t *>(property->data) <= 0)

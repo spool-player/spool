@@ -16,6 +16,15 @@ namespace {
     constexpr double kPositionAdvanceSeconds = 0.05;
 } // namespace
 
+bool PlaybackFailurePolicy::shouldReloadAudio(
+    const QString& driver, const QByteArray& configuredDrivers, const QByteArray& device, bool muted)
+{
+    // The default ao list is empty. A failed query says nothing about the
+    // viewer's choice, and an explicit list can itself include "null".
+    return driver == QLatin1String("null") && !configuredDrivers.isNull() && configuredDrivers.isEmpty()
+        && device == "auto" && !muted;
+}
+
 bool PlaybackFailurePolicy::StreamStall::update(
     qint64 nowMs, bool waiting, double positionSeconds, double demuxedUntilSeconds, qint64 receivedBytes)
 {

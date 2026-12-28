@@ -56,8 +56,8 @@ TestCase {
                                                                      waiting: ""
                                                                  }) : job)
         }
-        function remove(id) {
-            calls = calls.concat(["remove:" + id])
+        function remove(id, listOnly) {
+            calls = calls.concat([(listOnly ? "forget:" : "remove:") + id])
         }
         function retry(id) {
             calls = calls.concat(["retry:" + id])
@@ -78,8 +78,9 @@ TestCase {
         function cancelAll() {
             calls = calls.concat(["cancelAll"])
         }
-        function clearFinished() {
-            calls = calls.concat(["clearFinished"])
+        function clearFinished(listOnly) {
+            calls = calls.concat([listOnly && listOnly.length ? "clearFinished:" + listOnly.join(",") :
+                                                                "clearFinished"])
         }
         function offlineItemId(id) {
             return "offline:" + id
@@ -515,6 +516,42 @@ TestCase {
         verify(!dialog.summary().includes("downloading"))
         dialog.selectedJobId = "done"
         compare(dialog.offered, ["play", "delete"])
+    }
+
+    function test_removeFromMissingDrive() {
+        downloads.jobs = [job("a", "complete", {
+                                  missing: "drive"
+                              }), job("b", "failed", {
+                                          missing: "drive",
+                                          received: 400
+                                      }), job("c", "cancelled", {
+                                                  missing: "drive"
+                                              }), job("d", "failed", {
+                                                          received: 20
+                                                      })]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const question = () => findChild(dialog, "downloadsQuestion").item
+        tryCompare(dialog, "selectedJobId", "a")
+        compare(dialog.offered, ["remove"])
+        const remove = findChild(dialog, "removeDownloadButton")
+        remove.clicked()
+        tryVerify(question)
+        compare(question().message,
+                "Only the list entry will be removed. The file will stay on the drive if it reconnects.")
+        downloads.jobs = [job("a", "complete")].concat(downloads.jobs.slice(1))
+        question().accepted()
+        compare(downloads.calls, ["forget:a"], "reconnecting during confirmation must never delete the file")
+        dialog.selectRow(2)
+        remove.clicked()
+        tryVerify(question)
+        verify(question().message.includes("Only the list entry"))
+        question().accepted()
+        compare(downloads.calls, ["forget:a", "forget:c"])
+        findChild(dialog, "removeFailedDownloadsButton").clicked()
+        tryVerify(question)
+        verify(question().message.includes("20 B") && question().message.includes("files will stay on those drives"))
+        question().accepted()
+        compare(downloads.calls, ["forget:a", "forget:c", "clearFinished:b,c"])
     }
 
     function test_removingAPartIsAskedAbout() {

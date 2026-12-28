@@ -197,6 +197,85 @@ public class SpoolActivity extends QtActivity {
             && (provider.pathPermissions == null || provider.pathPermissions.length == 0);
     }
 
+    // A storage provider can throw even for an advertised operation. Return
+    // failure to the download manager without leaving an exception in JNI.
+    public static Uri createDownload(ContentResolver resolver, Uri tree, String mime, String name)
+    {
+        try {
+            final Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+            return DocumentsContract.createDocument(resolver, parent, mime, name);
+        } catch (IOException | RuntimeException refused) {
+            return null;
+        }
+    }
+
+    public static int openDownload(ContentResolver resolver, Uri document, boolean readOnly)
+    {
+        // Opening with "w" can truncate a part before its length is checked.
+        try (ParcelFileDescriptor file = resolver.openFileDescriptor(document, readOnly ? "r" : "rw")) {
+            return file == null ? -1 : file.detachFd();
+        } catch (IOException | RuntimeException refused) {
+            return -1;
+        }
+    }
+
+    public static Uri renameDownload(ContentResolver resolver, Uri document, String name)
+    {
+        try {
+            return DocumentsContract.renameDocument(resolver, document, name);
+        } catch (IOException | RuntimeException refused) {
+            return null;
+        }
+    }
+
+    public static boolean deleteDownload(ContentResolver resolver, Uri document)
+    {
+        try {
+            return DocumentsContract.deleteDocument(resolver, document);
+        } catch (IOException | RuntimeException refused) {
+            return false;
+        }
+    }
+
+    // An opaque document ID survives a change of display name. Only a
+    // complete listing of its own directory can establish that it is gone.
+    public static boolean downloadMissing(ContentResolver resolver, Uri tree, Uri document)
+    {
+        try {
+            if (!tree.getAuthority().equals(document.getAuthority())
+                    || !DocumentsContract.getTreeDocumentId(tree).equals(DocumentsContract.getTreeDocumentId(document)))
+                return false;
+            final String id = DocumentsContract.getDocumentId(document);
+            final Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                tree, DocumentsContract.getTreeDocumentId(tree));
+            final String[] columns = { DocumentsContract.Document.COLUMN_DOCUMENT_ID };
+            try (Cursor files = resolver.query(children, columns, null, null, null)) {
+                if (files == null || files.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)
+                        || files.getExtras().containsKey(DocumentsContract.EXTRA_ERROR))
+                    return false;
+                final int column = files.getColumnIndexOrThrow(columns[0]);
+                while (files.moveToNext()) {
+                    if (files.isNull(column) || id.equals(files.getString(column)))
+                        return false;
+                }
+                return true;
+            }
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    public static boolean canRenameDownload(ContentResolver resolver, Uri document)
+    {
+        final String[] columns = { DocumentsContract.Document.COLUMN_FLAGS };
+        try (Cursor file = resolver.query(document, columns, null, null, null)) {
+            return file != null && file.moveToFirst()
+                && (file.getInt(file.getColumnIndexOrThrow(columns[0])) & DocumentsContract.Document.FLAG_SUPPORTS_RENAME) != 0;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     // Document IDs are opaque. A rename can preserve the old ID or issue another.
     // One listing answers for every name. Null means the folder could not be
     // read as far as that name, an empty string means no match.

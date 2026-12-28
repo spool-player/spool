@@ -154,6 +154,8 @@ function(spool_add_mobile_test_bundles)
                 "${package_dir}/AndroidManifest.xml" @ONLY)
             configure_file(app/android-common/src/com/sachk/spool/SpoolActivity.java
                 "${package_dir}/src/com/sachk/spool/SpoolActivity.java" COPYONLY)
+            configure_file(tests/platform/android/DownloadDocuments.java
+                "${package_dir}/src/com/sachk/spool/DownloadDocuments.java" COPYONLY)
             configure_file(tests/platform/android/lent_paths.xml
                 "${package_dir}/res/xml/lent_paths.xml" COPYONLY)
             get_target_property(extra_libs spool QT_ANDROID_EXTRA_LIBS)

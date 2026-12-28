@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFile>
 #include <QHash>
 #include <QObject>
 #include <QStringList>
@@ -20,11 +21,14 @@ public:
 
     static bool isTree(const QUrl& url);
     static QUrl createFile(const QUrl& tree, const QString& name);
+    static bool openFile(const QUrl& document, QFile& file, QIODevice::OpenMode mode);
+    static bool canRename(const QUrl& document);
     // The returned URI can differ from the original. Close the file before renaming.
     static QUrl renameFile(const QUrl& document, const QString& name);
     // Lists the folder once. A name that is absent has an empty URL, one the
     // folder could not be read for has no entry.
     static QHash<QString, QUrl> findFiles(const QUrl& tree, const QStringList& names);
+    static bool isMissing(const QUrl& tree, const QUrl& document);
     static bool removeFile(const QUrl& document);
 
 signals:

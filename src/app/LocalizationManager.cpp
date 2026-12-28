@@ -96,8 +96,10 @@ QString LocalizationManager::displayNameFor(const QString& localeTag) const
 void LocalizationManager::applyLocale(const QString& localeTag)
 {
     const QString normalized = supportedLocale(localeTag);
-    QLocale locale(normalized);
-    QLocale::setDefault(locale);
+    // A named catalog locale drops the system's regional overrides, including
+    // the short clock format used by the guide and the player.
+    const QLocale locale(normalized);
+    QLocale::setDefault(m_useSystem ? QLocale::system() : locale);
 
     qApp->removeTranslator(&m_translator);
     const QString resourcePath = QStringLiteral(":/i18n/spool_%1.qm").arg(locale.name());

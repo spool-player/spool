@@ -9,6 +9,7 @@
 #include <QPointer>
 #include <QtCore/private/qjnihelpers_p.h>
 #include <QtCore/qnativeinterface.h>
+#include <unistd.h>
 #endif
 
 namespace Spool {
@@ -179,24 +180,55 @@ QUrl AndroidDownloadStorage::createFile(const QUrl& tree, const QString& name)
     if (!resolver.isValid())
         return {};
     const QJniObject uri = androidUri(tree);
-    const QJniObject id = QJniObject::callStaticObjectMethod(
-        documentsClass, "getTreeDocumentId", "(Landroid/net/Uri;)Ljava/lang/String;", uri.object<jobject>());
-    if (!id.isValid())
-        return {};
-    const QJniObject parent = QJniObject::callStaticObjectMethod(documentsClass, "buildDocumentUriUsingTree",
-        "(Landroid/net/Uri;Ljava/lang/String;)Landroid/net/Uri;", uri.object<jobject>(), id.object<jstring>());
-    if (!parent.isValid())
+    if (!uri.isValid())
         return {};
     const QJniObject mime
         = QJniObject::fromString(QMimeDatabase().mimeTypeForFile(name, QMimeDatabase::MatchExtension).name());
     const QJniObject displayName = QJniObject::fromString(name);
-    return documentUrl(QJniObject::callStaticObjectMethod(documentsClass, "createDocument",
+    return documentUrl(QJniObject::callStaticObjectMethod("com/sachk/spool/SpoolActivity", "createDownload",
         "(Landroid/content/ContentResolver;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;",
-        resolver.object<jobject>(), parent.object<jobject>(), mime.object<jstring>(), displayName.object<jstring>()));
+        resolver.object<jobject>(), uri.object<jobject>(), mime.object<jstring>(), displayName.object<jstring>()));
 #else
     Q_UNUSED(tree)
     Q_UNUSED(name)
     return {};
+#endif
+}
+
+bool AndroidDownloadStorage::openFile(const QUrl& document, QFile& file, QIODevice::OpenMode mode)
+{
+#ifdef Q_OS_ANDROID
+    const auto uri = androidUri(document);
+    const auto resolver = contentResolver();
+    if (!uri.isValid() || !resolver.isValid())
+        return false;
+    const int fd = QJniObject::callStaticMethod<jint>("com/sachk/spool/SpoolActivity", "openDownload",
+        "(Landroid/content/ContentResolver;Landroid/net/Uri;Z)I", resolver.object<jobject>(), uri.object<jobject>(),
+        jboolean(mode == QIODevice::ReadOnly));
+    if (fd < 0)
+        return false;
+    if (file.open(fd, mode | QIODevice::Unbuffered, QFileDevice::AutoCloseHandle))
+        return true;
+    ::close(fd);
+#else
+    Q_UNUSED(document)
+    Q_UNUSED(file)
+    Q_UNUSED(mode)
+#endif
+    return false;
+}
+
+bool AndroidDownloadStorage::canRename(const QUrl& document)
+{
+#ifdef Q_OS_ANDROID
+    const auto uri = androidUri(document);
+    const auto resolver = contentResolver();
+    return uri.isValid() && resolver.isValid()
+        && QJniObject::callStaticMethod<jboolean>("com/sachk/spool/SpoolActivity", "canRenameDownload",
+            "(Landroid/content/ContentResolver;Landroid/net/Uri;)Z", resolver.object<jobject>(), uri.object<jobject>());
+#else
+    Q_UNUSED(document)
+    return false;
 #endif
 }
 
@@ -208,7 +240,7 @@ QUrl AndroidDownloadStorage::renameFile(const QUrl& document, const QString& nam
     if (!uri.isValid() || !resolver.isValid() || name.isEmpty())
         return {};
     const QJniObject displayName = QJniObject::fromString(name);
-    return documentUrl(QJniObject::callStaticObjectMethod(documentsClass, "renameDocument",
+    return documentUrl(QJniObject::callStaticObjectMethod("com/sachk/spool/SpoolActivity", "renameDownload",
         "(Landroid/content/ContentResolver;Landroid/net/Uri;Ljava/lang/String;)Landroid/net/Uri;",
         resolver.object<jobject>(), uri.object<jobject>(), displayName.object<jstring>()));
 #else
@@ -246,13 +278,30 @@ QHash<QString, QUrl> AndroidDownloadStorage::findFiles(const QUrl& tree, const Q
     return files;
 }
 
+bool AndroidDownloadStorage::isMissing(const QUrl& tree, const QUrl& document)
+{
+#ifdef Q_OS_ANDROID
+    const auto resolver = contentResolver();
+    const auto folder = androidUri(tree);
+    const auto uri = androidUri(document);
+    return resolver.isValid() && folder.isValid() && uri.isValid()
+        && QJniObject::callStaticMethod<jboolean>("com/sachk/spool/SpoolActivity", "downloadMissing",
+            "(Landroid/content/ContentResolver;Landroid/net/Uri;Landroid/net/Uri;)Z", resolver.object<jobject>(),
+            folder.object<jobject>(), uri.object<jobject>());
+#else
+    Q_UNUSED(tree)
+    Q_UNUSED(document)
+    return false;
+#endif
+}
+
 bool AndroidDownloadStorage::removeFile(const QUrl& document)
 {
 #ifdef Q_OS_ANDROID
     const QJniObject uri = androidUri(document);
     const QJniObject resolver = contentResolver();
     return uri.isValid() && resolver.isValid()
-        && QJniObject::callStaticMethod<jboolean>(documentsClass, "deleteDocument",
+        && QJniObject::callStaticMethod<jboolean>("com/sachk/spool/SpoolActivity", "deleteDownload",
             "(Landroid/content/ContentResolver;Landroid/net/Uri;)Z", resolver.object<jobject>(), uri.object<jobject>());
 #else
     Q_UNUSED(document)

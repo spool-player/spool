@@ -26,6 +26,7 @@
 #include <QStorageInfo>
 #include <QTimer>
 #include <QUuid>
+#include <QtCore/private/qfsfileengine_p.h>
 #include <algorithm>
 #include <array>
 #if defined(Q_OS_ANDROID)
@@ -58,6 +59,12 @@ struct DownloadManager::Job {
     QString batch;
     // Its part is from an earlier run, which may have ended after publishing it.
     bool restored = false;
+    // A validated, closed file needs only its final name, even after a restart.
+    bool readyToPublish = false;
+    bool publishing() const
+    {
+        return readyToPublish && state == QStringLiteral("downloading");
+    }
     bool unavailable = false;
     // Unavailable although its folder is there: deleted, not unplugged.
     bool gone = false;
@@ -283,12 +290,33 @@ namespace {
     }
 
     // A removable drive may come back. A purged cache needs a fresh download.
-    bool fileIsGone(const QString& path, DownloadManager::Storage storage)
+    bool fileIsGone(const QString& path, const QString& folder, DownloadManager::Storage storage)
     {
+        if (path.startsWith(QStringLiteral("content://")))
+            return AndroidDownloadStorage::isMissing(QUrl(folder), QUrl(path));
         const QFileInfo file(path);
-        return !path.startsWith(QStringLiteral("content://")) && !file.exists()
-            && (storage == DownloadManager::Storage::Purgeable || file.dir().exists());
+        return !file.exists() && (storage == DownloadManager::Storage::Purgeable || file.dir().exists());
     }
+
+    bool removeDownloadFile(const QString& path, const QString& folder, DownloadManager::Storage storage)
+    {
+        // A failed document operation cannot tell a missing file from a
+        // revoked grant or an unplugged drive. Only forget a confirmed removal.
+        const bool removed = path.startsWith(QStringLiteral("content://"))
+            ? AndroidDownloadStorage::removeFile(QUrl(path))
+            : QFile::remove(path);
+        return removed || fileIsGone(path, folder, storage);
+    }
+}
+
+void DownloadManager::checkAvailability(Job& job) const
+{
+    const bool complete = job.state == QStringLiteral("complete");
+    const QString& path = complete ? job.path : job.temporary;
+    const bool inaccessible = !path.isEmpty() && !QFile(path).open(QIODevice::ReadOnly);
+    const bool missing = inaccessible && fileIsGone(path, job.destination, m_storage);
+    job.gone = complete && missing;
+    job.unavailable = inaccessible && (complete || !missing);
 }
 
 qint64 DownloadManager::freeBytes() const
@@ -388,9 +416,8 @@ void DownloadManager::open(const QString& itemId, const QVariantMap& about)
     for (const auto& job : m_jobs) {
         if (!job->unavailable)
             continue;
-        job->unavailable = !QFile(job->path).open(QIODevice::ReadOnly);
-        job->gone = job->unavailable && fileIsGone(job->path, m_storage);
-        if (!job->unavailable)
+        checkAvailability(*job);
+        if (!job->unavailable && job->state == QStringLiteral("complete"))
             returned.append(job);
     }
     m_jobsSnapshotValid = false;
@@ -470,7 +497,7 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::liveJobFor(
 {
     for (const auto& id : m_order) {
         const auto job = m_jobs.value(id);
-        if (job && id != except && isLiveState(job->state)
+        if (job && id != except && (isLiveState(job->state) || job->readyToPublish)
             && jobHolds(job->itemId, job->metadata, itemIds, mediaFileId))
             return job;
     }
@@ -662,7 +689,7 @@ void DownloadManager::announceBatch(const Job& ended)
         if (job->batch != ended.batch)
             continue;
         // A paused one can still arrive; the reason for the pause was said.
-        if (!job->stopped || job->state == QStringLiteral("paused"))
+        if (!job->stopped || job->publishing() || job->state == QStringLiteral("paused"))
             return;
         done += job->state == QStringLiteral("complete");
         failed += job->state == QStringLiteral("failed");
@@ -921,8 +948,11 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     // Only the details name the file when the item arrived alone, as from
     // search. Fold this job into one already holding that file.
     if (const auto existingJob = liveJobFor(coveredIds, mediaFileId, job->id)) {
+        if (!discardPartial(job)) {
+            finish(job, tr("Could not remove the unfinished download."), true);
+            co_return;
+        }
         mergeFile(*existingJob, coveredIds, mediaFileId);
-        discardPartial(job);
         job->stopped = true;
         ++job->generation;
         m_queue.removeAll(job->id);
@@ -977,12 +1007,15 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         name = QStringLiteral("Media");
     const QString filename = name + QLatin1Char('-') + job->id + QLatin1Char('.') + plan.container;
     if (!job->temporary.isEmpty()) {
-        if (job->metadata.value(QStringLiteral("container")).toString() != plan.container) {
+        if (job->path.isEmpty() || job->metadata.value(QStringLiteral("container")).toString() != plan.container) {
             job->plan = std::move(plan);
             if (checkPublication(job))
                 co_return;
+            if (!discardPartial(job)) {
+                finish(job, tr("Could not remove the unfinished download."), true);
+                co_return;
+            }
             plan = std::move(job->plan);
-            discardPartial(job);
         }
     }
     job->metadata.insert(QStringLiteral("container"), plan.container);
@@ -998,6 +1031,11 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             co_return;
         }
         job->temporary = document.toString(QUrl::FullyEncoded);
+        if (!AndroidDownloadStorage::canRename(document)) {
+            job->plan = std::move(plan);
+            finish(job, tr("This folder can’t rename finished downloads. Choose another folder."));
+            co_return;
+        }
         job->path = filename;
     } else {
         job->path = QDir(destination).filePath(filename);
@@ -1029,12 +1067,20 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
     }
     if (checkPublication(job))
         return;
-    job->file.setFileName(job->temporary);
-    if (!job->file.open(QIODevice::ReadWrite)) {
+    const bool document = job->temporary.startsWith(QStringLiteral("content://"));
+    if (!document)
+        job->file.setFileName(job->temporary);
+    if (!(document ? AndroidDownloadStorage::openFile(QUrl(job->temporary), job->file, QIODevice::ReadWrite)
+                   : job->file.open(QIODevice::ReadWrite))) {
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
         return;
     }
-    job->received = job->file.size();
+    if (document && (job->file.isSequential() || !job->file.seek(0) || job->file.size() != job->received)) {
+        finish(job, tr("This folder couldn’t resume the download. Try again to restart it."));
+        return;
+    }
+    if (!document)
+        job->received = job->file.size();
     // Appending without a usable validator risks mixing different representations.
     if (job->received > 0 && job->etag.isEmpty() && job->lastModified.isEmpty()) {
         if (!job->file.resize(0)) {
@@ -1203,6 +1249,7 @@ void DownloadManager::startOver(const std::shared_ptr<Job>& job)
         return;
     }
     job->file.close();
+    job->received = 0;
     transfer(job, std::move(job->plan));
 }
 void DownloadManager::consume(const std::shared_ptr<Job>& job)
@@ -1244,7 +1291,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
             otherVersion = job->resumeOffset > 0;
             // If-Range mismatch or ignored Range: discard the old representation
             // before consuming a single byte of the new response.
-            if (!job->file.resize(0) || !job->file.seek(0)) {
+            if (job->received > 0 && (!job->file.resize(0) || !job->file.seek(0))) {
                 finish(job, tr("Could not restart the partial download."));
                 return;
             }
@@ -1291,12 +1338,17 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
             }
             job->checked = job->prefix.size() >= 256;
         }
-        if (job->file.write(buffer, count) != count) {
-            job->received = job->file.pos();
-            writeFailed(job);
-            return;
+        // A full volume may accept a short write before reporting ENOSPC.
+        qint64 written = 0;
+        while (written < count) {
+            const auto bytes = job->file.write(buffer + written, count - written);
+            if (bytes <= 0) {
+                writeFailed(job);
+                return;
+            }
+            written += bytes;
+            job->received += bytes;
         }
-        job->received += count;
         if ((job->total >= 0 && job->received > job->total)
             || (job->responseEnd >= 0 && job->received > job->responseEnd + 1)) {
             finish(job, tr("The server returned more data than expected."));
@@ -1377,6 +1429,10 @@ void DownloadManager::stopForSpace(const std::shared_ptr<Job>& job, qint64 neede
         if (!guard)
             return;
     }
+    if (available < 0) {
+        finish(job, tr("Not enough space in the download folder."), true, paused);
+        return;
+    }
     finish(job,
         tr("Not enough space: needs %1, %2 free.")
             .arg(
@@ -1388,7 +1444,10 @@ void DownloadManager::writeFailed(const std::shared_ptr<Job>& job)
     const qint64 available = job->temporary.startsWith(QStringLiteral("content://"))
         ? -1
         : StorageSpace::availableBytes(QFileInfo(job->temporary).absolutePath());
-    if (available >= 0 && available < StorageSpace::LowThresholdBytes)
+    // Qt reports ENOSPC on the open descriptor even if the document
+    // provider does not publish a free space estimate.
+    if (job->file.error() == QFileDevice::ResourceError
+        || (available >= 0 && available < StorageSpace::LowThresholdBytes))
         stopForSpace(job, std::max<qint64>(0, job->total - job->received), available);
     else
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
@@ -1415,19 +1474,17 @@ void DownloadManager::stop(const std::shared_ptr<Job>& job)
     if (guard && m_sources && job->state == QStringLiteral("preparing"))
         m_sources->cancelDownloadNegotiation(job->itemId, job->id);
 }
-void DownloadManager::discardPartial(const std::shared_ptr<Job>& job)
+bool DownloadManager::discardPartial(const std::shared_ptr<Job>& job)
 {
     job->file.close();
-    if (!job->temporary.isEmpty()) {
-        if (job->temporary.startsWith(QStringLiteral("content://")))
-            AndroidDownloadStorage::removeFile(QUrl(job->temporary));
-        else
-            QFile::remove(job->temporary);
-    }
+    if (!job->temporary.isEmpty() && !removeDownloadFile(job->temporary, job->destination, m_storage))
+        return false;
     job->temporary.clear();
+    job->readyToPublish = false;
     job->received = 0;
     job->etag.clear();
     job->lastModified.clear();
+    return true;
 }
 void DownloadManager::finish(
     const std::shared_ptr<Job>& job, const QString& error, bool keepPartial, int pausedForSpace)
@@ -1449,26 +1506,106 @@ void DownloadManager::finish(
         if (job->file.error() != QFileDevice::NoError && job->error.isEmpty())
             job->error = tr("Could not close the downloaded media file safely.");
         if (job->error.isEmpty()) {
-            if (job->temporary.startsWith(QStringLiteral("content://"))) {
-                const QUrl renamed = AndroidDownloadStorage::renameFile(QUrl(job->temporary), job->path);
-                if (renamed.isEmpty())
-                    job->error = tr("Could not publish the downloaded file in the selected folder.");
-                else {
-                    job->path = renamed.toString(QUrl::FullyEncoded);
-                    job->temporary.clear();
-                }
-            } else if (!QFile::rename(job->temporary, job->path)) {
-                job->error = tr("Could not publish the downloaded file.");
-            } else {
-                job->temporary.clear();
-            }
+            job->readyToPublish = true;
+            publish(job);
+            return;
         }
     } else {
         job->file.close();
     }
-    if (!keepPartial && !job->temporary.isEmpty())
-        discardPartial(job);
+    if (!keepPartial && !job->temporary.isEmpty() && !discardPartial(job)) {
+        // If deletion was denied, never append to data we meant to discard.
+        job->etag.clear();
+        job->lastModified.clear();
+    }
+    reportFinished(job, pausedForSpace);
+}
+
+void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool retry)
+{
+    if (!m_owner || m_jobs.value(job->id) != job)
+        return;
+    if (!attempt) {
+        job->state = QStringLiteral("downloading");
+        job->error.clear();
+        persist();
+    }
+    // QFile::rename can fall back to copying the entire movie. Ask the file
+    // engine for the native, non-overwriting move only. A scanner may still
+    // have the part open immediately after we close it.
+    struct Result {
+        QString published;
+        bool restart = false;
+    };
+    auto move = Async::background(
+        [part = job->temporary, path = job->path, bytes = job->received, folder = job->destination, storage = m_storage,
+            lookup = m_findDocuments, check = job->restored || retry || attempt > 0]() -> Result {
+            if (part.startsWith(QStringLiteral("content://"))) {
+                // A provider may have renamed it and lost the answer, or returned a new URI.
+                if (check) {
+                    const auto files = lookup(QUrl(folder), { path });
+                    if (!files.value(path).isEmpty())
+                        return { files.value(path).toString(QUrl::FullyEncoded) };
+                    if (!files.contains(path))
+                        return {};
+                }
+                // A document's metadata can omit its length. Check the actual
+                // descriptor, as on resume, before trusting the finished marker.
+                QFile file;
+                if (!AndroidDownloadStorage::openFile(QUrl(part), file, QIODevice::ReadOnly))
+                    return { {}, fileIsGone(part, folder, storage) };
+                if (!file.isSequential() && file.size() != bytes)
+                    return { {}, true };
+                file.close();
+                return { AndroidDownloadStorage::renameFile(QUrl(part), path).toString(QUrl::FullyEncoded) };
+            }
+            const QFileInfo file(part);
+            if (!file.isFile())
+                return { {}, fileIsGone(part, folder, storage) };
+            if (file.size() != bytes || bytes <= 0)
+                return { {}, true };
+            return { QFSFileEngine(part).rename(path) ? path : QString() };
+        });
+    const QPointer<DownloadManager> guard(this);
+    Async::deferred(std::move(move)).then([this, guard, job, attempt, retry](const Result& result) {
+        if (!guard || !m_owner || m_jobs.value(job->id) != job)
+            return;
+        constexpr std::array delays { 100, 400, 1000 };
+        if (result.restart) {
+            // A retry requested by the viewer can go straight to the server.
+            // Startup must not fetch a replacement without that request.
+            job->readyToPublish = false;
+            job->restored = false;
+            job->etag.clear();
+            job->lastModified.clear();
+            discardPartial(job);
+            if (retry) {
+                job->state = QStringLiteral("failed");
+                resume(job->id);
+                return;
+            }
+            job->error = tr("The downloaded file is missing or incomplete. Try again to download it.");
+        } else if (!result.published.isEmpty()) {
+            job->path = result.published;
+            job->temporary.clear();
+            job->readyToPublish = false;
+        } else if (attempt < int(delays.size())) {
+            QTimer::singleShot(
+                delays[attempt], this, [this, job, attempt, retry] { publish(job, attempt + 1, retry); });
+            return;
+        } else {
+            job->error = tr("Could not publish the downloaded file.");
+        }
+        reportFinished(job, 0);
+    });
+}
+
+void DownloadManager::reportFinished(const std::shared_ptr<Job>& job, int pausedForSpace)
+{
+    const QPointer<DownloadManager> guard(this);
     job->state = job->error.isEmpty() ? QStringLiteral("complete") : QStringLiteral("failed");
+    if (!job->error.isEmpty())
+        checkAvailability(*job);
     // A finished file stays even when the list cannot be saved: the next save
     // may work, and the viewer has the file either way.
     const bool listed = persist();
@@ -1533,6 +1670,12 @@ void DownloadManager::resume(const QString& id)
     if (!m_enabled || !job || !job->stopped || elsewhere(*job)
         || (job->state != QStringLiteral("paused") && job->state != QStringLiteral("failed")))
         return;
+    job->unavailable = false;
+    if (job->readyToPublish) {
+        publish(job, 0, true);
+        notifyChanged();
+        return;
+    }
     job->stopped = false;
     job->state = QStringLiteral("queued");
     job->error.clear();
@@ -1551,17 +1694,19 @@ void DownloadManager::resume(const QString& id)
 }
 bool DownloadManager::cancelJob(const std::shared_ptr<Job>& job)
 {
-    if (!job || job->state == QStringLiteral("complete") || job->state == QStringLiteral("cancelled")
-        || elsewhere(*job))
+    if (!job || job->publishing() || job->state == QStringLiteral("complete")
+        || job->state == QStringLiteral("cancelled") || elsewhere(*job))
         return false;
     const QPointer<DownloadManager> guard(this);
     stop(job);
     if (!guard)
         return false;
-    discardPartial(job);
+    const bool removed = discardPartial(job);
     job->anyNetwork = false;
-    job->state = QStringLiteral("cancelled");
-    job->error.clear();
+    job->state = removed ? QStringLiteral("cancelled") : QStringLiteral("failed");
+    job->error = removed ? QString() : tr("Could not remove the unfinished download.");
+    if (!removed)
+        checkAvailability(*job);
     release(m_sources, std::move(job->plan)).then([] { });
     return guard;
 }
@@ -1586,31 +1731,29 @@ void DownloadManager::retry(const QString& id)
         job->state = QStringLiteral("failed");
     resume(id);
 }
-bool DownloadManager::removeJob(const std::shared_ptr<Job>& job)
+bool DownloadManager::removeJob(const std::shared_ptr<Job>& job, bool listOnly)
 {
-    if (!job || !job->stopped || elsewhere(*job))
+    if (!job || !job->stopped || job->publishing() || elsewhere(*job))
         return false;
-    const bool content = job->path.startsWith(QStringLiteral("content://"));
-    // The drive or document may have returned since Downloads was opened, and
-    // a drive can return read-only. Keep the row while its file is there. A
-    // document that was already unavailable cannot be told from a missing one.
-    if (job->state == QStringLiteral("complete")
-        && !(content ? AndroidDownloadStorage::removeFile(QUrl(job->path)) : QFile::remove(job->path))
-        && (content ? !job->unavailable : QFileInfo::exists(job->path))) {
-        m_problem = tr("Could not remove the downloaded file.");
-        notifyChanged();
-        return false;
+    // Honour the confirmation even if the drive reconnected while it was open.
+    if (!listOnly) {
+        if ((job->state == QStringLiteral("complete") && !removeDownloadFile(job->path, job->destination, m_storage))
+            || !discardPartial(job)) {
+            checkAvailability(*job);
+            m_problem = tr("Could not remove the downloaded file. Check the folder and try again.");
+            notifyChanged();
+            return false;
+        }
+        if (QFileInfo(job->path).isAbsolute() && !job->path.startsWith(QStringLiteral("content://")))
+            QFile::remove(job->path + QStringLiteral(".spool.json"));
     }
-    discardPartial(job);
-    if (!job->path.isEmpty() && !content)
-        QFile::remove(job->path + QStringLiteral(".spool.json"));
     m_jobs.remove(job->id);
     m_order.removeAll(job->id);
     return true;
 }
-void DownloadManager::remove(const QString& id)
+void DownloadManager::remove(const QString& id, bool listOnly)
 {
-    if (!removeJob(m_jobs.value(id)))
+    if (!removeJob(m_jobs.value(id), listOnly))
         return;
     persist();
     const QPointer<DownloadManager> guard(this);
@@ -1633,13 +1776,13 @@ void DownloadManager::cancelAll()
     if (cancelled)
         settle();
 }
-void DownloadManager::clearFinished()
+void DownloadManager::clearFinished(const QStringList& listOnly)
 {
     bool removed = false;
     for (const auto& id : QStringList(m_order)) {
         const auto job = m_jobs.value(id);
         if (job && (job->state == QStringLiteral("failed") || job->state == QStringLiteral("cancelled")))
-            removed = removeJob(job) || removed;
+            removed = removeJob(job, listOnly.contains(id)) || removed;
     }
     if (removed)
         settle();
@@ -1799,9 +1942,10 @@ QJsonObject DownloadManager::list() const
             { QStringLiteral("etag"), QString::fromLatin1(job->etag) },
             { QStringLiteral("lastModified"), QString::fromLatin1(job->lastModified) },
             { QStringLiteral("path"), job->path }, { QStringLiteral("temporary"), job->temporary },
-            { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("batch"), job->batch },
-            { QStringLiteral("anyNetwork"), job->anyNetwork }, { QStringLiteral("state"), job->state },
-            { QStringLiteral("error"), job->error }, { QStringLiteral("received"), QString::number(job->received) },
+            { QStringLiteral("readyToPublish"), job->readyToPublish }, { QStringLiteral("metadata"), job->metadata },
+            { QStringLiteral("batch"), job->batch }, { QStringLiteral("anyNetwork"), job->anyNetwork },
+            { QStringLiteral("state"), job->state }, { QStringLiteral("error"), job->error },
+            { QStringLiteral("received"), QString::number(job->received) },
             { QStringLiteral("total"), QString::number(job->total) } }));
     }
     return { { QStringLiteral("version"), listVersion }, { QStringLiteral("destination"), m_destination },
@@ -1910,6 +2054,7 @@ DownloadManager::Publication DownloadManager::recoverDocument(Job& job, const QH
         return Publication::Missing;
     job.path = document->toString(QUrl::FullyEncoded);
     job.temporary.clear();
+    job.unavailable = false;
     job.state = QStringLiteral("complete");
     job.error.clear();
     QFile file(job.path);
@@ -1962,7 +2107,7 @@ void DownloadManager::restore()
             return QString();
         return QDir(m_destination).filePath(name);
     };
-    QList<std::shared_ptr<Job>> complete, published;
+    QList<std::shared_ptr<Job>> complete, published, pending;
     QHash<QString, QList<std::shared_ptr<Job>>> documents; // By folder, to list each one once.
     for (const auto& value : root.value(QStringLiteral("jobs")).toArray()) {
         const auto row = value.toObject();
@@ -1991,14 +2136,19 @@ void DownloadManager::restore()
             continue;
         const bool document = job->temporary.startsWith(QStringLiteral("content://"));
         job->restored = document;
-        if (!job->temporary.isEmpty()) {
+        job->readyToPublish = !job->temporary.isEmpty() && row.value(QStringLiteral("readyToPublish")).toBool();
+        if (!job->temporary.isEmpty() && !job->readyToPublish) {
             QFile partial(job->temporary);
             // File length is authoritative if the process died between checkpoints.
             // An unreadable part (e.g. an unmounted USB folder) keeps its path:
             // resuming reopens it, or starts again from zero if it is gone.
             const bool opened = partial.open(QIODevice::ReadOnly);
-            if (opened || !document)
-                job->received = opened ? partial.size() : 0;
+            if (opened)
+                job->received = partial.size();
+            else if (job->state == QStringLiteral("failed") || job->state == QStringLiteral("cancelled"))
+                job->unavailable = !fileIsGone(job->temporary, job->destination, m_storage);
+            else if (!document)
+                job->received = 0;
             // A part that is still short was not published.
             if (m_owner && document && (!opened || job->received >= job->total))
                 documents[job->destination].push_back(job);
@@ -2008,9 +2158,11 @@ void DownloadManager::restore()
         if (m_owner && !document && !job->temporary.isEmpty() && !QFile::exists(job->temporary)
             && QFileInfo(job->path).isFile()) {
             published.push_back(job);
+        } else if (job->readyToPublish) {
+            if (m_owner)
+                pending.push_back(job);
         } else if (job->state == QStringLiteral("complete")) {
-            job->unavailable = !QFile(job->path).open(QIODevice::ReadOnly);
-            job->gone = job->unavailable && fileIsGone(job->path, m_storage);
+            checkAvailability(*job);
             if (!job->unavailable)
                 complete.push_back(job);
         } else if (job->state == QStringLiteral("preparing") || job->state == QStringLiteral("downloading")
@@ -2043,14 +2195,18 @@ void DownloadManager::restore()
     }
     for (const auto& job : published) {
         job->state = QStringLiteral("complete");
+        job->unavailable = false;
         job->error.clear();
         job->temporary.clear();
+        job->readyToPublish = false;
         job->received = job->total = QFileInfo(job->path).size();
     }
     if (!published.isEmpty() || recovered)
         persist();
     updateMarks();
     resolveCanonicalPathsAsync(complete + published);
+    for (const auto& job : pending)
+        publish(job);
 }
 } // namespace Spool
 

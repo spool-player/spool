@@ -133,7 +133,7 @@ public:
     Q_INVOKABLE void resume(const QString& id);
     Q_INVOKABLE void cancel(const QString& id);
     Q_INVOKABLE void retry(const QString& id);
-    Q_INVOKABLE void remove(const QString& id);
+    Q_INVOKABLE void remove(const QString& id, bool listOnly = false);
     Q_INVOKABLE void setDestination(const QUrl& folder);
     Q_INVOKABLE void resetDestination();
     Q_INVOKABLE void chooseFolder();
@@ -142,7 +142,7 @@ public:
     QStringList originItemIds(const QString& offlineItemId) const;
     Q_INVOKABLE QVariantMap statusFor(const QString& itemId, const QStringList& coveredItemIds = {}) const;
     Q_INVOKABLE void cancelAll();
-    Q_INVOKABLE void clearFinished();
+    Q_INVOKABLE void clearFinished(const QStringList& listOnly = {});
 signals:
     void changed();
     void enabledChanged();
@@ -196,10 +196,11 @@ private:
     // the next start, so a bulk action does each of those once.
     bool pauseJob(const std::shared_ptr<Job>& job);
     bool cancelJob(const std::shared_ptr<Job>& job);
-    bool removeJob(const std::shared_ptr<Job>& job);
+    bool removeJob(const std::shared_ptr<Job>& job, bool listOnly);
+    void checkAvailability(Job& job) const;
     // Saves and announces what the calls above changed, then starts what may.
     void settle();
-    static void discardPartial(const std::shared_ptr<Job>& job);
+    bool discardPartial(const std::shared_ptr<Job>& job);
     bool checkSpace(const std::shared_ptr<Job>& job);
     // Releasing an acquired plan must not depend on the manager's lifetime:
     // the provider hub owns the acquisition and its normal release path.
@@ -210,6 +211,8 @@ private:
     void consume(const std::shared_ptr<Job>& job);
     void finish(
         const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false, int pausedForSpace = 0);
+    void publish(const std::shared_ptr<Job>& job, int attempt = 0, bool retry = false);
+    void reportFinished(const std::shared_ptr<Job>& job, int pausedForSpace);
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     QJsonObject list() const;
     // Saves what this window changed since it last read or saved the list.
