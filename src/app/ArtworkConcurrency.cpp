@@ -19,6 +19,7 @@ namespace {
     // How far each sample moves the limit toward its new target.
     constexpr double kStep = 0.3;
     constexpr int kWarmupSamples = 4;
+    constexpr double kTooSlowMs = 10'000;
 
     double minimum(double a, double b)
     {
@@ -79,6 +80,9 @@ void ArtworkConcurrency::record(double durationMs, int inFlight, double setupMs,
     // a radio that slept.
     if (firstByteMs > 0)
         m_roundTripMs = std::min(m_roundTripMs, firstByteMs);
+    // So many share a thin line that each takes for ever, not only this one.
+    if (std::min(durationMs, m_recentMs) > kTooSlowMs)
+        refused(inFlight);
     if (setupMs > std::max(20.0, m_roundTripMs / 2))
         return;
     // On a distant path even the second image can spend an extra round

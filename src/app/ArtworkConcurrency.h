@@ -9,7 +9,7 @@ namespace Spool {
 // estimates the fraction of open requests the server is serving concurrently.
 // Aim just above that number, growing only if requests filled the limit.
 // Back off when scrolling cancels work that has already taken two trips.
-// When the server refuses, halve it for good.
+// When the server refuses, or pictures take over ten seconds, halve it for good.
 class ArtworkConcurrency final {
 public:
     static constexpr int kMinimum = 2;

@@ -159,6 +159,21 @@ SPOOL_TEST_MAIN("artwork-concurrency")
         woken.record(8, woken.limit(), 0, 6);
     require(woken.roundTripMs() <= 6, "one slow connection does not leave a near server far away");
 
+    // A distant server behind a thin line, which 32 pictures share.
+    ArtworkConcurrency thin;
+    thin.seed(300);
+    for (int screen = 0; screen < 3; ++screen) {
+        const int together = thin.limit();
+        for (int i = 0; i < 32; ++i)
+            thin.record(900.0 * together, together, 600, 900);
+    }
+    require(thin.limit() <= 8, "pictures that take for ever are asked for a few at a time");
+    ArtworkConcurrency patient;
+    patient.seed(300);
+    for (int i = 0; i < 40; ++i)
+        patient.record(i % 10 < 9 ? 320 : 14000, patient.limit(), 0, 310);
+    require(patient.limit() >= 24, "a picture that is slow by itself does not hold up the others");
+
     // Only far away: every extra request is free, so the limit covers the
     // screen and fills it nearly as fast as anything could.
     const Server far { 120, 15, 64, 28 };

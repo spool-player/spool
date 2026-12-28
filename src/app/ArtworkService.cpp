@@ -318,6 +318,7 @@ private:
         // while it ran: what it shared the server with.
         QHash<int, int> peakOpen;
         bool measured = false;
+        qint64 answeredNs = 0;
         QTimer *resume = nullptr;
         int lastLoggedLimit = 0;
     };
@@ -389,16 +390,20 @@ private:
             origin.resume->start(milliseconds);
     }
 
-    // The server takes fewer at once than it was asked for. Ask for less, and
-    // again for what the screen still waits for.
+    // The server takes fewer at once than it was asked for, or others left no
+    // room for this one on a thin line. Ask again if the screen still waits.
     bool askAgain(const QString& key, Fetch& fetch, QNetworkReply *reply, int sharedWith)
     {
-        const int status = Http::status(reply);
-        if ((status != 429 && status != 503) || !sharedWith)
-            return false;
         Origin& origin = originFor(artworkOrigin(fetch.url));
-        origin.control.refused(sharedWith);
-        noteLimit(origin);
+        const int status = Http::status(reply);
+        const bool refused = status == 429 || status == 503;
+        const bool crowdedOut = Http::timedOut(reply) && origin.answeredNs > fetch.startedNs;
+        if ((!refused && !crowdedOut) || !sharedWith)
+            return false;
+        if (refused) {
+            origin.control.refused(sharedWith);
+            noteLimit(origin);
+        }
         const auto delay = Http::retryDelay(reply, fetch.refusals);
         if (!delay || fetch.waiters.isEmpty())
             return false;
@@ -509,7 +514,9 @@ private:
         trackNetworkReply(reply);
         Http::verifyRedirects(
             reply, headers.isEmpty() && !url.hasQuery() ? Http::Redirects::Public : Http::Redirects::SameOrigin);
-        Http::abortAfter(reply, 30000);
+        // Nothing for 15 s ends it sooner. Many that share a thin line are slow
+        // together, and would fail together.
+        Http::abortAfter(reply, 120000);
         // Reserve room for a poster. A larger picture counts for all that has
         // arrived, and no other starts until there is room again.
         m_held.insert(reply, kPosterBytes);
@@ -543,7 +550,7 @@ private:
         connect(reply, &QNetworkReply::metaDataChanged, this, [this, key, reply] {
             auto active = m_fetches.find(key);
             if (active != m_fetches.end() && active->reply == reply)
-                active->headersNs = monotonicNs();
+                active->headersNs = originFor(artworkOrigin(active->url)).answeredNs = monotonicNs();
         });
         connect(reply, &QNetworkReply::finished, this, [this, key, reply] { finishFetch(key, reply); });
     }
