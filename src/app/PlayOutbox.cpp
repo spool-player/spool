@@ -16,6 +16,7 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QScopeGuard>
+#include <QThread>
 
 #include <algorithm>
 
@@ -173,6 +174,14 @@ void PlayOutbox::setHeld(bool held)
     }
     if (std::exchange(m_held, held) && !held)
         send();
+}
+
+void PlayOutbox::finishSaving()
+{
+    if (!m_lastSaveLimit)
+        m_lastSaveLimit = QDeadlineTimer(1000);
+    while (!m_lastSave.isFinished() && !m_lastSaveLimit->hasExpired())
+        QThread::msleep(5);
 }
 
 void PlayOutbox::load(const QVariantMap& values)

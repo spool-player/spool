@@ -14,6 +14,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace Spool {
@@ -45,10 +46,9 @@ public:
     void send();
     // Nothing is sent while something plays, whose own play may still be here.
     void setHeld(bool held);
-    void finishSaving()
-    {
-        m_lastSave.waitForFinished();
-    }
+    // As Spool ends: waits for the last save, a second at most in all. A disk
+    // that hangs must keep neither the window open nor the stop from its source.
+    void finishSaving();
 
 signals:
     // The source has this play, or something newer, or will never take it.
@@ -92,6 +92,7 @@ private:
     // stay in the file for that window, or for the next start.
     std::vector<Entry> m_saved;
     QFuture<bool> m_lastSave;
+    std::optional<QDeadlineTimer> m_lastSaveLimit;
     QString m_playing;
     std::shared_ptr<FileLock> m_playLock;
     QTimer m_retry;

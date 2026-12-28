@@ -1636,6 +1636,29 @@ void lockFiles()
     require(first.waiting() == QStringList { "m3" } && server.writes.isEmpty(), "and leaves that play alone");
 }
 
+// A disk that does not answer must not keep the window open, nor the stop here.
+void hangingDisk()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForSavedSignIn();
+    server.items["m1"] = { 10 * kSecond };
+    run.watchSome(run.id("m1"));
+    run.database.flush();
+    server.away = true;
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "hog");
+        db.setDatabaseName(directory.filePath("state.sqlite"));
+        require(db.open() && QSqlQuery(db).exec("BEGIN IMMEDIATE"), "another program holds the state database");
+        run.app->shutdown(true);
+        require(QSqlQuery(db).exec("ROLLBACK"), "and lets go");
+    }
+    QSqlDatabase::removeDatabase("hog");
+    // SQLite gives up on a write after five seconds.
+    require(run.waiting() == QStringList { "m1" }, "the end did not wait until the write was given up");
+}
+
 void recoveredStream(bool dated, bool resume)
 {
     QTemporaryDir directory;
@@ -1738,6 +1761,7 @@ SPOOL_TEST_MAIN("play-outbox")
     interruptedGivesWay();
     interruptedRefused();
     lockFiles();
+    hangingDisk();
     progressAcrossTransferHandoff();
     removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);
