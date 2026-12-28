@@ -297,6 +297,7 @@ AppController::AppController(
             for (const QString& id : play.played ? origins : origins.mid(0, 1))
                 m_outbox->add({ id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played });
         });
+    connect(player->reporter(), &PlaybackReporter::placeTaken, m_outbox, &PlayOutbox::remove);
     connect(m_itemState, &UserItemStateController::playUnsent, m_outbox, &PlayOutbox::add);
     connect(m_itemState, &UserItemStateController::playSuperseded, m_outbox, &PlayOutbox::remove);
     connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);

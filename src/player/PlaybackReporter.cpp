@@ -159,6 +159,15 @@ quint64 PlaybackReporter::stop(
     return report->id;
 }
 
+void PlaybackReporter::keepPlace()
+{
+    if (!m_report || !m_report->active
+        || (m_report->known.resumeTicks && isSamePosition(*m_report->known.resumeTicks, m_report->movedToTicks)))
+        return;
+    m_report->placeKept = true;
+    sayReached(m_report);
+}
+
 bool PlaybackReporter::stopInFlight() const
 {
     return std::any_of(
@@ -243,7 +252,8 @@ void PlaybackReporter::sayReached(const ReportPtr& report)
                      session.runtimeTicks > 0 ? session.runtimeTicks : session.report.runtimeTicks, report->watched,
                      { report->known.played, report->known.resumeTicks, session.datePlayed, report->stopTold,
                          report->stopTold ? QDateTime::currentMSecsSinceEpoch() : 0 } },
-        report->kept && !report->active ? report->id : 0, report->active ? 0 : session.report.deviceAtMs);
+        report->kept && (!report->active || report->placeKept) ? report->id : 0,
+        report->active ? 0 : session.report.deviceAtMs);
 }
 
 void PlaybackReporter::loseStop(const ReportPtr& report)
@@ -351,8 +361,12 @@ void PlaybackReporter::sendProgress()
                 report->known = { .resumeTicks = told };
             takeReply(report, reply);
             sendStopIfReady(report);
-            if (report == m_report && report->active)
-                sendProgress();
+            if (report != m_report || !report->active)
+                return;
+            // An older report's answer says nothing about the place yet to go.
+            if (!m_progressPending && std::exchange(report->placeKept, false))
+                emit placeTaken(report->session.itemId);
+            sendProgress();
         },
         [this, report, reason = session.report.reason](const std::exception_ptr& error) {
             report->progressInFlight = false;
