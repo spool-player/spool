@@ -97,6 +97,7 @@ enum class SettingTarget {
     SubtitlePositionAndSizeOverride,
     SubtitleBitmapSharpness,
     SubtitleRecolorImages,
+    SubtitleReleaseBitmapMemory,
     SubtitleBitmapShadowEnabled,
     SubtitleBitmapShadowCoreSize,
     SubtitleBitmapShadowCoreGrow,

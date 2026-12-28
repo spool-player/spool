@@ -118,6 +118,7 @@ void requiredPersistedKeysArePresentExactlyOnce()
         QStringLiteral("subtitles/alwaysOverridePositionAndSize"),
         QStringLiteral("subtitles/bitmapSharpnessPercent"),
         QStringLiteral("subtitles/recolorImageSubtitles"),
+        QStringLiteral("subtitles/releaseBitmapMemory"),
         QStringLiteral("subtitles/bitmapShadowEnabled"),
         QStringLiteral("subtitles/bitmapShadowCoreSize"),
         QStringLiteral("subtitles/bitmapShadowCoreGrow"),
@@ -527,6 +528,10 @@ void subtitleChoicesExplainTheirBehavior()
     require(recolorImages.value(QStringLiteral("type")).toString() == QStringLiteral("toggle")
             && recolorImages.value(QStringLiteral("choiceValues")).toList().isEmpty(),
         QStringLiteral("image subtitle recolouring should be a simple toggle"));
+    const SettingSpec& release = requiredSpec(QStringLiteral("subtitles/releaseBitmapMemory"));
+    require(release.type == SettingType::Toggle && release.level == SettingLevel::Advanced
+            && release.syncPolicy == SettingSyncPolicy::DeviceOptIn,
+        QStringLiteral("bitmap memory should be an advanced device setting"));
     const QVariantMap bitmapShadow = schemaRow(QStringLiteral("subtitles/bitmapShadowEnabled"));
     require(bitmapShadow.value(QStringLiteral("type")).toString() == QStringLiteral("toggle")
             && bitmapShadow.value(QStringLiteral("defaultValue")).toBool()

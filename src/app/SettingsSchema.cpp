@@ -1,5 +1,7 @@
 #include "SettingsSchema.h"
+#include "../platform/PlatformSystemProbes.h"
 #include "../player/AudioFilters.h"
+#include "../player/MpvOptionProfile.h"
 
 #include "../media/MediaTypes.h"
 #include "../platform/PlatformCapabilities.h"
@@ -424,7 +426,7 @@ namespace {
             QStringLiteral("playback/maxExtraStreamingMemoryMiB"),
             // Tied to this device's receiver and storage, but kept with it in sync.
             QStringLiteral("playback/audioPassthrough"), QStringLiteral("downloads/enabled"),
-            QStringLiteral("downloads/onMobileData") };
+            QStringLiteral("downloads/onMobileData"), QStringLiteral("subtitles/releaseBitmapMemory") };
         return keys;
     }
 
@@ -463,6 +465,8 @@ const QVector<SettingSpec>& settingSpecs()
     constexpr bool systemMediaControlsDefault = true;
 #endif
     static const QVector<SettingSpec> specs = [&] {
+        const auto memory = platformMemoryPolicy();
+        const auto total = memory.totalBytes > 0 ? memory.totalBytes : memory.fallbackBytes;
         QVector<SettingSpec> rows {
 
             sliderSpec("appearance/uiScalePercent", "Appearance", "Interface scale", "", "100", 50, 180, 5, "%",
@@ -771,6 +775,10 @@ const QVector<SettingSpec>& settingSpecs()
                 .advanced(),
             sliderSpec("subtitles/bitmapSharpnessPercent", "Subtitle Appearance", "Sharpness",
                 "0% smoother · 100% sharper", "45", 0, 100, 5, "%", SettingTarget::SubtitleBitmapSharpness)
+                .advanced(),
+            toggleSpec("subtitles/releaseBitmapMemory", "Subtitle Appearance", "Free memory after each subtitle",
+                "Image subtitles may take longer to redraw when stepping back", total < memory.lowMemoryBytes,
+                SettingTarget::SubtitleReleaseBitmapMemory)
                 .advanced(),
             toggleSpec("subtitles/bitmapShadowEnabled", "Subtitle Appearance", "Image shadow",
                 "Add a two-layer contrast shadow to image subtitles", true, SettingTarget::SubtitleBitmapShadowEnabled)
@@ -1150,6 +1158,8 @@ SettingSyncPolicy settingSyncPolicy(const SettingSpec& spec, const QVariant& val
 
 bool settingSupportedOnPlatform(const SettingSpec& spec)
 {
+    if (spec.target == SettingTarget::SubtitleReleaseBitmapMemory)
+        return MpvOptionProfile::supportsBitmapRelease();
     if (spec.platform == SettingPlatform::All)
         return true;
     if (spec.platform == SettingPlatform::ColourKeys) {

@@ -138,6 +138,7 @@ public:
     // What depends on the window and on a second subtitle.
     static std::vector<MpvOption> subtitleLayout(
         const SubtitlePreferences& preferences, bool hdrPlayback, const SubtitleViewport& viewport);
+    static bool supportsBitmapRelease();
     static std::vector<MpvOption> subtitleOptions(const SubtitlePreferences& preferences, bool subtitlesEnabled,
         bool hdrPlayback = false, bool dual = false, SubtitleViewport viewport = {});
 };

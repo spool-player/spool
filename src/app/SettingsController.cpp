@@ -338,10 +338,12 @@ QVariantList SettingsController::settingsSchema() const
     // is fixed once the provider is chosen.
     if (m_schema.isEmpty()) {
         m_schema = settingSchemaModel();
-        // The player itself is the editor for these two settings.
+        // Volume and mute are edited directly in the player.
         m_schema.removeIf([](const QVariant& row) {
             const auto key = row.toMap().value(QStringLiteral("key"));
-            return key == QLatin1String("playback/volume") || key == QLatin1String("playback/muted");
+            return key == QLatin1String("playback/volume") || key == QLatin1String("playback/muted")
+                || (key == QLatin1String("subtitles/releaseBitmapMemory")
+                    && !MpvOptionProfile::supportsBitmapRelease());
         });
     }
     return m_schema;
@@ -1957,6 +1959,11 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
         break;
     case SettingTarget::SubtitleRecolorImages:
         m_subtitlePreferences.recolorImageSubtitles = value.toBool();
+        if (apply)
+            applySubtitlePreferencesToPlayer();
+        break;
+    case SettingTarget::SubtitleReleaseBitmapMemory:
+        m_subtitlePreferences.releaseBitmapMemory = value.toBool();
         if (apply)
             applySubtitlePreferencesToPlayer();
         break;
