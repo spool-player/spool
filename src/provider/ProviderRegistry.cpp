@@ -3089,7 +3089,10 @@ QVariantList ProviderRegistry::accounts() const
             { QStringLiteral("running"), bool(m_running.value(account.id).provider) },
             { QStringLiteral("pendingEnabled"),
                 m_preparing.contains(account.id) && m_running.value(m_preparing.value(account.id)).enableOnCommit },
-            { QStringLiteral("connectionState"), connectionStateName(sourcePhase(account)) },
+            { QStringLiteral("connectionState"),
+                offline() && sourcePhase(account) == AccountPhase::Starting && !m_preparing.contains(account.id)
+                    ? QStringLiteral("offline")
+                    : connectionStateName(sourcePhase(account)) },
             { QStringLiteral("capabilities"), capabilities(account.id) },
             { QStringLiteral("needsSignIn"),
                 m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id) },

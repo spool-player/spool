@@ -178,6 +178,8 @@ SPOOL_TEST_MAIN("source-hub")
         QCoreApplication::processEvents();
         require(open && !open->property("closed").toBool(), "a gap leaves an open sign-in alone");
         require(registry.beginSetup("fixture.test"), "a sign-in still opens offline");
+        const auto offline = registry.accounts().front().toMap();
+        require(offline.value("connectionState") == "offline", "a paused account does not claim to be connecting");
     }
     {
         // A server on this computer needs no network.
