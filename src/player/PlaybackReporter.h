@@ -68,9 +68,8 @@ signals:
     // that, or nothing.
     void stopLost(
         const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended, qint64 deviceAtMs);
-    // Where a play is by now: every 30 s, when something happens, and as it
-    // ends. `reportId`: its report, for a stop or a kept place its source has
-    // yet to take.
+    // Every 10 s for streams, 30 s for downloads, on a seek or pause and at
+    // the stop. Only a source that keeps reports has a report ID.
     void reached(const Spool::PastPlay& play, quint64 reportId, qint64 stopDeviceAtMs);
     // The source has the kept place, or a later one.
     void placeTaken(const QString& itemId);

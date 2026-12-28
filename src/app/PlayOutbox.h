@@ -43,6 +43,10 @@ public:
     void send();
     // Nothing is sent while something plays, whose own play may still be here.
     void setHeld(bool held);
+    void finishSaving()
+    {
+        m_lastSave.waitForFinished();
+    }
 
 signals:
     // The source has this play, or something newer, or will never take it.

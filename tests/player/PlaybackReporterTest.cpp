@@ -454,7 +454,8 @@ void keptPlace()
     reporter.reportProgress(50 * second, true, 1, 100, false, QStringLiteral("pause"));
     waitUntil([&] { return source.calls.size() == 5; }, "a report that gets through");
     QCoreApplication::processEvents();
-    require(taken == 1 && reached.size() == 1 && !reached[0].second, "leaves nothing behind");
+    require(
+        taken == 1 && reached.size() == 1 && reached[0].second, "a regular pause saves once without removing on reply");
 }
 
 // A last report nobody may ever answer is handed on, to be told later.
@@ -476,7 +477,7 @@ void reachedPositions()
     reporter.reportProgress(11 * second, false, 1, 100, false);
     require(reached.empty(), "a play that has not moved is none");
     reporter.reportProgress(20 * second, false, 1, 100, false);
-    require(reached.size() == 1 && reached[0].first.itemId == film.itemId && !reached[0].second
+    require(reached.size() == 1 && reached[0].first.itemId == film.itemId && reached[0].second
             && reached[0].first.positionTicks == 20 * second && reached[0].first.runtimeTicks == film.runtimeTicks
             && !reached[0].first.played && reached[0].first.known.datePlayed == film.datePlayed,
         "one that has is said while it plays on, with what it began from");

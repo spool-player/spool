@@ -2614,6 +2614,8 @@ void AppController::shutdown()
     // Before the player stops, so that the others do not wait for this member.
     m_group->leaveGroup();
     m_player->prepareForShutdown();
+    // The system may cut the network wait short. Finish the worker's write first.
+    m_outbox->finishSaving();
     m_prefetch->stop();
     m_libraryRetry.stop();
     m_provider->shutdown();

@@ -12,7 +12,9 @@ namespace {
 
     constexpr int kReportRetryDelayMs = 5000;
     constexpr int kMaxStopReportAttempts = 3;
-    constexpr qint64 kReachedMs = 30'000;
+    // Every other five-second report, allowing for timer jitter.
+    constexpr qint64 kStreamReachedMs = 9'000;
+    constexpr qint64 kDownloadReachedMs = 30'000;
     const QString kTick = QStringLiteral("tick");
     // What is played and can be marked as watched, as in ItemTypes.js.
     const QStringList kWatchable { QStringLiteral("Movie"), QStringLiteral("Episode"), QStringLiteral("Video"),
@@ -129,7 +131,8 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     else if (!m_report->pausedAtMs || reason == QStringLiteral("seek"))
         m_report->pausedAtMs = m_pendingDetails.deviceAtMs;
     m_progressPending = true;
-    noteReached(m_report, positionTicks, reason == kTick);
+    const bool periodic = reason == kTick || reason == QStringLiteral("track") || reason == QStringLiteral("volume");
+    noteReached(m_report, positionTicks, periodic);
     sendProgress();
 }
 
@@ -237,7 +240,8 @@ void PlaybackReporter::noteReached(const ReportPtr& report, qint64 positionTicks
         // count once the viewer leaves, long after they stopped watching.
         report->movedAtMs = !report->active && report->pausedAtMs ? report->pausedAtMs : now;
     }
-    if (!report->movedAtMs || (tick && now - report->reachedAtMs < kReachedMs))
+    const auto interval = report->kept ? kStreamReachedMs : kDownloadReachedMs;
+    if (!report->movedAtMs || (tick && now - report->reachedAtMs < interval))
         return;
     report->reachedAtMs = now;
     sayReached(report);
@@ -252,8 +256,7 @@ void PlaybackReporter::sayReached(const ReportPtr& report)
                      session.runtimeTicks > 0 ? session.runtimeTicks : session.report.runtimeTicks, report->watched,
                      { report->known.played, report->known.resumeTicks, session.datePlayed, report->stopTold,
                          report->stopTold ? QDateTime::currentMSecsSinceEpoch() : 0 } },
-        report->kept && (!report->active || report->placeKept) ? report->id : 0,
-        report->active ? 0 : session.report.deviceAtMs);
+        report->kept ? report->id : 0, report->active ? 0 : session.report.deviceAtMs);
 }
 
 void PlaybackReporter::loseStop(const ReportPtr& report)

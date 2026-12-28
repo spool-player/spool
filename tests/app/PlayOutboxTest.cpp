@@ -1517,6 +1517,34 @@ void quitting(QGuiApplication& application)
     require(server.items["m4"].played && server.items["m5"].played, "and the server holds both as watched");
 }
 
+// A running report has no stop. Only what reached disk can survive.
+void interruptedStream()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.outbox().setHeld(true);
+    PlaybackSession film;
+    film.itemId = run.id("m1");
+    film.itemType = "Movie";
+    film.runtimeTicks = 60 * kSecond;
+    auto *reporter = run.player->reporter();
+    reporter->start(film, 1, 100, false);
+    reporter->reportProgress(20 * kSecond, false, 1, 100, false);
+    waitUntil([&] { return server.items["m1"].position == 20 * kSecond; }, "the server has the first tick");
+    require(run.waiting() == QStringList { "m1" }, "a playing stream has a checkpoint even after a reply");
+    server.refuses["progress"] = 503;
+    reporter->reportProgress(40 * kSecond, false, 1, 100, false, "seek");
+    const auto saved = [&] {
+        const auto value = QCoro::waitFor(run.database.loadSettingAsync(PlayOutboxKey));
+        const auto rows = QJsonDocument::fromJson(value.toUtf8()).object().value(run.account).toArray();
+        return rows.size() == 1 ? rows[0].toObject().value("positionTicks").toInteger() : 0;
+    };
+    require(saved() == 40 * kSecond, "a seek replaces the tick");
+    reporter->reportProgress(45 * kSecond, true, 1, 100, false, "pause");
+    require(saved() == 45 * kSecond, "a pause replaces the seek");
+}
+
 // A phone may end Spool in the background without another word.
 void endedInBackground(QGuiApplication& application)
 {
@@ -1559,6 +1587,7 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    interruptedStream();
     progressAcrossTransferHandoff();
     removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);
