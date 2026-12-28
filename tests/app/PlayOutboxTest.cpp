@@ -293,6 +293,12 @@ export function createSource(config) {
                 { "configuration", QVariantMap { { "origin", server.origin() } } } });
     }
 
+    // A library read at startup can clear a refusal or start an outbox send.
+    void waitForStartup() const
+    {
+        waitUntil([&] { return !hub->inFlightRequests(); }, "the app has started");
+    }
+
     void waitForSavedSignIn() const
     {
         // The account list commits before the background credential write.
@@ -649,8 +655,7 @@ void datedPlays()
         return results;
     };
     Run run(directory, server);
-    // The app reads its libraries as it starts, and each such read sends what waits.
-    waitUntil([&] { return !run.hub->inFlightRequests(); }, "the app has started");
+    run.waitForStartup();
     MovieGridModel page(run.hub->itemStates());
     page.setMovies(QCoro::waitFor(run.hub->fetchItemsByIds({ run.id("51") })));
     server.items["51"] = { 40 * kSecond };
@@ -690,7 +695,7 @@ void datedPlays()
 }
 
 // The source answers, but takes no writes: nothing tells when it does again.
-void refusedWrites(bool dated)
+void refusedWrites(bool dated, bool readBetween = false)
 {
     QTemporaryDir directory;
     Server server;
@@ -715,6 +720,7 @@ void refusedWrites(bool dated)
     };
     refuse(true);
     Run run(directory, server);
+    run.waitForStartup();
     auto& box = run.outbox();
     PlayOutboxTestAccess::clock(box, ms);
     auto& timer = PlayOutboxTestAccess::retry(box);
@@ -783,12 +789,22 @@ void refusedWrites(bool dated)
         "a source that only refuses writes is not shown as out of reach");
     // Reads that fail too are a lost connection. Its end is worth a try, 40 seconds or not.
     ms = 225'000;
-    server.refuses["libraries"] = 503;
-    try {
-        read();
-        require(false, "the source is out of reach");
-    } catch (const std::exception&) {
+    const auto refusedRead = [&] {
+        server.refuses["libraries"] = 503;
+        try {
+            read();
+            require(false, "the library request should fail");
+        } catch (const std::exception& error) {
+            require(QByteArray(error.what()) == "http_503", "the server refuses the library read");
+        }
+    };
+    if (readBetween) {
+        read(); // A good answer breaks the run of refusals.
+        refusedRead();
+        require(run.registry->phase(run.account) == AccountPhase::Running, "one failed read leaves the source active");
     }
+    refusedRead();
+    require(run.registry->phase(run.account) == AccountPhase::Failed, "the next read will recover the account");
     // The ten seconds start when the outbox hears that this account is
     // back. The library reply can arrive before that signal.
     bool recovered = false;
@@ -992,6 +1008,7 @@ void catalogueRetry(bool recovering)
         return QJsonArray { "later" };
     };
     Run run(directory, server);
+    run.waitForStartup();
     if (recovering) {
         // A successful library read also announces that a failed account is available again.
         server.refuses["libraries"] = 500;
@@ -1900,6 +1917,7 @@ SPOOL_TEST_MAIN("play-outbox")
     retryTimer(RetryCase::Later);
     refusedWrites(true);
     refusedWrites(false);
+    refusedWrites(true, true);
     silentAccount();
     serverRetry(false);
     serverRetry(true);
