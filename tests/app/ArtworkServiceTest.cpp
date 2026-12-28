@@ -2,11 +2,14 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "app/ArtworkScheduling.h"
+#include "player/MpvCore.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QDirIterator>
+#include <QElapsedTimer>
+#include <QFile>
 #include <QHash>
 #include <QHttp1Configuration>
 #include <QImage>
@@ -17,6 +20,13 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+#include <clocale>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -529,6 +539,36 @@ int getsAfterLateCancel(const QString& name)
     return server.gets(name);
 }
 
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+// The film leads to a pipe that nothing comes out of, as from a folder that does
+// not answer.
+void quitsWhileAThumbnailHangs()
+{
+    std::setlocale(LC_NUMERIC, "C");
+    QTemporaryDir directory;
+    const QByteArray pipe = QFile::encodeName(directory.filePath(QStringLiteral("pipe")));
+    QFile film(directory.filePath(QStringLiteral("film.mkv")));
+    require(::mkfifo(pipe.constData(), 0600) == 0 && film.open(QIODevice::WriteOnly)
+            && film.write("# mpv EDL v0\n" + pipe + '\n') > 0,
+        "a film is in a folder that does not answer");
+    film.close();
+    auto service = std::make_unique<ArtworkService>(
+        directory.filePath(QStringLiteral("cache")), 1024 * 1024, 1024 * 1024, 1, nullptr);
+    QUrl url = QUrl::fromLocalFile(film.fileName());
+    url.setScheme(QStringLiteral("spool-thumbnail"));
+    const auto responses = request(*service, { url.toString() });
+    int silent = -1;
+    SpoolTests::waitUntil([&] { return (silent = ::open(pipe.constData(), O_WRONLY | O_NONBLOCK)) >= 0; },
+        "the thumbnail opens the film");
+    QElapsedTimer clock;
+    clock.start();
+    service.reset();
+    require(clock.elapsed() < 1000, "a thumbnail that hangs does not hold up the end of the app");
+    ::close(silent);
+    require(MpvCore::threads().waitForDone(SpoolTests::kHangGuardMs), "it ends once the folder answers");
+}
+#endif
+
 } // namespace
 
 SPOOL_TEST_MAIN("artwork-service")
@@ -548,6 +588,9 @@ SPOOL_TEST_MAIN("artwork-service")
     cancelledJoinReleasesItsSlot();
     require(getsAfterLateCancel(QStringLiteral("late")) == 1, "bytes fetched for a cancelled tile are kept");
     require(getsAfterLateCancel(QStringLiteral("missing-late")) == 2, "a failed fetch leaves nothing cached");
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    quitsWhileAThumbnailHangs();
+#endif
     std::cout << "artwork-service: cancellation, FIFO fairness, bounded prefetch, delivery ticks, credential policy "
                  "and one fetch per poster passed\n";
     return 0;

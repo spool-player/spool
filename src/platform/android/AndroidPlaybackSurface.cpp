@@ -83,9 +83,6 @@ namespace {
         explicit DirectView(MpvCore& core)
             : m_core(core.weak_from_this())
         {
-            char *output = mpv_get_property_string(core.handle(), "vo");
-            m_output = output;
-            mpv_free(output);
             // One at a time, in the order in which Android takes and gives.
             m_switches.setMaxThreadCount(1);
 
@@ -155,9 +152,16 @@ namespace {
         // mpv answers when it gets to it, so the Android UI thread cannot ask.
         void switchOutput(std::function<void(mpv_handle *)> change)
         {
-            m_switches.start([core = m_core, change = std::move(change)] {
-                if (const auto alive = core.lock())
-                    change(alive->handle());
+            m_switches.start([this, core = m_core, change = std::move(change)] {
+                const auto alive = core.lock();
+                if (!alive)
+                    return;
+                if (m_output.isEmpty()) {
+                    char *output = mpv_get_property_string(alive->handle(), "vo");
+                    m_output = output;
+                    mpv_free(output);
+                }
+                change(alive->handle());
             });
         }
 
@@ -287,8 +291,8 @@ bool configurePlatformMpvSurface(
     const qreal ratio = window.devicePixelRatio() > 0 ? window.devicePixelRatio() : 1.0;
     const auto windowWidth = QByteArray::number(qRound(window.width() * ratio));
     const auto windowHeight = QByteArray::number(qRound(window.height() * ratio));
-    mpv_set_property_string(handle, "vo-mediacodec-embed-window-width", windowWidth.constData());
-    mpv_set_property_string(handle, "vo-mediacodec-embed-window-height", windowHeight.constData());
+    MpvOptionProfile::queueProperty(handle, "vo-mediacodec-embed-window-width", windowWidth);
+    MpvOptionProfile::queueProperty(handle, "vo-mediacodec-embed-window-height", windowHeight);
 
     // Nothing Qt paints may hide the video plane underneath it.
     window.setVideoUnderlayActive(true);

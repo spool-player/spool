@@ -96,6 +96,16 @@ char *mpv_get_property_string(mpv_handle *, const char *)
 
 void mpv_free(void *) { }
 
+int mpv_set_property_string(mpv_handle *, const char *, const char *)
+{
+    return 0;
+}
+
+int mpv_set_property_async(mpv_handle *, uint64_t, const char *, mpv_format, void *)
+{
+    return 0;
+}
+
 int mpv_hook_continue(mpv_handle *, uint64_t)
 {
     return 0;

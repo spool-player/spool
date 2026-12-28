@@ -13,15 +13,6 @@
 namespace Spool {
 namespace {
     QMetaObject::Connection g_renderErrorConnection;
-
-    bool setRequiredProperty(mpv_handle *handle, const char *name, const QByteArray& value)
-    {
-        const int result = mpv_set_property_string(handle, name, value.constData());
-        if (result >= 0)
-            return true;
-        qCritical() << "playback surface: failed to set required property" << name << mpv_error_string(result);
-        return false;
-    }
 }
 
 bool platformIdleMpvPreparationEnabled()
@@ -55,9 +46,9 @@ bool configurePlatformMpvSurface(
     if (!needsVideoSurface || embeddedVideo)
         return true;
     mpv_handle *handle = core.handle();
-    if (setRequiredProperty(handle, "vo-starfish-window-id", window.windowId().toUtf8())
-        && setRequiredProperty(handle, "vo-starfish-window-width", QByteArray::number(window.width()))
-        && setRequiredProperty(handle, "vo-starfish-window-height", QByteArray::number(window.height()))) {
+    if (MpvOptionProfile::queueProperty(handle, "vo-starfish-window-id", window.windowId().toUtf8())
+        && MpvOptionProfile::queueProperty(handle, "vo-starfish-window-width", QByteArray::number(window.width()))
+        && MpvOptionProfile::queueProperty(handle, "vo-starfish-window-height", QByteArray::number(window.height()))) {
         return true;
     }
     errorMessage = QStringLiteral("Failed to configure the native video surface.");
@@ -121,7 +112,7 @@ bool applyPlatformSubtitlePreload(
     mpv_handle *handle, const PlaybackSession& session, const QString& preferredLanguage, QString& errorMessage)
 {
     const QByteArray streams = MpvOptionProfile::preloadedSubtitleStreams(session, preferredLanguage);
-    if (mpv_set_property_string(handle, "demuxer-preload-subtitle-streams", streams.constData()) < 0) {
+    if (!MpvOptionProfile::queueProperty(handle, "demuxer-preload-subtitle-streams", streams)) {
         errorMessage = QStringLiteral("libmpv rejected the subtitle preload request.");
         return false;
     }
