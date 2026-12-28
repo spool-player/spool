@@ -52,12 +52,16 @@ StreamingCacheTarget cacheForJump(StreamingCacheTarget budget, double bitsPerSec
     if (!(bitsPerSecond > 0))
         return budget;
     // Allow a second of margin and a typical two-second GOP before the target.
-    // Keep up to three taps on cheaper streams. Give unused history to read-ahead.
+    // Cheap streams keep the whole half-share. Otherwise keep as many
+    // complete jumps as fit and lend the remainder to read-ahead.
     const double bytesPerSecond = std::min(bitsPerSecond, 1.0e12) / 8;
-    const qint64 one = qint64(bytesPerSecond * (stepSeconds + 3));
-    const qint64 three = qint64(bytesPerSecond * (3 * stepSeconds + 3));
-    const qint64 wanted = std::max({ 32 * kMiB, one, std::min(three, 128 * kMiB) });
-    const qint64 back = std::min(budget.backBytes, wanted);
+    const auto need = [&](int jumps) { return qint64(bytesPerSecond * (jumps * stepSeconds + 3)); };
+    if (need(3) <= budget.backBytes)
+        return budget;
+    const qint64 wanted = need(2) <= budget.backBytes ? need(2) : need(1);
+    // Round up to avoid reconfiguring mpv for small changes in measured rate.
+    constexpr qint64 block = 16 * kMiB;
+    const qint64 back = std::min(budget.backBytes, (wanted + block - 1) / block * block);
     return { budget.forwardBytes + budget.backBytes - back, back };
 }
 

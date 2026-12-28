@@ -33,9 +33,9 @@ SPOOL_TEST_MAIN("streaming-cache-policy")
         const auto slow = cacheForJump(budget, 3e6, 10);
         const auto film = cacheForJump(budget, 23e6, 10);
         const auto fast = cacheForJump(budget, 80e6, 10);
-        require(slow.backBytes >= 31 * 375000 && slow.backBytes < film.backBytes,
-            "small films retain several taps and give spare space to read-ahead");
-        require(film.backBytes >= 31 * 2875000 && fast.backBytes >= 13 * 10000000,
+        require(slow == budget && film == budget && fast.backBytes < film.backBytes,
+            "films that fit three taps keep the full half-share");
+        require(film.backBytes >= 31 * 2875000 && fast.backBytes >= 23 * 10000000,
             "ordinary films retain repeated taps and high rates include decoder preroll");
         require(cacheForJump(budget, 80e6, 30) == budget && cacheForJump(budget, 0, 10) == budget,
             "long remapped jumps and unknown rates use all available history");
