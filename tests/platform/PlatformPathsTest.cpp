@@ -106,8 +106,9 @@ SPOOL_TEST_MAIN("platform-paths")
         "the desktop cache root must be CacheLocation");
 #endif
 #ifdef Q_OS_WIN
-    const QString localAppData = QDir::cleanPath(QDir::temp().filePath(QStringLiteral("spool-local-app-data")));
-    qputenv("LOCALAPPDATA", QFile::encodeName(localAppData));
+    const QString localAppData = QDir::cleanPath(QDir::temp().filePath(QStringLiteral("spool-local-app-data 日本語")));
+    Spool::setPathEnvironment("LOCALAPPDATA", localAppData);
+    qunsetenv("SPOOL_DATA_HOME");
     qunsetenv("SPOOL_CACHE_HOME");
     const QString spoolRoot = QDir(localAppData).filePath(QStringLiteral("spool-jellyfin"));
     require(Spool::persistentDataRoot() == QDir(spoolRoot).filePath(QStringLiteral("data")),
@@ -116,6 +117,9 @@ SPOOL_TEST_MAIN("platform-paths")
         "Windows caches must use LOCALAPPDATA/spool-jellyfin/cache");
     require(Spool::appLogDirectories(appRoot) == QStringList { QDir(spoolRoot).filePath(QStringLiteral("logs")) },
         "Windows logs must use LOCALAPPDATA/spool-jellyfin/logs");
+    const QString cache = QDir(localAppData).filePath(QStringLiteral("別の場所"));
+    Spool::setPathEnvironment("SPOOL_CACHE_HOME", cache);
+    require(Spool::startupCacheRoot(appRoot) == cache, "Windows must preserve the Unicode cache override");
 #endif
     // Start-up changes the environment after it resolves the root (webOS
     // points XDG_CACHE_HOME at it). Later callers, such as the player's shader

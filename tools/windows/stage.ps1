@@ -205,25 +205,30 @@ if (Get-Command py.exe -ErrorAction SilentlyContinue) {
 if ($LASTEXITCODE -ne 0) { throw 'FFmpeg dependency closure audit failed.' }
 
 
-$launchRoot = Join-Path $env:TEMP "spool-stage-launch-$PID"
+$launchRoot = Join-Path $env:TEMP "spool-stage-launch-$PID 日本語"
 $env:LOCALAPPDATA = Join-Path $launchRoot 'data'
 $env:SPOOL_CACHE_HOME = Join-Path $launchRoot 'cache'
 $env:SPOOL_DIAGNOSTICS_DIR = Join-Path $launchRoot 'diagnostics'
 $launchProcess = Start-Process -FilePath (Join-Path $stageDir 'spool.exe') `
-    -ArgumentList '--launch-test' -WorkingDirectory $stageDir -PassThru
+    -ArgumentList '--launch-test', '--data-dir', ('"{0}"' -f $launchRoot) -WorkingDirectory $stageDir -PassThru
 if (-not $launchProcess.WaitForExit(45000)) {
     Stop-Process -Id $launchProcess.Id -Force
     throw 'The staged Windows executable did not exit its UI launch test within 45 seconds.'
 }
 $launchProcess.Refresh()
 if ($launchProcess.ExitCode -ne 0) {
-    $launchLog = Join-Path $env:LOCALAPPDATA 'spool-jellyfin\logs\spool.log'
+    $launchLog = Join-Path $launchRoot 'logs\spool.log'
     if (Test-Path -LiteralPath $launchLog) {
         Write-Host '--- staged executable launch log ---'
         Get-Content -LiteralPath $launchLog
         Write-Host '--- end staged executable launch log ---'
     }
     throw "The staged Windows executable failed its UI launch test with exit code $($launchProcess.ExitCode)."
+}
+foreach ($relative in @('cache\launch-test-result.json', 'logs\spool.log', 'cache.sqlite')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $launchRoot $relative))) {
+        throw "Staged launch did not use the Unicode data directory for $relative"
+    }
 }
 Write-Host 'Staged executable UI launch test passed.'
 

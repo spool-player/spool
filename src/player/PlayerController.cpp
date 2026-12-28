@@ -317,7 +317,7 @@ namespace {
     QByteArray mpvShaderCachePath()
     {
         const QString cacheDirectory = QDir(startupCacheRoot({})).filePath(QStringLiteral("mpv-shaders"));
-        return QFile::encodeName(cacheDirectory);
+        return cacheDirectory.toUtf8();
     }
 
     bool setOption(mpv_handle *handle, const char *name, const char *value)
@@ -622,7 +622,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     , m_mpvLogLevelRank(mpvLogLevelRank(m_mpvLogLevel))
     , m_mpvOptionPlatform(platformMpvOptionProfile())
     , m_tlsTrust(tlsTrust)
-    , m_subtitleFontsPath(QFile::encodeName(subtitleFontsPath))
+    , m_subtitleFontsPath(subtitleFontsPath.toUtf8())
 {
     if (m_window) {
         connect(m_window, &NativeAppWindow::hdrOutputChanged, this, &PlayerController::updateRenderTarget);
@@ -1049,8 +1049,8 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
             const auto restore = qScopeGuard([] { QThread::currentThread()->setPriority(QThread::NormalPriority); });
             QElapsedTimer timer;
             timer.start();
-            QByteArray certificateBundle = QFile::encodeName(
-                writeTrustBundle(preparation->trustBundleDirectory, preparation->rememberedCertificatePems));
+            QByteArray certificateBundle
+                = writeTrustBundle(preparation->trustBundleDirectory, preparation->rememberedCertificatePems).toUtf8();
             if (certificateBundle.isEmpty())
                 certificateBundle = MpvOptionProfile::systemCertificateBundle();
             preparation->options = MpvOptionProfile::preInitializeOptions(preparation->configPolicy);
@@ -2440,7 +2440,7 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
                     || trustFile.write(certificatePem) != certificatePem.size()))
                 return failLoad(tr("The trusted server certificate could not be prepared for playback."));
             trustFile.close();
-            const QByteArray encodedTrustPath = QFile::encodeName(trustPath);
+            const QByteArray encodedTrustPath = trustPath.toUtf8();
             if (!setAsyncMpvProperty(handle, "tls-ca-file", encodedTrustPath.constData()))
                 return failLoad(tr("libmpv rejected the trusted server certificate."));
         }
