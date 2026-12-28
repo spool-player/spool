@@ -1695,7 +1695,13 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             co_return;
         }
         job->temporary = document.toString(QUrl::FullyEncoded);
-        if (!AndroidDownloadStorage::canRename(document)) {
+        auto capability = Async::background([document] { return AndroidDownloadStorage::canRename(document); });
+        const bool canRename = co_await Async::deferred(std::move(capability));
+        if (!guard || job->stopped || job->generation != generation) {
+            co_await release(sources, std::move(plan));
+            co_return;
+        }
+        if (!canRename) {
             job->plan = std::move(plan);
             finish(job, tr("This folder can’t rename finished downloads. Choose another folder."));
             co_return;
@@ -2226,6 +2232,7 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
     struct Result {
         QString published;
         bool restart = false;
+        bool collision = false;
     };
     auto move = Async::background(
         [part = job->temporary, path = job->path, bytes = job->received, folder = job->destination, storage = m_storage,
@@ -2237,7 +2244,7 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
                                               : AndroidDownloadStorage::findFiles(QUrl(folder), { path, part });
                     if (!files.value(path).isEmpty()) {
                         if (!files.value(part).isEmpty() && files.value(part) != files.value(path))
-                            return {};
+                            return { {}, false, true };
                         return { files.value(path).toString(QUrl::FullyEncoded) };
                     }
                     if (!files.contains(path))
@@ -2266,6 +2273,8 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
                 return { {}, fileIsGone(part, folder, storage) };
             if (file.size() != bytes || bytes <= 0)
                 return { {}, true };
+            if (done.isFile())
+                return { {}, false, true };
             return { QFSFileEngine(part).rename(path) ? path : QString() };
         });
     const QPointer<DownloadManager> guard(this);
@@ -2273,6 +2282,14 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
         if (!guard || !m_owner || m_jobs.value(job->id) != job)
             return;
         constexpr std::array delays { 100, 400, 1000 };
+        if (result.collision && attempt < int(delays.size())) {
+            // Save the new name before moving, so restart can recognise a successful rename.
+            const auto dot = job->path.lastIndexOf(QLatin1Char('.'));
+            job->path.insert(dot < 0 ? job->path.size() : dot, QStringLiteral(" [%1]").arg(job->id.left(12)));
+            persist();
+            publish(job, attempt + 1, retry);
+            return;
+        }
         if (result.restart) {
             // An empty folder may be a share that has not mounted yet.
             // Only the viewer's retry can give up the finished part.

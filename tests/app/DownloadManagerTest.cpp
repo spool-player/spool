@@ -815,6 +815,23 @@ export function createSource(config, sourceHost) {
                 "a namesake of the same size survives download and removal");
             require(existing.remove() && QDir(folder).exists(), "keep a folder the viewer made");
         }
+        {
+            const QString film = start("resume-late-collision");
+            QFile namesake(manifestRow(idFor(film)).value("path").toString());
+            require(namesake.open(QIODevice::NewOnly | QIODevice::WriteOnly) && namesake.write("mine") == 4,
+                "another file takes the final name during transfer");
+            namesake.close();
+            waitUntil(
+                [&] {
+                    const auto state = downloads->statusFor(film).value("state");
+                    return state == "complete" || state == "failed";
+                },
+                "a late name collision settles");
+            require(downloads->statusFor(film).value("state") == "complete" && completedBytes(film) == media
+                    && readFile(namesake.fileName()) == "mine" && requests["/resume-late-collision.mp4"].size() == 1,
+                "publish once under a free name and preserve the viewer's file");
+            require(namesake.remove(), "remove the viewer's fixture file");
+        }
         for (const QByteArray& name : { QByteArray("resume-publish-retry"), QByteArray("resume-publish-restart"),
                  QByteArray("resume-publish-transient"), QByteArray("resume-publish-lost"),
                  QByteArray("resume-publish-short"), QByteArray("resume-publish-offline"),
