@@ -1684,14 +1684,14 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
             return;
         constexpr std::array delays { 100, 400, 1000 };
         if (result.restart) {
-            // A retry requested by the viewer can go straight to the server.
-            // Startup must not fetch a replacement without that request.
-            job->readyToPublish = false;
-            job->restored = false;
-            job->etag.clear();
-            job->lastModified.clear();
-            discardPartial(job);
+            // An empty folder may be a share that has not mounted yet.
+            // Only the viewer's retry can give up the finished part.
             if (retry) {
+                job->readyToPublish = false;
+                job->restored = false;
+                job->etag.clear();
+                job->lastModified.clear();
+                discardPartial(job);
                 job->state = QStringLiteral("failed");
                 resume(job->id);
                 return;

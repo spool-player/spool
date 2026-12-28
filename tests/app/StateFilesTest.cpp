@@ -420,8 +420,17 @@ void jsonSamples(SourceHub& hub, const QString& directory)
         const auto state = [&] { return downloads.statusFor(u"0123abcd:finished"_s).value("state"); };
         SpoolTests::waitUntil([&] { return state() == "failed"; }, "a lost finished part can be retried");
         const auto saved = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
-        require(!saved.value("readyToPublish").toBool() && saved.value("received").toString() == "0",
-            "a missing or short finished part no longer blocks a new transfer");
+        // An empty mount point looks just like eviction. Only Try again may
+        // discard the marker and start a new transfer, never startup itself.
+        require(saved.value("readyToPublish").toBool() && saved.value("received").toString() == "8"
+                && saved.value("temporary").toString() == file + u".part"_s,
+            "startup keeps the finished marker and name until the viewer tries again");
+        if (!bytes.isEmpty())
+            require(read(file + u".part"_s) == bytes, "startup never deletes a damaged part");
+        write(file + u".part"_s, "complete");
+        downloads.retry(saved.value("id").toString());
+        SpoolTests::waitUntil([&] { return state() == "complete"; }, "the restored share publishes on Try again");
+        require(read(file) == "complete", "the original movie is recovered without its server");
     }
 
     {
