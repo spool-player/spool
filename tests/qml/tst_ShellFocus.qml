@@ -381,6 +381,13 @@ TestCase {
         }, 2000, stage + " in " + owner)
     }
 
+    // Home's list creates a row with its next layout, not with the page.
+    function homeLibraryRow(shell) {
+        let row = null
+        tryVerify(() => row = findChild(shell.activePage, "libraryMediaRow"), 5000, "Home shows its libraries")
+        return row
+    }
+
     function minimizeFromGrid() {
         Router.reset("home")
         App.initialized = true
@@ -514,8 +521,7 @@ TestCase {
         shell.goHome()
         tryCompare(shell, "chromeRoute", "home")
         Integration.finishLibraries(true)
-        const row = findChild(shell.activePage, "libraryMediaRow")
-        checkFocus(row, "Home library")
+        checkFocus(homeLibraryRow(shell), "Home library")
         shell.dispatch(direction(Qt.Key_Down), "press")
         for (let i = 0; i < 8; ++i) {
             shell.dispatch(direction(Qt.Key_Down, true), "press")
@@ -556,7 +562,7 @@ TestCase {
             shell.goHome()
             tryCompare(shell, "chromeRoute", "home")
             Integration.finishLibraries(true)
-            checkFocus(findChild(shell.activePage, "libraryMediaRow"), "Home library")
+            checkFocus(homeLibraryRow(shell), "Home library")
             keyClick(Qt.Key_Down)
             wait(330)
             tryCompare(shell, "heldReleaseKey", 0)
