@@ -341,8 +341,25 @@ void LocalProvider::rescan()
 
 void LocalProvider::setDownloadedFiles(QVariantList files)
 {
+    m_latePictures.clear();
     m_downloadedFiles = std::move(files);
     rescan();
+}
+
+void LocalProvider::setDownloadPicture(const QString& id, const QString& path, bool backdrop)
+{
+    auto& pair = m_latePictures[id];
+    (backdrop ? pair.second : pair.first) = path;
+    QStringList changed;
+    for (auto& record : m_records) {
+        if (record.pictureId != id)
+            continue;
+        (backdrop ? record.backdrop : record.poster) = path;
+        (backdrop ? record.item.backdropTag : record.item.posterTag) = QFileInfo(path).fileName();
+        changed.append(record.item.id);
+    }
+    for (const auto& item : changed)
+        emit contentChanged(item);
 }
 
 void LocalProvider::startScan(bool announce)
@@ -397,6 +414,15 @@ void LocalProvider::finishScan()
 
 bool LocalProvider::setRecords(ScanResult result)
 {
+    for (auto& record : result.records) {
+        const auto it = m_latePictures.constFind(record.pictureId);
+        if (it == m_latePictures.cend())
+            continue;
+        if (!it->first.isEmpty())
+            record.item.posterTag = QFileInfo(record.poster = it->first).fileName();
+        if (!it->second.isEmpty())
+            record.item.backdropTag = QFileInfo(record.backdrop = it->second).fileName();
+    }
     const bool changed = !m_initialScanApplied
         || !std::equal(m_records.cbegin(), m_records.cend(), result.records.cbegin(), result.records.cend(),
             [](const Record& left, const Record& right) {
@@ -720,6 +746,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         item.resumeTicks = meta.value(QStringLiteral("resumeTicks")).toLongLong();
         item.album = meta.value(QStringLiteral("album")).toString();
         item.albumArtist = meta.value(QStringLiteral("artist")).toString();
+        record.pictureId = meta.value(QStringLiteral("pictureId")).toString();
         record.poster = file.value(QStringLiteral("poster")).toString();
         record.backdrop = file.value(QStringLiteral("backdrop")).toString();
         if (!record.poster.isEmpty())
@@ -729,6 +756,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         const auto parent = [&](const QString& id, const QString& type, const QString& title) -> Record& {
             auto& group = parents[id];
             group.modified = std::max(group.modified, record.modified);
+            group.pictureId = record.pictureId;
             group.item.id = id;
             group.item.title = title;
             group.item.itemType = type;

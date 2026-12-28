@@ -53,6 +53,10 @@ struct DownloadManager::Job {
     QStringList createdFolders;
     QVariantMap option;
     QVariantMap metadata;
+    QString pictureId() const
+    {
+        return metadata.value(QStringLiteral("pictureId"), id).toString();
+    }
     QString path;
     // The canonical form LocalProvider keys this file by, and the `path` it
     // was resolved from. It lives in memory only: a junction, symlink or
@@ -750,7 +754,7 @@ QVariantList DownloadManager::libraryFiles() const
         const auto job = m_jobs.value(id);
         if (job->state == QStringLiteral("complete") && !job->unavailable) {
             const auto picture = [&](const QString& slot) {
-                const auto path = picturePath(m_dataRoot, id, slot);
+                const auto path = picturePath(m_dataRoot, job->pictureId(), slot);
                 return QFileInfo::exists(path) ? path : QString();
             };
             files.push_back(QVariantMap { { QStringLiteral("poster"), picture(QStringLiteral("poster")) },
@@ -1381,15 +1385,17 @@ void DownloadManager::startQueued()
 }
 void DownloadManager::savePictures(const std::shared_ptr<Job>& job, const MovieItem& item, const MovieItem& show)
 {
+    const auto owner = job->pictureId();
     const auto fetch = [&](QString id, QString tag, QString type, bool backdrop) {
         const auto path
-            = picturePath(m_dataRoot, job->id, backdrop ? QStringLiteral("backdrop") : QStringLiteral("poster"));
-        if (id.isEmpty() || tag.isEmpty() || QFileInfo::exists(path))
+            = picturePath(m_dataRoot, owner, backdrop ? QStringLiteral("backdrop") : QStringLiteral("poster"));
+        if (id.isEmpty() || tag.isEmpty() || m_fetchingPictures.contains(path) || QFileInfo::exists(path))
             return;
         ArtworkSource::ImageRequest image { id, tag, type, backdrop ? 1280 : 480, 0, 0, QStringLiteral("jpeg"), 85 };
         const auto resource = m_sources->resolveImage(QUrl(m_sources->imageUrl(image)));
         if (!Http::validUrl(resource.url))
             return;
+        m_fetchingPictures.insert(path);
         auto *reply = m_network->get(artworkNetworkRequest(resource.url, resource.headers));
         Http::verifyRedirects(reply,
             resource.headers.isEmpty() && !resource.url.hasQuery() ? Http::Redirects::Public
@@ -1399,26 +1405,29 @@ void DownloadManager::savePictures(const std::shared_ptr<Job>& job, const MovieI
             if (reply->bytesAvailable() > 8 * 1024 * 1024)
                 reply->abort();
         });
-        connect(reply, &QNetworkReply::finished, this, [this, job, reply, path, width = image.maxWidth] {
+        connect(reply, &QNetworkReply::finished, this, [this, owner, reply, path, backdrop, width = image.maxWidth] {
             reply->deleteLater();
-            if (reply->error() != QNetworkReply::NoError || m_jobs.value(job->id) != job)
+            if (reply->error() != QNetworkReply::NoError) {
+                m_fetchingPictures.remove(path);
                 return;
+            }
             Async::runScoped(
                 this, Async::deferred(Async::background([bytes = reply->readAll(), width] {
                     return offlinePicture(bytes, width);
                 })),
-                [this, job, path](const QByteArray& bytes) {
-                    if (bytes.isEmpty() || m_jobs.value(job->id) != job
+                [this, owner, path, backdrop](const QByteArray& bytes) {
+                    m_fetchingPictures.remove(path);
+                    if (bytes.isEmpty()
+                        || !std::ranges::any_of(m_jobs, [&](const auto& row) { return row->pictureId() == owner; })
                         || !QDir().mkpath(QFileInfo(path).absolutePath()))
                         return;
                     QSaveFile file(path);
-                    if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit()
-                        && job->state == QStringLiteral("complete")) {
+                    if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit()) {
                         m_libraryFilesSnapshotValid = false;
-                        emit libraryChanged();
+                        emit pictureReady(owner, path, backdrop);
                     }
                 },
-                [](const std::exception_ptr&) {}, "save download picture");
+                [this, path](const std::exception_ptr&) { m_fetchingPictures.remove(path); }, "save download picture");
         });
     };
     if (!show.posterTag.isEmpty() || !item.seriesPrimaryImageTag.isEmpty())
@@ -1454,7 +1463,19 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         job->itemId, job->metadata.value(QStringLiteral("coveredItemIds")).toStringList() + itemCoveredIds(item));
     const QString mediaFileId
         = item.mediaFileId.isEmpty() ? job->metadata.value(QStringLiteral("mediaFileId")).toString() : item.mediaFileId;
+    const auto pictureId = job->pictureId();
     job->metadata = metadataOf(item);
+    job->metadata.insert(QStringLiteral("pictureId"), pictureId);
+    const auto group = !item.seriesId.isEmpty() ? QStringLiteral("seriesId") : QStringLiteral("albumId");
+    if (!job->metadata.value(group).toString().isEmpty()) {
+        for (const auto& other : m_jobs) {
+            if (other != job && other->metadata.value(group) == job->metadata.value(group)
+                && other->metadata.contains(QStringLiteral("pictureId"))) {
+                job->metadata.insert(QStringLiteral("pictureId"), other->pictureId());
+                break;
+            }
+        }
+    }
     job->metadata.insert(QStringLiteral("mediaFileId"), mediaFileId);
     job->metadata.insert(QStringLiteral("coveredItemIds"), coveredIds);
     job->metadata.insert(QStringLiteral("container"), previousContainer);
@@ -1469,8 +1490,9 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         job->stopped = true;
         ++job->generation;
         m_queue.removeAll(job->id);
-        removePictures(m_dataRoot, job->id);
         m_jobs.remove(job->id);
+        if (!std::ranges::any_of(m_jobs, [&](const auto& row) { return row->pictureId() == job->pictureId(); }))
+            removePictures(m_dataRoot, job->pictureId());
         m_order.removeAll(job->id);
         persist();
         notifyChanged();
@@ -2423,8 +2445,9 @@ bool DownloadManager::removeJob(const std::shared_ptr<Job>& job, bool listOnly)
                 QDir().rmdir(*it);
         }
     }
-    removePictures(m_dataRoot, job->id);
     m_jobs.remove(job->id);
+    if (!std::ranges::any_of(m_jobs, [&](const auto& row) { return row->pictureId() == job->pictureId(); }))
+        removePictures(m_dataRoot, job->pictureId());
     m_order.removeAll(job->id);
     return true;
 }

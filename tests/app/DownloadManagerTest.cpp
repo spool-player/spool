@@ -590,6 +590,8 @@ export function createSource(config, sourceHost) {
         details: function(args) {
             if (args.itemId === 'split')
                 return {item:{id:'split',type:'Series',title:'Split Show',posterTag:config.origin+'/picture-cover',backdropTag:config.origin+'/picture-wide'}};
+            if (args.itemId === 'multi-ep-3')
+                return {item:{id:args.itemId,title:'Part Three',type:'Episode',seriesId:'split',seriesName:'Split Show',season:1,episode:3}};
             if (args.itemId === 'multi-ep-1')
                 return {item:{id:args.itemId,title:'Part One / Part Two',type:'Episode',seriesId:'split',seriesName:'Split Show',season:1,episode:1,episodeEnd:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
             if (args.itemId === 'multi-ep-2')
@@ -1873,7 +1875,24 @@ export function createSource(config, sourceHost) {
             require(cover != wide && multiOffline.allowsLocalArtwork(cover) && multiOffline.allowsLocalArtwork(wide)
                     && !QImage(cover.toLocalFile()).isNull() && !QImage(wide.toLocalFile()).isNull(),
                 "offline series pictures are readable private files");
+            QStringList changes;
+            QObject::connect(&multiOffline, &Provider::contentChanged, &multiOffline,
+                [&](const QString& id) { changes.append(id); });
+            multiOffline.setDownloadPicture(multiJobId, wide.toLocalFile(), false);
+            require(changes.contains(offlineMulti.seriesId) && !changes.contains(QString())
+                    && QCoro::waitFor(multiOffline.fetchItemDetails(offlineMulti.seriesId)).posterTag
+                        == QFileInfo(wide.toLocalFile()).fileName(),
+                "late artwork updates the series without invalidating Home");
+            const auto third = hub.scoped(account, "multi-ep-3");
+            downloads.start(third, multiOption);
+            waitUntil(
+                [&] { return downloads.statusFor(third).value("state") == "complete"; }, "another episode completes");
             downloads.remove(multiJobId);
+            require(pictures().value("poster") == cover.toLocalFile()
+                    && pictures().value("backdrop") == wide.toLocalFile() && QFileInfo::exists(cover.toLocalFile())
+                    && QFileInfo::exists(wide.toLocalFile()),
+                "another episode keeps the same series artwork after the first is removed");
+            downloads.remove(downloads.statusFor(third).value("id").toString());
             require(!QFileInfo::exists(cover.toLocalFile()) && !QFileInfo::exists(wide.toLocalFile()),
                 "removing the download deletes both pictures");
 

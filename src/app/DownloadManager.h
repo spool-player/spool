@@ -163,6 +163,7 @@ signals:
     void enabledChanged();
     void openedChanged();
     void libraryChanged();
+    void pictureReady(const QString& id, const QString& path, bool backdrop);
     void toastRequested(const QString& message, bool isError);
     // News of downloads the viewer may want to look at.
     void announced(const QString& message);
@@ -285,6 +286,7 @@ private:
     VolumeLookup m_volume;
     int m_lookupTimeoutMs;
     QSet<QString> m_missingDrives;
+    QSet<QString> m_fetchingPictures;
     QHash<QString, MovieItem> m_shows;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;

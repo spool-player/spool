@@ -75,6 +75,7 @@ public:
     void scan();
     Q_INVOKABLE void rescan();
     void setDownloadedFiles(QVariantList files);
+    void setDownloadPicture(const QString& id, const QString& path, bool backdrop);
 
     // Catalog, SearchSource, UserItemStateSink
     bool signedIn() const override
@@ -121,6 +122,7 @@ private:
         MovieItem item;
         QString path;
         QDateTime modified;
+        QString pictureId;
         QString poster;
         QString backdrop;
         QString parentId;
@@ -157,6 +159,7 @@ private:
     QString m_accountId;
     QStringList m_roots;
     QVariantList m_downloadedFiles;
+    QHash<QString, QPair<QString, QString>> m_latePictures;
     QString m_stateRoot;
     QString m_libraryName;
     std::vector<Record> m_records;

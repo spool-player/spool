@@ -1264,6 +1264,8 @@ int main(int argc, char **argv)
     Spool::LocalProvider offlineLibrary(offlineAccountId, {}, nullptr, downloads.libraryFiles(),
         QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("offline-state")));
     hub.addSource(&offlineLibrary);
+    QObject::connect(
+        &downloads, &Spool::DownloadManager::pictureReady, &offlineLibrary, &Spool::LocalProvider::setDownloadPicture);
     QObject::connect(&downloads, &Spool::DownloadManager::libraryChanged, &offlineLibrary,
         [&] { offlineLibrary.setDownloadedFiles(downloads.libraryFiles()); });
     Spool::CollectionEditingController collectionEditing(&hub);
