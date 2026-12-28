@@ -255,12 +255,30 @@ TestCase {
     }
 
     function test_statusAndTap_data() {
+        const usbNotice = "Spool can't see a USB drive at this folder. Some TVs don't let apps use USB drives."
         return [
                     {
                         tag: "waiting",
                         job: job("a", "queued"),
                         status: "Waiting",
                         calls: []
+                    },
+                    {
+                        tag: "hidden USB drive",
+                        job: job("a", "queued", {
+                                     waiting: "drive",
+                                     error: usbNotice
+                                 }),
+                        status: usbNotice,
+                        calls: []
+                    },
+                    {
+                        tag: "hidden USB drive paused",
+                        job: job("a", "paused", {
+                                     error: usbNotice
+                                 }),
+                        status: usbNotice,
+                        calls: ["resume:a"]
                     },
                     {
                         tag: "drive disconnected",

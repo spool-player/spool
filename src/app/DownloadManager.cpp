@@ -148,6 +148,16 @@ QVariantList DownloadManager::destinationChoices()
     return choices;
 }
 namespace {
+    QString driveNotice()
+    {
+#ifdef SPOOL_WEBOS
+        return DownloadManager::tr(
+            "Spool can't see a USB drive at this folder. Some TVs don't let apps use USB drives.");
+#else
+        return DownloadManager::tr("Plug in the drive to continue.");
+#endif
+    }
+
     bool usbDriveAway(const QString& path)
     {
 #ifdef SPOOL_WEBOS
@@ -406,9 +416,10 @@ QVariantList DownloadManager::jobs() const
                                        : QString() },
             { QStringLiteral("elsewhere"), elsewhere(*job) },
             { QStringLiteral("error"),
-                job->gone              ? tr("The file is no longer on this device.")
-                    : job->unavailable ? tr("Drive not connected or file unavailable.")
-                                       : job->error },
+                waiting == QStringLiteral("drive") ? driveNotice()
+                    : job->gone                    ? tr("The file is no longer on this device.")
+                    : job->unavailable             ? tr("Drive not connected or file unavailable.")
+                                                   : job->error },
             { QStringLiteral("received"), job->received }, { QStringLiteral("total"), job->total },
             { QStringLiteral("quality"), job->option.value(QStringLiteral("label")) } });
     }
@@ -932,10 +943,35 @@ void DownloadManager::waitForDrive(const QString& folder)
     if (m_missingDrives.contains(folder))
         return;
     m_missingDrives.insert(folder);
-    QTimer::singleShot(3000, this, [this, folder] {
+    // A TV can hide a mounted USB drive from apps indefinitely. Check once
+    // every three seconds for a minute, then let Resume start a fresh wait.
+    auto *timer = new QTimer(this);
+    connect(timer, &QTimer::timeout, this, [this, folder, timer, checks = 20]() mutable {
+        const auto waiting = [this, &folder](const QString& id) {
+            const auto job = m_jobs.value(id);
+            return job && job->destination == folder;
+        };
+        const bool away = std::any_of(m_queue.cbegin(), m_queue.cend(), waiting) && !driveConnected(folder);
+        if (away && --checks > 0)
+            return;
+        timer->stop();
+        timer->deleteLater();
         m_missingDrives.remove(folder);
-        startQueued();
+        if (!away) {
+            startQueued();
+            return;
+        }
+        const QPointer<DownloadManager> guard(this);
+        for (const auto& id : QStringList(m_queue)) {
+            const auto job = m_jobs.value(id);
+            if (job && job->destination == folder && pauseJob(job))
+                job->error = driveNotice();
+            if (!guard)
+                return;
+        }
+        settle();
     });
+    timer->start(3000);
 }
 
 void DownloadManager::startQueued()
@@ -1993,7 +2029,7 @@ void DownloadManager::setDestination(const QUrl& folder)
             return;
     }
     if (!driveConnected(path)) {
-        m_problem = tr("Plug in the drive to continue.");
+        m_problem = driveNotice();
     } else if (!QFileInfo(path).isAbsolute() || !QDir().mkpath(path)) {
         m_problem = tr("The download folder is unavailable.");
     } else {

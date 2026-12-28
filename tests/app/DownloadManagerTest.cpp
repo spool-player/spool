@@ -592,6 +592,38 @@ export function createSource(config, sourceHost) {
                 "a reconnected drive lets the queue continue");
             manager.remove(manager.statusFor(film).value("id").toString());
             require(requests["/resume-usb.mp4"].size() == 1, "a drive returning starts one transfer");
+
+            const auto next = hub.scoped(account, "resume-usb-timeout");
+            manager.start(next, hub.downloadOptions(next).front().toMap());
+            const auto status = [&] { return manager.statusFor(next); };
+            waitUntil([&] { return status().value("received").toLongLong() >= 256; }, "save a USB prefix");
+            const auto id = status().value("id").toString();
+            manager.pause(id);
+            const auto bytes = status().value("received").toLongLong();
+            connected = false;
+            manager.resume(id);
+            require(status().value("waiting") == "drive", "an interrupted movie waits for its drive");
+            // Deliver the minute of drive checks without making the suite sleep.
+            QTimer *poll = nullptr;
+            for (auto *timer : manager.findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly))
+                if (timer->isActive() && timer->interval() == 3000 && !timer->isSingleShot())
+                    poll = timer;
+            require(poll, "a missing USB drive has a bounded poll");
+            for (int i = 0; i < 20; ++i) {
+                require(status().value("state") == "queued", "wait for a minute before pausing");
+                require(QMetaObject::invokeMethod(poll, "timeout"), "check the disconnected drive");
+            }
+            require(status().value("state") == "paused" && !status().value("error").toString().isEmpty()
+                    && status().value("received").toLongLong() == bytes && !poll->isActive(),
+                "a hidden USB drive pauses with an explanation and keeps the part");
+            manager.resume(id);
+            require(status().value("waiting") == "drive", "Resume checks again even after a timeout");
+            connected = true;
+            waitUntil([&] { return status().value("state") == "complete"; }, "the movie resumes after reconnection");
+            require(requests["/resume-usb-timeout.mp4"].last().value("range").toByteArray()
+                    == "bytes=" + QByteArray::number(bytes) + '-',
+                "reconnecting resumes at the saved prefix");
+            manager.remove(id);
         }
     }
     {
