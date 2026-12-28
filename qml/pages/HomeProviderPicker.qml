@@ -291,10 +291,9 @@ FocusScope {
                     }
                 }
 
-                HoverHandler {
+                RowHoverHandler {
                     id: rowHover
-                    onHoveredChanged: if (hovered)
-                                          list.currentIndex = row.index
+                    onPointed: list.currentIndex = row.index
                 }
                 TapHandler {
                     gesturePolicy: TapHandler.DragThreshold
