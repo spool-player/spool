@@ -754,7 +754,9 @@ bool SourceHub::serversUnavailable() const
         if (!account.enabled || !module || module->native || m_registry->removingAccount(account.id))
             continue;
         remote = true;
-        if (m_registry->phase(account.id) != AccountPhase::Failed && !m_failedListings.contains(account.id))
+        // A running source can fail one slow request and answer the next.
+        if (source(account.id) ? !m_failedListings.contains(account.id)
+                               : m_registry->phase(account.id) != AccountPhase::Failed)
             return false;
     }
     return remote;

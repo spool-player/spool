@@ -69,6 +69,19 @@ SPOOL_TEST_MAIN("source-hub")
     {
         SpoolTests::SearchFixture fixture;
         const auto id = fixture.add("Viewer", "Study");
+        fixture.downloads.setDownloadedFiles({ QVariantMap { { "path", "content://test/film" } } });
+        QCoro::waitFor(fixture.hub.fetchLibraryListing());
+        try {
+            QCoro::waitFor(
+                fixture.hub.call(id, "testResult", { { "kind", "rejection" }, { "message", "operation_timeout" } }));
+        } catch (const std::exception&) {
+        }
+        require(fixture.registry.phase(id) == AccountPhase::Failed && !fixture.hub.serversUnavailable(),
+            "one slow answer does not replace a Home whose libraries were read");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        const auto id = fixture.add("Viewer", "Study");
         fixture.registry.updateConfiguration(id, { { "describeFailure", "offline" } });
         waitUntil([&] { return CredentialStore::load(id).contains("describeFailure"); }, "failed startup saved");
         ProviderRegistry restored(&fixture.database);
