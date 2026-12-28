@@ -237,6 +237,9 @@ public class SpoolActivity extends QtActivity {
     public static void removeEmptyDownloadFolder(ContentResolver resolver, Uri folder)
     {
         try {
+            if (!"com.android.externalstorage.documents".equals(folder.getAuthority())
+                    || !DocumentsContract.getDocumentId(folder).startsWith("primary:"))
+                return;
             final Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, DocumentsContract.getDocumentId(folder));
             try (Cursor files = resolver.query(children, new String[] { DocumentsContract.Document.COLUMN_DOCUMENT_ID }, null, null, null)) {
                 if (files == null || files.moveToFirst() || files.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)
@@ -307,6 +310,30 @@ public class SpoolActivity extends QtActivity {
     // One listing answers for every requested URI and display name. Null
     // means the lookup was inconclusive, an empty string means no match.
     public static String[] findDownloads(ContentResolver resolver, Uri tree, String[] names, CancellationSignal cancel)
+    {
+        final String[] found = listDownloads(resolver, tree, names, cancel);
+        // Only the system storage provider uses volume:path IDs. A missing
+        // movie directory is conclusive if its parent still lists successfully.
+        if (found.length == 0 || found[0] != null || !names[0].startsWith("content://")
+                || !"com.android.externalstorage.documents".equals(tree.getAuthority()))
+            return found;
+        try {
+            final String folder = downloadParent(tree);
+            final String root = DocumentsContract.getTreeDocumentId(tree);
+            final int slash = folder.lastIndexOf('/');
+            if (slash >= root.length() && folder.startsWith(root + "/")) {
+                final Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, folder.substring(0, slash));
+                final String[] entry = listDownloads(resolver, parent, new String[] { tree.toString() }, cancel);
+                if ("".equals(entry[0]))
+                    Arrays.fill(found, "");
+            }
+        } catch (RuntimeException unavailable) {
+            // The grant or the drive may be gone.
+        }
+        return found;
+    }
+
+    private static String[] listDownloads(ContentResolver resolver, Uri tree, String[] names, CancellationSignal cancel)
     {
         final String[] found = new String[names.length];
         try {
