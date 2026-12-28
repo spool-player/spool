@@ -51,6 +51,8 @@ FocusScope {
                                                           !subtitleSettingsVisible && !browsePanelVisible &&
                                                           !queuePanelVisible && !chaptersPanelVisible
     readonly property bool playbackSpeedLocked: syncPlayActive
+    // A group plays at normal speed. What it does to catch up nobody chose.
+    readonly property real chosenSpeed: hasPlayer && !syncPlayActive ? Number(player.effectivePlaybackSpeed || 1) : 1
     readonly property int controlAutohideMs: Number(Settings.values["playback/controlFadeDelaySeconds"] || 4) * 1000
     signal playbackBackRequested(var item)
     signal minimizeRequested
@@ -148,12 +150,15 @@ FocusScope {
                                                                                               0
     // Whether the picture makes room for a panel, rather than lying under it.
     readonly property bool fitsVideo: !smartTvPlatform && !audioOnly && hasPlayer && player.embeddedVideoOutput
+    readonly property rect panelRoom: browsePanelVisible && browsePanel ? browsePanel.room : queuePanelVisible
+                                                                          ? queuePanel.room : chaptersPanelVisible
+                                                                            ? chaptersPanel.room : chrome.menuRoom
+    // Where the picture stays under a panel, its text alone moves clear.
+    readonly property bool fitsText: !fitsVideo && panelRoom.width > 0
     // Where the picture belongs, in shares of this page, and whether nothing of
     // the controls lies on it there.
     readonly property var videoPlace: {
-        const panel = browsePanelVisible ? browsePanel : queuePanelVisible ? queuePanel : chaptersPanelVisible
-                                                                             ? chaptersPanel : null
-        const room = panel ? panel.room : chrome.menuRoom
+        const room = panelRoom
         // A panel as wide as the window leaves nothing worth moving to. Judged
         // with the gutters, or one of two like panels would lose the picture.
         if (!fitsVideo || room.width + 2 * room.x < width * 0.4)
@@ -342,12 +347,25 @@ FocusScope {
     }
     readonly property var overflowUtilityActions: chrome ? chrome.overflowUtilityActions : []
     readonly property real hudReservedHeight: chrome ? chrome.hudReservedHeight : 0
-    readonly property int subtitleBottomClearance: visible && controlsVisible && !subtitleSettingsVisible && !audioOnly
-                                                   && !smartTvPlatform ? Math.round(hudReservedHeight + (
-                                                                                        touchscreenControls
-                                                                                        ? SafeArea.margins.bottom : 0)) :
-                                                                         0
-    onSubtitleBottomClearanceChanged: player.setSubtitleBottomClearance(subtitleBottomClearance)
+    readonly property int subtitleBottomClearance: {
+        if (!visible || subtitleSettingsVisible || audioOnly)
+            return 0
+        const margin = touchscreenControls ? SafeArea.margins.bottom : 0
+        const controls = controlsVisible && (!smartTvPlatform || fitsText) ? hudReservedHeight + margin : 0
+        return Math.round(Math.max(controls, fitsText ? height - panelRoom.y - panelRoom.height : 0))
+    }
+    onSubtitleBottomClearanceChanged: player.setSubtitleBottomClearance(subtitleBottomClearance, fitsText
+                                                                        && panelRoom.width === width)
+    // The panel's width, and how far the Back button reaches from its corner.
+    readonly property rect subtitleSideClearance: {
+        const panel = visible && !audioOnly && fitsText ? width - panelRoom.x - panelRoom.width : 0
+        if (!visible || audioOnly || !controlsVisible)
+            return Qt.rect(panel, 0, 0, 0)
+        return Qt.rect(panel, 0, chrome.x + chrome.backButtonRight + dp(8), chrome.y + chrome.backButtonBottom)
+    }
+    onSubtitleSideClearanceChanged: player.setSubtitleSideClearance(subtitleSideClearance.x, Qt.size(
+                                                                        subtitleSideClearance.width,
+                                                                        subtitleSideClearance.height))
     readonly property var barUtilityActions: utilityActions.filter(action => overflowUtilityActions.indexOf(action) < 0)
     readonly property var overflowTransportActions: chrome ? chrome.overflowTransportActions : []
     readonly property var barTransportActions: transportActions.filter(action => overflowTransportActions.indexOf(

@@ -188,6 +188,8 @@ TestCase {
         property int leftOutSubtitle: -1
         function releaseMpvKeys() {
         }
+        function setSubtitleSideClearance() {
+        }
         function setSubtitleBottomClearance() {
         }
         function setPictureMode(mode) {
