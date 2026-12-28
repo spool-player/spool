@@ -75,9 +75,12 @@ TestCase {
         tryVerify(() => grid.itemAtIndex(0) && grid.itemAtIndex(0).Accessible.name === "")
         accessibilityProbe.setReaderActive(true)
         const spoken = () => accessibilityProbe.names(grid.contentItem).filter(name => name.startsWith("Movie "))
-        tryVerify(() => spoken().length > page.columns)
-        const names = spoken()
-        compare(names.map(name => parseInt(name.slice(6))), names.map((name, index) => index))
+        // A card being made stands in the corner until the grid's next layout.
+        let names = []
+        tryVerify(() => {
+            names = spoken()
+            return names.length > page.columns && names.every((name, index) => name === "Movie " + index)
+        }, 5000, "the cards are read in the order of the screen")
         verify(names.length < grid.count)
         verify(accessibilityProbe.scrollPage(grid.contentItem, true))
         tryVerify(() => spoken().length > 0 && !spoken().includes(names[0]))
