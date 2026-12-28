@@ -94,7 +94,9 @@ StreamingMemoryAllocation allocateStreamingMemory(StreamingCacheTarget baseline,
     const qint64 cacheCommitted = std::max<qint64>(0, committedCacheExtraBytes);
     const qint64 curlCommitted = std::max<qint64>(0, committedCurlExtraBytes);
     const qint64 excess = std::max<qint64>(0, cacheCommitted + curlCommitted - allowance);
-    const qint64 cacheBudget = excess > 0 ? 0 : std::max<qint64>(0, allowance - curlCommitted);
+    // Shrink to what still fits. Falling to the floor over a few MiB would
+    // throw away the history and fill it again a moment later.
+    const qint64 cacheBudget = std::max<qint64>(0, allowance - curlCommitted);
     const qint64 forwardExtra = std::max<qint64>(0, desired.forwardBytes - baseline.forwardBytes);
     const qint64 backExtra = std::max<qint64>(0, desired.backBytes - baseline.backBytes);
     const qint64 desiredExtra = forwardExtra + backExtra;

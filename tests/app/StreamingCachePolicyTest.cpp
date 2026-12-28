@@ -172,6 +172,10 @@ SPOOL_TEST_MAIN("streaming-cache-policy")
         require(
             pressure.cache == baseline && pressure.curlGrantBytes == 0 && pressure.committedExcessBytes == 92 * kMiB,
             "pressure reports draining commitments and admits no new extras");
+        const auto dip
+            = allocateStreamingMemory(baseline, { 96 * kMiB, 48 * kMiB }, 90 * kMiB, 96 * kMiB, 0, 32 * kMiB);
+        require(dip.cache == StreamingCacheTarget { 92 * kMiB, 46 * kMiB } && dip.curlGrantBytes == 0,
+            "a few MiB less shrink the cache by as much, not to the floor");
         const auto unknown = allocateStreamingMemory(baseline, desired, 0, 0, 0, 64 * kMiB);
         require(unknown.cache == baseline && unknown.curlGrantBytes == 0,
             "unknown headroom admits only the configured floor");
