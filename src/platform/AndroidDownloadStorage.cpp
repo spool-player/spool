@@ -289,6 +289,19 @@ bool AndroidDownloadStorage::isMissing(const QUrl& tree, const QUrl& document)
     return files.contains(key) && files.value(key).isEmpty();
 }
 
+void AndroidDownloadStorage::removeEmptyFolder(const QUrl& folder)
+{
+#ifdef Q_OS_ANDROID
+    const auto resolver = contentResolver();
+    const auto uri = androidUri(folder);
+    if (resolver.isValid() && uri.isValid())
+        QJniObject::callStaticMethod<void>("com/sachk/spool/SpoolActivity", "removeEmptyDownloadFolder",
+            "(Landroid/content/ContentResolver;Landroid/net/Uri;)V", resolver.object<jobject>(), uri.object<jobject>());
+#else
+    Q_UNUSED(folder)
+#endif
+}
+
 bool AndroidDownloadStorage::removeFile(const QUrl& document)
 {
 #ifdef Q_OS_ANDROID

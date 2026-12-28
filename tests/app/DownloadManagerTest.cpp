@@ -14,6 +14,7 @@
 #include "providers/local/LocalProvider.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -55,6 +56,14 @@ void waitUntil(const std::function<bool()>& condition, const char *message)
         QThread::msleep(1);
     }
     require(condition(), message);
+}
+QStringList downloadFiles(const QString& root, const QStringList& filter = {})
+{
+    QStringList result;
+    QDirIterator it(root, filter, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext())
+        result.append(QDir(root).relativeFilePath(it.next()));
+    return result;
 }
 QByteArray readFile(const QString& path)
 {
@@ -639,7 +648,7 @@ export function createSource(config, sourceHost) {
         const auto error = fat.statusFor(film).value("error").toString();
         require(requests["/resume-fat.mp4"].isEmpty() && error.contains("FAT32") && error.contains("4 GB"),
             "a single film at the FAT32 limit is refused before the first request");
-        require(QDir(destination).entryList(QDir::Files).isEmpty(), "the size check leaves no empty part behind");
+        require(downloadFiles(destination).isEmpty(), "the size check leaves no empty part behind");
     }
     QString completedId;
     QString completedPath;
@@ -671,6 +680,18 @@ export function createSource(config, sourceHost) {
             downloads->remove(idFor(item));
             return body;
         };
+        {
+            const QString folder = destination + "/Movies/Offline resume-collision";
+            require(QDir().mkpath(folder), "create a user-owned movie folder");
+            QFile existing(folder + "/Offline resume-collision.mp4");
+            require(existing.open(QIODevice::WriteOnly) && existing.write(media) == media.size(), "create a namesake");
+            existing.close();
+            const QString film = start("resume-collision");
+            require(manifestRow(idFor(film)).value("path").toString() != existing.fileName()
+                    && completedBytes(film) == media && readFile(existing.fileName()) == media,
+                "a namesake of the same size survives download and removal");
+            require(existing.remove() && QDir(folder).exists(), "keep a folder the viewer made");
+        }
         for (const QByteArray& name : { QByteArray("resume-publish-retry"), QByteArray("resume-publish-restart"),
                  QByteArray("resume-publish-transient"), QByteArray("resume-publish-lost"),
                  QByteArray("resume-publish-short"), QByteArray("resume-publish-offline"),
@@ -678,6 +699,8 @@ export function createSource(config, sourceHost) {
             const QString film = start(name);
             const QString id = idFor(film);
             const QString finalPath = manifestRow(id).value("path").toString();
+            require(finalPath.endsWith("/Movies/Offline " + name + "/Offline " + name + ".mp4"),
+                "movie folder and filename match");
             const QString part = manifestRow(id).value("temporary").toString();
             require(QDir().mkdir(finalPath), "block publication while the movie is downloading");
             const bool transient = name.endsWith("transient");
@@ -732,6 +755,7 @@ export function createSource(config, sourceHost) {
             }
             require(completedBytes(film) == media && !QFileInfo::exists(part),
                 "publication or replacement delivers the complete film");
+            require(!QFileInfo(finalPath).dir().exists(), "remove prunes the empty movie folder");
             const auto transfers = requests["/" + name + ".mp4"];
             require(transfers.size() == (lost ? 2 : 1) && transfers.last().value("range").toByteArray().isEmpty(),
                 "only confirmed loss triggers a new transfer from zero");
@@ -1144,7 +1168,7 @@ export function createSource(config, sourceHost) {
         downloads->cancelAll();
         for (const auto& queueItem : queueItems)
             downloads->remove(idFor(queueItem));
-        require(QDir(destination).entryList(QDir::Files).isEmpty(), "cancel and remove clean every test partial");
+        require(downloadFiles(destination).isEmpty(), "cancel and remove clean every test partial");
 
         // The list cannot be saved when a download finishes: a newer Spool
         // wrote it meanwhile, or it cannot be read (a folder in its place).
@@ -1171,7 +1195,7 @@ export function createSource(config, sourceHost) {
             }
             completeQueued("/queue-0.mp4");
             waitUntil([&] { return !toastErrors.isEmpty(); }, "the blocked transfer ends");
-            const QStringList files = QDir(destination).entryList({ "*.mp4" }, QDir::Files);
+            const QStringList files = downloadFiles(destination, { "*.mp4" });
             require(unsaved.statusFor(item).value("state") == "complete" && toastErrors == QList<bool> { true }
                     && files.size() == 1 && readFile(QDir(destination).filePath(files.front())) == media,
                 "a finished download is kept when the list cannot be saved");
@@ -1186,7 +1210,7 @@ export function createSource(config, sourceHost) {
                     "the next save lists the finished download");
             }
             unsaved.remove(unsaved.statusFor(item).value("id").toString());
-            require(QDir(destination).entryList({ "*.mp4" }, QDir::Files).isEmpty(), "the kept file can be removed");
+            require(downloadFiles(destination, { "*.mp4" }).isEmpty(), "the kept file can be removed");
         }
     }
     // The server is unreachable when the saved account opens at startup.
@@ -1397,9 +1421,7 @@ export function createSource(config, sourceHost) {
         downloads.pause(last().value("id").toString());
         downloads.retry(failed);
         waitUntil([&] { return downloads.jobs().size() == 1; }, "the old row gives way to the new one");
-        const QStringList parts = QDir(destination).entryList({ "*.part" }, QDir::Files);
-        require(std::none_of(parts.cbegin(), parts.cend(), [&](const QString& part) { return part.contains(failed); }),
-            "and leaves no file behind");
+        require(downloadFiles(destination, { "*resume-fold*.part" }).isEmpty(), "and leaves no file behind");
         downloads.cancelAll();
     }
     {
@@ -1615,6 +1637,9 @@ export function createSource(config, sourceHost) {
         require(toastErrors == QList<bool> { false }, "a completed download reports an informational toast");
         completedId = downloads.statusFor(movie).value("id").toString();
         completedPath = downloads.libraryFiles().front().toMap().value("path").toString();
+        require(completedPath.endsWith(
+                    QString("/Movies/Offline movie/Offline movie - %1p.mp4").arg(quality.value("maxHeight").toInt())),
+            "converted versions follow the title and year");
         require(readFile(completedPath) == media && transcodeRequested,
             "server output is stored exactly, not a playlist or client encode");
         require(downloads.offlineItemId(completedId).startsWith(hub.scoped("spool-downloads", "")),
@@ -1633,8 +1658,8 @@ export function createSource(config, sourceHost) {
         downloads.cancel(cancelledId);
         require(downloads.statusFor(cancelItem).value("state").toString() == "cancelled",
             "cancel is explicit and terminal");
-        require(QDir(destination).entryList(QDir::Files).size() == 1,
-            "cancel deletes partial output without damaging completed files");
+        require(
+            downloadFiles(destination).size() == 1, "cancel deletes partial output without damaging completed files");
         downloads.retry(cancelledId);
         require(downloads.statusFor(cancelItem).value("id").toString() == cancelledId
                 && downloads.statusFor(cancelItem).value("state").toString() == "cancelled",
@@ -1654,7 +1679,7 @@ export function createSource(config, sourceHost) {
                 "failed transfer exposes an actionable status");
             require(downloads.libraryFiles().size() == 1, "failure never publishes a partial to the offline library");
             if (failure == QStringLiteral("truncated")) {
-                require(QDir(destination).entryList({ "*.part" }, QDir::Files).size() == 1,
+                require(downloadFiles(destination, { "*.part" }).size() == 1,
                     "interrupted transfer retains its partial for retry");
                 downloads.remove(downloads.statusFor(item).value("id").toString());
             }
@@ -1694,6 +1719,9 @@ export function createSource(config, sourceHost) {
             waitUntil([&] { return downloads.statusFor(multiEp1).value("state").toString() == "complete"; },
                 "first multi-episode download completes");
             const QString multiJobId = downloads.statusFor(multiEp1).value("id").toString();
+            require(downloadFiles(destination)
+                        .contains("Shows/Split Show/Season 01/Split Show S01E01-E02 Part One _ Part Two.mp4"),
+                "a double episode includes both episode numbers and a safe title");
             const int jobsBeforeDuplicate = downloads.jobs().size();
             downloads.start(multiEp2, multiOption);
             waitUntil(

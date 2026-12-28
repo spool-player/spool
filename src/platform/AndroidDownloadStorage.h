@@ -32,6 +32,7 @@ public:
     static QHash<QString, QUrl> findFiles(
         const QUrl& tree, const QStringList& names, const QJniObject *cancel = nullptr);
     static bool isMissing(const QUrl& tree, const QUrl& document);
+    static void removeEmptyFolder(const QUrl& folder);
     static bool removeFile(const QUrl& document);
 
 signals:
