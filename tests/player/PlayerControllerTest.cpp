@@ -1320,7 +1320,7 @@ struct PlayerControllerTestAccess {
         PlayerController player(&window, nullptr, nullptr, {});
         player.m_idleStreamingMemoryTimer.stop();
         player.m_idleMpvPreparationEnabled = false;
-        player.m_streamingOptions.allowExtraMemory = true;
+        player.m_streamingOptions.manualMemory = false;
         const auto settle = [&] {
             QElapsedTimer deadline;
             deadline.start();
@@ -1349,6 +1349,19 @@ struct PlayerControllerTestAccess {
             "a periodic sample reads free memory off the interface thread");
         require(player.m_extraMemoryAllowanceBytes > 0, "a periodic sample still reaches the memory budget");
 
+        player.m_memoryProbe = [] { return PlatformStreamingMemoryState { 64 * gib, true }; };
+        player.setMaxExtraStreamingMemoryMiB(32);
+        player.setManualStreamingMemory(true);
+        require(player.m_extraMemoryAllowanceBytes == 32 * 1024 * 1024, "manual memory caps the shared allowance");
+        player.setMaxExtraStreamingMemoryMiB(0);
+        player.updateStreamingMemoryGrant();
+        require(player.m_extraMemoryAllowanceBytes == 0, "None turns off extra borrowing");
+        player.setManualStreamingMemory(false);
+        require(player.m_extraMemoryAllowanceBytes > 0, "automatic ignores the last manual amount");
+        player.m_memoryProbe = [&] {
+            release.acquire();
+            return PlatformStreamingMemoryState { 64 * gib, true };
+        };
         player.sampleStreamingMemory();
         player.m_memoryProbe = [] { return PlatformStreamingMemoryState {}; };
         player.updateStreamingMemoryGrant();

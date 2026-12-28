@@ -469,7 +469,7 @@ void SettingsController::preparePlayback(const QString& accountId)
     m_player->setMaxStreamingThreads(get("playback/maxStreamingThreads").toInt());
     m_player->setForceStreamingThreads(get("playback/forceStreamingThreads").toBool());
     m_player->setStreamingExplore(get("playback/streamingExplore").toBool());
-    m_player->setStreamingMemoryLoan(get("playback/streamingMemoryLoan").toBool());
+    m_player->setManualStreamingMemory(get("playback/manualStreamingMemory").toBool());
     m_player->setMaxExtraStreamingMemoryMiB(get("playback/maxExtraStreamingMemoryMiB").toInt());
     m_player->setStreamingHttpVersion(get("playback/streamingHttpVersion").toString());
     m_player->setStreamingReceiveWindowMode(get("playback/streamingReceiveWindowMode").toString());
@@ -1715,9 +1715,9 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
         if (m_player)
             m_player->setStreamingExplore(value.toBool());
         break;
-    case SettingTarget::StreamingMemoryLoan:
+    case SettingTarget::ManualStreamingMemory:
         if (m_player)
-            m_player->setStreamingMemoryLoan(value.toBool());
+            m_player->setManualStreamingMemory(value.toBool());
         break;
     case SettingTarget::MaxExtraStreamingMemory:
         if (m_player)

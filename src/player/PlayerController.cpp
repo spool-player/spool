@@ -4374,18 +4374,18 @@ void PlayerController::setStreamingExplore(bool enabled)
     m_streamingOptions.explore = enabled;
 }
 
-void PlayerController::setStreamingMemoryLoan(bool enabled)
+void PlayerController::setManualStreamingMemory(bool enabled)
 {
-    if (m_streamingOptions.allowExtraMemory == enabled)
+    if (m_streamingOptions.manualMemory == enabled)
         return;
-    m_streamingOptions.allowExtraMemory = enabled;
+    m_streamingOptions.manualMemory = enabled;
     m_demuxerCacheScaler = StreamingCacheScaler {};
     updateStreamingMemoryGrant();
 }
 
 void PlayerController::setMaxExtraStreamingMemoryMiB(int size)
 {
-    m_streamingOptions.maxExtraBytes = qBound(0, size, 128) * 1024LL * 1024;
+    m_streamingOptions.maxExtraBytes = qBound(0, size, 1024) * 1024LL * 1024;
 }
 
 void PlayerController::setStreamingReceiveWindowMode(const QString& mode)
@@ -6140,21 +6140,19 @@ void PlayerController::applyStreamingMemory(
         .availableMemoryBytes = memory.availableBytes,
         .availableMemoryKnown = memory.available,
         .constrainedDevice = constrained,
-        .autoScaleEnabled = options.allowExtraMemory,
+        .autoScaleEnabled = false,
         .configuredForwardBytes = m_forwardCacheSizeMiB > 0 ? qint64(m_forwardCacheSizeMiB) * mib : 0,
     };
-    const bool automatic = input.autoScaleEnabled;
-    input.autoScaleEnabled = false;
     const StreamingCacheTarget baseline = computeStreamingCacheTarget(input);
     const qint64 baselineBytes = baseline.forwardBytes + baseline.backBytes;
-    input.autoScaleEnabled = automatic;
+    input.autoScaleEnabled = true;
     if (m_demuxerUsageKnown && m_appliedDemuxerTarget) {
         const qint64 limit = m_appliedDemuxerTarget->forwardBytes + m_appliedDemuxerTarget->backBytes;
         input.residentExtraBytes = std::max<qint64>(0, std::min(m_committedDemuxerBytes, limit) - baselineBytes);
     }
     const StreamingCacheTarget desiredCache = computeStreamingCacheTarget(input);
     const qint64 headroom = streamingMemoryAllowance(input);
-    const qint64 allowance = options.maxExtraBytes > 0 ? std::min(headroom, options.maxExtraBytes) : headroom;
+    const qint64 allowance = options.manualMemory ? std::min(headroom, options.maxExtraBytes) : headroom;
     qint64 committedCache = m_demuxerUsageKnown
         ? m_committedDemuxerBytes
         : (m_appliedDemuxerTarget ? m_appliedDemuxerTarget->forwardBytes + m_appliedDemuxerTarget->backBytes

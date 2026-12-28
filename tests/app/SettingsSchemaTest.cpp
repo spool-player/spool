@@ -293,6 +293,16 @@ void normalizersPreservePersistedValueSemantics()
         QStringLiteral("streaming bitrate above the ceiling was not clamped"));
     require(serializedSettingValue(bitrate, QStringLiteral("42")) == QStringLiteral("42"),
         QStringLiteral("in-range streaming bitrate was not serialized unchanged"));
+    const auto& manualMemory = requiredSpec(QStringLiteral("playback/manualStreamingMemory"));
+    const auto& memoryLimit = requiredSpec(QStringLiteral("playback/maxExtraStreamingMemoryMiB"));
+    require(manualMemory.type == SettingType::Toggle && !settingDefaultValue(manualMemory).toBool(),
+        QStringLiteral("streaming memory defaults to automatic"));
+    require(memoryLimit.type == SettingType::Select && QLatin1String(memoryLimit.dependsOnKey) == manualMemory.key
+            && QLatin1String(memoryLimit.dependsOnValue) == QLatin1String("true")
+            && choiceValues(memoryLimit).contains(QStringLiteral("0")) && settingDefaultValue(memoryLimit).toInt() > 0,
+        QStringLiteral("a manual choice can disable borrowing or set a positive limit"));
+    require(normalizedSettingValue(memoryLimit, 24) == settingDefaultValue(memoryLimit),
+        QStringLiteral("an old slider value outside the choices uses the default"));
     const SettingSpec& forwardCache = requiredSpec(QStringLiteral("playback/forwardCacheSizeMiB"));
     require(forwardCache.type == SettingType::Slider && forwardCache.minimum == 16 && forwardCache.maximum == 2048,
         QStringLiteral("forward cache should span 16-2048 MB"));

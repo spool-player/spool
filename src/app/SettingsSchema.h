@@ -58,7 +58,7 @@ enum class SettingTarget {
     MpvLogLevel,
     LogPlayerStats,
     StreamingExplore,
-    StreamingMemoryLoan,
+    ManualStreamingMemory,
     MaxExtraStreamingMemory,
     StreamingReceiveWindowMode,
     StreamingHttpVersion,

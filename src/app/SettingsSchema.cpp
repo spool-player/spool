@@ -136,6 +136,10 @@ namespace {
     constexpr SettingChoice kSubtitleBackgroundChoices[] = { { "transparent", "None" },
         { "translucent", "Translucent black" }, { "opaque", "Solid black" }, { "custom", "Custom box" } };
 
+    constexpr SettingChoice kStreamingMemoryChoices[] = { { "0", "None" }, { "16", "16 MB" }, { "32", "32 MB" },
+        { "64", "64 MB" }, { "128", "128 MB (about 1 min at 18 Mbps)" }, { "256", "256 MB (about 2 min at 18 Mbps)" },
+        { "512", "512 MB (about 4 min at 18 Mbps)" }, { "1024", "1024 MB (about 8 min at 18 Mbps)" } };
+
     constexpr SettingChoice kButtonActionChoices[] = { { "none", "No action" }, { "togglePause", "Play / Pause" },
         { "toggleSubs", "Toggle subtitles" }, { "cycleSubs", "Cycle subtitles" }, { "cycleAudio", "Cycle audio track" },
         { "queuePrevious", "Previous queue item" }, { "queueNext", "Next queue item" },
@@ -415,7 +419,7 @@ namespace {
             QStringLiteral("settings/toneMappingVisualization"), QStringLiteral("shell/latencyGuard"),
             QStringLiteral("shell/latencyOverlay"), QStringLiteral("theme/antialiasedText"),
             QStringLiteral("theme/renderMode"), QStringLiteral("playback/streamingExplore"),
-            QStringLiteral("playback/streamingMemoryLoan"), QStringLiteral("playback/streamingHttpVersion"),
+            QStringLiteral("playback/manualStreamingMemory"), QStringLiteral("playback/streamingHttpVersion"),
             QStringLiteral("playback/streamingReceiveWindowMode"),
             QStringLiteral("playback/maxExtraStreamingMemoryMiB"),
             // Tied to this device's receiver and storage, but kept with it in sync.
@@ -670,18 +674,16 @@ const QVector<SettingSpec>& settingSpecs()
                 .perServer()
                 .advanced()
                 .whenSetTo("playback/threadedStreaming", "true"),
-            toggleSpec("playback/streamingMemoryLoan", "Streaming", "Use spare memory for streaming",
-                "Temporarily borrow available memory without reducing the read-ahead buffer", true,
-                SettingTarget::StreamingMemoryLoan)
+            toggleSpec("playback/manualStreamingMemory", "Streaming", "Set my own memory limit",
+                "Otherwise Spool chooses how much spare memory to use", false, SettingTarget::ManualStreamingMemory)
+                .perServer()
+                .advanced(),
+            selectSpec("playback/maxExtraStreamingMemoryMiB", "Streaming", "Extra streaming memory",
+                "Used for buffering. Spool uses less when memory is low.", "128", kStreamingMemoryChoices,
+                SettingTarget::MaxExtraStreamingMemory)
                 .perServer()
                 .advanced()
-                .whenSetTo("playback/threadedStreaming", "true"),
-            sliderSpec("playback/maxExtraStreamingMemoryMiB", "Streaming", "Extra streaming memory limit",
-                "Shared by automatic cache growth and network buffers. Zero chooses a device-appropriate limit", "0", 0,
-                128, 8, "MB", SettingTarget::MaxExtraStreamingMemory)
-                .perServer()
-                .advanced()
-                .whenSetTo("playback/threadedStreaming", "true"),
+                .whenSetTo("playback/manualStreamingMemory", "true"),
             selectSpec("playback/streamingHttpVersion", "Streaming", "HTTP version",
                 "Uses a supported lower version if the server or this build cannot use your preference", "auto",
                 kStreamingHttpChoices, SettingTarget::StreamingHttpVersion)

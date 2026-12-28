@@ -496,7 +496,7 @@ public:
     void setMpvLogLevel(const QString& level);
     void setLogPlayerStats(bool enabled);
     void setStreamingExplore(bool enabled);
-    void setStreamingMemoryLoan(bool enabled);
+    void setManualStreamingMemory(bool enabled);
     void setMaxExtraStreamingMemoryMiB(int size);
     void setStreamingReceiveWindowMode(const QString& mode);
     void setStreamingHttpVersion(const QString& mode);

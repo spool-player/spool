@@ -83,7 +83,7 @@ public:
         int maxRequests = 8;
         int fixedRequests = 0;
         bool explore = true;
-        bool allowExtraMemory = true;
+        bool manualMemory = false;
         qint64 maxExtraBytes = 0;
         int receiveMode = 1;
         qint64 receiveBytes = 0;
