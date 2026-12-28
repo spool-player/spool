@@ -680,6 +680,8 @@ AppController::AppController(
     connect(m_player, &PlayerController::playbackInterrupted, this,
         [this](
             const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute, bool paused) {
+            if (noteBrokenCopy(itemId, positionTicks, paused))
+                return;
             if (itemId.isEmpty() || itemId != m_activePlaybackItem.id || replacing() || m_openingReplaced)
                 return;
             if (!m_activePlaybackLive && positionTicks > 0)
@@ -805,6 +807,8 @@ AppController::AppController(
     connect(m_player, &PlayerController::playbackLoadFailed, this,
         [this](const QString& itemId, qint64 positionTicks, const QString& message, bool retryableCodecFailure,
             std::optional<bool> retryMute, bool paused) {
+            if (noteBrokenCopy(itemId, positionTicks, paused))
+                return;
             // A newer start took its place, on its way or failed since.
             if (replacing() || m_openingReplaced)
                 return;
@@ -2394,12 +2398,15 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 session = std::move(*resolved);
                 if (!switchingFromRuntime)
                     break;
-                // The first copy still plays. Map its latest moment into the other cut.
+                // Map the latest moment in the first copy into the other cut.
                 co_await m_settings->applyDeferredTrackDefaults();
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     co_return;
-                const auto position = SourceRanking::mapPosition(
-                    playbackPositionTicks(m_player->positionSeconds()), *switchingFromRuntime, playItem.runtimeTicks);
+                if (!m_attempt || !m_attempt->switchingFrom)
+                    co_return;
+                const auto ticks = m_player->sessionActive() ? playbackPositionTicks(m_player->positionSeconds())
+                                                             : m_attempt->switchingFrom->positionTicks;
+                const auto position = SourceRanking::mapPosition(ticks, *switchingFromRuntime, playItem.runtimeTicks);
                 if (position >= session.timelineOriginTicks) {
                     session.startTimeTicks = m_retryPositionTicks = position;
                     break;
@@ -2517,8 +2524,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_retryStart = PlayStart::Rejoin;
     const bool starting = attemptPlays(playItem.id);
     m_openingReplaced = false;
-    if (switchingFromRuntime)
-        startPaused = m_player->pauseRequested();
+    if (switchingFromRuntime && m_attempt && m_attempt->switchingFrom) {
+        startPaused = m_player->sessionActive() ? m_player->pauseRequested() : m_attempt->switchingFrom->paused;
+        m_attempt->switchingFrom.reset();
+    }
     m_player->play(session, startPaused, start != PlayStart::Fresh, parkedSeek);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
@@ -3273,6 +3282,10 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
         ? m_playQueue->nextUnplayedEpisode(m_activePlaybackItem)
         : MovieItem {};
     m_itemState->recordPlaybackStopped(m_activePlaybackItem, itemId, positionTicks, watched, successor, reportId);
+    if (reachedEnd && m_attempt && m_attempt->switchingFrom && m_attempt->switchingFrom->itemId == itemId) {
+        cancelPendingPlaybackRequests();
+        return;
+    }
     if (itemId == m_activePlaybackItem.id && !m_activePlaybackLive && positionTicks > 0)
         m_retryPositionTicks = watched ? 0 : positionTicks;
     if (!reachedEnd || m_activePlaybackItem.id != itemId || beforeOpening()) {

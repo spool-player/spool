@@ -555,6 +555,7 @@ private:
     };
     SourceAnalysis typedSourceAnalysis() const;
     void connectSourceSwitching();
+    bool noteBrokenCopy(const QString& itemId, qint64 positionTicks, bool paused);
     void observeBuffering();
     void offerBetterSource(const QString& itemId);
     void setBufferingPrompt(const QVariantMap& prompt);
