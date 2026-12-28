@@ -3,6 +3,7 @@ import QtTest
 import "../../qml/pages" as Pages
 import "../../qml/theme"
 import "ScreenshotUtils.js" as Screenshots
+import "SurfaceTestUtils.js" as Utils
 
 TestCase {
     id: testCase
@@ -141,6 +142,7 @@ TestCase {
 
     function cleanup() {
         Screenshots.resetMetrics(Metrics, testCase)
+        testCase.scale = 1
         testCase.width = 1920
         testCase.height = 1080
     }
@@ -471,9 +473,10 @@ TestCase {
 
     function test_policyPickerByTouch() {
         Screenshots.applySize(Metrics, Screenshots.sizes[0], testCase)
-        // The sheet lies on the bottom edge, which has to be on the screen.
-        testCase.width = 412
-        testCase.height = 720
+        testCase.width = Metrics.viewportWidth
+        testCase.height = Metrics.viewportHeight
+        // The sheet moves out of the page to the outermost item.
+        Utils.fitToWindow(testCase)
         setInfo({})
         const page = createPage()
         const row = findChild(page, "updatePolicy")

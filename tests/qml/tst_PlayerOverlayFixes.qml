@@ -2201,6 +2201,7 @@ TestCase {
         player.positionSeconds = 0
         player.durationSeconds = 4000
         const overlay = createTemporaryObject(routedPlayer, testCase).activeTarget.requireOverlay()
+        Utils.fitToWindow(overlay)
         overlay.openMenu("goTo")
         const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
         tryVerify(() => menu.itemAtIndex(3) !== null)
@@ -2374,6 +2375,7 @@ TestCase {
             Platform.touchscreen = data.touch
             timeProfile(data.touch ? 412 : 1280, data.touch ? 915 : 800, data.touch ? 150 : 100)
             const overlay = createTemporaryObject(overlayComponent, testCase)
+            Utils.fitToWindow(overlay)
             player.durationSeconds = 7200
             overlay.openMenu("goTo")
             const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
@@ -3063,6 +3065,7 @@ TestCase {
                                                       height: 760
                                                   })
             verify(overlay)
+            Utils.fitToWindow(overlay)
             overlay.controlsVisible = true
             overlay.focusZone = "actions"
             overlay.actionIndex = overlay.barActions.indexOf("queue")
