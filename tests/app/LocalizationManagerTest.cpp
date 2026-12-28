@@ -191,6 +191,9 @@ void persistedAndSystemLocalesResolve()
                                                                     : QStringLiteral("en-US");
         require(manager.currentLocale() == expected, "startup did not resolve the stored/system locale");
         require(manager.useSystemLocale() == system, "startup selected the wrong system mode");
+        if (system)
+            require(QLocale().timeFormat(QLocale::ShortFormat) == QLocale::system().timeFormat(QLocale::ShortFormat),
+                "the system clock keeps its short time format even with a fallback catalog");
     }
 }
 
@@ -234,6 +237,8 @@ void switchingSignalsAndLifetime()
             : QLocale::system().name() == QLatin1String("en_AU")                    ? QStringLiteral("en-AU")
                                                                                     : QStringLiteral("en-US");
         require(manager->currentLocale() == expected, "system selection did not use the supported fallback");
+        require(QLocale().timeFormat(QLocale::ShortFormat) == QLocale::system().timeFormat(QLocale::ShortFormat),
+            "switching back to System restores the viewer’s clock");
         manager->useSystemDefault();
         require(signalCount == before + 2, "direct system selection did not notify exactly once");
         delete manager;
