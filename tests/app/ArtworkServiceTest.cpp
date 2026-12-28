@@ -716,8 +716,10 @@ void budgetComesBack(quint32 seed)
             service->setMetered(random.bounded(2));
         else if (action < 95)
             service->setDownloadLimit(random.bounded(2) * 32);
-        else if (action < 97)
+        else if (action < 96)
             server.hangUp();
+        else if (action < 98)
+            server.most = random.bounded(2) * 6;
         else
             server.encoding = QList<QByteArray> { "", "chunked", "deflate" }[random.bounded(3)];
         pump(random.bounded(12));
@@ -737,6 +739,7 @@ void budgetComesBack(quint32 seed)
         "everything asked for settles");
 
     server.encoding.clear();
+    server.most = 0;
     service->clearCache();
     QStringList urls;
     for (int i = 0; i < 24; ++i)
