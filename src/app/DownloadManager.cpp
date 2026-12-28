@@ -1543,6 +1543,10 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
                 failed();
                 co_return;
             }
+#if defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
+            if (folder == QDir(destination).filePath(names.first()))
+                excludeFromBackup(folder);
+#endif
         }
         if (!job->createdFolders.contains(folder) && (created || std::ranges::any_of(m_jobs, [&](const auto& other) {
                 return other->createdFolders.contains(folder);
