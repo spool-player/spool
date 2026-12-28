@@ -21,7 +21,7 @@
     <name>Spool</name>
   </developer>
   <releases>
-    <release version="0.13.0" date="2026-12-30">
+    <release version="0.13.0" date="2026-12-29">
       <description><p>Spool now explains why a browser download failed and keeps your place on the page while you choose where to save the file.</p></description>
     </release>
     <release version="0.12.0" date="2026-12-13">
