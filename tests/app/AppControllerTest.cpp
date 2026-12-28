@@ -72,6 +72,7 @@ struct AppControllerTestAccess {
 
 namespace {
 using SpoolTests::require;
+using SpoolTests::turn;
 using SpoolTests::waitUntil;
 
 class Fixture {
@@ -543,14 +544,6 @@ export function createSource(configuration, sourceHost) {
         });
     }
 };
-
-void turn(int milliseconds)
-{
-    QElapsedTimer elapsed;
-    elapsed.start();
-    while (elapsed.elapsed() < milliseconds)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-}
 
 void remoteShuffleKeepsPositionWithItsItem()
 {

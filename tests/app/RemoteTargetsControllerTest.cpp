@@ -2,16 +2,15 @@
 #include "../providers/ProviderFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
 #include "provider/SourceHub.h"
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QTimer>
 #include <algorithm>
 #include <cstdlib>
@@ -44,12 +43,7 @@ using Access = RemoteTargetsControllerTestAccess;
 using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message, int deadline = 5000)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!condition() && timer.elapsed() < deadline) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
+    SpoolTests::waitForEvent(condition, deadline);
     require(condition(), message);
 }
 void elapse(int milliseconds)

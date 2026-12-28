@@ -17,7 +17,6 @@
 
 #include <QDataStream>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -68,6 +67,7 @@ struct PlayProblemTestAccess {
 
 namespace {
 using SpoolTests::require;
+using SpoolTests::turn;
 using SpoolTests::waitUntil;
 
 bool writeSilentWav(const QString& path, int seconds)
@@ -99,14 +99,6 @@ void leavePage(AppController& app)
 void signInEnds(AppController& app, const QString& accountId, bool signedIn)
 {
     app.playAfterSignIn(accountId, signedIn);
-}
-
-void turn(int milliseconds)
-{
-    QElapsedTimer elapsed;
-    elapsed.start();
-    while (elapsed.elapsed() < milliseconds)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 }
 
 // Two accounts with the same film, or three. `mode` decides how resolve

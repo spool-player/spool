@@ -1,6 +1,7 @@
 #include "LiveServerSession.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/LiveSessionOpener.h"
 #include "cache/DatabaseManager.h"
 #include "common/RequestGeneration.h"
@@ -10,7 +11,6 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
-#include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -56,14 +56,14 @@ qint64 readLiveStream(QNetworkAccessManager& network, PlaybackSource *playback, 
     }
     QNetworkReply *reply = network.get(request);
     QByteArray bytes;
-    QElapsedTimer reading;
-    reading.start();
     // A transcode that restarts on a cached probe analyses a few seconds
     // of the channel before its first bytes.
-    while (reading.elapsed() < 10000 && bytes.size() < 256 * 1024 && !reply->isFinished()) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        bytes += reply->readAll();
-    }
+    SpoolTests::waitForEvent(
+        [&] {
+            bytes += reply->readAll();
+            return bytes.size() >= 256 * 1024 || reply->isFinished();
+        },
+        10000);
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     reply->abort();
     reply->deleteLater();

@@ -1,4 +1,5 @@
 #include "automation/OpenHandOff.h"
+#include "TestWait.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -9,6 +10,7 @@
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -47,24 +49,32 @@ SPOOL_TEST_MAIN("open-hand-off")
 
     // A second launch is another process; here it is another thread, while the
     // running app keeps its event loop.
+    const auto runClient = [](QThread *thread, const std::function<void()>& meanwhile = {}) {
+        QEventLoop loop;
+        QObject::connect(thread, &QThread::finished, &loop, &QEventLoop::quit);
+        thread->start();
+        if (meanwhile)
+            meanwhile();
+        if (!thread->isFinished())
+            loop.exec();
+        thread->wait();
+    };
     const auto launch = [&](const QList<QUrl>& urls, const QString& directory, std::chrono::milliseconds wait,
                             const std::function<void()>& meanwhile = {}) {
         HandOff outcome = HandOff::Unreachable;
         std::unique_ptr<QLockFile> lock;
         const std::unique_ptr<QThread> second(
             QThread::create([&] { outcome = handOffOpenRequest(urls, directory, lock, wait); }));
-        second->start();
-        if (meanwhile)
-            meanwhile();
-        while (!second->isFinished())
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        runClient(second.get(), meanwhile);
         return outcome;
     };
     const auto settle = [&](qsizetype expected) {
         QElapsedTimer clock;
         clock.start();
-        while (clock.elapsed() < (received.size() < expected ? 5000 : 200))
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        SpoolTests::waitForEvent([&] { return received.size() >= expected; }, 5000);
+        const auto left = 200 - clock.elapsed();
+        if (left > 0)
+            SpoolTests::turn(left);
         return received.size() == expected;
     };
     const QList<QUrl> film { QUrl(QStringLiteral("file:///media/a%20film.mkv")),
@@ -109,9 +119,7 @@ SPOOL_TEST_MAIN("open-hand-off")
             reply = LocalControl::request(running, QStringLiteral("open-urls"),
                 { { QStringLiteral("urls"), QJsonArray { film.first().toString(), bad } } });
         }));
-        client->start();
-        while (!client->isFinished())
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        runClient(client.get());
         require(reply.contains(QStringLiteral("error")) && !reply.value(QStringLiteral("ok")).toBool() && settle(3),
             "a request with an entry that is no address is refused whole");
     }
