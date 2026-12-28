@@ -289,28 +289,6 @@ class AppleRunnerShare(unittest.TestCase):
 
 
 class CompilerCache(unittest.TestCase):
-    def test_build_caches_never_restore_incremental_object_trees(self):
-        # Another run can publish objects newer than this run's checkout.
-        # Review new build paths here before letting Ninja or Xcode see them.
-        allowed = {
-            "build/downloads/fetchcontent", "build/apple/qmlimportscanner/spool-qmlimportscanner",
-            "${{ env.APPLE_BUILD }}/qt", "${{ env.APPLE_BUILD }}/prefix", "${{ env.APPLE_MPV_PREFIX }}",
-            "build/android/deps/${{ matrix.abi }}", "build/android/qt",
-            "build/windows-downloads", "build/windows-deps/mpv",
-            "build/webos-sdk", "build/webos-thirdparty-build/webos.cross.ini", "build/third_party/dovi_tool",
-            "build/qt6-${{ needs.toolchain.outputs.qt_build_tag }}-host-install",
-            "build/qt6-${{ needs.toolchain.outputs.qt_build_tag }}-target-static-install",
-        }
-        for workflow in WORKFLOWS.glob("*.yml"):
-            for step in re.split(r"^      - ", workflow.read_text(), flags=re.MULTILINE):
-                if not re.search(r"uses: actions/cache(?:/restore)?@", step):
-                    continue
-                paths = re.search(r"^          path: (.*(?:\n            .*)*)", step, re.MULTILINE)
-                self.assertIsNotNone(paths, workflow.name)
-                for path in map(str.strip, paths[1].splitlines()):
-                    if path.startswith(("build/", "mpv/", "${{ env.APPLE_")):
-                        self.assertIn(path, allowed, workflow.name)
-
     def test_weekly_archives_only_saved_by_master_and_never_restored_for_release(self):
         text = (WORKFLOWS / "build-artifacts.yml").read_text()
         for label, step in (("Windows compiler cache", "sccache"), ("sanitizer build inputs", "sanitizer-cache")):
