@@ -45,7 +45,7 @@ class DownloadManager final : public QObject {
     // What a download can still use in the download folder, or -1 if unknown.
     Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY changed)
 public:
-    enum class Storage { Selectable, Private };
+    enum class Storage { Selectable, Private, Purgeable };
     static Storage platformStorage();
     using DocumentLookup = QHash<QString, QUrl> (*)(const QUrl& folder, const QStringList& names);
     DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustController *trust = nullptr,

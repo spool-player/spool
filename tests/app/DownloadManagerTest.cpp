@@ -224,6 +224,60 @@ static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie)
     require(restored.destination() == third + "/downloads", "a relative folder follows the data on desktop too");
 }
 
+static void reclaimedDownloads(Spool::SourceHub& hub, const QString& movie)
+{
+    using namespace Spool;
+    QTemporaryDir root;
+    require(root.isValid(), "private download directory");
+    const auto previous = qgetenv("SPOOL_DATA_HOME");
+    qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
+    const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString file = root.filePath("downloads/Film-" + id + ".mp4");
+    const auto list = root.filePath("downloads.json");
+    const auto write = [](const QString& path, const QByteArray& data) {
+        QFile out(path);
+        require(out.open(QIODevice::WriteOnly) && out.write(data) == data.size(), "write eviction fixture");
+    };
+    const QJsonObject row { { "id", id }, { "itemId", movie }, { "path", file }, { "state", "complete" } };
+    write(list, QJsonDocument(QJsonObject { { "version", 3 }, { "jobs", QJsonArray { row } } }).toJson());
+    const auto storage = DownloadManager::Storage::Purgeable;
+    {
+        DownloadManager downloads(&hub, root.path(), nullptr, nullptr, storage);
+        downloads.setMetered(true);
+        require(downloads.statusFor(movie).value("missing") == "file",
+            "a reclaimed folder offers Retry instead of waiting for a drive");
+        downloads.retry(id);
+        require(downloads.statusFor(movie).value("waiting") == "wifi", "Retry queues the missing film");
+    }
+    require(QDir().mkpath(root.filePath("downloads")), "download directory returns");
+    write(file, "movie");
+    const auto part = file + ".part";
+    write(part, "part");
+    const auto unrelated = root.filePath("downloads/Film.mp4");
+    write(unrelated, "mine");
+    write(list, QJsonDocument(QJsonObject { { "version", 3 }, { "jobs", QJsonArray { row } } }).toJson());
+    {
+        DownloadManager listed(&hub, root.path(), nullptr, nullptr, storage);
+    }
+    require(QFile::exists(file) && QFile::exists(part), "a listed job keeps both files");
+    write(list, R"({"version":99})");
+    {
+        DownloadManager newer(&hub, root.path(), nullptr, nullptr, storage);
+    }
+    require(QFile::exists(file) && QFile::exists(part), "a newer list keeps its files");
+    require(QFile::remove(list), "the list is reclaimed");
+    {
+        DownloadManager selectable(&hub, root.path(), nullptr, nullptr, DownloadManager::Storage::Selectable);
+    }
+    require(QFile::exists(file) && QFile::exists(part), "selectable storage never sweeps unlisted files");
+    {
+        DownloadManager reclaimed(&hub, root.path(), nullptr, nullptr, storage);
+    }
+    require(!QFile::exists(file) && !QFile::exists(part) && QFile::exists(unrelated),
+        "only orphaned job files in the private cache are removed");
+    qputenv("SPOOL_DATA_HOME", previous);
+}
+
 SPOOL_TEST_MAIN("download-manager")
 {
     QCoreApplication app(argc, argv);
@@ -495,6 +549,7 @@ export function createSource(config, sourceHost) {
     QObject::connect(&registry, &ProviderRegistry::componentRequested, &app,
         [&](QObject *context) { pickers.push_back(qobject_cast<ProviderUiContext *>(context)); });
     const QString movie = hub.scoped(account, "movie");
+    reclaimedDownloads(hub, movie);
     movedDownloadFolder(hub, movie);
     QString completedId;
     QString completedPath;
