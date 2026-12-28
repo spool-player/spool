@@ -56,6 +56,7 @@ public:
     explicit SourceHub(ProviderRegistry *registry, QObject *parent = nullptr);
     ~SourceHub() override;
     bool offline() const;
+    void setInUse(std::function<QStringList()> accounts);
     bool serversUnavailable() const;
     Q_INVOKABLE void retryServers();
 

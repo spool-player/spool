@@ -141,6 +141,72 @@ SPOOL_TEST_MAIN("source-hub")
         require(!context.findChild<QTimer *>()->isActive(), "a connected system needs no second look");
     }
     {
+        // Tried in vain while offline: the network's return tries once more.
+        SpoolTests::SearchFixture fixture;
+        const auto id = fixture.add("Viewer", "Study");
+        fixture.registry.updateConfiguration(id, { { "describeFailure", "offline" } });
+        waitUntil([&] { return CredentialStore::load(id).contains("describeFailure"); }, "failed startup saved");
+        ProviderRegistry restored(&fixture.database);
+        restored.setInstallDirectory(fixture.directory.filePath("providers"));
+        restored.loadModules();
+        SourceHub hub(&restored);
+        restored.networkChanged(false);
+        QCoro::waitFor(restored.restore());
+        restored.tryToConnect();
+        waitUntil([&] { return restored.phase(id) == AccountPhase::Failed; }, "nothing answers yet");
+        int starts = 0;
+        QObject::connect(&restored, &ProviderRegistry::accountChanged, &hub,
+            [&](const AccountTransition& change) { starts += change.to == AccountPhase::Starting; });
+        restored.networkChanged(true);
+        waitUntil([&] { return starts == 1; }, "the network's return starts what failed without it");
+        waitUntil([&] { return restored.phase(id) == AccountPhase::Failed; }, "the second start settles");
+        restored.networkChanged(true);
+        QCoreApplication::processEvents();
+        require(starts == 1, "the same news again starts nothing");
+    }
+    {
+        // A sign-in is typed over minutes, and its page says itself when the
+        // server does not answer.
+        SpoolTests::SearchFixture fixture;
+        auto& registry = fixture.registry;
+        fixture.add("Viewer", "Study");
+        registry.networkChanged(true);
+        const QPointer<QObject> open = registry.beginSetup("fixture.test");
+        require(open, "a sign-in opens");
+        registry.networkChanged(false);
+        waitUntil([&] { return registry.offline(); }, "loss during a sign-in");
+        QCoreApplication::processEvents();
+        require(open && !open->property("closed").toBool(), "a gap leaves an open sign-in alone");
+        require(registry.beginSetup("fixture.test"), "a sign-in still opens offline");
+    }
+    {
+        // A server on this computer needs no network.
+        SpoolTests::SearchFixture fixture;
+        const auto id = fixture.add("Viewer", "Study", { { "saved", true } });
+        waitUntil([&] { return CredentialStore::load(id).contains("saved"); }, "saved before restart");
+        const QString key(ProviderAccountsKey);
+        for (const char *origin : { "http://localhost:8096", "http://127.0.0.1:8096", "http://[::1]:8096" }) {
+            auto saved
+                = QJsonDocument::fromJson(QCoro::waitFor(fixture.database.loadSettingAsync(key)).toUtf8()).object();
+            auto rows = saved["accounts"].toArray();
+            auto row = rows[0].toObject();
+            row["origins"] = QJsonArray { origin };
+            rows[0] = row;
+            saved["accounts"] = rows;
+            require(fixture.database
+                        .commitSetting(key, QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)))
+                        .result(),
+                "the server's address is saved");
+            ProviderRegistry restored(&fixture.database);
+            restored.setInstallDirectory(fixture.directory.filePath("providers"));
+            restored.loadModules();
+            SourceHub hub(&restored);
+            restored.networkChanged(false);
+            QCoro::waitFor(restored.restore());
+            require(!restored.offline() && hub.source(id), "a server on this computer starts without a network");
+        }
+    }
+    {
         SpoolTests::SearchFixture fixture;
         auto& search = fixture.search;
         const auto first = fixture.add("Alex", "Living Room");

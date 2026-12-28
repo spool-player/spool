@@ -135,10 +135,16 @@ public:
     QCoro::Task<void> restore();
     bool offline() const
     {
-        return m_connection == Connection::Offline;
+        return m_offline;
     }
     Q_SLOT void networkChanged(bool connected);
     Q_INVOKABLE void tryToConnect();
+    // Accounts something is playing from right now. A gap leaves them running:
+    // a film's reports and a group's membership end with their source.
+    void setInUse(std::function<QStringList()> accounts)
+    {
+        m_inUse = std::move(accounts);
+    }
     bool restored() const
     {
         return m_restored;
@@ -439,7 +445,11 @@ private:
     enum class Connection { Initial, Connected, Offline, Overridden };
     Connection m_connection = Connection::Initial;
     QTimer m_loss;
+    bool m_offline = false;
+    std::function<QStringList()> m_inUse;
     void setConnection(Connection next);
+    void updateOffline();
+    void resume();
     QCoro::Task<void> startEnabled();
     QCoro::Task<void> startRestored(QStringList ids);
     // Adds the stored configuration to each account, or marks it unavailable.

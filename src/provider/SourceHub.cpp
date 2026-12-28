@@ -591,6 +591,11 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
     });
     connect(registry, &ProviderRegistry::offlineChanged, this, &SourceHub::homeProvidersChanged);
     connect(registry, &ProviderRegistry::offlineChanged, this, &SourceHub::serversUnavailableChanged);
+    // A source that was in use kept running and does not announce itself again.
+    connect(registry, &ProviderRegistry::offlineChanged, this, [this] {
+        if (!offline())
+            refresh();
+    });
     connect(this, &SourceHub::browseSourcesChanged, this, [this] {
         ++m_listingGeneration;
         emit serversUnavailableChanged();
@@ -734,6 +739,11 @@ bool SourceHub::offline() const
     return m_registry->offline();
 }
 
+void SourceHub::setInUse(std::function<QStringList()> accounts)
+{
+    m_registry->setInUse(std::move(accounts));
+}
+
 bool SourceHub::serversUnavailable() const
 {
     if (offline() || !m_hasDownloads)
@@ -862,8 +872,7 @@ bool SourceHub::detachSource(const QString& accountId)
         cancelSpeedTest();
     if (m_playbackAccount == accountId) {
         m_playbackAccount.clear();
-        if (!m_registry->offline())
-            emit m_playback->credentialsChanged();
+        emit m_playback->credentialsChanged();
     }
     return entry.browse;
 }

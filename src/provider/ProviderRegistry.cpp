@@ -372,6 +372,13 @@ namespace {
         return origin;
     }
 
+    bool onThisDevice(const QUrl& url)
+    {
+        const QString host = url.host().toLower();
+        return host == QStringLiteral("localhost") || host.endsWith(QStringLiteral(".localhost"))
+            || QHostAddress(host).isLoopback();
+    }
+
     QUrl grantOrigin(const QUrl& url)
     {
         if (!url.isValid() || url.isRelative() || url.host().isEmpty() || !url.userInfo().isEmpty()
@@ -561,6 +568,9 @@ ProviderRegistry::ProviderRegistry(DatabaseManager *database, QObject *parent)
 {
     m_loss.setSingleShot(true);
     connect(&m_loss, &QTimer::timeout, this, [this] { setConnection(Connection::Offline); });
+    // An account on this device may have come or gone. Whoever says so can be
+    // in the middle of a start.
+    connect(this, &ProviderRegistry::accountsChanged, this, &ProviderRegistry::updateOffline, Qt::QueuedConnection);
     m_credentialPool.setMaxThreadCount(1);
     m_networkSaveTimer.setSingleShot(true);
     m_networkSaveTimer.setInterval(30000);
@@ -1249,6 +1259,7 @@ QCoro::Task<void> ProviderRegistry::restore()
             persist(true);
     }
     applyStartupChoices();
+    updateOffline();
     m_restored = true;
     if (prunedNetworkProfiles)
         m_networkSaveTimer.start();
@@ -1301,26 +1312,45 @@ void ProviderRegistry::tryToConnect()
 
 void ProviderRegistry::setConnection(Connection next)
 {
-    const bool wasOffline = offline();
-    m_connection = next;
-    if (wasOffline == offline())
+    const auto previous = std::exchange(m_connection, next);
+    updateOffline();
+    // What was tried in vain meanwhile gets its turn with the network.
+    if (previous == Connection::Overridden && next == Connection::Connected && m_restored)
+        resume();
+}
+
+void ProviderRegistry::updateOffline()
+{
+    // A server on this device needs no network.
+    const bool offline
+        = m_connection == Connection::Offline && std::ranges::none_of(m_accounts, [](const ProviderAccount& account) {
+              return account.enabled && std::ranges::any_of(account.origins, onThisDevice);
+          });
+    if (std::exchange(m_offline, offline) == offline)
         return;
     emit offlineChanged();
     if (!m_restored)
         return;
-    if (offline()) {
-        // Retain account data, routes and queue ownership. Removing the
-        // runtime instances also stops provider timers and sockets.
-        const auto ids = m_running.keys();
-        for (const QString& id : ids) {
-            const auto *owner = module(m_running.value(id).module);
-            if (owner && !owner->native)
-                stopPublished(id);
-        }
-        transitionAll();
-    } else {
-        Async::runScoped(this, startEnabled(), [] { }, [](const std::exception_ptr&) { }, "resume providers");
+    if (!offline) {
+        resume();
+        return;
     }
+    // Retain account data, routes and queue ownership. Removing the
+    // runtime instances also stops provider timers and sockets.
+    const QStringList inUse = m_inUse ? m_inUse() : QStringList {};
+    const auto ids = m_running.keys();
+    for (const QString& id : ids) {
+        const Running state = m_running.value(id);
+        const auto *owner = module(state.module);
+        if (owner && !owner->native && !state.draft && !inUse.contains(id))
+            stopPublished(id);
+    }
+    transitionAll();
+}
+
+void ProviderRegistry::resume()
+{
+    Async::runScoped(this, startEnabled(), [] { }, [](const std::exception_ptr&) { }, "resume providers");
 }
 
 QCoro::Task<void> ProviderRegistry::startEnabled()
@@ -1540,7 +1570,8 @@ QCoro::Task<void> ProviderRegistry::start(
     if (!select && !replacement && m_running.value(accountId).provider)
         co_return;
     ProviderModule& module = m_modules[candidate.module];
-    if (offline() && !module.native)
+    // Asked for by hand, it is tried all the same.
+    if (offline() && !module.native && !select)
         co_return;
     const bool replacesRecord = replacement && (select || (module.native && reason == QStringLiteral("settings")));
     if (m_unavailableConfigurations.contains(accountId) && (!replacesRecord || candidate.configuration.isEmpty())) {
@@ -3242,7 +3273,7 @@ ProviderUiContext *ProviderRegistry::createContext(
 QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& accountId, const QString& purpose)
 {
     ProviderModule *owner = m_modules.contains(moduleId) ? &m_modules[moduleId] : nullptr;
-    if (!owner || (offline() && !owner->native))
+    if (!owner)
         return nullptr;
     const ProviderAccount *existingAccount = accountId.isEmpty() ? nullptr : account(accountId);
     if (!accountId.isEmpty() && (!existingAccount || existingAccount->module != moduleId))

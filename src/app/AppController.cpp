@@ -310,6 +310,20 @@ AppController::AppController(
     connect(m_content, &ContentModelController::loadedDuringChange, m_itemState,
         &UserItemStateController::noteSourceChanges);
     connect(provider, &SourceHub::accountChanged, this, &AppController::followAccount);
+    provider->setInUse([guard = QPointer(this)] {
+        QStringList accounts;
+        if (!guard)
+            return accounts;
+        if (guard->m_group->enabled())
+            accounts.append(guard->m_group->accountId());
+        if (guard->m_remoteTargets)
+            accounts.append(guard->m_remoteTargets->selection().accountId);
+        if (guard->m_player->sessionActive())
+            accounts.append(guard->m_provider->accountOf(guard->m_player->playbackItemId()));
+        if (guard->m_playbackTransition)
+            accounts.append(guard->m_provider->accountOf(guard->m_activePlaybackItem.id));
+        return accounts;
+    });
     // Told at every start as well, for a removal that was saved after the app
     // had stopped following accounts.
     connect(provider, &SourceHub::homeOwnersChanged, m_playQueue, [this](const QSet<QString>& owners) {

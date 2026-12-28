@@ -1866,6 +1866,21 @@ void removedGroupAccount()
         "no group membership, list or late join survives removal");
 }
 
+void groupOutlastsGap()
+{
+    Fixture f;
+    f.group.reset();
+    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    app.group()->joinGroup(f.hub->scoped(f.account, "room"));
+    waitUntil([&] { return app.group()->enabled(); }, "app group joins");
+    f.registry->networkChanged(true);
+    f.registry->networkChanged(false);
+    waitUntil([&] { return f.registry->offline(); }, "connection lost");
+    require(app.group()->enabled() && f.hub->source(f.account), "a gap does not end the group");
+    f.registry->networkChanged(true);
+    require(app.group()->enabled(), "and the group goes on afterwards");
+}
+
 void groupShuffle()
 {
     Fixture f;
@@ -2000,6 +2015,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     QGuiApplication app(argc, argv);
     groupSeekWaitsForTheRightMember();
     lifecycleAndAccountIsolation();
+    groupOutlastsGap();
     onlyOtherMembersComeAndGo();
     localRequestsAndServerReconciliation();
     queueBroadcastAndHandoff();

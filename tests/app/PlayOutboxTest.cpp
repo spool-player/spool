@@ -482,6 +482,38 @@ void connectionDuringFilm(bool overrideLoss)
     require(server.items["film"].position >= 29 * kSecond, "server receives the saved position");
 }
 
+// The film comes from the server itself, which cannot be reached for a while.
+void connectionDuringStream()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.registry->networkChanged(true);
+    int told = 0, reloads = 0;
+    server.onRequest = [&](const QString& what) { told += what == "progress:film"; };
+    run.watchSome(run.id("film"));
+    waitUntil([&] { return told > 0; }, "the server follows the film");
+    const Provider *source = run.hub->source(run.account);
+    run.registry->networkChanged(false);
+    waitUntil([&] { return run.registry->offline(); }, "connection lost");
+    require(run.player->sessionActive() && run.hub->source(run.account) == source, "a gap leaves the film its source");
+    QObject::connect(
+        run.hub.get(), &Provider::contentChanged, run.app.get(), [&](const QString& id) { reloads += id.isEmpty(); });
+    run.registry->networkChanged(true);
+    waitUntil([&] { return reloads > 0; }, "the pages load again");
+    told = 0;
+    run.player->seek(40);
+    waitUntil([&] { return told > 0; }, "the server follows the same film afterwards");
+    run.player->stop();
+    waitUntil([&] { return server.writes == QStringList { "stop:film" }; }, "and hears of its end once");
+    waitUntil([&] { return run.waiting().isEmpty(); }, "nothing is left to report");
+    require(server.writes.size() == 1, "not twice");
+    // With nothing playing the source is paused as any other.
+    run.registry->networkChanged(false);
+    waitUntil([&] { return run.registry->offline(); }, "connection lost again");
+    require(!run.hub->source(run.account), "an idle source stops");
+}
+
 // A season is several files, and one of them may hold two episodes.
 void season()
 {
@@ -1591,6 +1623,7 @@ SPOOL_TEST_MAIN("play-outbox")
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
     connectionDuringFilm(false);
     connectionDuringFilm(true);
+    connectionDuringStream();
     progressAcrossTransferHandoff();
     removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);
