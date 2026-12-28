@@ -158,7 +158,6 @@ public:
         if (fetch == m_fetches.end()) {
             fetch = m_fetches.insert(key, Fetch {});
             fetch->queueId = requestId;
-            fetch->url = url;
             m_renderQueue.enqueue({ requestId, std::move(url), queuedNs, key, std::move(headers) });
         } else if (fetch->reply && !fetch->token) {
             // A prefetch the screen now waits for takes a download slot.
@@ -240,7 +239,6 @@ public:
     }
 
     // Zero adapts to each server; anything else is the user's fixed number.
-
     void setDownloadLimit(int fixed)
     {
         m_fixedLimit = fixed;
@@ -357,6 +355,8 @@ private:
     // the server queue and leaves the connections warm for the next screen.
     bool keepOnScroll(const Fetch& fetch)
     {
+        if (!fetch.reply)
+            return false;
         Origin& origin = originFor(artworkOrigin(fetch.url));
         auto& control = origin.control;
         if (!control.automatic() || control.roundTripMs() < 80 || m_metered)
@@ -369,7 +369,10 @@ private:
                 drainPrefetch();
             });
         }
-        origin.resume->start(125);
+        // A held key can retire rows as fast as the pause expires. Never
+        // postpone the first deadline or pause for work still in the queue.
+        if (!origin.resume->isActive())
+            origin.resume->start(125);
         if (!fetch.sentNs)
             return false;
         const double elapsed = (monotonicNs() - fetch.sentNs) / 1e6;
