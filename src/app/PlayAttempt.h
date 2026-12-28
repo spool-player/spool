@@ -41,6 +41,11 @@ struct PlayAttempt {
         qint64 ticks = 0;
         qint64 runtimeTicks = 0;
     };
+    struct SourceSwitch {
+        QString itemId;
+        qint64 positionTicks;
+        bool paused;
+    };
     // A copy that would not start, and exactly what was asked of it.
     struct Refusal {
         QString itemId; // as the title's page knows the copy
@@ -71,6 +76,7 @@ struct PlayAttempt {
     bool grouped = false; // the group has it, or will; over with the group
     bool rejoining = false; // it had played, and is on its way back
     Destination destination = {};
+    std::optional<SourceSwitch> switchingFrom = {};
     QString playedId = {}; // the item that plays for it, usually the same
     std::optional<qint64> startTicks = {}; // `position` within that item
 

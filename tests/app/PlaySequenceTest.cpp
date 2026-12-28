@@ -1074,6 +1074,33 @@ QStringList stepsOf(quint32 seed)
     return steps;
 }
 
+void refusedTitleLeavesFilesPlaying()
+{
+    Fixture f;
+    const auto file = QUrl::fromLocalFile(f.directory.filePath("media.wav"));
+    f.app->playLocalFiles({ file, file });
+    auto *queue = f.app->playQueue();
+    waitUntil([&] { return f.player->playbackStarted() && queue->count() == 2; }, "both files are in the queue");
+    f.app->setProperty("playerMinimized", true);
+    const auto files = queue->nowPlayingQueue();
+    const QString a = f.id("f1");
+    f.call("setRules", { { "rules", QVariantMap { { "resolve", "500" } } } });
+    f.app->playItemId(a);
+    waitUntil([&] { return f.app->playProblem().value("itemId") == a; }, "the film is refused");
+    require(f.player->localPlaylist() && queue->canGoNext() && queue->currentItem().id == files.front().itemId,
+        "the first file still plays with Next available");
+    f.app->playQueueNext();
+    waitUntil([&] { return queue->currentItem().id == files.back().itemId && queue->canGoPrevious(); },
+        "Next shows the second file with Previous available");
+    queue->flushPersistence();
+    require(!QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains("local-playlist:"),
+        "loose files stay out of the saved queue");
+    f.call("setRules", { { "rules", QVariantMap {} } });
+    f.app->retryPlay();
+    waitUntil([&] { return !f.player->localPlaylist() && f.player->playbackStarted() && f.app->playingItemId() == a; },
+        "Try again plays the refused film");
+}
+
 QString play(const QStringList& steps)
 {
     Sequence sequence;
@@ -1102,6 +1129,7 @@ SPOOL_TEST_MAIN("play-sequences")
         return broken.isEmpty() ? 0 : 1;
     }
     if (!qEnvironmentVariableIsSet("SPOOL_PLAY_SEEDS")) {
+        refusedTitleLeavesFilesPlaying();
         // The same lookup can finish on either side of opening a file.
         for (const bool before : { true, false }) {
             Sequence sequence;

@@ -73,6 +73,10 @@ FocusScope {
         customContext = null
     }
     readonly property var commands: snapshot.commands || []
+    readonly property bool queueAvailable: supports("queuePlay") || supports("queueMove") || supports("queueRemove") || Boolean(
+                                               snapshot.queueRevision)
+    onQueueAvailableChanged: if (!queueAvailable)
+                                 queueOpen = false
     readonly property bool canSkip: supports("seek") && Boolean(remote.positionTicks)
     readonly property bool seekKnown: supports("seek") && Number(remote.runtimeTicks) > 0
     readonly property string toggleAction: snapshot.state === "paused" || snapshot.state === "stopped" ? "unpause" :
@@ -246,9 +250,11 @@ FocusScope {
                                     value: !snapshot.shuffled
                                 }
                             }))
-        result.push(section("queue", qsTr("Queue")))
-        result.push(row("queue", queueOpen ? qsTr("Hide queue") : qsTr("Show queue"), "queue_music"))
-        if (queueOpen) {
+        if (queueAvailable) {
+            result.push(section("queue", qsTr("Queue")))
+            result.push(row("queue", queueOpen ? qsTr("Hide queue") : qsTr("Show queue"), "queue_music"))
+        }
+        if (queueAvailable && queueOpen) {
             const entries = remote.queue || []
             const remove = selected.queueEditing !== "none" && supports("queueRemove")
             const move = selected.queueEditing !== "none" && supports("queueMove")

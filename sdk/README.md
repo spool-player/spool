@@ -888,6 +888,10 @@ controls. Use layouts that adapt to the available width and height. Full-page
 remote controls can also open the same component as a modal overlay. Providers
 never need to navigate a shell route to add these controls.
 
+When a target's `id` identifies a session, include an opaque `deviceId` stable
+across sessions of the same device within this account. Spool can then reconnect
+after a restart. Omit it if unknown. Display names do not identify devices.
+
 ### Private account activation
 
 Declare and offer `accountActivation` for the native activation transaction.

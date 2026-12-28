@@ -307,6 +307,28 @@ struct PlayerControllerTestAccess {
             "an output change selects the new sink's default stack");
     }
 
+    static void runSeekWatchdogContract(NativeAppWindow& window, PlaybackSource& source)
+    {
+        PlayerController player(&window, &source, nullptr, {});
+        player.m_sessionActive = player.m_fileLoaded = player.m_seekDispatchReady = true;
+        player.m_session.itemId = QStringLiteral("film");
+        player.m_positionTracker.update(6);
+        player.startProgressReporting();
+        player.m_positionTracker.beginSeek(12);
+        QMetaObject::invokeMethod(&player.m_seekWatchdogTimer, "timeout", Qt::DirectConnection);
+        player.setPositionSeconds(12);
+        QMetaObject::invokeMethod(&player.m_progressTimer, "timeout", Qt::DirectConnection);
+        player.setVolume(player.volume() == 50 ? 51 : 50);
+        changeStream(player);
+        player.applyMpvPauseState(true);
+        player.setPositionSeconds(12);
+        player.applyMpvPauseState(false);
+        player.setPositionSeconds(12);
+        player.setPositionSeconds(12.02);
+        player.setPositionSeconds(12.04);
+        player.stop();
+    }
+
     static void runInterruptedSeekContract(NativeAppWindow& window, PlaybackSource& source)
     {
         using SpoolTests::require;
@@ -317,6 +339,11 @@ struct PlayerControllerTestAccess {
         clock.setDuration(40.0);
         clock.update(6.0);
         player.startProgressReporting();
+        // Let the restart queue its time-pos read. Supply just one sample.
+        auto *handle = mpv_create();
+        require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0
+                && player.m_mpvLifecycle.adopt(MpvCore::own(handle), [](mpv_event *) { }),
+            "interrupted seek fixture adopts an idle core");
         clock.beginSeek(39.0);
         clock.seekQueued(clock.issuedSeeks());
         clock.seekStarted();
@@ -551,6 +578,66 @@ struct PlayerControllerTestAccess {
         require(!check(4), "one that never ends is still given up");
         ::close(settings);
         player.teardownMpv();
+    }
+#endif
+
+#if defined(__GLIBC__) && !defined(SPOOL_WEBOS)
+    static void runReplacementTrimContract(NativeAppWindow& window, const QString& film)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        static std::atomic_int trims;
+        trims = 0;
+        const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& message) {
+            if (message == QLatin1String("player: trimming after replacement"))
+                ++trims;
+        });
+        const auto restore = qScopeGuard([previous] { qInstallMessageHandler(previous); });
+        const auto tick = [&] {
+            player.m_openingTimer.stop();
+            QMetaObject::invokeMethod(&player.m_openingTimer, "timeout", Qt::DirectConnection);
+        };
+        PlaybackSession session;
+        session.itemType = QStringLiteral("Audio");
+        session.url = QUrl::fromLocalFile(film).toString();
+        const auto play = [&](const QString& id) {
+            session.itemId = id;
+            player.play(session);
+            require(!player.m_openingTimer.isActive(), "opening a file cancels the previous check");
+            SpoolTests::waitUntil(
+                [&] { return player.playbackStarted() && player.positionAdvancing(); }, "the replacement is playing");
+        };
+        play(QStringLiteral("first"));
+        tick();
+        require(trims == 0, "the first play has nothing to reclaim");
+        play(QStringLiteral("second"));
+        require(trims == 0 && player.m_openingTimer.isActive(), "a replacement waits beyond playback restart");
+        player.m_buffering = true;
+        tick();
+        require(trims == 0 && player.m_openingTimer.isActive(), "a buffering player waits again");
+        player.m_buffering = false;
+        tick();
+        tick();
+        require(trims == 1, "steady playback requests exactly one trim");
+
+        play(QStringLiteral("third"));
+        player.stop();
+        tick();
+        require(trims == 1 && !player.m_openingTimer.isActive() && player.m_mpvTeardownTimer.isActive(),
+            "an early stop leaves trimming to teardown");
+        session.url = QUrl::fromLocalFile(film + QStringLiteral(".missing")).toString();
+        player.play(session);
+        SpoolTests::waitUntil([&] { return !player.sessionActive(); }, "the missing file fails to start");
+        tick();
+        require(trims == 1 && !player.m_openingTimer.isActive(), "a failed start never trims during playback");
+        session.url = QUrl::fromLocalFile(film).toString();
+        play(QStringLiteral("again"));
+        play(QStringLiteral("last"));
+        require(player.m_openingTimer.isActive(), "the last replacement has a check pending");
+        player.prepareForShutdown();
+        require(!player.m_openingTimer.isActive(), "quitting cancels the check");
+        tick();
+        require(trims == 1 && !player.m_openingTimer.isActive(), "quitting cancels a pending trim");
     }
 #endif
 
@@ -1510,6 +1597,19 @@ void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindo
             && tick.interval() == 5'000 && checkpoints.isEmpty(),
         "an unpause says it is playing and returns to the playing cadence");
     waitUntil([&] { return player.positionSeconds() > 0.3; }, "playback advances");
+
+    for (double target : { 10.0, 20.0 }) {
+        begin();
+        if (target == 20.0)
+            player.seek(15.0);
+        player.seek(target);
+        require(SpoolTests::waitForEvent(reported, 1000), "a playing seek reports within a second");
+        processFor(300);
+        require(source.progress.size() == 1 && !source.progress.front().paused
+                && source.progress.front().reason == QStringLiteral("seek")
+                && std::abs(source.progress.front().seconds - target) < 1.0,
+            "playing seeks report only the last landing, once, without the old position");
+    }
 
     begin();
     bool ticked = false;
@@ -5282,6 +5382,16 @@ SPOOL_TEST_MAIN("player-controller")
                 [](const auto& report) { return report.seconds == 6.0; })
             && interrupted.stopped == 6.0,
         "retry, progress and stop tell the server the last played position");
+    require(std::none_of(interrupted.progress.begin(), interrupted.progress.end(),
+                [](const auto& report) { return report.reason == QStringLiteral("seek"); }),
+        "a landing that never played sends no seek report");
+    RecordingSource watchdog;
+    PlayerControllerTestAccess::runSeekWatchdogContract(window, watchdog);
+    require(watchdog.progress.size() == 2 && watchdog.progress[0].reason == QStringLiteral("pause")
+            && watchdog.progress[0].paused && watchdog.progress[0].seconds == 6
+            && watchdog.progress[1].reason == QStringLiteral("seek") && !watchdog.progress[1].paused
+            && std::abs(watchdog.progress[1].seconds - 12.02) < 0.001,
+        "a pause freezes the last played place and the first movement reports the watchdog seek once");
     PlayerControllerTestAccess::runParkedSeekContract(window);
     PlayerControllerTestAccess::runRefusedQuestionContract(window);
     PlayerControllerTestAccess::runAliveContract(window);
@@ -5291,6 +5401,9 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runSlowStartContract(window, silence);
 #endif
     PlayerControllerTestAccess::runReleasedChannelContract(window, silence);
+#if defined(__GLIBC__) && !defined(SPOOL_WEBOS)
+    PlayerControllerTestAccess::runReplacementTrimContract(window, silence);
+#endif
     PlayerControllerTestAccess::runLandingContract(
         window, QUrl(audioSession(directory.path(), QStringLiteral("landing"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runSavedLevels(window);

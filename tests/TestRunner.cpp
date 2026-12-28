@@ -2,6 +2,7 @@
 #include "TestMain.h"
 #if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
 #include "common/OpenSslProviderPin.h"
+#include "common/TrimHeap.h"
 #include <QSqlDatabase>
 #endif
 
@@ -967,6 +968,7 @@ int supervise(QCoreApplication& app)
 int main(int argc, char **argv)
 {
 #if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
+    Spool::limitHeapArenas();
     // As in the app's main(): without it a hash on one thread frees what a
     // certificate parse on another is reading. See OpenSslProviderPin.h.
     if (!Spool::pinOpenSslDefaultProvider())

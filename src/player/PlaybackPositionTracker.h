@@ -42,6 +42,11 @@ public:
     double duration() const;
     // A settled sample from mpv, rather than the resume seed or seek target.
     bool hasPlaybackPosition() const;
+    // A playing seek needs movement after landing. A parked one needs only the landing.
+    bool hasConfirmedPosition() const
+    {
+        return hasPlaybackPosition() && (m_played || m_parked);
+    }
     // Whether playback has run since the last seek, or since a start that is
     // not the beginning. The clock must have moved after a seek: one whose data
     // never comes can still report its target.

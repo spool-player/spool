@@ -10,6 +10,7 @@
 #include <QJsonObject>
 #include <QRandomGenerator>
 #include <QScopeGuard>
+#include <QUuid>
 #include <algorithm>
 #include <numeric>
 #include <optional>
@@ -206,6 +207,22 @@ namespace {
             return existing.playlistItemId.isEmpty() && incoming.playlistItemId.isEmpty();
         return itemsShareMediaFile(existing, incoming) || itemCoversId(existing, incoming.id)
             || itemCoversId(incoming, existing.id);
+    }
+
+    void fillReportingIds(const std::vector<MovieItem>& entries, QStringList& ids, int first, int count)
+    {
+        // A provider playlist row can itself be added twice. Preserve its ID
+        // for one occurrence and assign fresh IDs to the others.
+        QSet<QString> used(ids.cbegin(), ids.cend());
+        for (int row = first; row < first + count; ++row) {
+            if (!ids.at(row).isEmpty())
+                continue;
+            QString id = entries[static_cast<size_t>(row)].playlistItemId;
+            if (id.isEmpty() || used.contains(id))
+                id = QUuid::createUuid().toString(QUuid::Id128);
+            ids[row] = id;
+            used.insert(id);
+        }
     }
 
     QVariantMap itemSnapshot(const MovieItem& item)
@@ -700,6 +717,7 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
             beginResetModel();
             m_entries.clear();
             m_userQueued.clear();
+            m_reportingIds.clear();
             m_order.clear();
             m_orderIndex = -1;
             m_shuffled = false;
@@ -710,6 +728,23 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
         co_return;
     }
     auto [order, currentOrder] = survivingOrder(*snapshot, remap);
+    const auto restoreRows = [&] {
+        // A source coming back restores rows around the still-visible ones.
+        // Follow saved row numbers, since several rows can share a title.
+        QStringList ids(static_cast<qsizetype>(entries.size()));
+        if (m_waiting && showsWaitingQueue()
+            && m_waiting->saved == QJsonDocument::fromJson(payload.toUtf8()).object()) {
+            for (size_t old = 0; old < m_waiting->rows.size(); ++old) {
+                const int row = remap[static_cast<size_t>(m_waiting->rows[old])];
+                if (row >= 0)
+                    ids[row] = m_reportingIds.at(static_cast<qsizetype>(old));
+            }
+        }
+        m_entries = std::move(entries);
+        m_userQueued = std::move(userQueued);
+        m_reportingIds = std::move(ids);
+        fillReportingIds(m_entries, m_reportingIds, 0, rowCount());
+    };
     if (resolved.hadTransientFailures) {
         quint64 expectedGeneration = generation;
         if (!matchesRestoredState(entries, userQueued, order, currentOrder, snapshot->shuffled, snapshot->repeat)) {
@@ -721,8 +756,7 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
                     guard->m_suppressPersistenceSave = false;
             });
             beginResetModel();
-            m_entries = std::move(entries);
-            m_userQueued = std::move(userQueued);
+            restoreRows();
             m_order = std::move(order);
             m_orderIndex = currentOrder;
             m_shuffled = snapshot->shuffled;
@@ -740,13 +774,12 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
         }
         co_return;
     }
-    m_waiting.reset();
     clearDeferredRestore();
     const int previousCurrent = currentIndex();
     cancelEpisodeSuccessors();
     beginResetModel();
-    m_entries = std::move(entries);
-    m_userQueued = std::move(userQueued);
+    restoreRows();
+    m_waiting.reset();
     m_order = std::move(order);
     m_orderIndex = currentOrder;
     m_shuffled = snapshot->shuffled;
@@ -851,6 +884,17 @@ std::vector<PlaybackQueueItem> PlayQueueController::nowPlayingQueue() const
         queue.push_back({ item.id, item.playlistItemId });
     }
     return queue;
+}
+
+QString PlayQueueController::reportingEntryId(int orderIndex) const
+{
+    return m_reportingIds.at(m_order.at(orderIndex));
+}
+
+void PlayQueueController::insertReportingIds(int first, int count)
+{
+    m_reportingIds.insert(first, count, QString());
+    fillReportingIds(m_entries, m_reportingIds, first, count);
 }
 
 bool PlayQueueController::matchesQueue(const std::vector<MovieItem>& items, int currentIndex) const
@@ -1054,6 +1098,7 @@ bool PlayQueueController::removeItem(int index)
     beginRemoveRows({}, index, index);
     m_entries.erase(m_entries.begin() + index);
     m_userQueued.erase(m_userQueued.begin() + index);
+    m_reportingIds.removeAt(index);
     endRemoveRows();
 
     // Drop the row from the play order and relabel the natural indices above
@@ -1105,6 +1150,7 @@ void PlayQueueController::clear()
     beginResetModel();
     m_entries.clear();
     m_userQueued.clear();
+    m_reportingIds.clear();
     m_order.clear();
     m_orderIndex = -1;
     m_shuffled = false;
@@ -1155,6 +1201,8 @@ bool PlayQueueController::replaceQueue(
     m_entries = std::move(nextEntries);
     m_localQueue = m_persistenceEnabled;
     m_userQueued.assign(m_entries.size(), userQueued);
+    m_reportingIds.clear();
+    insertReportingIds(0, rowCount());
     rebuildNaturalOrder();
     m_orderIndex = nextCurrent;
     if (m_shuffled)
@@ -1215,6 +1263,7 @@ bool PlayQueueController::playNext(const MovieItem& item)
         return playNow(item, true);
 
     MovieItem entry = item;
+    QString movedId;
     if (const int target = mergeTargetRow(item); target >= 0) {
         entry = joined(m_entries[static_cast<size_t>(target)], item);
         const int position = static_cast<int>(std::find(m_order.cbegin(), m_order.cend(), target) - m_order.cbegin());
@@ -1223,6 +1272,7 @@ bool PlayQueueController::playNext(const MovieItem& item)
             return true;
         }
         // Queued further on: bring that row up to play next.
+        movedId = m_reportingIds.at(target);
         removeItem(target);
     }
 
@@ -1235,6 +1285,10 @@ bool PlayQueueController::playNext(const MovieItem& item)
     beginInsertRows({}, naturalIndex, naturalIndex);
     m_entries.insert(m_entries.begin() + naturalIndex, entry);
     m_userQueued.insert(m_userQueued.begin() + naturalIndex, true);
+    if (movedId.isEmpty())
+        insertReportingIds(naturalIndex, 1);
+    else
+        m_reportingIds.insert(naturalIndex, movedId);
     endInsertRows();
 
     // Relabel before inserting, so the new row's own index is not bumped too.
@@ -1269,6 +1323,7 @@ bool PlayQueueController::addToQueue(const MovieItem& item)
     beginInsertRows({}, naturalIndex, naturalIndex);
     m_entries.push_back(item);
     m_userQueued.push_back(true);
+    insertReportingIds(naturalIndex, 1);
     endInsertRows();
     m_order.push_back(naturalIndex);
     emitQueueStateChanged(previousCurrent);
@@ -1322,6 +1377,7 @@ bool PlayQueueController::addToQueue(const std::vector<MovieItem>& items, bool n
     beginInsertRows({}, at, at + added - 1);
     m_entries.insert(m_entries.begin() + at, queueable.begin(), queueable.end());
     m_userQueued.insert(m_userQueued.begin() + at, static_cast<size_t>(added), true);
+    insertReportingIds(at, added);
     endInsertRows();
 
     for (int& natural : m_order) {
@@ -1368,6 +1424,7 @@ bool PlayQueueController::moveRange(int from, int count, int to)
     };
     moveBlock(m_entries);
     moveBlock(m_userQueued);
+    moveBlock(m_reportingIds);
     // Manual moves end shuffle so the visible order is also the play order.
     // Publish the final cursor before rowsMoved lets the outline inspect it.
     m_shuffled = false;

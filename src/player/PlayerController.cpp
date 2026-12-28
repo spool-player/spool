@@ -3,6 +3,7 @@
 
 #include "../common/AsyncTask.h"
 #include "../common/TlsTrust.h"
+#include "../common/TrimHeap.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../media/MediaTypes.h"
 #include "../platform/MpvConfigPolicy.h"
@@ -39,6 +40,7 @@ extern "C" {
 #include <QSet>
 #include <QStandardPaths>
 #include <QThread>
+#include <QThreadPool>
 #include <QUrl>
 #include <QtGlobal>
 
@@ -665,7 +667,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     m_mpvTeardownTimer.setInterval(1000);
     connect(&m_mpvTeardownTimer, &QTimer::timeout, this, [this] {
         qInfo() << "player: deferred mpv teardown";
-        teardownMpv();
+        teardownMpv(MpvCore::Retirement::TrimHeap);
     });
     m_aliveTimer.setInterval(kAliveMs);
     connect(&m_aliveTimer, &QTimer::timeout, this, &PlayerController::checkMpvAnswers);
@@ -708,21 +710,29 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         const quint64 generation = m_mpvEventGeneration;
         stopWithReason(QStringLiteral("background"));
         if (generation == m_mpvEventGeneration)
-            teardownMpv();
+            teardownMpv(MpvCore::Retirement::TrimHeap);
     });
     // Five seconds of real playback is enough to tell a device that cannot
     // keep up from one that merely stuttered while the cache filled, and it
     // is short enough that the viewer is still watching the opening titles
     // when the answer arrives.
-    m_renderStrainTimer.setSingleShot(true);
-    m_renderStrainTimer.setInterval(5000);
-    connect(&m_renderStrainTimer, &QTimer::timeout, this, [this]() {
-        if (!m_sessionActive || m_renderStrainReported || !m_embeddedVideoOutput)
+    m_openingTimer.setSingleShot(true);
+    m_openingTimer.setInterval(5000);
+    connect(&m_openingTimer, &QTimer::timeout, this, [this]() {
+        if (!m_sessionActive || !playbackStarted())
             return;
-        if (!m_fileLoaded || m_paused || m_buffering || m_seeking) {
-            m_renderStrainTimer.start();
+        if (!positionAdvancing()) {
+            m_openingTimer.start();
             return;
         }
+        // A run of episodes may never return to idle. Let the new decoder
+        // open and fill its buffers before taking any arena locks.
+        if (std::exchange(m_trimAfterStart, false)) {
+            qInfo() << "player: trimming after replacement";
+            MpvCore::threads().start(trimHeap);
+        }
+        if (m_renderStrainReported || !m_embeddedVideoOutput || m_mediaKind != QStringLiteral("video"))
+            return;
         // Counting dropped frames was not enough, and the Chromecast proved
         // it: a 4K HDR file played visibly slow, the picture dragging behind
         // the sound, while both drop counters sat at zero. With video synced
@@ -781,12 +791,13 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         qInfo() << "player: clearing stale seek state";
         m_seeking = false;
         m_positionTracker.abandonSeeks();
-        refreshPositionThenReport("seek watchdog", QStringLiteral("seek"));
+        m_seekReportPending = !m_scrubbing;
+        refreshPositionThenReport("seek watchdog");
         notifyPlaybackStateChanged();
     });
     connect(&m_progressTimer, &QTimer::timeout, this, [this]() {
         // The pending read will report the frozen clock and checkpoint it.
-        if (m_sessionActive && !(m_paused && m_reportAfterPositionRefresh))
+        if (m_sessionActive && !(m_paused && m_pauseReportPending))
             sendProgressReport(m_paused, QStringLiteral("tick"));
     });
     connect(&m_playerStatsTimer, &QTimer::timeout, this, [this] {
@@ -820,11 +831,13 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
 
 PlayerController::~PlayerController()
 {
-    teardownMpv();
+    teardownMpv(MpvCore::Retirement::SkipTrim);
 }
 
 void PlayerController::prepareForShutdown()
 {
+    m_trimAfterStart = false;
+    m_openingTimer.stop();
     ++m_playGeneration;
     m_pendingTransportLoads.clear();
     m_idleMpvPreparationEnabled = false;
@@ -845,10 +858,16 @@ void PlayerController::prepareForShutdown()
         stopWithReason(QStringLiteral("app-shutdown"));
     else
         mpvCommand({ QByteArrayLiteral("stop") });
+    // Shutdown owns teardown, even if a provider dispatches events as it quits.
+    m_mpvTeardownTimer.stop();
 }
 
-void PlayerController::teardownMpv()
+void PlayerController::teardownMpv(MpvCore::Retirement reason)
 {
+    m_openingTimer.stop();
+#if defined(__GLIBC__) && !defined(SPOOL_WEBOS)
+    m_trimAfterStart = reason == MpvCore::Retirement::Replace && m_mpvLifecycle.handle();
+#endif
     releaseMpvKeys();
     Diagnostics::Phase phase(QStringLiteral("shutdown"), QStringLiteral("player_teardown_mpv"));
     m_mpvTeardownTimer.stop();
@@ -866,7 +885,7 @@ void PlayerController::teardownMpv()
         core->keep(std::move(lent));
     // The next core's preparation waits for this one, so that they never
     // compete for media resources. The GUI thread never does.
-    if (const auto unloaded = m_mpvLifecycle.retire(); unloaded.valid()) {
+    if (const auto unloaded = m_mpvLifecycle.retire(reason); unloaded.valid()) {
         m_retiringMpv = unloaded;
         // On a TV a core that wakes up late would take the next film's picture.
         m_retiringLimit = m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS
@@ -1932,7 +1951,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     if (!m_mpvLifecycle.adopt(core, [this, generation, handle, headers = m_sessionRequestHeaders](mpv_event *event) {
             handleMpvEvent(event, generation, handle, headers);
         })) {
-        MpvCore::retire(core);
+        MpvCore::retire(core, MpvCore::Retirement::SkipTrim);
         if (needsVideoSurface)
             releasePlatformMpvSurface(m_embeddedVideoOutput);
         m_embeddedVideoOutput = false;
@@ -2125,7 +2144,7 @@ void PlayerController::playSession(
 
     if (m_mpvLifecycle.handle()) {
         qInfo() << "player: retiring stale mpv before play";
-        teardownMpv();
+        teardownMpv(MpvCore::Retirement::Replace);
         if (generation != m_playGeneration)
             return;
     }
@@ -2346,7 +2365,7 @@ void PlayerController::finishPlaySession(const PlaybackSession& session, bool st
                 if (!m_window->isVisible() || !m_window->isExposed())
                     return losePicture();
                 m_errorText = surfaceReadyError;
-                teardownMpv();
+                teardownMpv(MpvCore::Retirement::SkipTrim);
                 if (generation == m_playGeneration)
                     stopProgressReporting(true);
                 return;
@@ -2967,8 +2986,8 @@ void PlayerController::applyMpvPauseState(bool paused)
         m_progressTimer.start(paused ? kPausedReportMs : kPlayingReportMs);
     // A pause freezes the UI estimate. Read the final playback position even
     // when mpv has no later frames to trigger a time-pos observation.
-    refreshPositionThenReport(
-        paused ? "pause" : "unpause", paused ? QStringLiteral("pause") : QStringLiteral("unpause"));
+    m_pauseReportPending = true;
+    refreshPositionThenReport(paused ? "pause" : "unpause");
     notifyPlaybackStateChanged();
 }
 
@@ -3613,7 +3632,7 @@ quint64 PlayerController::releaseLiveStream()
     // The old core's events retire with it, so its end of file is not read
     // as the channel dropping.
     if (m_mpvLifecycle.handle())
-        teardownMpv();
+        teardownMpv(MpvCore::Retirement::Replace);
     return reportId;
 }
 
@@ -4500,7 +4519,7 @@ void PlayerController::startProgressReporting()
         return;
     if (m_progressTimer.isActive())
         return;
-    m_reportAfterPositionRefresh = false;
+    m_pauseReportPending = m_seekReportPending = false;
     m_pausedReportSeconds.reset();
     m_checkpointSeconds.reset();
     m_progressTimer.start(m_paused ? kPausedReportMs : kPlayingReportMs);
@@ -4531,6 +4550,11 @@ void PlayerController::setAdvancesAfterEnd(std::function<bool(const QString&, bo
 
 void PlayerController::sendProgressReport(bool paused, const QString& reason)
 {
+    // A playing snapshot would restart the remote clock at the old place.
+    // The seek will carry the latest tracks and volume. A pause can still
+    // freeze that clock at the last played place and keep the session alive.
+    if (!paused && (m_seekReportPending || m_positionTracker.seekInFlight()))
+        return;
     const double position = m_positionTracker.confirmedPosition();
     m_pausedReportSeconds = paused ? std::optional(position) : std::nullopt;
     m_reporter.reportProgress(playbackPositionTicks(position), paused, effectivePlaybackSpeed(), m_volume.load(),
@@ -4544,7 +4568,7 @@ void PlayerController::reportProgressNow(bool paused, bool checkpoint, const QSt
         return;
     const double position = m_positionTracker.confirmedPosition();
     m_progressTimer.start(paused ? kPausedReportMs : kPlayingReportMs);
-    if (m_reporter.retryingProgress() || !paused || !m_pausedReportSeconds
+    if (reason == QStringLiteral("seek") || m_reporter.retryingProgress() || !paused || !m_pausedReportSeconds
         || std::abs(*m_pausedReportSeconds - position) >= kSamePauseSeconds)
         sendProgressReport(paused, reason);
     if (checkpoint && sampledPositionSeconds()
@@ -4554,12 +4578,27 @@ void PlayerController::reportProgressNow(bool paused, bool checkpoint, const QSt
     }
 }
 
-void PlayerController::refreshPositionThenReport(const char *cause, const QString& reason)
+void PlayerController::refreshPositionThenReport(const char *cause)
 {
-    m_refreshReportReason = reason;
-    m_reportAfterPositionRefresh = requestMpvPositionRefresh(cause);
-    if (!m_reportAfterPositionRefresh && sampledPositionSeconds())
-        reportProgressNow(m_paused, m_paused, reason);
+    if (!requestMpvPositionRefresh(cause) && sampledPositionSeconds())
+        reportRefreshedPosition();
+}
+
+void PlayerController::reportRefreshedPosition()
+{
+    // A pause can arrive between landing and the first movement. It must
+    // neither confirm the seek nor take away its report when play resumes.
+    const bool pauseChanged = std::exchange(m_pauseReportPending, false);
+    if (m_scrubbing) {
+        m_seekReportPending = false;
+        return;
+    }
+    if (m_seekReportPending && m_positionTracker.hasConfirmedPosition()) {
+        m_seekReportPending = false;
+        reportProgressNow(m_paused, m_paused, QStringLiteral("seek"));
+    } else if (pauseChanged) {
+        reportProgressNow(m_paused, m_paused, m_paused ? QStringLiteral("pause") : QStringLiteral("unpause"));
+    }
 }
 
 void PlayerController::emitPlaybackCheckpoint(qint64 positionTicks, bool watched)
@@ -4677,7 +4716,8 @@ void PlayerController::setRenderQuality(MpvOptionProfile::RenderQuality quality)
 
 void PlayerController::resetRenderStrain()
 {
-    m_renderStrainTimer.stop();
+    if (!m_trimAfterStart || !playbackStarted())
+        m_openingTimer.stop();
     m_renderStrainReported = false;
     m_decoderDroppedFrames = 0;
     m_outputDroppedFrames = 0;
@@ -4688,6 +4728,7 @@ void PlayerController::resetRenderStrain()
 
 void PlayerController::resetPlaybackUiState()
 {
+    m_trimAfterStart = false;
     if (m_trickplay)
         m_trickplay->clear();
     releaseMpvKeys();
@@ -4893,10 +4934,6 @@ void PlayerController::handleMpvEvent(
             // and the mpv event consumer free to service the renderer.
             mpv_get_property_async(
                 m_mpvLifecycle.handle(), kInitialPauseReply | m_pauseCommandSerial, "pause", MPV_FORMAT_FLAG);
-            // Only video can strain the renderer, and only once per playback:
-            // a step down rebuilds the core, which lands back here.
-            if (!m_renderStrainReported && m_mediaKind == QStringLiteral("video"))
-                m_renderStrainTimer.start();
             // Every play request builds a fresh mpv core, which starts with the
             // stats overlay off. A restart the viewer did not ask for, like a
             // quality change, should not take their stats away with it.
@@ -4930,9 +4967,12 @@ void PlayerController::handleMpvEvent(
             checkPicture();
             // The first restart has the final output parameters. Collect them
             // without holding up GUI synchronization or draining mpv events.
-            if (!m_seekDispatchReady)
+            if (!m_seekDispatchReady) {
+                if (m_trimAfterStart || (!m_renderStrainReported && m_mediaKind == QStringLiteral("video")))
+                    m_openingTimer.start();
                 for (const char *property : kColorDiagnosticProperties)
                     mpv_get_property_async(m_mpvLifecycle.handle(), kColorDiagnosticReply, property, MPV_FORMAT_STRING);
+            }
             const bool hadPendingSeek = m_pendingSeek;
             m_seekDispatchReady = true;
             if (hadPendingSeek) {
@@ -4950,10 +4990,9 @@ void PlayerController::handleMpvEvent(
                     m_seekWatchdogTimer.stop();
                     // The first restart of a file is not a seek, and a scrub
                     // passes through places the viewer is not going to stay.
-                    if (seeked && !m_scrubbing)
-                        refreshPositionThenReport("seek settled", QStringLiteral("seek"));
-                    else
-                        requestMpvPositionRefresh("seek settled");
+                    if (seeked)
+                        m_seekReportPending = !m_scrubbing;
+                    refreshPositionThenReport("seek settled");
                 } else {
                     m_seekWatchdogTimer.start();
                 }
@@ -5692,7 +5731,7 @@ void PlayerController::handleMpvEvent(
                 m_seekDispatchReady = false;
                 m_pendingSeek = false;
                 m_seekWatchdogTimer.stop();
-                m_renderStrainTimer.stop();
+                m_openingTimer.stop();
                 refreshLocalPlaylist();
                 emit playbackStateChanged();
                 return;
@@ -5896,8 +5935,8 @@ void PlayerController::setPositionSeconds(double seconds, bool publishImmediatel
         m_segmentTracker.noteSeek(*m_segmentSeekFrom, m_positionTracker.position());
         m_segmentSeekFrom.reset();
     }
-    if (!m_seeking && std::exchange(m_reportAfterPositionRefresh, false) && !m_scrubbing)
-        reportProgressNow(m_paused, m_paused, m_refreshReportReason);
+    if (!m_seeking)
+        reportRefreshedPosition();
     updateMediaSegment();
 }
 
