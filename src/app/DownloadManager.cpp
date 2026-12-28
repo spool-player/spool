@@ -24,6 +24,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QThread>
 #include <QTimer>
 #include <QUuid>
 #include <QtCore/private/qfsfileengine_p.h>
@@ -181,7 +182,7 @@ bool DownloadManager::driveConnected(const QString& folder) const
 }
 
 DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustController *trust, QObject *parent,
-    Storage storage, DocumentLookup lookup, VolumeLookup volume)
+    Storage storage, DocumentLookup lookup, VolumeLookup volume, int lookupTimeoutMs)
     : QObject(parent)
     , m_sources(sources)
     , m_dataRoot(std::move(dataRoot))
@@ -189,8 +190,9 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     , m_transfers(QDir(m_dataRoot).filePath(QStringLiteral("transfers.lock")))
     , m_network(new QNetworkAccessManager(this))
     , m_androidStorage(new AndroidDownloadStorage(this))
-    , m_findDocuments(lookup ? lookup : AndroidDownloadStorage::findFiles)
+    , m_findDocuments(lookup)
     , m_volume(volume)
+    , m_lookupTimeoutMs(lookupTimeoutMs)
 {
     if (trust)
         trust->attachNetworkAccessManager(m_network, QStringLiteral("Download"));
@@ -374,18 +376,46 @@ void DownloadManager::findDocuments(const DocumentFolders& folders)
             if (job->unavailable && !job->temporary.isEmpty())
                 keys.append(job->temporary);
         }
-        Async::runScoped(
-            this, Async::deferred(Async::background([find = m_findDocuments, tree = QUrl(folder.key()), keys] {
-                return find(tree, keys);
-            })),
-            [this, jobs = folder.value()](const QHash<QString, QUrl>& files) { documentsFound(jobs, files); },
-            [this, jobs = folder.value()](const std::exception_ptr&) { documentsFound(jobs, {}); },
-            "find downloaded documents");
+        // The timer owns this generation's answer. A provider can ignore cancellation,
+        // so keep its thread out of the global pool, which waits at shutdown.
+        auto *deadline = new QTimer(this);
+        deadline->setSingleShot(true);
+        std::shared_ptr<QJniObject> cancel;
+#ifdef Q_OS_ANDROID
+        cancel = std::make_shared<QJniObject>("android/os/CancellationSignal");
+        connect(deadline, &QObject::destroyed, [cancel] { cancel->callMethod<void>("cancel", "()V"); });
+#endif
+        auto files = std::make_shared<QHash<QString, QUrl>>();
+        const bool recheck = std::ranges::any_of(folder.value(), [](const auto& job) { return !job->stopped; });
+        auto *thread
+            = QThread::create([find = m_findDocuments, tree = QUrl(folder.key()), keys, cancel, files, recheck] {
+                  const auto read = [&] {
+                      return find ? find(tree, keys) : AndroidDownloadStorage::findFiles(tree, keys, cancel.get());
+                  };
+                  *files = read();
+                  if (recheck && files->isEmpty())
+                      *files = read();
+              });
+        connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+        connect(thread, &QThread::finished, deadline, [this, deadline, jobs = folder.value(), files] {
+            if (!deadline->isActive())
+                return;
+            deadline->stop();
+            deadline->deleteLater();
+            documentsFound(jobs, *files);
+        });
+        connect(deadline, &QTimer::timeout, this, [this, deadline, jobs = folder.value()] {
+            deadline->deleteLater();
+            documentsFound(jobs, {});
+        });
+        deadline->start(m_lookupTimeoutMs);
+        thread->start();
     }
 }
 
 void DownloadManager::documentsFound(const QList<std::shared_ptr<Job>>& jobs, const QHash<QString, QUrl>& files)
 {
+    bool failed = false;
     QList<std::shared_ptr<Job>> recovered;
     for (const auto& job : jobs) {
         // The list may have been read again in the meantime.
@@ -396,7 +426,12 @@ void DownloadManager::documentsFound(const QList<std::shared_ptr<Job>>& jobs, co
         if (m_owner && !complete) {
             const auto result = recoverDocument(*job, files);
             job->restored &= result == Publication::Unreadable;
-            if (result == Publication::Found) {
+            if (job->restored && !job->stopped) {
+                stop(job);
+                job->state = QStringLiteral("failed");
+                job->error = tr("Cannot read the download folder. Reconnect it or restore access and try again.");
+                failed = true;
+            } else if (result == Publication::Found) {
                 m_queue.removeAll(job->id);
                 job->stopped = true;
                 recovered.append(job);
@@ -410,10 +445,9 @@ void DownloadManager::documentsFound(const QList<std::shared_ptr<Job>>& jobs, co
         job->unavailable = complete || !missing;
     }
     const QPointer<DownloadManager> guard(this);
-    if (!recovered.isEmpty()) {
+    if (failed || !recovered.isEmpty())
         persist();
-        resolveCanonicalPathsAsync(recovered);
-    }
+    resolveCanonicalPathsAsync(recovered);
     notifyChanged();
     if (guard && !recovered.isEmpty())
         emit libraryChanged();
@@ -518,7 +552,13 @@ void DownloadManager::open(const QString& itemId, const QVariantMap& about)
     QList<std::shared_ptr<Job>> returned;
     DocumentFolders documents;
     for (const auto& job : m_jobs) {
-        if (!job->unavailable || job->looking)
+        if (job->looking)
+            continue;
+        if (job->restored && !job->temporary.isEmpty() && !job->readyToPublish) {
+            documents[job->destination].append(job);
+            continue;
+        }
+        if (!job->unavailable)
             continue;
         checkAvailability(job, &documents);
         if (!job->unavailable && job->state == QStringLiteral("complete"))
@@ -1160,8 +1200,6 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     if (!job->temporary.isEmpty()) {
         if (job->path.isEmpty() || job->metadata.value(QStringLiteral("container")).toString() != plan.container) {
             job->plan = std::move(plan);
-            if (checkPublication(job))
-                co_return;
             if (!discardPartial(job)) {
                 finish(job, tr("Could not remove the unfinished download."), true);
                 co_return;
@@ -1225,8 +1263,6 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
         return;
     }
-    if (checkPublication(job))
-        return;
     // Check a known size before creating a part or truncating one on resume.
     const qint64 savedBytes = job->received;
     if (!checkSpace(job))
@@ -1652,6 +1688,7 @@ bool DownloadManager::discardPartial(const std::shared_ptr<Job>& job)
     if (!job->temporary.isEmpty() && !removeDownloadFile(job->temporary, job->destination, m_storage))
         return false;
     job->temporary.clear();
+    job->restored = false;
     job->readyToPublish = false;
     job->received = 0;
     job->etag.clear();
@@ -1715,7 +1752,8 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
             if (part.startsWith(QStringLiteral("content://"))) {
                 // A provider may have renamed it and lost the answer, or returned a new URI.
                 if (check) {
-                    const auto files = lookup(QUrl(folder), { path });
+                    const auto files = lookup ? lookup(QUrl(folder), { path })
+                                              : AndroidDownloadStorage::findFiles(QUrl(folder), { path });
                     if (!files.value(path).isEmpty())
                         return { files.value(path).toString(QUrl::FullyEncoded) };
                     if (!files.contains(path))
@@ -1869,6 +1907,8 @@ void DownloadManager::resume(const QString& id)
         finish(job, m_problem, true);
         return;
     }
+    if (job->restored && !job->looking)
+        findDocuments({ { job->destination, { job } } });
     const QPointer<DownloadManager> guard(this);
     notifyChanged();
     if (guard)
@@ -2247,24 +2287,6 @@ DownloadManager::Publication DownloadManager::recoverDocument(Job& job, const QH
         job.total = file.size();
     job.received = job.total = job.total > 0 ? job.total : job.received;
     return Publication::Found;
-}
-
-bool DownloadManager::checkPublication(const std::shared_ptr<Job>& job)
-{
-    // A storage app can keep the part's old address alive after renaming it.
-    // Look for the final name even when the part opens, or we could truncate the film.
-    if (!job->restored)
-        return false;
-    const auto result = recoverDocument(*job, m_findDocuments(QUrl(job->destination), { job->path }));
-    job->restored = result == Publication::Unreadable;
-    if (result == Publication::Missing)
-        return false;
-    finish(job,
-        result == Publication::Found
-            ? QString()
-            : tr("Cannot read the download folder. Reconnect it or restore access and try again."),
-        true);
-    return true;
 }
 
 void DownloadManager::restore()

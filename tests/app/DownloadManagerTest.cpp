@@ -1820,9 +1820,9 @@ export function createSource(config, sourceHost) {
                 // Its turn comes while the folder is still away.
                 waitUntil([&] { return detached.statusFor(movie).value("state") == "failed"; },
                     "a transfer without its folder fails");
-                require(turns > 0 && saved().value("temporary") == part && saved().value("path") == "Film.mp4",
+                require(turns == 0 && saved().value("temporary") == part && saved().value("path") == "Film.mp4",
                     "a transfer without its folder keeps the part and both names");
-                require(listings == 1, "one folder is listed once for all its downloads");
+                require(listings == 2, "one shared folder lookup and one off-thread recheck before transfer");
             }
             require(list.open(QIODevice::WriteOnly)
                     && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()) > 0,
@@ -1847,6 +1847,46 @@ export function createSource(config, sourceHost) {
             require(list.open(QIODevice::WriteOnly)
                     && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()) > 0,
                 "interrupted publication writes once more");
+            list.close();
+            static QSemaphore hung, returned, retryAnswer;
+            static std::atomic<int> attempts;
+            const auto cloud = [](const QUrl&, const QStringList&) {
+                require(!QThread::isMainThread(), "a cloud folder never blocks the interface");
+                if (++attempts != 2) {
+                    hung.acquire();
+                    returned.release();
+                    return QHash<QString, QUrl> { { "Film.mp4", QUrl("content://fixture/stale") } };
+                }
+                retryAnswer.acquire();
+                return QHash<QString, QUrl> { { "Film.mp4", QUrl("content://fixture/recovered") } };
+            };
+            {
+                DownloadManager cloudJobs(
+                    &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, cloud, nullptr, 500);
+                require(SpoolTests::waitForEvent(
+                            [&] { return cloudJobs.statusFor(movie).value("state") == "failed"; }, 2000),
+                    "a hung folder releases the job at its deadline");
+                require(cloudJobs.statusFor(movie).value("error").toString().contains("Cannot read the download folder")
+                        && saved().value("temporary") == part && saved().value("path") == "Film.mp4",
+                    "an unreadable folder preserves both names");
+                cloudJobs.retry(id);
+                waitUntil([&] { return attempts == 2; }, "Retry starts a fresh listing");
+                hung.release();
+                waitUntil([&] { return returned.available(); }, "the stale answer returns");
+                SpoolTests::waitForEvent([] { return false; }, 50);
+                require(saved().value("path") == "Film.mp4" && cloudJobs.statusFor(movie).value("state") == "queued",
+                    "the old lookup cannot answer for the new one");
+                retryAnswer.release();
+                waitUntil([&] { return saved().value("path") == "content://fixture/recovered"; },
+                    "Retry finds the published film");
+                cloudJobs.open();
+                waitUntil([&] { return attempts >= 3; }, "opening Downloads looks again");
+            }
+            hung.release();
+            waitUntil([&] { return returned.available() == 2; }, "a lookup can outlive the manager");
+            require(list.open(QIODevice::WriteOnly)
+                    && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()) > 0,
+                "restore the interrupted downloads");
             list.close();
             static std::atomic<bool> blocked;
             static QSemaphore slowFolder;

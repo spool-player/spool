@@ -53,7 +53,7 @@ public:
     using DocumentLookup = QHash<QString, QUrl> (*)(const QUrl& folder, const QStringList& names);
     DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustController *trust = nullptr,
         QObject *parent = nullptr, Storage storage = platformStorage(), DocumentLookup lookup = nullptr,
-        VolumeLookup volume = nullptr);
+        VolumeLookup volume = nullptr, int lookupTimeoutMs = 30'000);
     ~DownloadManager() override;
     // Inventory rows are a snapshot of the last change: constructed once per
     // change (not per progress-driven status read) and shared implicitly.
@@ -241,8 +241,6 @@ private:
     void restore();
     enum class Publication { Missing, Found, Unreadable };
     Publication recoverDocument(Job& job, const QHash<QString, QUrl>& files);
-    // Ends the job when its file is already published, or nobody can tell.
-    bool checkPublication(const std::shared_ptr<Job>& job);
     // The job already holding this file, if one is underway or complete.
     std::shared_ptr<Job> liveJobFor(
         const QStringList& itemIds, const QString& mediaFileId, const QString& except) const;
@@ -267,6 +265,7 @@ private:
     AndroidDownloadStorage *m_androidStorage;
     DocumentLookup m_findDocuments;
     VolumeLookup m_volume;
+    int m_lookupTimeoutMs;
     QSet<QString> m_missingDrives;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;
