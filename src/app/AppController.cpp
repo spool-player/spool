@@ -296,6 +296,9 @@ AppController::AppController(
             }
             for (const QString& id : play.played ? origins : origins.mid(0, 1))
                 m_outbox->add({ id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played });
+            // A closing app can be cut off as soon as the stop goes out.
+            if (m_shuttingDown)
+                m_outbox->finishSaving();
         });
     connect(player->reporter(), &PlaybackReporter::placeTaken, m_outbox, &PlayOutbox::remove);
     connect(m_itemState, &UserItemStateController::playUnsent, m_outbox,
@@ -2615,8 +2618,6 @@ void AppController::shutdown()
     // Before the player stops, so that the others do not wait for this member.
     m_group->leaveGroup();
     m_player->prepareForShutdown();
-    // The system may cut the network wait short. Finish the worker's write first.
-    m_outbox->finishSaving();
     m_prefetch->stop();
     m_libraryRetry.stop();
     m_provider->shutdown();

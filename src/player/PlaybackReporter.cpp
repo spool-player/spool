@@ -234,12 +234,18 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
 void PlaybackReporter::noteReached(const ReportPtr& report, qint64 positionTicks, bool tick)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (!isSamePosition(positionTicks, report->movedToTicks)) {
+    // An explicit position must match the pause, seek or stop sent to the source.
+    const bool exact = report->kept && !tick;
+    if (exact ? positionTicks != report->movedToTicks : !isSamePosition(positionTicks, report->movedToTicks)) {
         report->movedToTicks = positionTicks;
         // A seek can land just as playback pauses. Its position may only
         // count once the viewer leaves, long after they stopped watching.
         report->movedAtMs = !report->active && report->pausedAtMs ? report->pausedAtMs : now;
     }
+    // The first tick can arrive just short of the minimum resume position.
+    // It must not cost the next tick its turn.
+    if (tick && report->kept && !normalizedResumeTicks(positionTicks, report->session.runtimeTicks))
+        return;
     const auto interval = report->kept ? kStreamReachedMs : kDownloadReachedMs;
     if (!report->movedAtMs || (tick && now - report->reachedAtMs < interval))
         return;

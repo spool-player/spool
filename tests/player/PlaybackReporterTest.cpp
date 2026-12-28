@@ -495,6 +495,14 @@ void reachedPositions()
     source.release(source.calls.size() - 1);
     require(!reporter.holdsStop(film.itemId), "and no longer");
 
+    reached.clear();
+    reporter.start(film, 1, 100, false);
+    reporter.reportProgress(20 * second, false, 1, 100, false);
+    reporter.stop(21 * second, false);
+    require(reached.size() == 2 && reached.back().first.positionTicks == 21 * second,
+        "the stop keeps the exact final position even just after a checkpoint");
+    source.release(source.calls.size() - 1);
+
     // The seek landed but did not advance before pause. Until the viewer
     // accepts it by leaving, progress still carries the previous position.
     reached.clear();
