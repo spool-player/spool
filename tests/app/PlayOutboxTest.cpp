@@ -1545,12 +1545,44 @@ void interruptedStream()
     require(saved() == 45 * kSecond, "a pause replaces the seek");
 }
 
+void recoveredStream(bool dated)
+{
+    QTemporaryDir directory;
+    Server server;
+    int batches = 0;
+    if (dated)
+        server.pastPlays = [&](const QJsonArray& plays) {
+            ++batches;
+            require(plays.size() == 1 && plays[0].toObject()["itemId"] == "behind", "only our later position is sent");
+            return QJsonArray { "applied" };
+        };
+    server.away = true;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        for (const QString id : { "ahead", "behind", "same", "watched", "later" })
+            emit run.player->reporter()->reached(run.at(id, 30, now()), 1, 0);
+        require(run.waiting().size() == 5, "all five places reached disk");
+    }
+    server.items["ahead"] = { 40 * kSecond };
+    server.items["same"] = { 30 * kSecond };
+    server.items["watched"] = { 0, true };
+    server.items["later"] = { 10 * kSecond, false, now() + kMinuteMs };
+    server.items["behind"] = { 10 * kSecond };
+    Run next(directory, server);
+    server.away = false;
+    next.backUntil([&] { return next.waiting().isEmpty(); }, "the interrupted places settle");
+    require(dated ? batches == 1 && server.writes.isEmpty() : server.writes == QStringList { "position:behind" },
+        "the server keeps its further, equal, later and watched places");
+}
+
 // A phone may end Spool in the background without another word.
 void endedInBackground(QGuiApplication& application)
 {
     QTemporaryDir directory;
     Server server;
-    Run run(directory, server);
+    auto first = std::make_unique<Run>(directory, server);
+    Run& run = *first;
     run.waitForSavedSignIn();
     const auto leave = [&](const QString& film) {
         server.items[film] = { 10 * kSecond };
@@ -1571,7 +1603,15 @@ void endedInBackground(QGuiApplication& application)
     waitUntil([&] { return server.writes == QStringList { "stop:m1" }; }, "the film is closed");
     server.writes.clear();
     leave("m2");
+    {
+        Run other(directory, server);
+        waitUntil([&] { return !other.hub->inFlightRequests() && !PlayOutboxTestAccess::sending(other.outbox()); },
+            "the other window finishes starting");
+        require(other.waiting() == QStringList { "m2" } && server.writes.isEmpty(),
+            "a second window leaves a running play alone");
+    }
     // The next start finds only what was saved: the first never says that it stopped.
+    first.reset();
     Run next(directory, server);
     waitUntil([&] { return next.waiting().isEmpty(); }, "the next start tells the server");
     require(server.items["m2"].position >= 30 * kSecond && server.writes == QStringList { "position:m2" },
@@ -1588,6 +1628,8 @@ SPOOL_TEST_MAIN("play-outbox")
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
     interruptedStream();
+    recoveredStream(false);
+    recoveredStream(true);
     progressAcrossTransferHandoff();
     removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);

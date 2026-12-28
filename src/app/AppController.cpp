@@ -292,13 +292,14 @@ AppController::AppController(
                 // at its origin, so it keeps the time the position last moved.
                 if (play.played)
                     play.deviceAtMs = stopDeviceAtMs;
-                m_outbox->add(play, reportId);
+                m_outbox->add(play, reportId, !stopDeviceAtMs);
             }
             for (const QString& id : play.played ? origins : origins.mid(0, 1))
                 m_outbox->add({ id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played });
         });
     connect(player->reporter(), &PlaybackReporter::placeTaken, m_outbox, &PlayOutbox::remove);
-    connect(m_itemState, &UserItemStateController::playUnsent, m_outbox, &PlayOutbox::add);
+    connect(m_itemState, &UserItemStateController::playUnsent, m_outbox,
+        [this](const PastPlay& play, quint64 id) { m_outbox->add(play, id); });
     connect(m_itemState, &UserItemStateController::playSuperseded, m_outbox, &PlayOutbox::remove);
     connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);
     connect(m_player, &PlayerController::sessionActiveChanged, m_outbox,
