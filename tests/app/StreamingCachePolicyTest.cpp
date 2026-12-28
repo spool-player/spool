@@ -27,6 +27,23 @@ SPOOL_TEST_MAIN("streaming-cache-policy")
     QCoreApplication app(argc, argv);
     setlocale(LC_NUMERIC, "C");
 
+    // Preserve the shared budget, including room to decode from an earlier keyframe.
+    {
+        const StreamingCacheTarget budget { 512 * kMiB, 256 * kMiB };
+        const auto slow = cacheForJump(budget, 3e6, 10);
+        const auto film = cacheForJump(budget, 23e6, 10);
+        const auto fast = cacheForJump(budget, 80e6, 10);
+        require(slow.backBytes >= 31 * 375000 && slow.backBytes < film.backBytes,
+            "small films retain several taps and give spare space to read-ahead");
+        require(film.backBytes >= 31 * 2875000 && fast.backBytes >= 13 * 10000000,
+            "ordinary films retain repeated taps and high rates include decoder preroll");
+        require(cacheForJump(budget, 80e6, 30) == budget && cacheForJump(budget, 0, 10) == budget,
+            "long remapped jumps and unknown rates use all available history");
+        for (const auto target : { slow, film, fast })
+            require(target.forwardBytes + target.backBytes == 768 * kMiB && target.backBytes <= target.forwardBytes / 2,
+                "jump sizing stays inside the joint budget and half of forward");
+    }
+
     // 1. Unknown available memory falls back cleanly to configured/platform floor.
     {
         const auto unknownDesktop = computeStreamingCacheTarget({

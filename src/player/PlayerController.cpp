@@ -2244,6 +2244,8 @@ void PlayerController::playSession(
     m_sessionStreamingOptions = m_streamingOptions;
     m_jointExtraGrantBytes = 0;
     m_streamingMemoryTimer.stop();
+    m_networkVideoBitrate = 0;
+    m_networkAudioBitrate = 0;
     m_loggedDemuxerTarget.reset();
     updateStreamingMemoryGrant();
     m_streamingMemoryTimer.start();
@@ -2251,8 +2253,6 @@ void PlayerController::playSession(
     m_previousCurlCpuSeconds = -1;
     m_previousCurlWallSeconds = -1;
     m_networkBufferSeconds = m_demuxedUntilSeconds = 0;
-    m_networkVideoBitrate = 0;
-    m_networkAudioBitrate = 0;
     m_networkOrigin = localFiles.isEmpty() && m_api ? m_api->mediaOrigin() : QUrl();
     m_sessionRequestHeaders = localFiles.isEmpty() && m_api ? m_api->mediaRequestHeaders() : QByteArray();
     m_sessionNetworkProfile = localFiles.isEmpty() && m_api ? m_api->playbackNetworkProfile() : QVariantMap();
@@ -3078,12 +3078,12 @@ void PlayerController::resyncForForeground()
 
 void PlayerController::seekBack()
 {
-    beginRelativeSeekCommand(-10.0);
+    beginRelativeSeekCommand(-kSeekStepSeconds);
 }
 
 void PlayerController::seekForward()
 {
-    beginRelativeSeekCommand(10.0);
+    beginRelativeSeekCommand(kSeekStepSeconds);
 }
 
 void PlayerController::seek(double seconds)
@@ -6169,7 +6169,10 @@ void PlayerController::applyStreamingMemory(
         : 0;
     const auto allocation = allocateStreamingMemory(baseline, desiredCache, allowance,
         std::max<qint64>(0, committedCache - baselineBytes), committedCurl, (constrained ? 32 : 64) * mib);
-    const StreamingCacheTarget target = m_demuxerCacheScaler.update(allocation.cache);
+    const double estimate
+        = m_session.playMethod == QLatin1String("Transcode") ? m_session.deliveryBitrate : m_session.sourceBitrate;
+    const double bitrate = m_networkVideoBitrate > 0 ? m_networkVideoBitrate + m_networkAudioBitrate : estimate;
+    const auto target = m_demuxerCacheScaler.update(cacheForJump(allocation.cache, bitrate, m_backJumpSeconds));
     applyDemuxerCacheTarget(target, true);
     const qint64 desiredGrant = m_sessionThreadedStreaming ? allocation.curlGrantBytes : 0;
     const qint64 grant

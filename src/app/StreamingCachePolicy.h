@@ -11,6 +11,9 @@ struct StreamingCacheTarget {
     bool operator==(const StreamingCacheTarget& other) const = default;
 };
 
+inline constexpr int kSeekStepSeconds = 10;
+StreamingCacheTarget cacheForJump(StreamingCacheTarget budget, double bitsPerSecond, int stepSeconds);
+
 struct StreamingCacheInput {
     qint64 totalMemoryBytes = 0;
     qint64 availableMemoryBytes = 0;

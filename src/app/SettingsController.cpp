@@ -135,6 +135,17 @@ SettingsController::SettingsController(
         });
     }
     if (m_player) {
+        connect(this, &SettingsController::buttonRemapChanged, this, [this] {
+            int step = kSeekStepSeconds;
+            for (const auto& action :
+                { m_redButtonAction, m_greenButtonAction, m_yellowButtonAction, m_blueButtonAction }) {
+                if (action == QLatin1String("skipBack90"))
+                    step = 90;
+                else if (action == QLatin1String("skipBack30"))
+                    step = std::max(step, 30);
+            }
+            m_player->setBackJumpSeconds(step);
+        });
         connect(m_player, &PlayerController::audioFilterOutputChanged, this, [this] {
             refreshAudioFilterChain();
             emit audioFiltersChanged();

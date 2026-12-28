@@ -57,6 +57,20 @@ StreamingCacheTarget computeStreamingCacheTarget(const StreamingCacheInput& inpu
     return { forwardBytes, backBytes };
 }
 
+StreamingCacheTarget cacheForJump(StreamingCacheTarget budget, double bitsPerSecond, int stepSeconds)
+{
+    if (!(bitsPerSecond > 0))
+        return budget;
+    // Allow a second of margin and a typical two-second GOP before the target.
+    // Keep up to three taps on cheaper streams. Give unused history to read-ahead.
+    const double bytesPerSecond = std::min(bitsPerSecond, 1.0e12) / 8;
+    const qint64 one = qint64(bytesPerSecond * (stepSeconds + 3));
+    const qint64 three = qint64(bytesPerSecond * (3 * stepSeconds + 3));
+    const qint64 wanted = std::max({ 32 * kMiB, one, std::min(three, 128 * kMiB) });
+    const qint64 back = std::min(budget.backBytes, wanted);
+    return { budget.forwardBytes + budget.backBytes - back, back };
+}
+
 StreamingCacheTarget StreamingCacheScaler::update(const StreamingCacheTarget& candidate)
 {
     if (!m_initialized) {

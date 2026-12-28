@@ -484,6 +484,10 @@ public:
     // What the video leaves free of the window beside or above an open panel.
     Q_INVOKABLE void setVideoInsets(int top, int right, int bottom);
     void setDemuxerBudget(StreamingCacheTarget target);
+    void setBackJumpSeconds(int seconds)
+    {
+        m_backJumpSeconds = seconds;
+    }
     void setForwardCacheSizeMiB(int sizeMiB);
     void setThreadedStreaming(bool enabled);
     void setMaxStreamingThreads(int threads);
@@ -1035,6 +1039,7 @@ private:
     bool m_activeUserMpvConfig = false;
     TlsTrustController *m_tlsTrust = nullptr;
     const QByteArray m_subtitleFontsPath;
+    int m_backJumpSeconds = kSeekStepSeconds;
     int m_forwardCacheSizeMiB = 0;
     SubtitlePreferences m_subtitlePreferences;
     std::optional<SubtitlePreferences> m_previewSubtitlePreferences;
