@@ -1,4 +1,5 @@
 #include "DatabaseManager.h"
+#include "StateCopy.h"
 
 #include "../common/StorageSpace.h"
 #include "../diagnostics/Diagnostics.h"
@@ -21,7 +22,9 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QTemporaryDir>
 #include <QTimeZone>
+#include <QTimer>
 #include <QUrl>
 #include <QVariant>
 
@@ -132,7 +135,7 @@ class DatabaseWorker final : public QObject {
     Q_OBJECT
 
 public:
-    bool initialize(const QString& cachePath)
+    bool initialize(const QString& cachePath, std::shared_ptr<StateCopyStore> store)
     {
         QElapsedTimer timer;
         timer.start();
@@ -158,10 +161,30 @@ public:
             qWarning() << "database: could not finish an interrupted backup move; not saving this session";
             return initializeTransient();
         }
+        m_copy.store = store;
+        if (store && !QFileInfo::exists(statePath)) {
+            for (const auto suffix : { "-wal", "-shm", "-journal" }) {
+                if (QFileInfo::exists(statePath + suffix) && !QFile::remove(statePath + suffix))
+                    return false;
+            }
+            const auto rows = m_copy.read(m_recoveryNotice);
+            if (!rows.isEmpty()) {
+                // Never let a killed restore leave an empty live database that
+                // would take precedence over the copy at the next launch.
+                QTemporaryDir staging(statePath + QStringLiteral(".XXXXXX"));
+                const auto staged = staging.filePath(QStringLiteral("state.sqlite"));
+                if (!staging.isValid() || !openState(staged).ready() || !writeValues(rows))
+                    return false;
+                m_database.close();
+                if (!QFile::rename(staged, statePath))
+                    return false;
+            }
+        }
         const StoreOpen state = openState(statePath);
         switch (state.status) {
         case StoreStatus::Ready:
-            if (restoreFromBackup(statePath))
+            // A .corrupt-* set may have been made before the last removal.
+            if (!store && restoreFromBackup(statePath))
                 addNotice(QStringLiteral(
                     "Spool restored your accounts from a backup it kept after an earlier storage error."));
             break;
@@ -184,6 +207,15 @@ public:
                 return false;
             addNotice(m_unsavedReason);
             break;
+        }
+        if (m_copy.store && m_unsavedReason.isEmpty()) {
+            m_copyTimer = new QTimer(this);
+            m_copyTimer->setSingleShot(true);
+            connect(m_copyTimer, &QTimer::timeout, this, [this] {
+                if (!m_copy.playing)
+                    saveCopy();
+            });
+            saveCopy();
         }
         qInfo() << "startup: durable database ready in" << timer.elapsed() << "ms";
         // A cache move that cannot be finished costs the cache, not durable state.
@@ -394,6 +426,21 @@ public:
         query.bindValue(0, RemovedPrefix + id);
         if (done && !query.exec())
             stopSavingAfter(query.lastError());
+        else if (done && m_copyTimer)
+            saveCopy();
+    }
+
+    void playing(bool active)
+    {
+        m_copy.playing = active;
+        if (!active && m_copyTimer && m_copyDirty)
+            saveCopy();
+    }
+
+    void flushCopy()
+    {
+        if (m_copyDirty)
+            saveCopy();
     }
 
 signals:
@@ -574,6 +621,19 @@ private:
         return {};
     }
 
+    void saveCopy(bool immediateOnly = false)
+    {
+        m_copyTimer->stop();
+        m_copyDirty = immediateOnly;
+        if (!m_copy.save(m_database, immediateOnly) && !std::exchange(m_copy.warned, true)) {
+            const auto warning = QStringLiteral("Spool could not keep a complete copy of your data outside the cache.");
+            if (m_initialized)
+                emit savingStopped(warning);
+            else
+                addNotice(warning);
+        }
+    }
+
     // Writes values in one transaction, with the account marker when they
     // save a sign-in, so neither lands without the other. The values named in
     // `changes` are made from what is saved. False when they did not reach
@@ -628,11 +688,30 @@ private:
             if (!ok)
                 error = query.lastError();
         }
+        // A completed removal must never be followed by an older queued copy.
+        const bool removing = removal && m_copyTimer && !error.isValid();
+        if (removing)
+            saveCopy();
         if (!error.isValid())
             error = runStatement(m_database, QStringLiteral("COMMIT"));
-        if (!error.isValid())
+        if (!error.isValid()) {
+            if (m_copyTimer && !removing) {
+                if (values.contains(QString(ProviderAccountsKey)) || values.contains(QString(PlayOutboxKey))
+                    || values.contains(QStringLiteral("client/deviceId")))
+                    saveCopy(m_copy.playing);
+                else {
+                    m_copyDirty = true;
+                    if (!m_copyTimer->isActive())
+                        m_copyTimer->start(1000);
+                }
+            }
             return true;
+        }
         runStatement(m_database, QStringLiteral("ROLLBACK"));
+        if (removing) {
+            runStatement(m_database, QStringLiteral("DELETE FROM kv WHERE key='state/tvCopy'"));
+            saveCopy();
+        }
         qWarning() << "database: setting write failed" << error.text();
         stopSavingAfter(error);
         return false;
@@ -1113,7 +1192,7 @@ private:
     {
         closeForRecovery(m_database);
         if (preserveBrokenDatabase(path, restorableBackup(path)) && openState(path).ready()) {
-            if (restoreFromBackup(path))
+            if (!m_copy.store && restoreFromBackup(path))
                 addNotice(QStringLiteral("Saved data was damaged and was set aside. Spool restored your accounts "
                                          "from an earlier backup."));
             else if (status == StoreStatus::Outdated)
@@ -1277,6 +1356,7 @@ public:
 
     void close()
     {
+        flushCopy();
         closeDatabase(m_cacheDatabase);
         closeDatabase(m_database);
     }
@@ -1299,6 +1379,9 @@ private:
     mutable QMutex m_unsavedLock;
     QString m_unsavedReason;
     bool m_initialized = false;
+    StateCopy m_copy;
+    QTimer *m_copyTimer = nullptr;
+    bool m_copyDirty = false;
     StorageSpace::LowSpaceProbe m_space;
 };
 
@@ -1344,7 +1427,7 @@ DatabaseManager::~DatabaseManager()
     shutdown();
 }
 
-bool DatabaseManager::initialize(const QString& databasePath)
+bool DatabaseManager::initialize(const QString& databasePath, std::shared_ptr<StateCopyStore> copy)
 {
     Diagnostics::Phase phase(QStringLiteral("database"), QStringLiteral("initialize"));
     if (m_worker)
@@ -1363,8 +1446,8 @@ bool DatabaseManager::initialize(const QString& databasePath)
     promise->start();
     m_initializationFuture = promise->future();
     QPointer<DatabaseManager> manager(this);
-    QMetaObject::invokeMethod(m_worker, [manager, worker = m_worker, databasePath, promise]() {
-        const bool success = worker->initialize(databasePath);
+    QMetaObject::invokeMethod(m_worker, [manager, worker = m_worker, databasePath, promise, copy = std::move(copy)]() {
+        const bool success = worker->initialize(databasePath, copy);
         const QString recoveryNotice = worker->recoveryNotice();
         promise->addResult(success);
         promise->finish();
@@ -1568,7 +1651,12 @@ std::optional<QString> DatabaseManager::savedNow(const QString& key)
 void DatabaseManager::flush()
 {
     if (m_worker && m_thread.isRunning())
-        QMetaObject::invokeMethod(m_worker, [] { }, Qt::BlockingQueuedConnection);
+        QMetaObject::invokeMethod(m_worker, &DatabaseWorker::flushCopy, Qt::BlockingQueuedConnection);
+}
+
+void DatabaseManager::setPlaybackActive(bool active)
+{
+    invokeOnWorkerAsync([this, active] { m_worker->playing(active); });
 }
 
 QCoro::Task<void> DatabaseManager::saveSettings(QVariantMap serializedValues, SettingChanges changes)

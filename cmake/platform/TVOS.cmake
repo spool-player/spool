@@ -8,7 +8,8 @@ function(spool_configure_tvos_targets native_target core_target)
         src/platform/tvos/TvOSRemoteInput.mm
         src/platform/tvos/TvOSRemoteInput.h
     )
-    set_source_files_properties(src/platform/tvos/TvOSRemoteInput.mm
+    target_sources(${core_target} PRIVATE src/platform/tvos/TvOSStateCopy.mm)
+    set_source_files_properties(src/platform/tvos/TvOSRemoteInput.mm src/platform/tvos/TvOSStateCopy.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(${native_target} PROPERTIES
         MACOSX_BUNDLE TRUE

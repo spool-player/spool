@@ -26,6 +26,7 @@
 #include "automation/LocalCommandServer.h"
 #include "automation/OpenHandOff.h"
 #include "cache/DatabaseManager.h"
+#include "cache/StateCopy.h"
 #include "common/AsyncTask.h"
 #include "common/LogRotation.h"
 #include "common/OpenSslProviderPin.h"
@@ -1185,7 +1186,16 @@ int main(int argc, char **argv)
     {
         Spool::Diagnostics::Phase phase(QStringLiteral("startup"), QStringLiteral("database_initialize"));
         const QString databasePath = Spool::persistentDataRoot() + QStringLiteral("/cache.sqlite");
-        if (!database.initialize(databasePath)) {
+        std::shared_ptr<Spool::StateCopyStore> copy;
+#ifdef Q_OS_TVOS
+        copy = Spool::tvStateCopy(QStringLiteral("SpoolState"));
+        QObject::connect(
+            &app, &QGuiApplication::applicationStateChanged, &database, [&database](Qt::ApplicationState state) {
+                if (state != Qt::ApplicationActive)
+                    database.flush();
+            });
+#endif
+        if (!database.initialize(databasePath, std::move(copy))) {
             databaseInitFailed = true;
             databaseInitError = QCoreApplication::translate("AppController",
                 "Spool couldn’t open its storage. Restart Spool; if it keeps failing, check free space and folder "
@@ -1428,6 +1438,10 @@ int main(int argc, char **argv)
     QObject::connect(player.get(), &Spool::PlayerController::sessionActiveChanged, &store,
         [&store, player = player.get()] { store.setPlaybackActive(player->sessionActive()); });
     store.setPlaybackActive(player->sessionActive());
+#ifdef Q_OS_TVOS
+    QObject::connect(player.get(), &Spool::PlayerController::sessionActiveChanged, &database,
+        [&database, player = player.get()] { database.setPlaybackActive(player->sessionActive()); });
+#endif
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
     // Settings own the update preference; platform installers own installation.
     QObject::connect(controller->settings(), &Spool::SettingsController::automaticUpdatesChanged,
