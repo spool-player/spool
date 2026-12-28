@@ -1,4 +1,6 @@
 #include "platform/CredentialStore.h"
+#include "platform/windows/CredentialChunks.h"
+#include <QMap>
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -24,6 +26,127 @@ using namespace Spool;
 namespace {
 
 using SpoolTests::require;
+
+struct FakeStore {
+    static constexpr qsizetype maxBytes = 2560;
+    using Entries = QMap<QString, QByteArray>;
+    Entries entries;
+    QList<Entries> before;
+    int failAt = 0;
+
+    bool proceed()
+    {
+        before.append(entries);
+        return before.size() != failAt;
+    }
+
+    bool read(const QString& name, QByteArray& value)
+    {
+        if (!proceed() || !entries.contains(name))
+            return false;
+        value = entries.value(name);
+        return true;
+    }
+    bool write(const QString& name, const QByteArray& value)
+    {
+        require(value.size() <= 2560, "a blob fits Credential Manager");
+        if (!proceed())
+            return false;
+        entries[name] = value;
+        return true;
+    }
+    bool erase(const QString& name)
+    {
+        if (!proceed())
+            return false;
+        entries.remove(name);
+        return true;
+    }
+    bool list(const QString& prefix, QStringList& names)
+    {
+        if (!proceed())
+            return false;
+        for (const auto& name : entries.keys())
+            if (name.startsWith(prefix))
+                names.append(name);
+        return true;
+    }
+};
+
+void interruptedUpdates()
+{
+    namespace Chunks = CredentialStore::Chunks;
+    const QString root = QStringLiteral("spool-jellyfin/test");
+    const auto tail = root + QStringLiteral("/chunk/1");
+    const QString old(4000, QLatin1Char('a'));
+    const QString replacement(5000, QChar(0x2605));
+    // The two entries written by Spool 0.12.0, including the digest in entry zero.
+    const auto bytes = old.toUtf8();
+    const QByteArray header = QByteArrayLiteral("\xFF"
+                                                "spool-chunks:1:2:")
+        + QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex() + '\n';
+    FakeStore legacy;
+    legacy.entries.insert(root, header + bytes.left(2560 - header.size()));
+    legacy.entries.insert(tail, bytes.mid(2560 - header.size()));
+    require(Chunks::load(legacy, root) == old, "0.12.0 numbered entries still load");
+
+    for (const bool numbered : { true, false }) {
+        FakeStore initial;
+        if (numbered)
+            initial.entries = legacy.entries;
+        else
+            require(Chunks::save(initial, root, old), "write the first generation");
+        FakeStore saved;
+        saved.entries = initial.entries;
+        require(Chunks::save(saved, root, replacement), "write the next generation");
+        const int steps = saved.before.size();
+        for (int i = 0; i < steps; ++i) {
+            FakeStore stopped;
+            stopped.entries = saved.before.at(i);
+            const auto expected = stopped.entries.value(root) == initial.entries.value(root) ? old : replacement;
+            require(Chunks::load(stopped, root) == expected,
+                "stopping between any two operations leaves one whole sign-in");
+            require(Chunks::remove(stopped, root) && stopped.entries.isEmpty(),
+                "remove also finds abandoned continuations");
+
+            FakeStore failed;
+            failed.entries = initial.entries;
+            failed.failAt = i + 1;
+            const bool committed = Chunks::save(failed, root, replacement);
+            require(Chunks::load(failed, root) == (committed ? replacement : old),
+                "one failed operation cannot mix sign-ins");
+            require(
+                Chunks::remove(failed, root) && failed.entries.isEmpty(), "remove cleans up after failed operations");
+        }
+        require(
+            Chunks::load(saved, root) == replacement && !saved.entries.contains(tail), "only the replacement remains");
+        for (const auto& key : initial.entries.keys())
+            require(key == root || !saved.entries.contains(key), "old continuations are collected after publication");
+
+        FakeStore shrinking;
+        shrinking.entries = saved.entries;
+        require(Chunks::save(shrinking, root, QStringLiteral("small")) && shrinking.entries.size() == 1
+                && Chunks::load(shrinking, root) == QStringLiteral("small"),
+            "a short replacement retires all generations");
+        FakeStore damaged;
+        damaged.entries = saved.entries;
+        damaged.entries.remove(damaged.entries.lastKey());
+        require(Chunks::load(damaged, root).isEmpty(), "a missing continuation never yields a partial sign-in");
+
+        FakeStore removed;
+        removed.entries = saved.entries;
+        require(Chunks::remove(removed, root) && removed.entries.isEmpty(), "remove the whole sign-in");
+        for (int i = 1; i <= removed.before.size(); ++i) {
+            FakeStore failed;
+            failed.entries = saved.entries;
+            failed.failAt = i;
+            require(!Chunks::remove(failed, root), "a partial removal must be retried");
+            require(Chunks::load(failed, root) == (i == 1 ? replacement : QString()),
+                "a surviving head still names intact data");
+            require(Chunks::remove(failed, root) && failed.entries.isEmpty(), "removal finishes on retry");
+        }
+    }
+}
 
 #ifdef Q_OS_WIN
 DWORD countMatchingCredentials(const QString& filter)
@@ -69,6 +192,7 @@ QString makeLargeConfig(int repeatCount)
 
 SPOOL_TEST_MAIN("windows-credential-store")
 {
+    interruptedUpdates();
 #ifdef Q_OS_WIN
     const QByteArray previousDir = qgetenv("SPOOL_CREDENTIAL_STORE_DIR");
     const bool hadPreviousDir = qEnvironmentVariableIsSet("SPOOL_CREDENTIAL_STORE_DIR");
@@ -131,8 +255,12 @@ SPOOL_TEST_MAIN("windows-credential-store")
 
     // A missing continuation chunk makes load() fail closed instead of returning truncated data.
     require(CredentialStore::save(profileId, largeConfig), "re-saving >8 KiB configuration succeeds");
-    require(CredDeleteW(reinterpret_cast<LPCWSTR>(strayChunk.utf16()), CRED_TYPE_GENERIC, 0) != FALSE,
-        "deleting chunk 1 succeeds");
+    DWORD count = 0;
+    PCREDENTIALW *entries = nullptr;
+    require(CredEnumerateW(reinterpret_cast<LPCWSTR>(chunkFilter.utf16()), 0, &count, &entries) && count > 0,
+        "find a published continuation");
+    require(CredDeleteW(entries[0]->TargetName, CRED_TYPE_GENERIC, 0) != FALSE, "deleting a continuation succeeds");
+    CredFree(entries);
     require(CredentialStore::load(profileId).isEmpty(), "missing continuation chunk fails closed");
 
     // Full save + remove of >8 KiB configuration leaves zero chunks behind.
