@@ -184,7 +184,7 @@ FocusScope {
 
         Loader {
             anchors.fill: parent
-            active: root.active && Player.mediaKind === "audio"
+            active: root.active && Player.mediaKind === "audio" && root.overlay !== null
             z: 0
             sourceComponent: PlayerMusicStage {
                 overlay: root.overlay
