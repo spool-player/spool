@@ -129,13 +129,13 @@ TestCase {
                     {
                         tag: "home",
                         route: "home",
-                        name: "My Media",
+                        name: "Home",
                         index: 0
                     },
                     {
                         tag: "library",
                         route: "libraryGrid",
-                        name: "My Media",
+                        name: "Home",
                         index: 0
                     },
                     {
@@ -166,7 +166,7 @@ TestCase {
         verify(selected)
         verify(selected.selected)
         verify(selected.activeFocus)
-        const primary = ["My Media", "Search", "Accounts", "Settings"]
+        const primary = ["Home", "Search", "Accounts", "Settings"]
         compare(primary.filter(name => button(name).selected).length, 1)
         bar.activate()
         compare(navSpy.signalArguments[0][0], data.route === "libraryGrid" ? "home" : data.route)
@@ -260,7 +260,7 @@ TestCase {
         remote.available = true
         tryVerify(() => button("Watch together").mapToItem(bar, 0, 0).x > button("Settings").mapToItem(bar, 0, 0).x)
         let previousRight = 0
-        for (const name of ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together"]) {
+        for (const name of ["Home", "Search", "Accounts", "Settings", "Playback devices", "Watch together"]) {
             const control = button(name)
             const cell = control.parent
             const point = cell.mapToItem(bar, 0, 0)
@@ -469,7 +469,7 @@ TestCase {
         bar.edge = "left"
         bar.width = 68
         bar.height = 700
-        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together", "Downloads"]
+        const names = ["Home", "Search", "Accounts", "Settings", "Playback devices", "Watch together", "Downloads"]
         tryVerify(() => button("Watch together").mapToItem(bar, 0, 0).y > button("Settings").mapToItem(bar, 0, 0).y)
         let previousBottom = 0
         for (const name of names) {
@@ -510,7 +510,7 @@ TestCase {
 
     // To a finger an outline is the keyboard's; the open page is a filled pill.
     function test_openPageIsAPillUnderAFinger() {
-        const home = button("My Media")
+        const home = button("Home")
         const pill = findChild(home, "railPill")
         bar.focusIndex(1)
         compare(pill.visible, false)
@@ -579,7 +579,7 @@ TestCase {
         const openFilesBtn = findChild(bar, "shellOpenFiles")
         verify(openFilesBtn, "Open should be laid out inside TopBar")
         tryVerify(() => openFilesBtn.visible && openFilesBtn.width > 0)
-        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together", "Downloads",
+        const names = ["Home", "Search", "Accounts", "Settings", "Playback devices", "Watch together", "Downloads",
                        "Open…"]
         const controls = names.map(name => button(name))
         for (let i = 0; i < controls.length; ++i) {

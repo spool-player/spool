@@ -390,7 +390,7 @@ FocusScope {
                 AppText {
                     visible: root.showSearchFailure
                     Layout.fillWidth: true
-                    text: qsTr("Couldn't search")
+                    text: qsTr("Couldn’t search")
                     font.pixelSize: Metrics.titleSizePx
                     font.weight: Font.DemiBold
                     horizontalAlignment: Text.AlignHCenter
@@ -497,7 +497,7 @@ FocusScope {
                     AppText {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("No Results")
+                        text: qsTr("No matches. Try fewer words or another spelling.")
                         font.pixelSize: Metrics.bodySizePx + Metrics.scaled(10)
                         font.weight: Font.DemiBold
                     }

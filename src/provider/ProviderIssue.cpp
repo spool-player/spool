@@ -2,6 +2,7 @@
 
 #include "common/UserErrorFormatter.h"
 
+#include <QCoreApplication>
 #include <QRegularExpression>
 #include <QSet>
 
@@ -70,8 +71,9 @@ std::optional<QVariantMap> decodeIssue(const QVariant& value)
         if (summary.isEmpty() || action.isEmpty())
             return std::nullopt;
         summary = action == QLatin1String("signIn") ? QStringLiteral("This account needs you to sign in again.")
-            : action == QLatin1String("settings")   ? QStringLiteral("This account's settings need a look.")
-                                                    : QStringLiteral("That did not work this time. Try again.");
+            : action == QLatin1String("settings")
+            ? QCoreApplication::translate("ProviderIssue", "This account’s settings need a look.")
+            : QStringLiteral("That did not work this time. Try again.");
     }
     QStringList details;
     for (const QVariant& line : issue.value(QStringLiteral("details")).toList()) {

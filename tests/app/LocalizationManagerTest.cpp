@@ -69,13 +69,23 @@ void catalogsCountAndSpell()
         const char *one;
         const char *two;
     } counts[] = {
-        { "SettingsPage", "%n downloads · Play saved files offline", "1 download · Play saved files offline",
-            "2 downloads · Play saved files offline" },
+        { "SettingsPage", "%n downloads · Play downloads offline", "1 download · Play downloads offline",
+            "2 downloads · Play downloads offline" },
         { "SettingsPage", "%n accounts", "1 account", "2 accounts" },
         { "AddProviderPage", "%n accounts added · Add another", "1 account added · Add another",
             "2 accounts added · Add another" },
         { "SettingsSyncPage", "This removes %n chains from this device.", "This removes 1 chain from this device.",
             "This removes 2 chains from this device." },
+        { "Spool::FilterCatalog", "Skipped %n catalog chains this version of Spool cannot use.",
+            "Skipped 1 catalog chain this version of Spool cannot use.",
+            "Skipped 2 catalog chains this version of Spool cannot use." },
+        { "Spool::SettingsSyncController",
+            "This account has no room for another device’s output chains (it keeps %n documents). They stay on this "
+            "device.",
+            "This account has no room for another device’s output chains (it keeps 1 document). They stay on this "
+            "device.",
+            "This account has no room for another device’s output chains (it keeps 2 documents). They stay on this "
+            "device." },
     };
     LocalizationManager manager;
     for (const QString& tag : manager.availableLocales()) {

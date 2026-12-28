@@ -3,6 +3,8 @@
 #include "../common/ByteSize.h"
 #include "StreamQualityControl.h"
 
+#include <QCoreApplication>
+
 #include <algorithm>
 #include <cmath>
 #include <tuple>
@@ -126,7 +128,8 @@ QString problem(const SourceCandidate& candidate)
     case 4:
         return QStringLiteral("Offline");
     case 3:
-        return QStringLiteral("This device can't play %1").arg(codecName(candidate.videoCodec));
+        return QCoreApplication::translate("SourceRanking", "This device can’t play %1")
+            .arg(codecName(candidate.videoCodec));
     case 2:
         return QStringLiteral("Buffered a lot just now");
     case 1:

@@ -124,7 +124,7 @@ Item {
         } else if (app.playbackRetrying && !retryInPlayer) {
             clearAction()
             playbackNotice = true
-            display(app.busyText || qsTr("Trying again..."), actionDurationMs, false, false, false)
+            display(app.busyText || qsTr("Trying again…"), actionDurationMs, false, false, false)
             timer.stop()
         } else if (playbackNotice) {
             timer.stop()

@@ -9,9 +9,12 @@ ConfirmationDialog {
     property var changes: []
     property string notes: ""
 
-    title: "Update " + providerName + " to " + version + "?"
-    message: "This update can do more than the version you have:\n" + (changes || []).map(change => "• " + change).join(
-                 "\n") + (notes.length > 0 ? "\n\nWhat's new: " + notes : "")
+    title: qsTr("Update %1 to %2?").arg(providerName).arg(version)
+    message: {
+        const list = (changes || []).map(change => "• " + change).join("\n")
+        const base = qsTr("This update can do more than the version you have:\n%1").arg(list)
+        return notes.length > 0 ? base + "\n\n" + qsTr("What’s new: %1").arg(notes) : base
+    }
     confirmText: "Update"
     cancelText: "Cancel"
     focusConfirm: false

@@ -42,8 +42,9 @@ Item {
             return
         pending = []
         const names = notices.map(notice => notice.name)
-        const together = names.slice(0, -1).join(", ") + " and " + names[names.length - 1] + " updated"
-        const message = notices.length === 1 ? notices[0].name + " updated to " + notices[0].version : together
+        const together = qsTr("%1 and %2 updated").arg(names.slice(0, -1).join(", ")).arg(names[names.length - 1])
+        const message = notices.length === 1 ? qsTr("%1 updated to %2").arg(notices[0].name).arg(notices[0].version) :
+                                               together
         const info = store.updateInfo || ({})
         const described = notices.find(notice => {
             const entry = info[notice.id]

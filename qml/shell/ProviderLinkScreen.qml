@@ -201,7 +201,7 @@ FocusScope {
                 visible: !!root.code && !!root.linkUrl && root.desktop
                 kind: "primary"
                 iconName: "open_in_new"
-                text: "Open " + root.linkUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
+                text: qsTr("Open %1").arg(root.linkUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, ""))
                 onClicked: Qt.openUrlExternally(root.linkUrl)
             }
             ActionButton {

@@ -128,8 +128,9 @@ OverlayDialog {
                 AppText {
                     Layout.fillWidth: true
                     visible: root.overlay.syncTarget !== "subtitle"
-                    text: "Effective A/V correction: " + root.overlay.formatAudioDelay(
-                              root.overlay.player.effectiveAudioDelayMs - Settings.displayLatencyMs)
+                    text: qsTr("Effective A/V correction: %1").arg(root.overlay.formatAudioDelay(
+                                                                       root.overlay.player.effectiveAudioDelayMs
+                                                                       - Settings.displayLatencyMs))
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
                     horizontalAlignment: Text.AlignHCenter
@@ -185,7 +186,7 @@ OverlayDialog {
         elide: Text.ElideRight
         text: root.overlay.player.audioPassthroughEnabled ? qsTr("Audio filters bypassed during passthrough") : Boolean(
                                                                 root.overlay.player.audioFilterBypassed) ? qsTr(
-                                                                                                               "Audio filters bypassed after playback error") :
+                                                                                                               "Spool skipped your audio chains after a playback error. Restart playback to try them again.") :
                                                                                                            Settings.activeAudioFilterNames.length
                                                                                                            > 0 ? Settings.activeAudioFilterNames.join(
                                                                                                                      " → ") : qsTr(

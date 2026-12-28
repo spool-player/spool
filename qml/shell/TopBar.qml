@@ -419,7 +419,7 @@ FocusScope {
             id: railRepeater
             model: [
                 {
-                    label: "My Media",
+                    label: qsTr("Home"),
                     route: "home",
                     icon: "home"
                 },
@@ -458,7 +458,7 @@ FocusScope {
                     width: root.buttonSize
                     height: Math.min(parent.height, root.buttonSize)
                     iconName: modelData.icon
-                    accessibleName: attention ? modelData.label + ", needs attention" : modelData.label
+                    accessibleName: attention ? qsTr("%1, needs attention").arg(modelData.label) : modelData.label
                     railStyle: true
                     // The rail changes pages; the selection goes with them.
                     focusOnClick: false

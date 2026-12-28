@@ -332,7 +332,7 @@ FocusScope {
                 iconName: "dns"
                 text: root.accountIndex >= 0 ? String(root.accountChoices[root.accountIndex].server
                                                       || root.accountChoices[root.accountIndex].name) : ""
-                Accessible.name: qsTr("Live TV source: %1").arg(text)
+                Accessible.name: qsTr("Live TV account: %1").arg(text)
                 onClicked: root.nextAccount()
             }
         }
@@ -351,7 +351,7 @@ FocusScope {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - 2 * Metrics.pageMarginPx, Metrics.scaled(480))
                 error: true
-                title: qsTr("Couldn't load Live TV")
+                title: qsTr("Couldn’t load Live TV")
                 detail: root.loadErrorText
                 actionText: qsTr("Try again")
                 actionObjectName: "liveTvRetryButton"
@@ -366,7 +366,8 @@ FocusScope {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 font.pixelSize: Metrics.bodySizePx
-                text: LiveTv.favoritesOnly ? qsTr("No favourite channels yet.") : qsTr("No channels to show.")
+                text: LiveTv.favoritesOnly ? qsTr("No favourite channels yet.") : qsTr(
+                                                 "Your provider sent no channels. Refresh to try again.")
             }
 
             BusySpinner {

@@ -1538,6 +1538,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     add_test(NAME module-seam
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-module-seam.sh"
     )
+    add_test(NAME viewer-words
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-viewer-words.py"
+    )
     add_test(NAME toolchain-versions
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ToolchainVersionsTest.py")
 
@@ -1914,7 +1917,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set_target_properties(${test_target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF
                 INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL OFF)
         endforeach()
-        set_tests_properties(provider-sdk-tool local-provider-overrides chain-check-tool ffmpeg-capability-generator module-seam toolchain-versions
+        set_tests_properties(provider-sdk-tool local-provider-overrides chain-check-tool ffmpeg-capability-generator module-seam viewer-words toolchain-versions
             network-shaper streaming-candidates render-benchmark-report altstore-source player-setup-report test-driver-ordering PROPERTIES LABELS traditional)
         # Account for nested CMake/build work (toolchain-versions) and the
         # nested ctest --parallel 2 run inside test-driver-ordering; schedule

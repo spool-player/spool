@@ -153,10 +153,10 @@ SPOOL_TEST_MAIN("user-error-formatter")
                 "The server offers no download for this right now. A connection through a relay cannot download.") },
         { QStringLiteral("download_transcode_unavailable"),
             QStringLiteral("The server could not convert this. Download the original instead.") },
-        { QStringLiteral("server_unreachable"), QStringLiteral("Connection lost. Retry to carry on.") },
-        { QStringLiteral("operation_timeout"), QStringLiteral("Connection lost. Retry to carry on.") },
+        { QStringLiteral("server_unreachable"), QStringLiteral("Connection lost. Try again to carry on.") },
+        { QStringLiteral("operation_timeout"), QStringLiteral("Connection lost. Try again to carry on.") },
         { QStringLiteral("something_new"),
-            QStringLiteral("Could not prepare this download. Check the account and server, then retry.") },
+            QStringLiteral("Could not prepare this download. Check the account and server, then try again.") },
     };
     for (const auto& entry : downloads) {
         const QString message = UserErrorFormatter::format(entry.detail, Context::Download);

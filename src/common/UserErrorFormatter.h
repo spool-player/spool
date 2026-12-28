@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QCoreApplication>
 #include <QHash>
 #include <QString>
 
@@ -7,6 +8,7 @@ namespace Spool {
 
 // Pure boundary policy: no network, QObject, clock, or logging side effects.
 class UserErrorFormatter final {
+    Q_DECLARE_TR_FUNCTIONS(UserErrorFormatter)
 public:
     enum class Context { General, Playback, Update, Download };
     // What kind of failure a code or message describes, whatever words the

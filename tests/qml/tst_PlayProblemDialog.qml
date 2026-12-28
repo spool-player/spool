@@ -713,7 +713,7 @@ TestCase {
                                     "actionLabel": ""
                                 }
                             }))
-        compare(control(dialog(), "playProblemTitle").text, "Can’t play this title")
+        compare(control(dialog(), "playProblemTitle").text, "Can’t play this item")
         compare(visibleButtons(), ["playProblemRetry", "playProblemClose"])
     }
 

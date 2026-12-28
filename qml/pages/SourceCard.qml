@@ -201,7 +201,7 @@ ColumnLayout {
                     readonly property string focusKey: "more:" + root.source.key
                     Layout.alignment: root.compact ? Qt.AlignTop : Qt.AlignVCenter
                     iconName: "more_vert"
-                    accessibleName: "More for " + root.source.title
+                    accessibleName: qsTr("More for %1").arg(root.source.title)
                     onActiveFocusChanged: if (activeFocus)
                                               root.stopFocused(moreButton)
                     onClicked: root.moreRequested(moreButton)

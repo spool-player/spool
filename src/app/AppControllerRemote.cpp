@@ -341,7 +341,7 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
                         index = randomPlayableIndex(ordered);
                     if (index < 0) {
                         endAttempt();
-                        showErrorToast(QStringLiteral("That item isn't available here."));
+                        showErrorToast(tr("That item isn’t available here."));
                         return;
                     }
                     ordered[size_t(index)].resumeTicks = startTicks;
@@ -368,7 +368,7 @@ void AppController::queueRemoteItems(const QStringList& itemIds, bool next)
             const std::vector<MovieItem>& items) {
             const std::vector<MovieItem> ordered = inRequestedOrder(itemIds, items);
             if (ordered.empty())
-                showErrorToast(QStringLiteral("That item isn't available here."));
+                showErrorToast(tr("That item isn’t available here."));
             else if (!enqueueItems(ordered, next))
                 showErrorToast(QStringLiteral("This item cannot be queued."));
         },

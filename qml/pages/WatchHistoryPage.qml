@@ -254,9 +254,10 @@ FocusScope {
                 font.pixelSize: Metrics.bodySizePx
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
-                text: root.historyModel.filter === 1 ? qsTr("Nothing in progress.") : root.historyModel.filter === 2
-                                                       ? qsTr("Nothing completed yet.") : qsTr(
-                                                             "Items you play from a source will appear here.")
+                text: root.historyModel.filter === 1 ? qsTr(
+                                                           "Nothing in progress. Start something and it appears here.") :
+                                                       root.historyModel.filter === 2 ? qsTr("Nothing completed yet.") :
+                                                                                        qsTr("Items you play from an account will appear here.")
             }
 
             MenuListView {

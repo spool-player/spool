@@ -84,7 +84,7 @@ FocusScope {
                          checked: Group.shuffled
                      }, {
                          kind: "ignoreWait",
-                         label: "Don't wait for me",
+                         label: qsTr("Don’t wait for me"),
                          sub: Group.ignoreWait ? "The group keeps playing while this device buffers" :
                                                  "The group pauses while this device buffers",
                          icon: "hourglass_empty",

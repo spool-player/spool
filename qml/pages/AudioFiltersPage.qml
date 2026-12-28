@@ -27,7 +27,7 @@ FocusScope {
         return library ? settingsController.audioFilterStack(output) : []
     }
     readonly property var visibleFilters: showingLibrary ? library : stack
-    readonly property string outputLabel: settingsController.audioFilterOutputs[output] || qsTr("Default output stack")
+    readonly property string outputLabel: settingsController.audioFilterOutputs[output] || qsTr("Default output chains")
     readonly property bool hasOutputStack: library && settingsController.hasAudioFilterStack(output)
     property string selectedId: ""
     readonly property int selectedIndex: visibleFilters.findIndex(filter => filter.id === selectedId)
@@ -90,7 +90,7 @@ FocusScope {
         if (selected)
             return selected.name
         if (choosingOutput)
-            return qsTr("Output stacks")
+            return qsTr("Output chains")
         return showingLibrary ? qsTr("Chain library") : qsTr("Audio filters")
     }
     readonly property var fields: [
@@ -164,9 +164,9 @@ FocusScope {
             const actions = [
                       {
                           action: "enable",
-                          label: showingLibrary ? qsTr("Add to output stack") : selected.enabled ? qsTr(
-                                                                                                       "Disable chain") :
-                                                                                                   qsTr("Enable chain"),
+                          label: showingLibrary ? qsTr("Add to output chains") : selected.enabled ? qsTr(
+                                                                                                        "Disable chain") :
+                                                                                                    qsTr("Enable chain"),
                           actionable: !showingLibrary || !stack.some(filter => filter.id === selected.id)
                       },
                       {
@@ -187,7 +187,7 @@ FocusScope {
                       },
                       {
                           action: showingLibrary ? "confirmRemove" : "removeFromStack",
-                          label: showingLibrary ? qsTr("Delete chain from library…") : qsTr("Remove from stack")
+                          label: showingLibrary ? qsTr("Delete chain from library…") : qsTr("Remove from output chains")
                       }
                   ]
             if (!showingLibrary)
@@ -213,14 +213,14 @@ FocusScope {
         if (!showingLibrary) {
             filters.unshift({
                                 action: "outputs",
-                                label: qsTr("Choose output stack"),
+                                label: qsTr("Choose output"),
                                 detail: outputLabel
                             })
             if (output.length)
                 filters.push({
                                  action: "toggleStack",
-                                 label: hasOutputStack ? qsTr("Use default stack for this output") : qsTr(
-                                                             "Customize this output’s stack")
+                                 label: hasOutputStack ? qsTr("Use default chains for this output") : qsTr(
+                                                             "Customize this output’s chains")
                              })
             filters.push({
                              action: "library",
@@ -287,7 +287,7 @@ FocusScope {
         entries.unshift({
                             action: "output",
                             id: "",
-                            label: qsTr("Default output stack"),
+                            label: qsTr("Default output chains"),
                             checked: !output.length
                         })
         return entries

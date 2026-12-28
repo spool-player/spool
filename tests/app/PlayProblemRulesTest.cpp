@@ -27,25 +27,25 @@ SPOOL_TEST_MAIN("play-problem-rules")
         { "operation_timeout", "Den Plex took too long to respond. Check your connection and try again.", "", true,
             {} },
         { "server_unreachable", "Spool could not reach Den Plex. Check your connection and try again.", "", true, {} },
-        { "tls_error", "Spool could not verify Den Plex's certificate. Check the server's security settings.", "", true,
+        { "tls_error", "Spool could not verify Den Plex’s certificate. Check the server’s security settings.", "", true,
             {} },
         { "origin_denied", "Spool was not allowed to connect to the server Den Plex plays this from.", "", true, {} },
-        { "item_not_found", "Den Plex no longer has this title.", "", false, {} },
-        { "http_404", "Den Plex no longer has this title.", "", false, {} },
+        { "item_not_found", "Den Plex no longer has this item.", "", false, {} },
+        { "http_404", "Den Plex no longer has this item.", "", false, {} },
         // Each family through a word that is not the exact code, as the
         // toast it replaces recognised them.
         { "auth_required", "Den Plex needs you to sign in again.", "signIn", false, {} },
         { "invalid_token", "Den Plex needs you to sign in again.", "signIn", false, {} },
         { "unauthorized", "Den Plex needs you to sign in again.", "signIn", false, {} },
         { "Authentication failed for this profile", "Den Plex needs you to sign in again.", "signIn", false, {} },
-        { "http_403", "Den Plex doesn't allow this account to play this title.", "", false, {} },
-        { "permission_denied", "Den Plex doesn't allow this account to play this title.", "", false, {} },
-        { "media_unavailable", "Den Plex no longer has this title.", "", false, {} },
+        { "http_403", "Den Plex doesn’t allow this account to play this item.", "", false, {} },
+        { "permission_denied", "Den Plex doesn’t allow this account to play this item.", "", false, {} },
+        { "media_unavailable", "Den Plex no longer has this item.", "", false, {} },
         { "Connection timed out", "Den Plex took too long to respond. Check your connection and try again.", "", true,
             {} },
         { "econnrefused", "Spool could not reach Den Plex. Check your connection and try again.", "", true, {} },
         { "SSL certificate expired",
-            "Spool could not verify Den Plex's certificate. Check the server's security settings.", "", true, {} },
+            "Spool could not verify Den Plex’s certificate. Check the server’s security settings.", "", true, {} },
         // What the server refused or the file holds; asking again unchanged
         // can still be answered differently.
         { "http_400", "Den Plex could not accept this request. Check your choices and try again.", "", true, {} },
@@ -53,22 +53,22 @@ SPOOL_TEST_MAIN("play-problem-rules")
         { "unsupported codec", "Spool could not play the file Den Plex sent.", "", true, {} },
         { "media_failed", "Spool could not play the file Den Plex sent.", "", true, {} },
         { "stream_broken", "The stream from Den Plex stopped coming through.", "", true, {} },
-        { "provider_error", "Den Plex couldn't start this.", "", true,
+        { "provider_error", "Den Plex couldn’t start this.", "", true,
             { QStringLiteral("Reason code: provider_error") } },
         // A readable sentence from the server is what the toast showed; it
         // stays as the detail.
-        { "This title is only available in another region.", "Den Plex couldn't start this.", "", true,
+        { "This title is only available in another region.", "Den Plex couldn’t start this.", "", true,
             { QStringLiteral("This title is only available in another region.") } },
         // Free text that is not safe to show never is.
-        { "The server said: /library/42 failed", "Den Plex couldn't start this.", "", true, {} },
-        { "Failed at 192.0.2.1", "Den Plex couldn't start this.", "", true, {} },
-        { "Could not open media.example.net today", "Den Plex couldn't start this.", "", true, {} },
-        { "See https://media.example/help for more", "Den Plex couldn't start this.", "", true, {} },
+        { "The server said: /library/42 failed", "Den Plex couldn’t start this.", "", true, {} },
+        { "Failed at 192.0.2.1", "Den Plex couldn’t start this.", "", true, {} },
+        { "Could not open media.example.net today", "Den Plex couldn’t start this.", "", true, {} },
+        { "See https://media.example/help for more", "Den Plex couldn’t start this.", "", true, {} },
     };
     for (const Row& row : rows) {
         const auto reason = PlayProblem::reasonFor(QLatin1String(row.code), std::nullopt, den);
         const QString what = QStringLiteral("the %1 row").arg(QLatin1String(row.code));
-        require(reason.issue.value(QStringLiteral("summary")).toString() == QLatin1String(row.summary),
+        require(reason.issue.value(QStringLiteral("summary")).toString() == QString::fromUtf8(row.summary),
             qPrintable(what + QStringLiteral(" reads: ") + reason.issue.value(QStringLiteral("summary")).toString()));
         require(reason.issue.value(QStringLiteral("action")).toString() == QLatin1String(row.action)
                 && reason.retry == row.retry,

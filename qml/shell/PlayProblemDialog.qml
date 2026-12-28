@@ -140,8 +140,9 @@ FocusScope {
                 objectName: "playProblemTitle"
                 Layout.fillWidth: true
                 // No source is named once every copy has been asked.
-                text: String(root.problem.sourceName || "").length > 0 ? "Can’t play from " + root.problem.sourceName :
-                                                                         "Can’t play this title"
+                text: String(root.problem.sourceName || "").length > 0 ? qsTr("Can’t play from %1").arg(
+                                                                             root.problem.sourceName) : qsTr(
+                                                                             "Can’t play this item")
 
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
@@ -168,7 +169,7 @@ FocusScope {
                     Layout.fillWidth: true
                     visible: root.otherId.length > 0
                     kind: "primary"
-                    text: "Play from " + String(root.otherSource.name || "")
+                    text: qsTr("Play from %1").arg(String(root.otherSource.name || ""))
                     onClicked: root.press(() => App.playOtherSource())
                 }
                 ActionButton {

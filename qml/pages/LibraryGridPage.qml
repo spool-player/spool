@@ -358,9 +358,9 @@ FocusScope {
         const count = Browse.items ? Browse.items.count : 0
         const parts = []
         if (count > 0)
-            parts.push(count + (total > count ? " of " + total : "") + " items")
+            parts.push(total > count ? qsTr("%1 of %2 items").arg(count).arg(total) : qsTr("%n items", "", count))
         if (activeFilterCount > 0)
-            parts.push(activeFilterCount + " filter" + (activeFilterCount === 1 ? "" : "s"))
+            parts.push(qsTr("%n filters", "", activeFilterCount))
         return parts.join(" · ")
     }
 
@@ -451,7 +451,7 @@ FocusScope {
                       value: "DateCreated"
                   },
                   {
-                      label: "Date played",
+                      label: qsTr("Date watched"),
                       value: isSeriesLibrary() ? "SeriesDatePlayed" : "DatePlayed"
                   },
                   {
@@ -655,7 +655,7 @@ FocusScope {
                                                                                                                "check"
             grouped.push({
                              label: sectionName,
-                             detail: selected > 0 ? selected + " selected" : "",
+                             detail: selected > 0 ? qsTr("%n selected", "", selected) : "",
                              sectionName: sectionName,
                              kind: "category",
                              selectionStyle: groupStyle,
@@ -2069,7 +2069,7 @@ FocusScope {
         width: Math.min(parent.width - 2 * Metrics.pageMarginPx, Metrics.scaled(480))
         visible: root.showingLoadError
         error: true
-        title: qsTr("Couldn't load this library")
+        title: qsTr("Couldn’t load this library")
         detail: root.loadErrorText
         actionText: qsTr("Try again")
         actionObjectName: "libraryRetryButton"
@@ -2083,7 +2083,7 @@ FocusScope {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         visible: grid.count === 0 && !root.browseLoading && !root.browseLoadFailed
-        text: root.search ? (root.search.failed ? qsTr("Couldn't search") : qsTr("No Results")) : root.activeFilterCount
+        text: root.search ? (root.search.failed ? qsTr("Couldn’t search") : qsTr("No matches")) : root.activeFilterCount
                             > 0 ? qsTr("No items match these filters.") : qsTr("This library is empty.")
     }
 
@@ -2185,7 +2185,7 @@ FocusScope {
         model: root.filterEntries
         currentIndex: root.filterIndex
         edgeEscapeItem: filterButton
-        title: root.activeFilterCount > 0 ? "Filters · " + root.activeFilterCount + " on" : "Filters"
+        title: root.activeFilterCount > 0 ? qsTr("Filters · %n on", "", root.activeFilterCount) : qsTr("Filters")
         selectionStyle: "check"
         onMoved: index => root.filterIndex = index
         onDismissed: root.closeMenus()

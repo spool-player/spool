@@ -201,7 +201,7 @@ void CollectionEditingController::fail(quint64 generation, bool mutation)
         m_reader.exhausted = true;
     }
     m_busy = false;
-    m_problem = tr("Could not refresh the collection. Retry before making another change.");
+    m_problem = tr("Could not refresh the collection. Try again before making another change.");
     if (mutation)
         emit entriesUpdated(true);
     emit changed();
@@ -306,16 +306,16 @@ void CollectionEditingController::removeItem(const QString& containerId, const Q
             this, removal(containerId, itemId, entryId),
             [this, containerId] {
                 finishEdit(containerId, true);
-                emit toastRequested(tr("Entry removed."), false);
+                emit toastRequested(tr("Item removed."), false);
             },
             [this, containerId](const std::exception_ptr& error) {
                 finishEdit(containerId, true);
                 const QString code = exceptionMessage(error);
-                emit toastRequested(isRefusal(code) ? tr("This account cannot remove entries from this list.")
+                emit toastRequested(isRefusal(code) ? tr("This account cannot remove items from this list.")
                         : code == QStringLiteral("repeated_entry")
-                        ? tr("This title is in the list more than once. Use Manage entries to choose which one to "
+                        ? tr("This item is in the list more than once. Use Manage items to choose which one to "
                              "remove.")
-                        : code == QStringLiteral("missing_entry") ? tr("This title is no longer in the list.")
+                        : code == QStringLiteral("missing_entry") ? tr("This item is no longer in the list.")
                         : code == QStringLiteral("unconfirmed_removal")
                         ? tr("The removal could not be confirmed. Check the list before trying again.")
                         : tr("The list could not be read, so nothing was removed."),

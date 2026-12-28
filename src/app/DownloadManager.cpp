@@ -173,7 +173,7 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
                 return;
             const auto job = m_jobs.value(id);
             if (m_sources && job && !job->stopped && accountFor(*job) == Account::Gone)
-                finish(job, tr("Account unavailable. Sign in and retry."), true);
+                finish(job, tr("Account unavailable. Sign in and try again."), true);
         }
         if (guard)
             startQueued();
@@ -729,7 +729,7 @@ void DownloadManager::waitForConnection(const std::shared_ptr<Job>& job)
     const auto held = m_holds.constFind(accountKey(job->itemId));
     // A title that cannot be had while the rest can is not waiting for a network.
     if (held == m_holds.cend() && ++job->drops >= maximumDrops) {
-        finish(job, tr("Connection lost. Retry to carry on."), true);
+        finish(job, tr("Connection lost. Try again to carry on."), true);
         return;
     }
     constexpr std::array delays { 1000, 5000, 10000, 20000, 40000, 60000 };
@@ -743,7 +743,7 @@ void DownloadManager::connectionBroke(const std::shared_ptr<Job>& job)
         job->drops = 0;
     }
     if (++job->drops >= maximumDrops)
-        finish(job, tr("Connection lost. Retry to carry on."), job->received > 0);
+        finish(job, tr("Connection lost. Try again to carry on."), job->received > 0);
     else
         holdAccount(job, 1000);
 }
@@ -834,7 +834,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     const QPointer<DownloadManager> guard(this);
     const QPointer<SourceHub> sources(m_sources);
     if (!sources) {
-        finish(job, tr("Account unavailable. Sign in and retry."), true);
+        finish(job, tr("Account unavailable. Sign in and try again."), true);
         co_return;
     }
     const MovieItem item = co_await sources->fetchItemDetails(job->itemId, job->id);
@@ -876,7 +876,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     if (!guard || job->stopped || job->generation != generation)
         co_return;
     if (!sources) {
-        finish(job, tr("Account unavailable. Sign in and retry."), true);
+        finish(job, tr("Account unavailable. Sign in and try again."), true);
         co_return;
     }
     const QString destination = job->destination;
@@ -893,7 +893,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         co_return;
     }
     if (!sources) {
-        finish(job, tr("Account unavailable. Sign in and retry."), true);
+        finish(job, tr("Account unavailable. Sign in and try again."), true);
         co_return;
     }
     // Only known local-playable file containers can be committed to the library.

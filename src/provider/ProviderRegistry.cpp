@@ -12,6 +12,7 @@
 #include "ProviderIssue.h"
 #include "ProviderUiContext.h"
 
+#include <QCoreApplication>
 #include <QCoroFuture>
 #include <QCoroSignal>
 #include <QCryptographicHash>
@@ -50,8 +51,11 @@ void ProviderRegistry::reportProblem(const QString& message, bool background, co
 namespace {
     const QString kAccountsKey = QString(ProviderAccountsKey);
     const QString kApprovalsKey = QStringLiteral("providers/approvals/1");
-    const QString kCredentialSaveError
-        = QStringLiteral("Spool couldn't save this sign-in to the system credential store.");
+    QString credentialSaveError()
+    {
+        return QCoreApplication::translate(
+            "ProviderRegistry", "Spool couldn’t save this sign-in to the system credential store.");
+    }
 
     constexpr qint64 kNetworkMaxAge = 30LL * 24 * 60 * 60 * 1000;
 
@@ -268,9 +272,9 @@ namespace {
         if (requiresSignIn(error))
             return QStringLiteral("Sign in again to use this profile.");
         if (code == "invalid_pin")
-            return QStringLiteral("That PIN wasn't accepted. Try again.");
+            return QCoreApplication::translate("ProviderRegistry", "That PIN wasn’t accepted. Try again.");
         if (code == "permission_denied")
-            return QStringLiteral("This profile doesn't have access to this server.");
+            return QCoreApplication::translate("ProviderRegistry", "This profile doesn’t have access to this server.");
         return UserErrorFormatter::format(QString::fromUtf8(error.what()));
     }
 
@@ -281,7 +285,7 @@ namespace {
         static const QHash<QString, QString> names { { QStringLiteral("libraries"), QStringLiteral("Libraries") },
             { QStringLiteral("latest"), QStringLiteral("Recently added") },
             { QStringLiteral("resume"), QStringLiteral("Continue watching") },
-            { QStringLiteral("nextUp"), QStringLiteral("Next up") },
+            { QStringLiteral("nextUp"), QCoreApplication::translate("ProviderRegistry", "Next Up") },
             { QStringLiteral("browse"), QStringLiteral("Browsing") } };
         return names.value(operation);
     }
@@ -303,9 +307,9 @@ namespace {
         case UserErrorFormatter::Family::Timeout:
             return QStringLiteral("the server took too long.");
         case UserErrorFormatter::Family::NotFound:
-            return QStringLiteral("the server couldn't find it.");
+            return QCoreApplication::translate("ProviderRegistry", "the server couldn’t find it.");
         case UserErrorFormatter::Family::Permission:
-            return QStringLiteral("this profile isn't allowed to see it.");
+            return QCoreApplication::translate("ProviderRegistry", "this profile isn’t allowed to see it.");
         case UserErrorFormatter::Family::RateLimited:
             return QStringLiteral("the server asked Spool to slow down.");
         default:
@@ -315,7 +319,7 @@ namespace {
         if (code == QLatin1String("response_limit") || code == QLatin1String("result_limit")
             || code == QLatin1String("invalid_result") || code == QLatin1String("invalid_media_page")
             || code == QLatin1String("invalid_pagination"))
-            return QStringLiteral("the provider sent something Spool couldn't read.");
+            return QCoreApplication::translate("ProviderRegistry", "the provider sent something Spool couldn’t read.");
         return QStringLiteral("the provider reported an error.");
     }
 
@@ -999,11 +1003,9 @@ QString ProviderRegistry::keptAccountsNotice() const
         return tr("Your saved account list was damaged. Spool kept a copy. You can sign in again.");
     if (m_unloadedAccounts.empty())
         return {};
-    return m_unloadedAccounts.size() == 1
-        ? tr("A saved account is waiting because its service did not load. Add the service again to get it back.")
-        : tr("%1 saved accounts are waiting because their service did not load. Add the service again to get them "
-             "back.")
-              .arg(m_unloadedAccounts.size());
+    return tr("%n saved accounts are waiting because their provider did not load. Add the provider again to get them "
+              "back.",
+        nullptr, static_cast<int>(m_unloadedAccounts.size()));
 }
 
 ProviderAccount *ProviderRegistry::account(const QString& id)
@@ -1994,7 +1996,7 @@ void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded,
         m_credentialRetry.start();
     bool changed = false;
     for (const QString& id : succeeded) {
-        if (m_accountErrors.value(id) == kCredentialSaveError) {
+        if (m_accountErrors.value(id) == credentialSaveError()) {
             m_accountErrors.remove(id);
             changed = true;
         }
@@ -2004,8 +2006,8 @@ void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded,
         if (!entry)
             continue;
         qWarning("providers: failed to save %s account configuration", qPrintable(entry->module));
-        if (m_accountErrors.value(id) != kCredentialSaveError) {
-            m_accountErrors.insert(id, kCredentialSaveError);
+        if (m_accountErrors.value(id) != credentialSaveError()) {
+            m_accountErrors.insert(id, credentialSaveError());
             changed = true;
         }
     }
@@ -2944,7 +2946,7 @@ QVariantList ProviderRegistry::accountIssues(const ProviderAccount& account) con
     }
     if (const QStringList details = failingOperations(account.id); !details.isEmpty())
         issues.append(ProviderIssue::make(QStringLiteral("libraries_failing"), QStringLiteral("warning"),
-            QStringLiteral("Some of this library isn't loading."), details, QStringLiteral("retry")));
+            tr("Some of this library isn’t loading."), details, QStringLiteral("retry")));
     for (const QVariant& reported : m_reportedIssues.value(account.id).issues) {
         const QString code = reported.toMap().value(QStringLiteral("code")).toString();
         if (std::none_of(issues.cbegin(), issues.cend(),

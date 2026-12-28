@@ -468,7 +468,7 @@ TestCase {
                     {
                         tag: "tls",
                         reason: "tls_error",
-                        message: "Spool could not verify the server's certificate. Check the server's security settings."
+                        message: "Spool could not verify the server’s certificate. Check the server’s security settings."
                     },
                     {
                         tag: "dns",

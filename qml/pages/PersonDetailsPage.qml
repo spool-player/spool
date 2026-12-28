@@ -155,8 +155,8 @@ FocusScope {
             width: rows.width
             height: rows.height
             visible: root.sections.length === 0 && !Content.personItemsBusy
-            title: "No items"
-            detail: "No matching credits in your libraries."
+            title: qsTr("No items")
+            detail: qsTr("Nothing from this person in your libraries.")
         }
     }
 }

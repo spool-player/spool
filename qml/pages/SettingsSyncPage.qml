@@ -35,9 +35,9 @@ FocusScope {
                                                  inactive: qsTr("Switch to this profile"),
                                                  failed: qsTr("Reconnect"),
                                                  unsupported: qsTr("Choose account"),
-                                                 offline: qsTr("Retry now"),
-                                                 error: qsTr("Retry now"),
-                                                 saveFailed: qsTr("Retry saving"),
+                                                 offline: qsTr("Try again"),
+                                                 error: qsTr("Try again"),
+                                                 saveFailed: qsTr("Try saving again"),
                                                  conflict: qsTr("Review changes")
                                              })[status] || ""
     readonly property var categories: {
@@ -312,10 +312,10 @@ FocusScope {
                         focus: false
                         focusPolicy: Qt.NoFocus
                         rowFocus: rowLoader.rowCurrent
-                        title: qsTr("Keep this device's output stacks in the account")
+                        title: qsTr("Keep this device’s output chains in the account")
                         description: root.syncController.deviceDocumentProblem.length
                                      ? root.syncController.deviceDocumentProblem : qsTr(
-                                           "Uploads which chains each output plays, in order. Each output is filed under a code worked out on this device rather than its name, which makes the account copy harder to link to a particular device. The stacks come back after reinstalling Spool on this device.")
+                                           "Uploads which chains each output plays, in order. Each output is filed under a code worked out on this device rather than its name, which makes the account copy harder to link to a particular device. The chains come back after reinstalling Spool on this device.")
                         checked: root.syncController.audioFilterRecoveryEnabled
                         onToggled: root.activateRow(rowLoader.index)
                     }
@@ -426,13 +426,13 @@ FocusScope {
             title: root.syncController.audioLibraryChoiceProblem.length ? root.syncController.audioLibraryChoiceProblem :
                                                                           qsTr("This account already has audio chains")
             options: [root.libraryChoiceCounts.account > 0 ? qsTr(
-                                                                 "Use the account's chains (removes %n from this device)",
+                                                                 "Use the account’s chains (removes %n from this device)",
                                                                  "", root.libraryChoiceCounts.account) : qsTr(
-                                                                 "Use the account's chains"),
+                                                                 "Use the account’s chains"),
                 root.libraryChoiceCounts.device > 0 ? qsTr(
-                                                          "Replace them with this device's chains (removes %n from all your devices)",
+                                                          "Replace them with this device’s chains (removes %n from all your devices)",
                                                           "", root.libraryChoiceCounts.device) : qsTr(
-                                                          "Replace them with this device's chains"), qsTr("Merge both")]
+                                                          "Replace them with this device’s chains"), qsTr("Merge both")]
             currentIndex: 2
             onSelected: index => {
                 const choice = ["account", "device", "merge"][index]
@@ -457,13 +457,13 @@ FocusScope {
         z: 206
         sourceComponent: ConfirmationDialog {
             readonly property int removed: root.libraryChoiceCounts[root.pendingLibraryChoice] || 0
-            title: root.pendingLibraryChoice === "account" ? qsTr("Use the account's chains?") : qsTr(
-                                                                 "Replace the account's chains?")
+            title: root.pendingLibraryChoice === "account" ? qsTr("Use the account’s chains?") : qsTr(
+                                                                 "Replace the account’s chains?")
             message: root.pendingLibraryChoice === "account" ? qsTr("This removes %n chains from this device.", "",
                                                                     removed) : qsTr(
                                                                    "This removes %n chains from all your devices.", "",
                                                                    removed)
-            confirmText: root.pendingLibraryChoice === "account" ? qsTr("Use the account's") : qsTr("Replace")
+            confirmText: root.pendingLibraryChoice === "account" ? qsTr("Use the account’s") : qsTr("Replace")
             destructive: true
             onAccepted: {
                 const choice = root.pendingLibraryChoice
