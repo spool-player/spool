@@ -296,6 +296,15 @@ namespace {
         return !path.startsWith(QStringLiteral("content://")) && !file.exists()
             && (storage == DownloadManager::Storage::Purgeable || file.dir().exists());
     }
+
+    bool removeDownloadFile(const QString& path, DownloadManager::Storage storage)
+    {
+        // A failed document operation cannot tell a missing file from a
+        // revoked grant or an unplugged drive. Only forget a confirmed removal.
+        if (path.startsWith(QStringLiteral("content://")))
+            return AndroidDownloadStorage::removeFile(QUrl(path));
+        return QFile::remove(path) || fileIsGone(path, storage);
+    }
 }
 
 qint64 DownloadManager::freeBytes() const
@@ -928,8 +937,11 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     // Only the details name the file when the item arrived alone, as from
     // search. Fold this job into one already holding that file.
     if (const auto existingJob = liveJobFor(coveredIds, mediaFileId, job->id)) {
+        if (!discardPartial(job)) {
+            finish(job, tr("Could not remove the unfinished download."), true);
+            co_return;
+        }
         mergeFile(*existingJob, coveredIds, mediaFileId);
-        discardPartial(job);
         job->stopped = true;
         ++job->generation;
         m_queue.removeAll(job->id);
@@ -984,12 +996,15 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         name = QStringLiteral("Media");
     const QString filename = name + QLatin1Char('-') + job->id + QLatin1Char('.') + plan.container;
     if (!job->temporary.isEmpty()) {
-        if (job->metadata.value(QStringLiteral("container")).toString() != plan.container) {
+        if (job->path.isEmpty() || job->metadata.value(QStringLiteral("container")).toString() != plan.container) {
             job->plan = std::move(plan);
             if (checkPublication(job))
                 co_return;
+            if (!discardPartial(job)) {
+                finish(job, tr("Could not remove the unfinished download."), true);
+                co_return;
+            }
             plan = std::move(job->plan);
-            discardPartial(job);
         }
     }
     job->metadata.insert(QStringLiteral("container"), plan.container);
@@ -1436,20 +1451,17 @@ void DownloadManager::stop(const std::shared_ptr<Job>& job)
     if (guard && m_sources && job->state == QStringLiteral("preparing"))
         m_sources->cancelDownloadNegotiation(job->itemId, job->id);
 }
-void DownloadManager::discardPartial(const std::shared_ptr<Job>& job)
+bool DownloadManager::discardPartial(const std::shared_ptr<Job>& job)
 {
     job->file.close();
-    if (!job->temporary.isEmpty()) {
-        if (job->temporary.startsWith(QStringLiteral("content://")))
-            AndroidDownloadStorage::removeFile(QUrl(job->temporary));
-        else
-            QFile::remove(job->temporary);
-    }
+    if (!job->temporary.isEmpty() && !removeDownloadFile(job->temporary, m_storage))
+        return false;
     job->temporary.clear();
     job->readyToPublish = false;
     job->received = 0;
     job->etag.clear();
     job->lastModified.clear();
+    return true;
 }
 void DownloadManager::finish(
     const std::shared_ptr<Job>& job, const QString& error, bool keepPartial, int pausedForSpace)
@@ -1478,8 +1490,11 @@ void DownloadManager::finish(
     } else {
         job->file.close();
     }
-    if (!keepPartial && !job->temporary.isEmpty())
-        discardPartial(job);
+    if (!keepPartial && !job->temporary.isEmpty() && !discardPartial(job)) {
+        // If deletion was denied, never append to data we meant to discard.
+        job->etag.clear();
+        job->lastModified.clear();
+    }
     reportFinished(job, pausedForSpace);
 }
 
@@ -1629,10 +1644,10 @@ bool DownloadManager::cancelJob(const std::shared_ptr<Job>& job)
     stop(job);
     if (!guard)
         return false;
-    discardPartial(job);
+    const bool removed = discardPartial(job);
     job->anyNetwork = false;
-    job->state = QStringLiteral("cancelled");
-    job->error.clear();
+    job->state = removed ? QStringLiteral("cancelled") : QStringLiteral("failed");
+    job->error = removed ? QString() : tr("Could not remove the unfinished download.");
     release(m_sources, std::move(job->plan)).then([] { });
     return guard;
 }
@@ -1661,19 +1676,13 @@ bool DownloadManager::removeJob(const std::shared_ptr<Job>& job)
 {
     if (!job || !job->stopped || job->publishing() || elsewhere(*job))
         return false;
-    const bool content = job->path.startsWith(QStringLiteral("content://"));
-    // The drive or document may have returned since Downloads was opened, and
-    // a drive can return read-only. Keep the row while its file is there. A
-    // document that was already unavailable cannot be told from a missing one.
-    if (job->state == QStringLiteral("complete")
-        && !(content ? AndroidDownloadStorage::removeFile(QUrl(job->path)) : QFile::remove(job->path))
-        && (content ? !job->unavailable : QFileInfo::exists(job->path))) {
-        m_problem = tr("Could not remove the downloaded file.");
+    if ((job->state == QStringLiteral("complete") && !removeDownloadFile(job->path, m_storage))
+        || !discardPartial(job)) {
+        m_problem = tr("Could not remove the downloaded file. Check the folder and try again.");
         notifyChanged();
         return false;
     }
-    discardPartial(job);
-    if (!job->path.isEmpty() && !content)
+    if (QFileInfo(job->path).isAbsolute() && !job->path.startsWith(QStringLiteral("content://")))
         QFile::remove(job->path + QStringLiteral(".spool.json"));
     m_jobs.remove(job->id);
     m_order.removeAll(job->id);

@@ -199,7 +199,7 @@ private:
     bool removeJob(const std::shared_ptr<Job>& job);
     // Saves and announces what the calls above changed, then starts what may.
     void settle();
-    static void discardPartial(const std::shared_ptr<Job>& job);
+    bool discardPartial(const std::shared_ptr<Job>& job);
     bool checkSpace(const std::shared_ptr<Job>& job);
     // Releasing an acquired plan must not depend on the manager's lifetime:
     // the provider hub owns the acquisition and its normal release path.

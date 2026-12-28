@@ -681,6 +681,27 @@ export function createSource(config, sourceHost) {
                 "a retry starts the document from zero");
         }
 
+        {
+            DownloadManager denied(&hub, root.filePath("refused-deletion"));
+            denied.setDestination(QUrl("content://com.sachk.spool.tests.downloads/tree/denied"));
+            const auto film = hub.scoped(account, "resume-denied");
+            denied.start(film, hub.downloadOptions(film).front().toMap());
+            const auto status = [&] { return denied.statusFor(film); };
+            waitUntil([&] { return status().value("state") == "complete"; }, "download to a read-only provider");
+            denied.remove(status().value("id").toString());
+            require(status().value("state") == "complete" && denied.problem().contains("Could not remove"),
+                "a provider that refuses to delete a film leaves its row and an explanation");
+
+            const auto part = hub.scoped(account, "resume-denied-part");
+            denied.start(part, hub.downloadOptions(part).front().toMap());
+            waitUntil([&] { return denied.statusFor(part).value("received").toLongLong() >= 256; },
+                "a partial document exists before cancellation");
+            denied.cancel(denied.statusFor(part).value("id").toString());
+            denied.clearFinished();
+            require(denied.statusFor(part).value("state") == "failed"
+                    && denied.statusFor(part).value("error").toString().contains("Could not remove"),
+                "cancel and clear never hide a document that could not be deleted");
+        }
         downloads->resetDestination();
 #endif
         const QByteArray path = "/resume-pause.mp4";
@@ -1793,6 +1814,9 @@ export function createSource(config, sourceHost) {
         unmounted.clearFinished();
         require(unmounted.jobs().size() == 1 && unmounted.jobs().first().toMap() == before,
             "retry and clear leave an unavailable download alone");
+        unmounted.remove(id);
+        require(unmounted.jobs().size() == 1 && unmounted.problem().contains("Could not remove"),
+            "Delete keeps a film on an absent drive in the list");
         require(QDir().rename(detached, folder), "reconnect the download drive");
         int refreshes = 0;
         QObject::connect(&unmounted, &DownloadManager::libraryChanged, [&] { ++refreshes; });
@@ -1839,8 +1863,9 @@ export function createSource(config, sourceHost) {
         DownloadManager missing(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
         require(missing.jobs().size() == 1, "the missing document can be managed");
         missing.remove(id);
-        require(missing.jobs().isEmpty() && missing.statusFor("missing").isEmpty(),
-            "removing a missing Android document frees its download slot");
+        require(missing.jobs().size() == 1 && missing.statusFor("missing").value("state") == "complete"
+                && missing.problem().contains("Could not remove"),
+            "an inaccessible Android document stays listed when deletion fails");
     }
     return 0;
 }
