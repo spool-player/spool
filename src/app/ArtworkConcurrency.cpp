@@ -74,6 +74,11 @@ void ArtworkConcurrency::record(double durationMs, int inFlight, double setupMs,
     if (!(durationMs >= 0) || inFlight < 1)
         return;
     m_recentMs = m_recentMs < 0 ? durationMs : m_recentMs + (durationMs - m_recentMs) * kRecentWeight;
+    // No answer is faster than a round trip. The first connection may have
+    // been slow for other reasons: a lost packet, a name lookup, a server or
+    // a radio that slept.
+    if (firstByteMs > 0)
+        m_roundTripMs = std::min(m_roundTripMs, firstByteMs);
     if (setupMs > std::max(20.0, m_roundTripMs / 2))
         return;
     // On a distant path even the second image can spend an extra round

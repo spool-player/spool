@@ -152,6 +152,13 @@ SPOOL_TEST_MAIN("artwork-concurrency")
     reconnect.seed(1);
     require(reconnect.limit() >= 24, "a later hint cannot overwrite measured capacity");
 
+    // The first connection waited for a server that slept, not for distance.
+    ArtworkConcurrency woken;
+    woken.seed(3000);
+    for (int i = 0; i < 40; ++i)
+        woken.record(8, woken.limit(), 0, 6);
+    require(woken.roundTripMs() <= 6, "one slow connection does not leave a near server far away");
+
     // Only far away: every extra request is free, so the limit covers the
     // screen and fills it nearly as fast as anything could.
     const Server far { 120, 15, 64, 28 };
