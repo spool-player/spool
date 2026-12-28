@@ -61,6 +61,7 @@ private:
         PastPlay play;
         quint64 reportId = 0;
         bool checkpoint = false;
+        qint64 futureSince = 0;
     };
 
     void load(const QVariantMap& values);
@@ -96,6 +97,7 @@ private:
     QString m_playing;
     std::shared_ptr<FileLock> m_playLock;
     QTimer m_retry;
+    std::function<qint64()> m_wallNow;
     std::function<qint64()> m_now = [] { return QDeadlineTimer::current().deadline(); };
     struct Pause {
         int ms = 0;

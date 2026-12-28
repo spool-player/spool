@@ -40,6 +40,10 @@ struct PlayOutboxTestAccess {
     {
         box.m_now = [&ms] { return ms; };
     }
+    static void wallClock(PlayOutbox& box, qint64 ms)
+    {
+        box.m_wallNow = [ms] { return ms; };
+    }
     static bool sending(const PlayOutbox& box)
     {
         return box.m_sending;
@@ -1111,7 +1115,7 @@ void wrongClocks()
     Server server;
     Run run(directory, server);
     server.items["held"] = { 50 * kSecond, false, now() - 300 * kDayMs };
-    run.outbox().add(run.at("held", 30, now() + kDayMs));
+    run.outbox().add(run.at("held", 30, 1000));
     run.outbox().add(run.at("free", 30, 1000));
     run.backUntil([&] { return run.waiting().isEmpty(); }, "both are settled");
     require(server.writes == QStringList { "position:free" }, "only the film nobody has played is told");
@@ -1749,6 +1753,38 @@ void interruptedOffline()
     require(server.writes == QStringList { "position:film" }, "the position arrives once");
 }
 
+void clockBehind()
+{
+    QTemporaryDir directory;
+    Server server;
+    const auto played = now() - kMinuteMs;
+    server.items["film"] = { 10 * kSecond, false, played - kDayMs };
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        run.outbox().setHeld(true);
+        emit run.player->reporter()->reached(run.at("film", 30, played), 1, 0);
+        emit run.player->reporter()->reached(run.at("far", 30, played + 365 * kDayMs), 2, 0);
+        waitUntil([&] { return run.waiting().size() == 2; }, "both checkpoints reach disk");
+    }
+    Run next(directory, server, true);
+    auto& box = next.outbox();
+    PlayOutboxTestAccess::wallClock(box, played - kDayMs);
+    next.registry->networkChanged(true);
+    waitUntil([&] { return next.hub->source(next.account); }, "the source starts");
+    box.send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(box); }, "the first attempt finishes");
+    require(next.waiting().size() == 2 && server.writes.isEmpty(), "future checkpoints wait");
+    PlayOutboxTestAccess::wallClock(box, played + kMinuteMs);
+    box.send();
+    waitUntil([&] { return next.waiting() == QStringList { "far" }; }, "only the far future still waits");
+    require(server.writes == QStringList { "position:film" }, "the corrected clock allows the newer place");
+    PlayOutboxTestAccess::wallClock(box, played + 31 * kDayMs);
+    box.send();
+    waitUntil([&] { return next.waiting().isEmpty(); }, "a month of waiting expires the remaining place");
+    require(server.writes.size() == 1, "an impossible date never reaches the server");
+}
+
 void recoveredStream(bool dated, bool resume)
 {
     QTemporaryDir directory;
@@ -1844,6 +1880,7 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    clockBehind();
     interruptedOffline();
     interruptedStream();
     recoveredStream(false, false);

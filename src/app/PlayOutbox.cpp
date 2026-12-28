@@ -47,13 +47,6 @@ namespace {
         return { item.played, normalizedResumeTicks(item.resumeTicks, item.runtimeTicks), item.datePlayed };
     }
 
-    // A play whose time cannot be right counts as older than anything its
-    // source holds.
-    bool timeKnown(const PastPlay& play)
-    {
-        return play.deviceAtMs >= kEarliestMs && play.deviceAtMs <= QDateTime::currentMSecsSinceEpoch();
-    }
-
 } // namespace
 
 PlayOutbox::PlayOutbox(
@@ -62,6 +55,7 @@ PlayOutbox::PlayOutbox(
     , m_database(database)
     , m_sources(sources)
     , m_itemState(itemState)
+    , m_wallNow(QDateTime::currentMSecsSinceEpoch)
 {
     // Only recovered checkpoints. Current plays and edits already reach every
     // copy through the ledger. The outbox itself reads the unmodified source.
@@ -217,7 +211,8 @@ void PlayOutbox::load(const QVariantMap& values)
             const bool checkpoint = row.value(QStringLiteral("checkpoint")).toBool();
             if (checkpoint && FileLock(lockPath(play.itemId)).take() == FileLock::State::Busy)
                 continue;
-            m_saved.push_back({ account.key(), play, 0, checkpoint });
+            m_saved.push_back(
+                { account.key(), play, 0, checkpoint, row.value(QStringLiteral("futureSince")).toInteger() });
             // What was played since the start is newer.
             if (entryOf(play.itemId) == m_entries.end())
                 entries.push_back(m_saved.back());
@@ -233,14 +228,24 @@ void PlayOutbox::load(const QVariantMap& values)
 bool PlayOutbox::prune()
 {
     const auto before = m_entries.size();
-    const qint64 oldest = QDateTime::currentMSecsSinceEpoch() - kKeptMs;
-    std::erase_if(m_entries,
-        [&](const Entry& entry) { return entry.play.deviceAtMs >= kEarliestMs && entry.play.deviceAtMs < oldest; });
-    while (m_entries.size() > kMaximumPlays) {
-        m_entries.erase(
-            std::ranges::min_element(m_entries, {}, [](const Entry& entry) { return entry.play.deviceAtMs; }));
+    const qint64 now = m_wallNow();
+    bool changed = false;
+    // The clock can start behind and catch up later. Count the wait from
+    // the first sighting, even across restarts, only while still ahead.
+    for (auto& entry : m_entries) {
+        if (entry.play.deviceAtMs > now && !entry.futureSince) {
+            entry.futureSince = now;
+            changed = true;
+        }
     }
-    return before != m_entries.size();
+    const auto ageFrom
+        = [now](const Entry& entry) { return entry.play.deviceAtMs > now ? entry.futureSince : entry.play.deviceAtMs; };
+    std::erase_if(m_entries, [&](const Entry& entry) {
+        return (entry.play.deviceAtMs > now || entry.play.deviceAtMs >= kEarliestMs) && ageFrom(entry) < now - kKeptMs;
+    });
+    while (m_entries.size() > kMaximumPlays)
+        m_entries.erase(std::ranges::min_element(m_entries, {}, ageFrom));
+    return changed || before != m_entries.size();
 }
 
 void PlayOutbox::save()
@@ -254,28 +259,48 @@ void PlayOutbox::save()
         });
         return entries;
     };
+    // Stamp an existing row in place. Another window may already have settled it.
+    std::vector<Entry> deferred;
+    for (const auto& entry : m_entries) {
+        if (entry.futureSince && std::ranges::any_of(m_saved, [&](const Entry& saved) {
+                return !saved.futureSince && entry.play == saved.play;
+            }))
+            deferred.push_back(entry);
+    }
     // Only what changed here: another window saves plays of its own.
-    m_lastSave = m_database->updateSetting(
-        PlayOutboxKey, [gone = without(m_saved, m_entries), added = without(m_entries, m_saved)](const QString& saved) {
+    m_lastSave = m_database->updateSetting(PlayOutboxKey,
+        [gone = without(m_saved, m_entries), added = without(m_entries, m_saved), deferred = std::move(deferred)](
+            const QString& saved) {
             // By account, so that DatabaseManager can take an account's plays
             // out as it commits its removal.
             auto accounts = QJsonDocument::fromJson(saved.toUtf8()).object();
-            const auto change = [&](const Entry& entry, bool waits) {
+            enum class Change { Remove, Add, Defer };
+            const auto change = [&](const Entry& entry, Change action) {
                 const auto& play = entry.play;
                 const QString id = SourceHub::rawId(play.itemId);
                 auto rows = accounts.value(entry.account).toArray();
                 const auto held = std::ranges::find(
                     rows, id, [](const QJsonValue& row) { return row[QStringLiteral("itemId")].toString(); });
-                if (held != rows.end()) {
+                if (action == Change::Defer) {
+                    if (held == rows.end())
+                        return;
+                    auto row = (*held).toObject();
+                    if (row.value(QStringLiteral("deviceAt")).toInteger() != play.deviceAtMs
+                        || row.value(QStringLiteral("futureSince")).toInteger())
+                        return;
+                    row.insert(QStringLiteral("futureSince"), entry.futureSince);
+                    *held = row;
+                } else if (held != rows.end()) {
                     // The newer play of an item stays, whichever window saved it.
                     const auto at = (*held).toObject().value(QStringLiteral("deviceAt")).toInteger();
-                    if (waits ? at > play.deviceAtMs : at != play.deviceAtMs)
+                    if (action == Change::Add ? at > play.deviceAtMs : at != play.deviceAtMs)
                         return;
                     rows.erase(held);
                 }
-                if (waits)
+                if (action == Change::Add)
                     rows.append(QJsonObject { { QStringLiteral("itemId"), id },
                         { QStringLiteral("deviceAt"), play.deviceAtMs },
+                        { QStringLiteral("futureSince"), entry.futureSince },
                         { QStringLiteral("positionTicks"), play.positionTicks },
                         { QStringLiteral("runtimeTicks"), play.runtimeTicks },
                         { QStringLiteral("played"), play.played }, { QStringLiteral("checkpoint"), entry.checkpoint },
@@ -288,9 +313,11 @@ void PlayOutbox::save()
                     accounts.remove(entry.account);
             };
             for (const Entry& entry : gone)
-                change(entry, false);
+                change(entry, Change::Remove);
             for (const Entry& entry : added)
-                change(entry, true);
+                change(entry, Change::Add);
+            for (const Entry& entry : deferred)
+                change(entry, Change::Defer);
             return QString::fromUtf8(QJsonDocument(accounts).toJson(QJsonDocument::Compact));
         });
     m_saved = m_entries;
@@ -532,7 +559,7 @@ QCoro::Task<void> PlayOutbox::tell(const Entry& entry)
 
 bool PlayOutbox::mayTell(const PastPlay& play) const
 {
-    return !m_held && !m_sources->offline() && m_itemState->mayWritePlay(play.itemId)
+    return !m_held && !m_sources->offline() && play.deviceAtMs <= m_wallNow() && m_itemState->mayWritePlay(play.itemId)
         && std::ranges::any_of(m_entries, [&](const Entry& entry) {
                return entry.play.itemId == play.itemId && entry.play.deviceAtMs == play.deviceAtMs
                    && (!entry.checkpoint || FileLock(lockPath(play.itemId)).take() != FileLock::State::Busy);
@@ -542,6 +569,8 @@ bool PlayOutbox::mayTell(const PastPlay& play) const
 bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
 {
     const auto& play = entry.play;
+    if (play.deviceAtMs > m_wallNow())
+        return false;
     const auto held = stateOf(item);
     const qint64 position = *held.resumeTicks;
     if (entry.checkpoint) {
@@ -559,7 +588,7 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
         if (held.datePlayed.isEmpty())
             return true;
         const auto at = QDateTime::fromString(held.datePlayed, Qt::ISODateWithMs);
-        return timeKnown(play) && at.isValid()
+        return play.deviceAtMs >= kEarliestMs && at.isValid()
             && at.toMSecsSinceEpoch() <= play.deviceAtMs + m_sources->serverClockOffset(entry.account);
     }
     const auto& known = play.known;
@@ -575,7 +604,7 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
             ? std::max(play.deviceAtMs, known.stopAcceptedAtMs)
             : play.deviceAtMs;
         const qint64 played = date + m_sources->serverClockOffset(m_sources->ownerOf(play.itemId)) + 1000;
-        return timeKnown(play) && at.isValid() && at.toMSecsSinceEpoch() < played;
+        return play.deviceAtMs >= kEarliestMs && at.isValid() && at.toMSecsSinceEpoch() < played;
     }
     if (!known.resumeTicks)
         return position == 0 && !item.played;
