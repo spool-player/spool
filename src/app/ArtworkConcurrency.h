@@ -2,24 +2,13 @@
 
 namespace Spool {
 
-// How many artwork downloads to have open at once against one server.
-//
-// What matters is how soon a screenful of posters arrives, which is
-// throughput, not how fast any single one comes back. Every server has some
-// number of requests it really works on at once -- one per image-scaler
-// thread, say -- and requests beyond that wait in its queue. Little's law
-// gives that number from the fetches themselves: a fetch that took twice
-// the unqueued time while eight were open was sharing the server with about
-// four others. Keeping a little more than that open keeps the server busy
-// without piling up a queue: a scroll cancels requests, but the server still
-// does their work, and that backlog is what the next screen waits behind.
-//
-// On a server that is only far away, every fetch takes the round trip and no
-// longer, so the estimate is simply "everything open" and the limit grows,
-// while the limit is what holds the screen back, until it covers the screen.
-// The unqueued time is the fastest fetch over the last hundred or so; every
-// burst starts with a few fetches that had the server to themselves, so no
-// probing is needed to find it, and the window lets a network change through.
+// Start with six downloads per origin and add one per ten milliseconds of
+// round trip, measured when the first request leaves. Ignore new connections
+// when estimating load because setup and TCP slow start cost extra trips.
+// On reused connections the fastest recent fetch divided by the actual time
+// estimates the fraction of open requests the server is serving concurrently.
+// Aim just above that number, growing only if requests filled the limit.
+// When the server refuses, or pictures take over ten seconds, halve it for good.
 class ArtworkConcurrency final {
 public:
     static constexpr int kMinimum = 2;
@@ -40,8 +29,12 @@ public:
     void seed(double roundTripMs);
     // A fetch that went to the network finished after `durationMs`, with as
     // many as `inFlight` fetches (itself included) open to this server while
-    // it ran.
-    void record(double durationMs, int inFlight);
+    // it ran. Setup and first byte are both offsets from the start.
+    void record(double durationMs, int inFlight, double setupMs = 0, double firstByteMs = -1);
+
+    // A fetch was one too many with `inFlight` open. Half of that is the most
+    // at once from now on.
+    void refused(int inFlight);
 
     double roundTripMs() const
     {
@@ -60,6 +53,7 @@ public:
 
 private:
     int m_fixed = 0;
+    int m_ceiling = kMaximum;
     double m_limit = kDefault;
     double m_roundTripMs = -1;
     double m_recentMs = -1;

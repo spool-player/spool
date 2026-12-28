@@ -63,9 +63,8 @@ double fillScreens(ArtworkConcurrency& control, const Server& server, int screen
 }
 
 // The viewer scrolls on every `dwellMs` before the screen has filled, then
-// stops. Cancelled fetches report nothing, but the server still does their
-// work, so whatever was sent past its capacity is a queue the final screen
-// waits behind. Returns how long that final screen took.
+// stops. Small downloads survive for up to two round trips. They occupy
+// slots until they finish but no longer contribute timing samples.
 double scrollThenStop(ArtworkConcurrency& control, const Server& server, int scrolls, double dwellMs)
 {
     double now = 0;
@@ -74,33 +73,54 @@ double scrollThenStop(ArtworkConcurrency& control, const Server& server, int scr
         double done;
         double started;
         int peakOpen;
+        bool visible = true;
+    };
+    std::vector<Fetch> open;
+    auto schedule = [&](double sent) {
+        auto worker = std::min_element(freeAt.begin(), freeAt.end());
+        *worker = std::max(sent + server.roundTripMs / 2, *worker) + server.serviceMs;
+        return *worker + server.roundTripMs / 2;
     };
     for (int scroll = 0;; ++scroll) {
         const bool last = scroll == scrolls;
         const double began = now;
         const double leaveAt = last ? 1e18 : now + dwellMs;
         int pending = server.demand;
-        std::vector<Fetch> open;
-        while (pending > 0 || !open.empty()) {
-            while (pending > 0 && static_cast<int>(open.size()) < control.limit()) {
+        const double resume = began + (scroll && control.automatic() ? 125 : 0);
+        while (pending > 0 || std::any_of(open.begin(), open.end(), [](const Fetch& f) { return f.visible; })) {
+            if (now < resume
+                && std::none_of(open.begin(), open.end(), [resume](const Fetch& f) { return f.done < resume; }))
+                now = resume;
+            while (now >= resume && pending > 0 && static_cast<int>(open.size()) < control.limit()) {
                 --pending;
-                auto worker = std::min_element(freeAt.begin(), freeAt.end());
-                const double start = std::max(now + server.roundTripMs / 2, *worker);
-                *worker = start + server.serviceMs;
-                open.push_back({ *worker + server.roundTripMs / 2, now, 0 });
+                open.push_back({ schedule(now), now, 0 });
                 for (Fetch& fetch : open)
                     fetch.peakOpen = std::max(fetch.peakOpen, static_cast<int>(open.size()));
             }
             const auto first = std::min_element(
                 open.begin(), open.end(), [](const Fetch& a, const Fetch& b) { return a.done < b.done; });
             if (first->done > leaveAt) {
+                // This scaler drops cancelled jobs still waiting for a worker.
+                // Keep work already started and requeue the survivors in order.
+                for (double& available : freeAt)
+                    while (available - server.serviceMs > leaveAt + server.roundTripMs / 2)
+                        available -= server.serviceMs;
+                std::erase_if(open, [&](const Fetch& f) {
+                    return f.visible && (!control.automatic() || leaveAt - f.started > 2 * server.roundTripMs);
+                });
+                for (Fetch& f : open) {
+                    if (f.done - server.serviceMs > leaveAt + server.roundTripMs)
+                        f.done = schedule(f.started);
+                    f.visible = false;
+                }
                 now = leaveAt;
                 break;
             }
             const Fetch fetch = *first;
             open.erase(first);
-            now = fetch.done;
-            control.record(now - fetch.started, fetch.peakOpen);
+            now = std::max(now, fetch.done);
+            if (fetch.visible)
+                control.record(now - fetch.started, fetch.peakOpen);
         }
         if (last)
             return now - began;
@@ -130,6 +150,47 @@ SPOOL_TEST_MAIN("artwork-concurrency")
     distant.seed(120);
     require(lan.limit() == ArtworkConcurrency::kDefault, "a LAN starts at the default");
     require(distant.limit() > lan.limit(), "a long round trip starts with more in flight");
+
+    // A scroll aborts all but four warm HTTP/1.1 connections. The next
+    // screen mixes those four with connections paying two round trips of
+    // setup and another two growing their TCP windows.
+    ArtworkConcurrency reconnect;
+    reconnect.seed(300);
+    const int open = reconnect.limit();
+    for (int i = 0; i < 4; ++i)
+        reconnect.record(300, open);
+    for (int i = 4; i < open; ++i)
+        reconnect.record(1500, open, 600);
+    require(reconnect.limit() >= 24, "reconnecting after cancellation does not look like a server queue");
+
+    for (int i = 0; i < open; ++i)
+        reconnect.record(900, open, 0, 300);
+    require(reconnect.limit() >= 24, "slow start after the headers does not look like a scaler queue");
+    require(reconnect.recentMs() > 800, "settings still report the whole download duration");
+    reconnect.seed(1);
+    require(reconnect.limit() >= 24, "a later hint cannot overwrite measured capacity");
+
+    // The first connection waited for a server that slept, not for distance.
+    ArtworkConcurrency woken;
+    woken.seed(3000);
+    for (int i = 0; i < 40; ++i)
+        woken.record(8, woken.limit(), 0, 6);
+    require(woken.roundTripMs() <= 6, "one slow connection does not leave a near server far away");
+
+    // A distant server behind a thin line, which 32 pictures share.
+    ArtworkConcurrency thin;
+    thin.seed(300);
+    for (int screen = 0; screen < 3; ++screen) {
+        const int together = thin.limit();
+        for (int i = 0; i < 32; ++i)
+            thin.record(900.0 * together, together, 600, 900);
+    }
+    require(thin.limit() <= 8, "pictures that take for ever are asked for a few at a time");
+    ArtworkConcurrency patient;
+    patient.seed(300);
+    for (int i = 0; i < 40; ++i)
+        patient.record(i % 10 < 9 ? 320 : 14000, patient.limit(), 0, 310);
+    require(patient.limit() >= 24, "a picture that is slow by itself does not hold up the others");
 
     // Only far away: every extra request is free, so the limit covers the
     // screen and fills it nearly as fast as anything could.

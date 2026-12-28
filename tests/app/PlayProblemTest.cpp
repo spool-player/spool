@@ -2,6 +2,7 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "app/AppController.h"
+#include "app/ArtworkService.h"
 #include "app/ContentModelController.h"
 #include "app/GroupPlaybackController.h"
 #include "app/RemoteTargetsController.h"
@@ -23,6 +24,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QQuickImageResponse>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -125,7 +127,8 @@ public:
     QStringList toasts;
 
     // `languages`: each copy has English and French sound and English subtitles.
-    explicit Fixture(bool third = false, bool languages = false, bool loop = true, const QStringList& origins = {})
+    explicit Fixture(bool third = false, bool languages = false, bool loop = true, const QStringList& origins = {},
+        ArtworkService *art = nullptr)
     {
         require(directory.isValid(), "play problem fixture directory");
         // Stopping playback writes watch history. A failure in a shared data
@@ -302,7 +305,7 @@ export function createSource(configuration, host) {
         require(config.open(QIODevice::WriteOnly) && config.write(mpvConf) > 0, "silent mpv config writes");
         config.close();
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
-        app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+        app = std::make_unique<AppController>(&database, hub.get(), art, player.get());
         QObject::connect(
             app.get(), &AppController::toastMessage, [this](const QString& message, bool) { toasts.append(message); });
         QObject::connect(app.get(), &AppController::playbackRetryMessageChanged, [this] {
@@ -1225,6 +1228,73 @@ void aCalledOffPlaySaysNothing()
     }
 }
 
+void postersWaitForPlay()
+{
+    struct Pictures : ArtworkSource {
+        QTcpServer server;
+        ImageResource resolveImage(const QUrl&) const override
+        {
+            return { QUrl(imageUrl({ .maxWidth = 200 })), {} };
+        }
+        QString imageUrl(const ImageRequest& request) const override
+        {
+            return QStringLiteral("http://127.0.0.1:%1/%2").arg(server.serverPort()).arg(request.maxWidth);
+        }
+    };
+    enum class End { Picture, Failure, Cancel, Silent };
+    for (End end : { End::Picture, End::Failure, End::Cancel, End::Silent }) {
+        Pictures pictures;
+        require(pictures.server.listen(QHostAddress::LocalHost), "poster server listens");
+        ArtworkService art({}, 0, 4 * 1024 * 1024, 1, nullptr);
+        art.setSource(&pictures);
+        art.setDownloadLimit(1);
+        Fixture f(false, false, true, {}, &art);
+        MovieItem film;
+        film.id = f.hub->scoped(f.den, QStringLiteral("a"));
+        f.mode(f.den, end == End::Failure ? "http_500" : "play");
+        f.configure(f.den, "holdNext", {});
+        f.app->playItemId(film.id);
+        const auto request = [&](const QString& url) {
+            return std::unique_ptr<QQuickImageResponse>(art.requestImageResponse(url, QSize(32, 18)));
+        };
+        const auto other = request(pictures.imageUrl({ .maxWidth = 320 }));
+        const auto poster = request(art.itemUrl(film, false, 400));
+        const auto next = [&] {
+            waitUntil([&] { return pictures.server.hasPendingConnections(); }, "poster reaches the server");
+            auto *socket = pictures.server.nextPendingConnection();
+            waitUntil([&] { return socket->canReadLine(); }, "poster requested");
+            const auto line = socket->readLine();
+            socket->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket->disconnectFromHost();
+            return line;
+        };
+        require(next().startsWith("GET /400 "), "only the film poster passes while Play waits");
+        const auto path = f.directory.filePath(QStringLiteral("local.png"));
+        QImage image(4, 4, QImage::Format_RGB32);
+        image.fill(Qt::black);
+        require(image.save(path), "local poster written");
+        const auto local = request(QUrl::fromLocalFile(path).toString());
+        bool ready = false;
+        QObject::connect(local.get(), &QQuickImageResponse::finished, [&] { ready = true; });
+        waitUntil([&] { return ready; }, "a local poster loads during Play");
+        require(local->errorString().isEmpty(), "the local poster decoded");
+        const auto preview = request(QStringLiteral("spool-artwork://fixture/preview/chapter"));
+        require(next().startsWith("GET /200 "), "a chapter preview passes the waiting poster");
+        waitUntil([&] { return f.resolves(f.den) == 1; }, "the film is opening");
+        if (end == End::Cancel)
+            f.app->stopPlayback();
+        // Lose the player's answer, leaving the controller in Opening.
+        if (end == End::Silent)
+            QObject::disconnect(f.player.get(), &PlayerController::playbackStateChanged, f.app.get(), nullptr);
+        f.configure(f.den, "release", {});
+        require(next().startsWith("GET /320 "), "the waiting poster goes on by itself");
+        require(f.app->playbackStarting() == (end == End::Silent), "only a silent start outlasts the pause");
+        if (end == End::Picture || end == End::Silent)
+            require(f.player->playbackStarted(), "the player reached the first picture");
+        f.app->stopPlayback();
+    }
+}
+
 // From the press to the first picture there is one start, however often the
 // button is pressed.
 void aPressUntilTheFirstPicture()
@@ -2066,15 +2136,15 @@ SPOOL_TEST_MAIN("play-problem")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
-    void (*const cases[])() { onePressIsOneAnswer, historyStaysOnThisDevice, theButtonPlaysTheCopyItNames,
-        theOtherCopyResumesWhereTheViewerWas, everyCopyRefusesOnce, theDialogGoesWhenSomethingElsePlays,
-        containersExplainThemselves, onePlayAtATime, aRefusedFilmKeepsItsExplanation,
-        oneBrokenReadDoesNotRestartTheAccount, recoveryWaitsForTheDialog, signingInGoesOnWithThePlay,
-        everyFailureHasOneAnswer, leavingThePageCallsThePlayOff, aCalledOffPlaySaysNothing, aPressUntilTheFirstPicture,
-        aFailedSignInForgetsThePlay, aGroupPlaysFromItsOwnServer, oneMessageWhoeverAsked, tryAgainRepeatsWhatWasRefused,
-        theFixOutlivesLaterRefusals, aStreamThatBreaksShowsTheDialog, theNextItemThatBreaksShowsTheDialog,
-        nextBeyondTheQueueIsItsOwnEpisode, aRetryTakesWhatTheGroupHasNow, aStreamThatNeverOpensIsNoBadFile,
-        nobodyWatchingGetsNoDialog, aDeadStreamDoesNotHoldTheGroup };
+    void (*const cases[])() { postersWaitForPlay, onePressIsOneAnswer, historyStaysOnThisDevice,
+        theButtonPlaysTheCopyItNames, theOtherCopyResumesWhereTheViewerWas, everyCopyRefusesOnce,
+        theDialogGoesWhenSomethingElsePlays, containersExplainThemselves, onePlayAtATime,
+        aRefusedFilmKeepsItsExplanation, oneBrokenReadDoesNotRestartTheAccount, recoveryWaitsForTheDialog,
+        signingInGoesOnWithThePlay, everyFailureHasOneAnswer, leavingThePageCallsThePlayOff, aCalledOffPlaySaysNothing,
+        aPressUntilTheFirstPicture, aFailedSignInForgetsThePlay, aGroupPlaysFromItsOwnServer, oneMessageWhoeverAsked,
+        tryAgainRepeatsWhatWasRefused, theFixOutlivesLaterRefusals, aStreamThatBreaksShowsTheDialog,
+        theNextItemThatBreaksShowsTheDialog, nextBeyondTheQueueIsItsOwnEpisode, aRetryTakesWhatTheGroupHasNow,
+        aStreamThatNeverOpensIsNoBadFile, nobodyWatchingGetsNoDialog, aDeadStreamDoesNotHoldTheGroup };
     for (const auto run : cases)
         run();
     std::cout << "play-problem: one explained answer per failed Play, kept until it no longer holds\n";

@@ -2,20 +2,14 @@
 
 #include <QDebug>
 #include <QElapsedTimer>
-#include <QSet>
-#include <QStringList>
 #include <QThread>
 
 #include <atomic>
-#include <functional>
 #include <mutex>
 #include <string>
-#include <thread>
-#include <vector>
 
 #include <dlfcn.h>
 #include <limits.h>
-#include <string.h>
 #include <unistd.h>
 
 #include <mpv/client.h>
@@ -33,7 +27,6 @@ extern "C" {
 #define MPV_RUNTIME_SYMBOLS(X)                                                                                         \
     X(mpv_create)                                                                                                      \
     X(mpv_initialize)                                                                                                  \
-    X(mpv_destroy)                                                                                                     \
     X(mpv_terminate_destroy)                                                                                           \
     X(mpv_wait_event)                                                                                                  \
     X(mpv_hook_add)                                                                                                    \
@@ -76,91 +69,6 @@ struct MpvApi {
 MpvApi g_api;
 std::atomic<bool> g_loaded { false };
 std::mutex g_loadLock;
-std::mutex g_loadCallbackLock;
-std::vector<std::function<void()>> g_loadCallbacks;
-
-std::vector<std::function<void()>> takeLoadCallbacks()
-{
-    std::lock_guard<std::mutex> lock(g_loadCallbackLock);
-    return std::move(g_loadCallbacks);
-}
-
-void runLoadCallbacks()
-{
-    for (auto& callback : takeLoadCallbacks()) {
-        if (callback)
-            callback();
-    }
-}
-
-const char *mapString(const mpv_node& node, const char *key)
-{
-    if (node.format != MPV_FORMAT_NODE_MAP || !node.u.list)
-        return nullptr;
-    const mpv_node_list *map = node.u.list;
-    if (!map->values)
-        return nullptr;
-    for (int index = 0; index < map->num; ++index) {
-        if (!map->keys || !map->keys[index] || strcmp(map->keys[index], key) != 0)
-            continue;
-        const mpv_node& value = map->values[index];
-        return value.format == MPV_FORMAT_STRING ? value.u.string : nullptr;
-    }
-    return nullptr;
-}
-
-QStringList probeStarfishVideoCodecs()
-{
-    QStringList codecs;
-    mpv_handle *handle = mpv_create();
-    if (!handle) {
-        qWarning() << "playback capabilities: failed to create mpv probe core";
-        return codecs;
-    }
-
-    mpv_set_option_string(handle, "config", "no");
-    mpv_set_option_string(handle, "terminal", "no");
-    mpv_set_option_string(handle, "vo", "null");
-    mpv_set_option_string(handle, "ao", "null");
-    const int initializeResult = mpv_initialize(handle);
-    if (initializeResult < 0) {
-        qWarning() << "playback capabilities: failed to initialize mpv probe core"
-                   << mpv_error_string(initializeResult);
-        mpv_destroy(handle);
-        return codecs;
-    }
-
-    mpv_node decoderList {};
-    const int propertyResult = mpv_get_property(handle, "decoder-list", MPV_FORMAT_NODE, &decoderList);
-    if (propertyResult >= 0 && decoderList.format == MPV_FORMAT_NODE_ARRAY && decoderList.u.list) {
-        QSet<QString> seen;
-        const mpv_node_list *entries = decoderList.u.list;
-        if (!entries->values) {
-            mpv_free_node_contents(&decoderList);
-            mpv_terminate_destroy(handle);
-            return codecs;
-        }
-        for (int index = 0; index < entries->num; ++index) {
-            const mpv_node& entry = entries->values[index];
-            const char *driver = mapString(entry, "driver");
-            const char *codec = mapString(entry, "codec");
-            if (!driver || !codec || strcmp(driver, "starfish") != 0)
-                continue;
-            const QString normalized = QString::fromUtf8(codec).trimmed().toLower();
-            if (!normalized.isEmpty() && !seen.contains(normalized)) {
-                seen.insert(normalized);
-                codecs.push_back(normalized);
-            }
-        }
-    } else {
-        qWarning() << "playback capabilities: mpv decoder-list query failed" << mpv_error_string(propertyResult);
-    }
-    if (propertyResult >= 0)
-        mpv_free_node_contents(&decoderList);
-    mpv_terminate_destroy(handle);
-    return codecs;
-}
-
 // The NativeAppWindow constructor registers the starfish OSD/crop callbacks
 // long before libmpv is loaded. Record them here and replay once the library
 // is up; g_starfishReady flips under the same lock as the replay so a setter
@@ -250,22 +158,15 @@ bool ensureLoaded()
     if (g_loaded.load(std::memory_order_acquire))
         return true;
 
-    bool loadedNow = false;
     // Not call_once: a failed attempt must stay retryable, otherwise one
     // transient dlopen failure kills playback for the whole session. Repeat
     // attempts are user-triggered (play) and cheap.
-    {
-        std::lock_guard<std::mutex> lock(g_loadLock);
-        if (g_loaded.load(std::memory_order_relaxed))
-            return true;
-        if (!loadNow())
-            return false;
-        g_loaded.store(true, std::memory_order_release);
-        loadedNow = true;
-    }
-
-    if (loadedNow)
-        runLoadCallbacks();
+    std::lock_guard<std::mutex> lock(g_loadLock);
+    if (g_loaded.load(std::memory_order_relaxed))
+        return true;
+    if (!loadNow())
+        return false;
+    g_loaded.store(true, std::memory_order_release);
     return true;
 }
 
@@ -276,23 +177,6 @@ int64_t audioDecodeCpuTimeNs()
     return static_cast<int64_t>(g_api.mpv_get_audio_decode_cpu_time_ns());
 }
 
-void runAfterLoaded(std::function<void()> callback)
-{
-    if (!callback)
-        return;
-
-    bool runNow = false;
-    {
-        std::lock_guard<std::mutex> lock(g_loadCallbackLock);
-        runNow = g_loaded.load(std::memory_order_acquire);
-        if (!runNow)
-            g_loadCallbacks.push_back(std::move(callback));
-    }
-
-    if (runNow)
-        callback();
-}
-
 void preloadAsync()
 {
     static std::atomic_bool started { false };
@@ -301,17 +185,6 @@ void preloadAsync()
     auto *worker = QThread::create([] { ensureLoaded(); });
     QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
     worker->start(QThread::LowPriority);
-}
-
-void probeStarfishVideoCodecsAsync(std::function<void(QStringList)> callback)
-{
-    if (!callback)
-        return;
-    // Preserve the first-frame lazy-load boundary: registering this work does
-    // not load libmpv. preloadAsync() releases it after the UI is visible.
-    runAfterLoaded([callback = std::move(callback)]() mutable {
-        std::thread([callback = std::move(callback)]() mutable { callback(probeStarfishVideoCodecs()); }).detach();
-    });
 }
 
 } // namespace Spool::WebOSMpvRuntime
@@ -334,12 +207,6 @@ int mpv_initialize(mpv_handle *ctx)
     if (!Spool::WebOSMpvRuntime::ensureLoaded())
         return MPV_ERROR_GENERIC;
     return g_api.mpv_initialize(ctx);
-}
-
-void mpv_destroy(mpv_handle *ctx)
-{
-    if (ctx && Spool::WebOSMpvRuntime::ensureLoaded())
-        g_api.mpv_destroy(ctx);
 }
 
 void mpv_terminate_destroy(mpv_handle *ctx)

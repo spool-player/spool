@@ -40,6 +40,10 @@ struct PlayOutboxTestAccess {
     {
         box.m_now = [&ms] { return ms; };
     }
+    static void wallClock(PlayOutbox& box, qint64 ms)
+    {
+        box.m_wallNow = [ms] { return ms; };
+    }
     static bool sending(const PlayOutbox& box)
     {
         return box.m_sending;
@@ -90,7 +94,7 @@ public:
     QHash<QString, QList<QString>> dates;
     bool away = false;
     qint64 clockMs = 0; // ahead of this device
-    QHash<QString, int> refuses; // status by what is asked
+    QHash<QString, int> refuses; // status by what is asked: "item", or "item:m1"
     std::function<void(const QString&)> onRequest; // before the answer: "item:m1"
     qint64 runtime = 60 * kSecond;
 
@@ -126,7 +130,7 @@ private:
         const QUrlQuery query(url);
         const QString id = query.queryItemValue(QStringLiteral("id"), QUrl::FullyDecoded);
         QByteArray body = "{}";
-        const int status = refuses.value(what, 200);
+        const int status = refuses.value(what + ':' + id, refuses.value(what, 200));
         if (const auto act = onRequest)
             act(what + ':' + id);
         if (what == "pastPlays") {
@@ -194,7 +198,7 @@ public:
     QString account;
     int errorToasts = 0;
 
-    Run(const QTemporaryDir& directory, const Server& server)
+    Run(const QTemporaryDir& directory, const Server& server, bool startOffline = false)
         : root(directory.path())
     {
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath("credentials").toUtf8());
@@ -242,13 +246,17 @@ export function createSource(config) {
         registry->setInstallDirectory(installs);
         registry->loadModules();
         hub = std::make_unique<SourceHub>(registry.get());
+        if (startOffline)
+            registry->networkChanged(false);
         QCoro::waitFor(registry->restore());
         if (registry->accounts().isEmpty())
             account = signIn(server);
         else
             account = registry->accounts().front().toMap().value("id").toString();
-        registry->useAccount(account);
-        waitUntil([&] { return hub->source(account); }, "the account starts");
+        if (!startOffline) {
+            registry->useAccount(account);
+            waitUntil([&] { return hub->source(account); }, "the account starts");
+        }
         downloads = std::make_unique<DownloadManager>(hub.get(), root);
         offline = std::make_unique<LocalProvider>("spool-downloads", QStringList {}, nullptr, downloads->libraryFiles(),
             QDir(root).filePath("offline-state"));
@@ -450,6 +458,68 @@ void opensOffline()
     run.watchSome(film);
     SpoolTests::waitForEvent([] { return false; }, 1500);
     require(asked == 1 && run.player->sessionActive(), "once, and not again while it plays");
+}
+
+void connectionDuringFilm(bool overrideLoss)
+{
+    QTemporaryDir directory;
+    Server server;
+    QString origin;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        origin = run.id("film");
+    }
+    download(directory, { { origin } });
+    Run run(directory, server);
+    const QString film = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
+    run.watchSome(film);
+    run.registry->networkChanged(true);
+    run.registry->networkChanged(false);
+    waitUntil([&] { return run.registry->offline(); }, "connection lost");
+    require(run.player->sessionActive(), "loss leaves the download playing");
+    run.player->stop();
+    run.outbox().send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "offline send settles");
+    require(run.waiting() == QStringList { "film" } && server.writes.isEmpty(), "plays wait offline");
+    if (overrideLoss)
+        run.registry->tryToConnect();
+    else
+        run.registry->networkChanged(true);
+    waitUntil([&] { return run.waiting().isEmpty(); }, "rejoining sends the waiting play");
+    require(server.items["film"].position >= 29 * kSecond, "server receives the saved position");
+}
+
+// The film comes from the server itself, which cannot be reached for a while.
+void connectionDuringStream()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.registry->networkChanged(true);
+    int told = 0, reloads = 0;
+    server.onRequest = [&](const QString& what) { told += what == "progress:film"; };
+    run.watchSome(run.id("film"));
+    waitUntil([&] { return told > 0; }, "the server follows the film");
+    const Provider *source = run.hub->source(run.account);
+    run.registry->networkChanged(false);
+    waitUntil([&] { return run.registry->offline(); }, "connection lost");
+    require(run.player->sessionActive() && run.hub->source(run.account) == source, "a gap leaves the film its source");
+    QObject::connect(
+        run.hub.get(), &Provider::contentChanged, run.app.get(), [&](const QString& id) { reloads += id.isEmpty(); });
+    run.registry->networkChanged(true);
+    waitUntil([&] { return reloads > 0; }, "the pages load again");
+    told = 0;
+    run.player->seek(40);
+    waitUntil([&] { return told > 0; }, "the server follows the same film afterwards");
+    run.player->stop();
+    waitUntil([&] { return server.writes == QStringList { "stop:film" }; }, "and hears of its end once");
+    waitUntil([&] { return run.waiting().isEmpty(); }, "nothing is left to report");
+    require(server.writes.size() == 1, "not twice");
+    // With nothing playing the source is paused as any other.
+    run.registry->networkChanged(false);
+    waitUntil([&] { return run.registry->offline(); }, "connection lost again");
+    require(!run.hub->source(run.account), "an idle source stops");
 }
 
 // A season is several files, and one of them may hold two episodes.
@@ -1045,7 +1115,7 @@ void wrongClocks()
     Server server;
     Run run(directory, server);
     server.items["held"] = { 50 * kSecond, false, now() - 300 * kDayMs };
-    run.outbox().add(run.at("held", 30, now() + kDayMs));
+    run.outbox().add(run.at("held", 30, 1000));
     run.outbox().add(run.at("free", 30, 1000));
     run.backUntil([&] { return run.waiting().isEmpty(); }, "both are settled");
     require(server.writes == QStringList { "position:free" }, "only the film nobody has played is told");
@@ -1517,12 +1587,255 @@ void quitting(QGuiApplication& application)
     require(server.items["m4"].played && server.items["m5"].played, "and the server holds both as watched");
 }
 
+// A running report has no stop. Only what reached disk can survive.
+void interruptedStream()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.outbox().setHeld(true);
+    PlaybackSession film;
+    film.itemId = run.id("m1");
+    film.itemType = "Movie";
+    film.runtimeTicks = 60 * kSecond;
+    auto *reporter = run.player->reporter();
+    reporter->start(film, 1, 100, false);
+    reporter->reportProgress(20 * kSecond, false, 1, 100, false);
+    waitUntil([&] { return server.items["m1"].position == 20 * kSecond; }, "the server has the first tick");
+    require(run.waiting() == QStringList { "m1" }, "a playing stream has a checkpoint even after a reply");
+    server.refuses["progress"] = 503;
+    reporter->reportProgress(40 * kSecond, false, 1, 100, false, "seek");
+    const auto saved = [&] {
+        const auto value = QCoro::waitFor(run.database.loadSettingAsync(PlayOutboxKey));
+        const auto rows = QJsonDocument::fromJson(value.toUtf8()).object().value(run.account).toArray();
+        return rows.size() == 1 ? rows[0].toObject().value("positionTicks").toInteger() : 0;
+    };
+    require(saved() == 40 * kSecond, "a seek replaces the tick");
+    reporter->reportProgress(45 * kSecond, true, 1, 100, false, "pause");
+    require(saved() == 45 * kSecond, "a pause replaces the seek");
+    reporter->reportProgress(0, false, 1, 100, false, "seek");
+    require(run.waiting().isEmpty(), "going back to the start gives the place up");
+}
+
+// What someone did at the server after Spool was killed stays.
+void interruptedGivesWay()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.away = true;
+    const qint64 played = now() - kMinuteMs;
+    const qint64 start = played - kMinuteMs;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        const auto add = [&](const QString& id, const Server::Item& holds, const PastPlay::Known& told) {
+            server.items[id] = holds;
+            PastPlay play = run.at(id, 30, played);
+            play.known = told;
+            run.outbox().add(play, 1, true);
+        };
+        const auto known = [&](qint64 seconds, qint64 dateMs = 0) {
+            return PastPlay::Known { std::nullopt, seconds * kSecond, dateMs ? dateOf(dateMs) : QString() };
+        };
+        add("cleared", { 0, false, start }, known(20));
+        add("unwatched", { 0 }, known(5, start - kDayMs));
+        // A server keeps no place from the first minutes, and Plex leaves a
+        // film watched while it is watched again.
+        add("opening", { 0, false, start }, known(5));
+        add("again", { 20 * kSecond, true, start }, known(20));
+        // Begun from a place that was only saved here: killed twice in a row.
+        add("twice", { 0, false, start }, { false, 20 * kSecond, dateOf(start) });
+        require(run.waiting().size() == 5, "all five places reached disk");
+    }
+    server.away = false;
+    Run next(directory, server);
+    next.backUntil([&] { return next.waiting().isEmpty(); }, "the interrupted places settle");
+    require(server.writes == QStringList { "position:opening", "position:again", "position:twice" },
+        "a place cleared since stays cleared, and the others are told");
+}
+
+// One title its server will not show says nothing about the rest of the account.
+void interruptedRefused()
+{
+    QTemporaryDir directory;
+    Server server;
+    QStringList sent;
+    server.pastPlays = [&](const QJsonArray& plays) {
+        QJsonArray results;
+        for (const auto& play : plays) {
+            sent.append(play.toObject()["itemId"].toString());
+            results.append("applied");
+        }
+        return results;
+    };
+    server.away = true;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        for (const QString id : { "gone", "odd", "film" })
+            run.outbox().add(run.at(id, 30, now()), 1, true);
+        require(run.waiting().size() == 3, "all three places reached disk");
+    }
+    server.refuses = { { "item:gone", 404 }, { "item:odd", 402 } };
+    server.away = false;
+    Run next(directory, server);
+    next.backUntil([&] { return sent.contains("film"); }, "the title that can be told is told");
+    waitUntil([&] { return next.waiting() == QStringList { "odd" }; }, "a refusal for good ends, another waits");
+    server.refuses.clear();
+    next.backUntil([&] { return next.waiting().isEmpty(); }, "and is told later");
+    require(sent == QStringList { "film", "odd" }, "each is told once");
+}
+
+// Each streamed title has a lock file, which nothing else would ever remove.
+void lockFiles()
+{
+    QTemporaryDir directory;
+    Server server;
+    const auto files = [&] { return QDir(directory.path()).entryList({ "playing-*" }, QDir::Files).size(); };
+    Run first(directory, server);
+    first.waitForSavedSignIn();
+    first.outbox().setHeld(true);
+    for (const QString id : { "m1", "m2", "m3" }) {
+        first.outbox().add(first.at(id, 30, now()), 1, true);
+        if (id != "m3")
+            first.outbox().remove(first.id(id));
+    }
+    require(files() == 3 && first.waiting() == QStringList { "m3" }, "three titles were played, one still is");
+    Run second(directory, server);
+    waitUntil([&] { return files() == 1; }, "the next start keeps only the lock in use");
+    require(first.waiting() == QStringList { "m3" } && server.writes.isEmpty(), "and leaves that play alone");
+}
+
+// A disk that does not answer must not keep the window open, nor the stop here.
+void hangingDisk()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForSavedSignIn();
+    server.items["m1"] = { 10 * kSecond };
+    run.watchSome(run.id("m1"));
+    run.database.flush();
+    server.away = true;
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "hog");
+        db.setDatabaseName(directory.filePath("state.sqlite"));
+        require(db.open() && QSqlQuery(db).exec("BEGIN IMMEDIATE"), "another program holds the state database");
+        run.app->shutdown(true);
+        require(QSqlQuery(db).exec("ROLLBACK"), "and lets go");
+    }
+    QSqlDatabase::removeDatabase("hog");
+    // SQLite gives up on a write after five seconds.
+    require(run.waiting() == QStringList { "m1" }, "the end did not wait until the write was given up");
+}
+
+void interruptedOffline()
+{
+    QTemporaryDir directory;
+    Server server;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        run.hub->setInUse([&] { return QStringList { run.account }; });
+        run.registry->networkChanged(false);
+        require(run.registry->offline() && run.hub->source(run.account), "the active source stays offline");
+        emit run.player->reporter()->reached(run.at("film", 30, now()), 1, 0);
+        run.outbox().setHeld(false);
+        run.outbox().send();
+        waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "offline send finishes");
+        require(run.waiting() == QStringList { "film" } && server.writes.isEmpty(), "the interrupted play waits");
+    }
+    Run next(directory, server, true);
+    require(next.registry->offline() && !next.hub->source(next.account), "restart without a network");
+    require(next.waiting() == QStringList { "film" } && server.writes.isEmpty(), "the checkpoint survives restart");
+    next.registry->networkChanged(true);
+    waitUntil([&] { return next.waiting().isEmpty(); }, "the recovered play reaches the server");
+    require(server.writes == QStringList { "position:film" }, "the position arrives once");
+}
+
+void clockBehind()
+{
+    QTemporaryDir directory;
+    Server server;
+    const auto played = now() - kMinuteMs;
+    server.items["film"] = { 10 * kSecond, false, played - kDayMs };
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        run.outbox().setHeld(true);
+        emit run.player->reporter()->reached(run.at("film", 30, played), 1, 0);
+        emit run.player->reporter()->reached(run.at("far", 30, played + 365 * kDayMs), 2, 0);
+        waitUntil([&] { return run.waiting().size() == 2; }, "both checkpoints reach disk");
+    }
+    Run next(directory, server, true);
+    auto& box = next.outbox();
+    PlayOutboxTestAccess::wallClock(box, played - kDayMs);
+    next.registry->networkChanged(true);
+    waitUntil([&] { return next.hub->source(next.account); }, "the source starts");
+    box.send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(box); }, "the first attempt finishes");
+    require(next.waiting().size() == 2 && server.writes.isEmpty(), "future checkpoints wait");
+    PlayOutboxTestAccess::wallClock(box, played + kMinuteMs);
+    box.send();
+    waitUntil([&] { return next.waiting() == QStringList { "far" }; }, "only the far future still waits");
+    require(server.writes == QStringList { "position:film" }, "the corrected clock allows the newer place");
+    PlayOutboxTestAccess::wallClock(box, played + 31 * kDayMs);
+    box.send();
+    waitUntil([&] { return next.waiting().isEmpty(); }, "a month of waiting expires the remaining place");
+    require(server.writes.size() == 1, "an impossible date never reaches the server");
+}
+
+void recoveredStream(bool dated, bool resume)
+{
+    QTemporaryDir directory;
+    Server server;
+    int batches = 0;
+    if (dated)
+        server.pastPlays = [&](const QJsonArray& plays) {
+            ++batches;
+            require(plays.size() == 1 && plays[0].toObject()["itemId"] == "behind", "only our later position is sent");
+            return QJsonArray { "applied" };
+        };
+    server.away = true;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        for (const QString id : { "ahead", "behind", "same", "watched", "later" })
+            emit run.player->reporter()->reached(run.at(id, 30, now()), 1, 0);
+        require(run.waiting().size() == 5, "all five places reached disk");
+    }
+    server.items["ahead"] = { 40 * kSecond };
+    server.items["same"] = { 30 * kSecond };
+    server.items["watched"] = { 0, true };
+    server.items["later"] = { 10 * kSecond, false, now() + kMinuteMs };
+    server.items["behind"] = { 10 * kSecond };
+    Run next(directory, server);
+    if (resume) {
+        next.outbox().setHeld(true);
+        server.away = false;
+        const auto items = QCoro::waitFor(next.hub->fetchItemsByIds({ next.id("behind") }));
+        require(items.size() == 1 && items.front().resumeTicks == 30 * kSecond, "resume before delivery");
+        const auto details
+            = [&](const QString& id) { return QCoro::waitFor(next.hub->fetchItemDetails(next.id(id), {})); };
+        require(details("behind").resumeTicks == 30 * kSecond, "the details page offers the same position");
+        require(details("ahead").resumeTicks == 40 * kSecond && details("later").resumeTicks == 10 * kSecond
+                && details("watched").played && !details("watched").resumeTicks,
+            "a local checkpoint never hides a further, later or watched position");
+        return;
+    }
+    server.away = false;
+    next.backUntil([&] { return next.waiting().isEmpty(); }, "the interrupted places settle");
+    require(dated ? batches == 1 && server.writes.isEmpty() : server.writes == QStringList { "position:behind" },
+        "the server keeps its further, equal, later and watched places");
+}
+
 // A phone may end Spool in the background without another word.
 void endedInBackground(QGuiApplication& application)
 {
     QTemporaryDir directory;
     Server server;
-    Run run(directory, server);
+    auto first = std::make_unique<Run>(directory, server);
+    Run& run = *first;
     run.waitForSavedSignIn();
     const auto leave = [&](const QString& film) {
         server.items[film] = { 10 * kSecond };
@@ -1543,7 +1856,15 @@ void endedInBackground(QGuiApplication& application)
     waitUntil([&] { return server.writes == QStringList { "stop:m1" }; }, "the film is closed");
     server.writes.clear();
     leave("m2");
+    {
+        Run other(directory, server);
+        waitUntil([&] { return !other.hub->inFlightRequests() && !PlayOutboxTestAccess::sending(other.outbox()); },
+            "the other window finishes starting");
+        require(other.waiting() == QStringList { "m2" } && server.writes.isEmpty(),
+            "a second window leaves a running play alone");
+    }
     // The next start finds only what was saved: the first never says that it stopped.
+    first.reset();
     Run next(directory, server);
     waitUntil([&] { return next.waiting().isEmpty(); }, "the next start tells the server");
     require(server.items["m2"].position >= 30 * kSecond && server.writes == QStringList { "position:m2" },
@@ -1559,6 +1880,19 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    clockBehind();
+    interruptedOffline();
+    interruptedStream();
+    recoveredStream(false, false);
+    recoveredStream(true, false);
+    recoveredStream(false, true);
+    interruptedGivesWay();
+    interruptedRefused();
+    lockFiles();
+    hangingDisk();
+    connectionDuringFilm(false);
+    connectionDuringFilm(true);
+    connectionDuringStream();
     progressAcrossTransferHandoff();
     removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);

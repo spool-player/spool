@@ -306,6 +306,24 @@ public:
                     session.conversionReasons.append(value.toString());
             }
             session.conversionReasons.removeDuplicates();
+
+            // Only log SDK reason names, never arbitrary provider text.
+            static const QSet<QString> knownReasons { "videoCodec", "audioCodec", "container", "bitrateLimit",
+                "resolution", "subtitlesBurnedIn", "audioChannels", "hdrFormat" };
+            QString reason = QStringLiteral("unknown");
+            for (const auto& name : session.conversionReasons) {
+                if (knownReasons.contains(name)) {
+                    reason = name;
+                    break;
+                }
+            }
+            const bool restricted = args.value(QStringLiteral("restrictVideoCodecs")).toBool();
+            const auto codecs = args.value(QStringLiteral("videoCodecs")).toStringList();
+            qInfo() << "playback: conversion reason=" << (forceTranscode ? QStringLiteral("forced") : reason)
+                    << "hevcAllowed=" << (!restricted || codecs.contains(QStringLiteral("hevc"), Qt::CaseInsensitive))
+                    << "maxBitrate=" << args.value(QStringLiteral("maxBitrate")).toLongLong()
+                    << "preferredMaxBitrate=" << args.value(QStringLiteral("preferredMaxBitrate")).toLongLong()
+                    << "measuredBitrate=" << args.value(QStringLiteral("measuredBitrate")).toLongLong();
         }
         session.loudness = resolvedLoudness(result.value(QStringLiteral("loudness")).toMap());
         session.container = result.value(QStringLiteral("container")).toString();

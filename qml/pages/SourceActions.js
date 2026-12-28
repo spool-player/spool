@@ -29,6 +29,8 @@ function personState(person) {
         return "choose"
     if (rows.some(account => account.enabled && account.connectionState === "starting"))
         return "connecting"
+    if (rows.some(account => account.enabled && account.connectionState === "offline"))
+        return "offline"
     return "available"
 }
 
@@ -50,6 +52,8 @@ function personStateLabel(state) {
         return qsTr("PIN needed")
     case "connecting":
         return qsTr("Connecting…")
+    case "offline":
+        return qsTr("Offline")
     default:
         return ""
     }
@@ -186,6 +190,12 @@ function statusOf(source) {
             text: qsTr("Connecting…"),
             tone: "muted",
             busy: true
+        }
+    case "offline":
+        return {
+            text: qsTr("Offline"),
+            tone: "muted",
+            busy: false
         }
     case "removing":
         return {

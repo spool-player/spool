@@ -57,6 +57,17 @@ TestCase {
                                        version: "0.2.1"
                                    })
 
+    // Nobody is trying: no spinner, and no word of connecting.
+    function test_offline() {
+        const paused = row("SachK", {
+                               enabled: true,
+                               connectionState: "offline"
+                           })
+        const status = SourceActions.statusOf(source([paused]))
+        compare(status.text, "Offline")
+        verify(!status.busy)
+    }
+
     function test_rules_data() {
         return [
                     {

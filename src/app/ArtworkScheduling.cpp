@@ -7,7 +7,27 @@
 #include <QHttp1Configuration>
 #include <QPointer>
 
+#include <algorithm>
+
 namespace Spool {
+
+double artworkRoundTripHint(const QVariantMap& profile, qint64 now)
+{
+    // Speed tests and playback share fresh, origin-scoped samples. Use a
+    // conservative half of the best TTFB only on a fast line. The first
+    // real connection replaces the hint, even after a network change.
+    const auto samples = profile.value(QStringLiteral("transport-samples")).toList();
+    double best = 0;
+    for (const auto& value : samples) {
+        const auto sample = value.toMap();
+        const qint64 age = now - sample.value(QStringLiteral("updated-at-ms")).toLongLong();
+        const double ttfb = sample.value(QStringLiteral("ttfb-ms")).toDouble();
+        if (age >= 0 && age < 24 * 60 * 60 * 1000 && ttfb > 0
+            && sample.value(QStringLiteral("ordered-bytes-per-second")).toDouble() >= 2'500'000)
+            best = best > 0 ? std::min(best, ttfb) : ttfb;
+    }
+    return best >= 80 ? best / 2 : -1;
+}
 
 QString artworkOrigin(const QUrl& url)
 {
@@ -85,17 +105,26 @@ bool ArtworkRenderQueue::cancel(int requestId)
     return true;
 }
 
-std::optional<ArtworkRenderRequest> ArtworkRenderQueue::takeNext(const std::function<bool(const QString&)>& eligible)
+std::optional<ArtworkRenderRequest> ArtworkRenderQueue::takeNext(
+    const std::function<bool(const QString&)>& eligible, const QString& opening)
 {
-    auto selected = m_origins.end();
+    Pending *selected = nullptr;
     for (auto it = m_origins.begin(); it != m_origins.end(); ++it) {
-        if (eligible(it.key())
-            && (selected == m_origins.end() || (*it)->front().sequence < (*selected)->front().sequence))
-            selected = it;
+        if (!eligible(it.key()))
+            continue;
+        for (Pending& entry : **it) {
+            const auto& picture = entry.request;
+            if (!opening.isEmpty() && !picture.preview && picture.itemId != opening && !picture.url.isLocalFile()
+                && picture.url.scheme() != QLatin1String("qrc"))
+                continue;
+            if (!selected || entry.sequence < selected->sequence)
+                selected = &entry;
+            break;
+        }
     }
-    if (selected == m_origins.end())
+    if (!selected)
         return std::nullopt;
-    ArtworkRenderRequest request = std::move((*selected)->front().request);
+    ArtworkRenderRequest request = std::move(selected->request);
     cancel(request.requestId);
     return request;
 }

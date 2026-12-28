@@ -1272,8 +1272,8 @@ int main(int argc, char **argv)
     Spool::ProviderCapabilities providerCapabilities;
     QObject::connect(&hub, &Spool::Provider::capabilitiesChanged, &providerCapabilities,
         [&hub, &providerCapabilities] { providerCapabilities.setFlags(hub.capabilities()); });
-    Spool::configurePlatformPlaybackCapabilities(
-        [&hub](const QStringList& codecs, bool restrict) { hub.setVideoCodecs(codecs, restrict); }, hub);
+    if (const auto codecs = Spool::platformVideoCodecs(); !codecs.isEmpty())
+        hub.setVideoCodecs(codecs, true);
     // Only an open build may be pointed at another store; a curated one is
     // curated by this one.
     const QString officialStore = QStringLiteral("https://spool-player.github.io/spool-providers/");
@@ -1292,6 +1292,8 @@ int main(int argc, char **argv)
             memoryBudget.artworkByteCacheBytes, cpuTopology.artworkDecodeThreads, &tlsTrust);
     artworkService->setUiWidth(window.width());
     artworkService->setSource(hub.artwork());
+    artworkService->setNetworkProfileLookup(
+        [&providers](const QUrl& origin) { return providers.playbackNetworkProfile({}, origin); });
     Spool::TrickplayService trickplay(hub.artwork(), &tlsTrust);
     Spool::TrickplayService remoteTrickplay(hub.artwork(), &tlsTrust);
 
@@ -1372,9 +1374,9 @@ int main(int argc, char **argv)
     updateDownloadsEnabled();
 #endif
     // A phone in a pocket sleeps through its retries.
-    QObject::connect(
-        &app, &QGuiApplication::applicationStateChanged, &downloads, [&downloads](Qt::ApplicationState state) {
-            if (state == Qt::ApplicationActive)
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &downloads,
+        [&downloads, &providers](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive && !providers.offline())
                 downloads.retryWaiting();
         });
 #ifdef Q_OS_MACOS
@@ -1389,12 +1391,33 @@ int main(int argc, char **argv)
         QObject::connect(
             controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateMobileData);
         updateMobileData();
-        Spool::watchNetworkInUse(&downloads, [&downloads, &hub](bool metered) {
+    }
+    // Apple delivers its first path asynchronously. Give it a short head
+    // start alongside local initialization, then assume connected.
+    QTimer firstPath;
+    firstPath.setSingleShot(true);
+    firstPath.start(350);
+    if (monitorsDataCost)
+        downloads.setMetered(true);
+    std::function<void()> restoreWithPath;
+    QObject::connect(&firstPath, &QTimer::timeout, &providers, [&] {
+        providers.networkChanged(true);
+        if (restoreWithPath)
+            std::exchange(restoreWithPath, {})();
+    });
+    Spool::watchNetworkInUse(&firstPath, [&](bool metered, bool connected) {
+        firstPath.stop();
+        providers.networkChanged(connected);
+        if (restoreWithPath)
+            std::exchange(restoreWithPath, {})();
+        if (monitorsDataCost) {
+            artworkService->setMetered(metered);
             hub.setMetered(metered);
             downloads.setMetered(metered);
-            downloads.retryWaiting();
-        });
-    }
+            if (!providers.offline())
+                downloads.retryWaiting();
+        }
+    });
     const auto updateTrickplayDecoding = [&hub, &trickplay, &remoteTrickplay, settings = controller->settings()] {
         const bool accurate = settings->value(QStringLiteral("playback/accurateTrickplay")).toBool();
         const bool enabled = settings->value(QStringLiteral("playback/seekPreviews")).toBool();
@@ -1408,9 +1431,11 @@ int main(int argc, char **argv)
         controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateTrickplayDecoding);
     updateTrickplayDecoding();
     controller->settings()->attachInputLatency(&inputLatencyMonitor);
-    settingsSync.setForeground(app.applicationState() == Qt::ApplicationActive);
-    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &settingsSync,
-        [&settingsSync](Qt::ApplicationState state) { settingsSync.setForeground(state == Qt::ApplicationActive); });
+    const auto updateSync
+        = [&] { settingsSync.setForeground(!providers.offline() && app.applicationState() == Qt::ApplicationActive); };
+    updateSync();
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &settingsSync, updateSync);
+    QObject::connect(&providers, &Spool::ProviderRegistry::offlineChanged, &settingsSync, updateSync);
     QObject::connect(controller->settings(), &Spool::SettingsController::playbackPreferencesChanged, &hub,
         &Spool::SourceHub::setPlaybackPreferences);
     hub.setPlaybackPreferenceResolver([settings = controller->settings()](const QString& account) {
@@ -1430,11 +1455,13 @@ int main(int argc, char **argv)
     player->setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
     QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::showProblem);
     // The update schedule hears the preference, the foreground and playback.
-    const auto updateProviderPolicy = [&store, settings = controller->settings()] {
-        store.setUpdatePolicy(settings->value(QStringLiteral("providers/updates")).toString());
+    const auto updateProviderPolicy = [&store, &providers, settings = controller->settings()] {
+        store.setUpdatePolicy(providers.offline() ? QStringLiteral("manual")
+                                                  : settings->value(QStringLiteral("providers/updates")).toString());
     };
     QObject::connect(
         controller->settings(), &Spool::SettingsController::settingsValuesChanged, &store, updateProviderPolicy);
+    QObject::connect(&providers, &Spool::ProviderRegistry::offlineChanged, &store, updateProviderPolicy);
     updateProviderPolicy();
     store.setForeground(app.applicationState() == Qt::ApplicationActive);
     QObject::connect(&app, &QGuiApplication::applicationStateChanged, &store,
@@ -1449,8 +1476,13 @@ int main(int argc, char **argv)
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
     // Settings own the update preference; platform installers own installation.
     QObject::connect(controller->settings(), &Spool::SettingsController::automaticUpdatesChanged,
-        updateController.get(),
-        [updater = updateController.get()](bool enabled) { updater->setAutomaticUpdatesEnabled(enabled); });
+        updateController.get(), [updater = updateController.get(), &providers](bool enabled) {
+            updater->setAutomaticUpdatesEnabled(enabled && !providers.offline());
+        });
+    QObject::connect(&providers, &Spool::ProviderRegistry::offlineChanged, updateController.get(), [&] {
+        updateController->setAutomaticUpdatesEnabled(
+            !providers.offline() && controller->settings()->value(QStringLiteral("updates/automatic")).toBool());
+    });
 #endif
     QObject::connect(controller.get(), &Spool::AppController::clearLogsRequested, &app, [appRootPath]() {
         const std::lock_guard lock(g_logMutex);
@@ -1479,8 +1511,7 @@ int main(int argc, char **argv)
         &window, &Spool::NativeAppWindow::closeRequested, controller.get(),
         [controller = controller.get()]() {
             logLine("window close requested: stopping controllers");
-            controller->stopPlayback();
-            controller->shutdown();
+            controller->shutdown(true);
         },
         Qt::DirectConnection);
 
@@ -1577,7 +1608,8 @@ int main(int argc, char **argv)
     // Start provider restoration as soon as the device identity is known,
     // without waiting for the full QML shell to finish loading.
     QObject::connect(controller.get(), &Spool::AppController::deviceIdentityReady, &providers,
-        [&providers, &store, &deviceName, &tlsTrust, loc = localization.get()](const QString& deviceId) {
+        [&providers, &store, &deviceName, &tlsTrust, &firstPath, &restoreWithPath, loc = localization.get()](
+            const QString& deviceId) {
             logLine("startup: restoring saved provider accounts");
             providers.setRuntimeEnvironment(
                 { { QStringLiteral("id"), deviceId }, { QStringLiteral("name"), deviceName },
@@ -1592,8 +1624,14 @@ int main(int argc, char **argv)
                         tlsTrust.attachWebSocket(socket, [url] { return url; }, QStringLiteral("Provider"));
                     },
                     {} });
-            Spool::Async::runScoped(
-                &providers, providers.restore(), [] { }, [](const std::exception_ptr&) { }, "provider restore");
+            const auto restore = [&providers] {
+                Spool::Async::runScoped(
+                    &providers, providers.restore(), [] { }, [](const std::exception_ptr&) { }, "provider restore");
+            };
+            if (firstPath.isActive())
+                restoreWithPath = restore;
+            else
+                restore();
             // The first check waits for the launch to settle, so it never
             // competes with the first page for the network.
             store.startUpdateSchedule();

@@ -49,12 +49,17 @@ class SourceHub final : public Provider,
                         public DownloadSource,
                         public LiveTvSource {
     Q_OBJECT
+    Q_PROPERTY(bool serversUnavailable READ serversUnavailable NOTIFY serversUnavailableChanged)
     Q_PROPERTY(bool multipleSources READ multipleSources NOTIFY browseSourcesChanged)
 
 public:
     explicit SourceHub(
         ProviderRegistry *registry, QObject *parent = nullptr, std::function<bool(const QUrl&)> openBrowser = {});
     ~SourceHub() override;
+    bool offline() const;
+    void setInUse(std::function<QStringList()> accounts);
+    bool serversUnavailable() const;
+    Q_INVOKABLE void retryServers();
 
     // What this session did with items. They leave the hub with it applied.
     ItemStateLedger *itemStates() const
@@ -357,10 +362,12 @@ public:
 
 signals:
     void confirmBrowserDownload();
+    void serversUnavailableChanged();
     void startupSourcesReady();
     void accountChanged(const Spool::AccountTransition& change);
     void accountRemoved(const QString& accountId);
     void sourceAvailable(const QString& accountId);
+    void networkRestored();
     void catalogueRead(const QString& accountId);
     void sourceStopped(const QString& accountId);
     void browseSourcesChanged();
@@ -449,6 +456,9 @@ private:
     QHash<QString, Entry> m_entries; // by prefix
     QHash<QString, QString> m_homeAccountModules; // every account's module ID, by account ID
     QSet<QString> m_homeUnavailableAccounts;
+    quint64 m_listingGeneration = 0;
+    bool m_hasDownloads = false;
+    QStringList m_failedListings;
     QHash<QString, QString> m_accountConnectionStates;
     QSet<QString> m_transientlyUnavailableAccounts;
     Capabilities m_capabilities;

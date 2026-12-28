@@ -13,11 +13,14 @@
 #include <QVariantMap>
 
 #include <functional>
+#include <memory>
+#include <optional>
 #include <vector>
 
 namespace Spool {
 
 class DatabaseManager;
+class FileLock;
 class SourceHub;
 class UserItemStateController;
 class MovieItem;
@@ -36,13 +39,16 @@ public:
 
     // A download of these items opens: asks what their source holds before.
     void begin(const QStringList& itemIds);
-    // `reportId`: the stop report this play could not be told with, if any.
-    void add(PastPlay play, quint64 reportId = 0);
+    // A checkpoint belongs to a running stream until its stop replaces it.
+    void add(PastPlay play, quint64 reportId = 0, bool checkpoint = false);
     void remove(const QString& itemId);
     // Tells every source that can be asked now.
     void send();
     // Nothing is sent while something plays, whose own play may still be here.
     void setHeld(bool held);
+    // As Spool ends: waits for the last save, a second at most in all. A disk
+    // that hangs must keep neither the window open nor the stop from its source.
+    void finishSaving();
 
 signals:
     // The source has this play, or something newer, or will never take it.
@@ -54,6 +60,8 @@ private:
         QString account;
         PastPlay play;
         quint64 reportId = 0;
+        bool checkpoint = false;
+        qint64 futureSince = 0;
     };
 
     void load(const QVariantMap& values);
@@ -62,11 +70,13 @@ private:
     QCoro::Task<void> sendAll();
     // Whether the source answered for any of them.
     QCoro::Task<bool> tellDated(const QString& account, const std::vector<Entry>& entries);
-    QCoro::Task<void> tell(PastPlay play);
+    QCoro::Task<bool> check(const Entry& entry);
+    QCoro::Task<void> tell(const Entry& entry);
+    QString lockPath(const QString& itemId) const;
     // It is still the latest of its item, and nothing here is in its way.
     bool mayTell(const PastPlay& play) const;
     // Its source holds what it held as the play began, or an older play.
-    bool leadsOver(const PastPlay& play, const MovieItem& held) const;
+    bool leadsOver(const Entry& entry, const MovieItem& held) const;
     std::vector<Entry>::iterator entryOf(const QString& itemId);
     void settle(const PastPlay& play);
     // Its source took nothing: asks again after a pause, longer each time.
@@ -83,7 +93,11 @@ private:
     // stay in the file for that window, or for the next start.
     std::vector<Entry> m_saved;
     QFuture<bool> m_lastSave;
+    std::optional<QDeadlineTimer> m_lastSaveLimit;
+    QString m_playing;
+    std::shared_ptr<FileLock> m_playLock;
     QTimer m_retry;
+    std::function<qint64()> m_wallNow;
     std::function<qint64()> m_now = [] { return QDeadlineTimer::current().deadline(); };
     struct Pause {
         int ms = 0;

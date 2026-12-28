@@ -130,6 +130,11 @@ public:
     // The digits have to do once neither a source nor a saved account is left
     // to name the owner.
     bool owns(const QString& accountId, const QString& itemId) const;
+    // A play recovered on startup may be ahead of a freshly read item.
+    void setPendingResume(std::function<bool(MovieItem&)> resume)
+    {
+        m_pendingResume = std::move(resume);
+    }
     void setOwnerLookup(std::function<QString(const QString& itemId)> ownerOf);
 
 signals:
@@ -172,6 +177,7 @@ private:
     quint64 m_order = 0;
     int m_openReads = 0;
     std::function<QString(const QString&)> m_ownerOf;
+    std::function<bool(MovieItem&)> m_pendingResume;
 };
 
 } // namespace Spool
