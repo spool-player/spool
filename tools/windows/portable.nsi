@@ -1,5 +1,7 @@
 Unicode true
 
+!include "${SOURCE_ROOT}\tools\windows\package-files.nsh"
+
 !ifndef VERSION
     !error "VERSION is required"
 !endif
@@ -34,12 +36,19 @@ VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Spool contributors"
 
 Section
+    ; Serialize launch and pruning, including simultaneous Explorer opens.
+    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\SpoolPortableLaunch") p.r8'
+    System::Call 'kernel32::WaitForSingleObject(p r8, i 60000) i.r7'
+    StrCmp $7 0 locked
+    StrCmp $7 128 locked launch_failed
+locked:
     ; /D belongs to NSIS. It must not redirect the portable cache.
     StrCpy $InstDir "${PAYLOAD_DIR}"
     System::Call 'kernel32::GetCurrentDirectoryW(i ${NSIS_MAX_STRLEN}, w .r9)'
     IfFileExists "$InstDir\.payload-complete" launch
 
     SetOutPath "$InstDir"
+    File /oname=.spool-files "${FILE_LIST}"
     File /r "${STAGE_DIR}\*"
 
     FileOpen $0 "$InstDir\.payload-complete" w
@@ -84,25 +93,36 @@ launch_failed:
     SetErrorLevel 1
 
 done:
+    System::Call 'kernel32::ReleaseMutex(p r8)'
+    System::Call 'kernel32::CloseHandle(p r8)'
 SectionEnd
 
 Function PruneOldPayloads
-    ; The application is already running. Keep this silent launcher alive in
-    ; the background briefly, then remove every obsolete extracted payload.
-    Sleep 10000
-    FindFirst $0 $1 "$LocalAppData\spool-jellyfin\portable\*"
+    FindFirst $5 $6 "$LocalAppData\spool-jellyfin\portable\*"
 
 prune_loop:
-    StrCmp $1 "" prune_done
-    StrCmp $1 "." prune_next
-    StrCmp $1 ".." prune_next
-    StrCmp $1 "${VERSION}-${PAYLOAD_ID}" prune_next
-    RMDir /r "$LocalAppData\spool-jellyfin\portable\$1"
+    StrCmp $6 "" prune_done
+    StrCmp $6 "." prune_next
+    StrCmp $6 ".." prune_next
+    StrCmp $6 "${VERSION}-${PAYLOAD_ID}" prune_next
+    StrCpy $InstDir "$LocalAppData\spool-jellyfin\portable\$6"
+    System::Call 'kernel32::GetFileAttributesW(w "$InstDir") i.r7'
+    IntOp $7 $7 & 0x400
+    StrCmp $7 0 0 prune_next
+    IfFileExists "$InstDir\.payload-complete" 0 prune_next
+    IfFileExists "$InstDir\.spool-files" 0 prune_next
+    ; Windows refuses to delete a running image. Claim it first, so a
+    ; failed attempt leaves even the files not yet loaded untouched.
+    System::Call 'kernel32::DeleteFileW(w "$InstDir\spool.exe") i.r7'
+    StrCmp $7 0 prune_next
+    Delete "$InstDir\.payload-complete"
+    !insertmacro RemovePackage
+    RMDir "$InstDir"
 
 prune_next:
-    FindNext $0 $1
+    FindNext $5 $6
     Goto prune_loop
 
 prune_done:
-    FindClose $0
+    FindClose $5
 FunctionEnd

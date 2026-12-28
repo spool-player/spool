@@ -26,6 +26,16 @@ Section
     FileOpen $0 "$EXEDIR\arguments" w
     FileWriteUTF16LE $0 "$CMDLINE"
     FileClose $0
+    IfFileExists "$EXEDIR\hold" 0 done
+    FileOpen $0 "$EXEDIR\ready" w
+    FileClose $0
+    StrCpy $0 600
+wait:
+    Sleep 100
+    IntOp $0 $0 - 1
+    StrCmp $0 0 done
+    IfFileExists "$EXEDIR\hold" wait
+done:
 SectionEnd
 '@ | Set-Content "$stage\stub.nsi"
 & $nsis /V2 "$stage\stub.nsi"
@@ -40,6 +50,18 @@ function Build-Fixture {
 function Run-Silent($program) {
     $process = Start-Process -FilePath $program -ArgumentList '/S' -PassThru
     if (-not $process.WaitForExit(30000) -or $process.ExitCode -ne 0) { throw "Failed to run $program" }
+}
+function While-Running($folder, [scriptblock]$check) {
+    Set-Content "$folder\hold" 'hold'
+    $running = Start-Process "$folder\spool.exe" -PassThru
+    try {
+        for ($i = 0; $i -lt 100 -and -not (Test-Path "$folder\ready"); $i++) { Start-Sleep -Milliseconds 100 }
+        if (-not (Test-Path "$folder\ready")) { throw 'Fixture did not start.' }
+        & $check
+    } finally {
+        Move-Item "$folder\hold" "$temp-hold"
+        if (-not $running.WaitForExit(15000)) { throw 'Fixture did not exit.' }
+    }
 }
 
 Build-Fixture
@@ -62,6 +84,15 @@ Set-Content "$installed\imageformats\extra.txt" 'keep'
 Move-Item "$stage\obsolete" "$temp-unused"
 Set-Content "$stage\mpv-2.dll" 'second'
 Build-Fixture
+$older = (Get-Item "$portable\*").FullName
+While-Running $older {
+    Run-Silent $launcher
+    if (-not (Test-Path "$older\obsolete\old file.dll")) { throw 'A running payload was pruned.' }
+}
+Run-Silent $launcher
+if ((Test-Path "$older\spool.exe") -or -not (Test-Path "$older\arguments")) {
+    throw 'Pruning must remove the inactive package and preserve foreign files.'
+}
 Run-Silent $setup
 if ((Test-Path "$installed\obsolete") -or (Get-Content "$installed\mpv-2.dll") -ne 'second') {
     throw 'Update left the old package behind.'
