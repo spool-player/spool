@@ -25,8 +25,8 @@ public:
     static bool canRename(const QUrl& document);
     // The returned URI can differ from the original. Close the file before renaming.
     static QUrl renameFile(const QUrl& document, const QString& name);
-    // Lists the folder once. A name that is absent has an empty URL, one the
-    // folder could not be read for has no entry.
+    // Looks up display names and document URIs in one listing. An absent
+    // document has an empty URL. An inconclusive lookup has no entry.
     static QHash<QString, QUrl> findFiles(const QUrl& tree, const QStringList& names);
     static bool isMissing(const QUrl& tree, const QUrl& document);
     static bool removeFile(const QUrl& document);

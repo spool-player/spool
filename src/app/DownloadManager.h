@@ -202,7 +202,9 @@ private:
     bool pauseJob(const std::shared_ptr<Job>& job);
     bool cancelJob(const std::shared_ptr<Job>& job);
     bool removeJob(const std::shared_ptr<Job>& job, bool listOnly);
-    void checkAvailability(Job& job) const;
+    using DocumentFolders = QHash<QString, QList<std::shared_ptr<Job>>>;
+    void checkAvailability(const std::shared_ptr<Job>& job, DocumentFolders *folders = nullptr) const;
+    QHash<QString, QUrl> listDocuments(const QString& folder, const QList<std::shared_ptr<Job>>& jobs) const;
     // Saves and announces what the calls above changed, then starts what may.
     void settle();
     bool discardPartial(const std::shared_ptr<Job>& job);
