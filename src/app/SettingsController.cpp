@@ -379,6 +379,10 @@ namespace {
             || key == QLatin1String("playback/maxStreamingBitrateMbps"))
             return { QStringLiteral("playback/manualStreamingBitrate"),
                 QStringLiteral("playback/maxStreamingBitrateMbps") };
+        if (key == QLatin1String("playback/manualStreamingMemory")
+            || key == QLatin1String("playback/maxExtraStreamingMemoryMiB"))
+            return { QStringLiteral("playback/manualStreamingMemory"),
+                QStringLiteral("playback/maxExtraStreamingMemoryMiB") };
         return { key };
     }
 }
@@ -441,10 +445,16 @@ QString SettingsController::serverPlaybackSummary(const QString& accountId) cons
         if ((key == QLatin1String("playback/maxStreamingBitrateMbps") && !manual)
             || (key == QLatin1String("playback/manualStreamingBitrate") && manual))
             continue;
+        const bool manualMemory = effectiveValue(QStringLiteral("playback/manualStreamingMemory"), accountId).toBool();
+        if ((key == QLatin1String("playback/maxExtraStreamingMemoryMiB") && !manualMemory)
+            || (key == QLatin1String("playback/manualStreamingMemory") && manualMemory))
+            continue;
         const QVariant current = rows.value(key);
         QString label;
         if (key == QLatin1String("playback/manualStreamingBitrate"))
             label = tr("Automatic bitrate limit");
+        if (key == QLatin1String("playback/manualStreamingMemory"))
+            label = tr("Automatic streaming memory");
         for (qsizetype i = 0; i < spec.choiceCount; ++i)
             if (current.toString() == QLatin1String(spec.choices[i].value))
                 label = settingText(spec.choices[i].label);

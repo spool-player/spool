@@ -410,6 +410,12 @@ SPOOL_TEST_MAIN("settings-controller")
         require(settings.effectiveValue(http, first).toString() == QLatin1String("http1")
                 && !settings.hasServerOverride(QStringLiteral("appearance/uiScalePercent"), first),
             "invalid or non-playback server edits must be rejected atomically");
+        const QString manualMemory = QStringLiteral("playback/manualStreamingMemory");
+        const QString extraMemory = QStringLiteral("playback/maxExtraStreamingMemoryMiB");
+        settings.setServerValue(manualMemory, true, first);
+        require(settings.hasServerOverride(extraMemory, first), "a server memory limit includes the amount");
+        settings.resetServerValue(extraMemory, first);
+        require(!settings.hasServerOverride(manualMemory, first), "resetting the amount restores the switch too");
         settings.setServerValue(QStringLiteral("playback/manualStreamingBitrate"), true, first);
         require(settings.hasServerOverride(QStringLiteral("playback/maxStreamingBitrateMbps"), first),
             "manual bitrate and its value must become one server override");
