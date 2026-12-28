@@ -1451,7 +1451,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     # spool-tests spawns SPOOL_TEST_WORKERS parallel child processes, so reserve
     # its processor slots to stop CTest from oversubscribing the runner.
     # High COST runs native unit tests first before long transport suites.
-    add_test(NAME traditional-native COMMAND spool-tests --run-all --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
+    # The limit only ends a hang, as for the window tests. Windows needs over
+    # two minutes for app-controller on an ordinary runner.
+    add_test(NAME traditional-native COMMAND spool-tests --run-all --timeout-ms 600000 --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
     set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}"
         PROCESSORS "${SPOOL_TRADITIONAL_PROCESSORS}" COST 500 TIMEOUT 0)
     add_test(NAME bundled-jellyfin-interpreter-explicit-fixture
