@@ -57,11 +57,12 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Spool contributors"
 !macroend
 
 ; Probe this installation, including releases that predate this check.
-; Opening an executing image for writing fails without changing the file.
+; Request write access (denied for an executing image), but share read,
+; write and delete so a cooperative scanner does not look like Spool.
 !macro RequireClosed
 check:
     IfFileExists "$InstDir\spool.exe" 0 ready
-    System::Call 'kernel32::CreateFileW(w "$InstDir\spool.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
+    System::Call 'kernel32::CreateFileW(w "$InstDir\spool.exe", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p.r0'
     StrCmp $0 -1 busy
     System::Call 'kernel32::CloseHandle(p r0)'
     Goto ready

@@ -110,9 +110,17 @@ Run-Silent $setup
 if ((Test-Path "$installed\obsolete") -or (Get-Content "$installed\mpv-2.dll") -ne 'second') {
     throw 'Update left the old package behind.'
 }
-Run-Silent "$installed\Uninstall.exe"
-# NSIS relaunches the uninstaller from a temporary directory.
-for ($i = 0; $i -lt 300 -and (Test-Path "$installed\Uninstall.exe"); $i++) { Start-Sleep -Milliseconds 100 }
+# Simulate a scanner that permits changes. Windows can defer deleting
+# spool.exe until the reader closes, so release it before counting files.
+$reader = [IO.File]::Open((Join-Path $installed 'spool.exe'), 'Open', 'Read', 'ReadWrite, Delete')
+try {
+    Run-Silent "$installed\Uninstall.exe"
+    # NSIS relaunches the uninstaller from a temporary directory.
+    for ($i = 0; $i -lt 300 -and (Test-Path "$installed\Uninstall.exe"); $i++) { Start-Sleep -Milliseconds 100 }
+    if (Test-Path "$installed\Uninstall.exe") { throw 'A shared reader blocked uninstall.' }
+} finally {
+    $reader.Dispose()
+}
 if ((Get-Content "$installed\Downloads\movie.mkv") -ne 'keep' -or
     (Get-Content "$installed\imageformats\extra.txt") -ne 'keep' -or
     (@(Get-ChildItem $installed -Recurse -File -Force).Count -ne 2) -or ($keys | Where-Object { Test-Path $_ })) {
