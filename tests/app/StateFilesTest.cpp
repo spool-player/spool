@@ -1421,7 +1421,7 @@ void lockRules(const QString& directory)
         std::optional<FileLock> first(path);
         require(first->take() == State::Mine && first->take() == State::Mine, "an old file is no lock");
         require(FileLock(path).take(50) == State::Busy, "a lock is held once");
-#ifdef Q_OS_UNIX
+#if defined(Q_OS_UNIX) && QT_CONFIG(process)
         QProcess helper;
         helper.start("sleep", { "60" });
         require(helper.waitForStarted(), "a helper program starts");
@@ -1432,7 +1432,7 @@ void lockRules(const QString& directory)
         helper.waitForFinished();
 #endif
     }
-#ifdef Q_OS_UNIX
+#if defined(Q_OS_UNIX) && QT_CONFIG(process) // Not on iOS and tvOS.
     int ready[2];
     require(pipe(ready) == 0, "a pipe");
     const pid_t child = fork();
