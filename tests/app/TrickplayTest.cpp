@@ -320,6 +320,12 @@ void cacheBudget(QTemporaryDir& directory)
     require(QFile::remove(directory.filePath("budget-0.jpg")), "remove source to prove encoded cache reuse");
     const auto reloaded = backingFor(service, 0);
     require(!reloaded.expired(), "evicted decoded sheet reloads from the encoded cache without its source file");
+    require(!third.expired(), "previous sheet stays warm while browsing");
+    service.releaseMemory();
+    require(third.expired() && !reloaded.expired(), "hiding controls keeps only the selected sheet");
+    require(!backingFor(service, 0).expired(), "the first preview reuses the current texture");
+    require(QFile::remove(directory.filePath("budget-2.jpg")), "remove the old sheet at its source");
+    frame(service, 12, false); // Its compressed copy also left when controls hid.
     service.clear();
     require(first.expired() && second.expired() && third.expired() && reloaded.expired(),
         "clear releases every cache-owned decoded texture");
@@ -514,7 +520,11 @@ SPOOL_TEST_MAIN("trickplay")
     require(!service.frame(4.5).value("available").toBool(), "BIF stays unavailable until index and dimensions load");
     waitUntil([&] { return service.frame(4.5).value("available").toBool(); });
     color(frame(service, 4.5), Qt::blue);
+    const auto blueFrame = backingFor(service, 4.5);
     color(frame(service, 4.499), Qt::green);
+    service.releaseMemory();
+    require(blueFrame.expired() && service.available(), "only the decoded BIF neighbour leaves");
+    color(frame(service, 4.5), Qt::blue);
     require(service.frame(4.5).value("url") == service.frame(8.7).value("url"), "BIF URL identifies discrete frame");
     const QString stale = QUrl(service.frame(4.5).value("url").toString()).path().mid(1);
     service.setEnabled(false);

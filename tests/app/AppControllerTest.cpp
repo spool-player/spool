@@ -2573,6 +2573,19 @@ void lostStopWaits()
     }
 }
 
+void previewPressureDuringPlayback()
+{
+    Fixture f;
+    f.play(20, "Movie");
+    int trims = 0;
+    QObject::connect(f.app.get(), &AppController::releasePreviewMemory, [&] { ++trims; });
+    f.app->onMemoryPressure("normal");
+    require(trims == 0, "normal memory leaves previews alone");
+    f.app->onMemoryPressure("low");
+    f.app->onMemoryPressure("critical");
+    require(trims == 2 && f.player->sessionActive(), "both warnings reach previews during playback");
+}
+
 // The server has the stop, but its answer never came.
 void refusedStopIsNotRepeated()
 {
@@ -3168,6 +3181,7 @@ SPOOL_TEST_MAIN("app-controller")
     stopOutlivesItsSource(true);
     lostStopGivesWay();
     lostStopWaits();
+    previewPressureDuringPlayback();
     refusedStopIsNotRepeated();
     failedPlaybackLeavesWithItsAccount();
     quitDuringRemoval();

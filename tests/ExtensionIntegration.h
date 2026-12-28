@@ -102,6 +102,7 @@ signals:
     void pointerBackRequested();
     void pointerForwardRequested();
     void platformSurfaceExposed(bool);
+    void releasePreviewMemory();
     void aggressiveMemoryPressure();
     void expandPlayerRequested();
     void toastMessage(QString, bool);

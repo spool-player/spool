@@ -2611,6 +2611,7 @@ void AppController::onMemoryPressure(const QString& level)
     qInfo() << "memory pressure:" << normalized << "aggressive=" << aggressive;
     if (m_artwork)
         m_artwork->releaseMemory(aggressive);
+    emit releasePreviewMemory();
     QPixmapCache::clear();
     if (aggressive)
         emit aggressiveMemoryPressure();
