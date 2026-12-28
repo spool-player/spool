@@ -2604,12 +2604,16 @@ void AppController::onMemoryPressure(const QString& level)
 #endif
 }
 
-void AppController::shutdown()
+void AppController::shutdown(bool windowClosed)
 {
     Diagnostics::Phase phase(QStringLiteral("shutdown"), QStringLiteral("app_controller_shutdown"));
     if (m_shuttingDown)
         return;
     m_shuttingDown = true;
+    // Closing the window still counts as an explicit stop. Its report must
+    // see that this is the last chance to save.
+    if (windowClosed)
+        stopPlayback();
     m_settings->flushLevels();
     qInfo() << "app: shutdown requested";
     m_playQueue->flushPersistence();
@@ -2618,6 +2622,7 @@ void AppController::shutdown()
     // Before the player stops, so that the others do not wait for this member.
     m_group->leaveGroup();
     m_player->prepareForShutdown();
+    m_outbox->finishSaving(); // A stop may already have been in flight.
     m_prefetch->stop();
     m_libraryRetry.stop();
     m_provider->shutdown();
