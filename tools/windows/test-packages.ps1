@@ -47,9 +47,11 @@ function Build-Fixture {
     $script:setup = (Get-Item "$out\*-Setup.exe").FullName
     $script:launcher = (Get-Item "$out\*-Portable.exe").FullName
 }
-function Run-Silent($program) {
-    $process = Start-Process -FilePath $program -ArgumentList '/S' -PassThru
-    if (-not $process.WaitForExit(30000) -or $process.ExitCode -ne 0) { throw "Failed to run $program" }
+function Run-Silent($program, $expected = 0, $options = '/S') {
+    $process = Start-Process -FilePath $program -ArgumentList $options -PassThru
+    if (-not $process.WaitForExit(30000) -or $process.ExitCode -ne $expected) {
+        throw "Expected exit code $expected from $program, got $($process.ExitCode)"
+    }
 }
 function While-Running($folder, [scriptblock]$check) {
     Set-Content "$folder\hold" 'hold'
@@ -59,7 +61,7 @@ function While-Running($folder, [scriptblock]$check) {
         if (-not (Test-Path "$folder\ready")) { throw 'Fixture did not start.' }
         & $check
     } finally {
-        Move-Item "$folder\hold" "$temp-hold"
+        Move-Item "$folder\hold" "$temp-hold-$($running.Id)"
         if (-not $running.WaitForExit(15000)) { throw 'Fixture did not exit.' }
     }
 }
@@ -93,6 +95,17 @@ Run-Silent $launcher
 if ((Test-Path "$older\spool.exe") -or -not (Test-Path "$older\arguments")) {
     throw 'Pruning must remove the inactive package and preserve foreign files.'
 }
+While-Running $installed {
+    Run-Silent $setup 32
+    # _?= keeps NSIS in this process so we get the actual uninstaller's exit code.
+    Run-Silent "$installed\Uninstall.exe" 32 "/S _?=$installed"
+    if ((Get-Content "$installed\mpv-2.dll") -ne 'first' -or -not (Test-Path "$installed\obsolete\old file.dll") -or
+        ($keys | Where-Object { -not (Test-Path $_) })) {
+        throw 'Setup or uninstall modified a running installation.'
+    }
+}
+Move-Item "$installed\arguments" "$temp-arguments"
+Move-Item "$installed\ready" "$temp-ready"
 Run-Silent $setup
 if ((Test-Path "$installed\obsolete") -or (Get-Content "$installed\mpv-2.dll") -ne 'second') {
     throw 'Update left the old package behind.'

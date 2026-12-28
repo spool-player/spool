@@ -56,8 +56,25 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Spool contributors"
     WriteRegStr HKCU "${OPEN_WITH_KEY}\SupportedTypes" "${EXTENSION}" ""
 !macroend
 
+; Probe this installation, including releases that predate this check.
+; Opening an executing image for writing fails without changing the file.
+!macro RequireClosed
+check:
+    IfFileExists "$InstDir\spool.exe" 0 ready
+    System::Call 'kernel32::CreateFileW(w "$InstDir\spool.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
+    StrCmp $0 -1 busy
+    System::Call 'kernel32::CloseHandle(p r0)'
+    Goto ready
+busy:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Spool is in use. Close Spool, then choose Retry." /SD IDCANCEL IDRETRY check
+    SetErrorLevel 32
+    Quit
+ready:
+!macroend
+
 Section "Spool" SEC_APP
     SectionIn RO
+    !insertmacro RequireClosed
     SetShellVarContext current
     SetOutPath "$InstDir"
     !insertmacro RemovePackage
@@ -115,6 +132,7 @@ Section "Spool" SEC_APP
 SectionEnd
 
 Section "Uninstall"
+    !insertmacro RequireClosed
     SetShellVarContext current
     Delete "$SMPROGRAMS\Spool\Spool.lnk"
     Delete "$SMPROGRAMS\Spool\Uninstall Spool.lnk"
