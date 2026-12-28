@@ -1363,7 +1363,12 @@ int main(int argc, char **argv)
             if (state == Qt::ApplicationActive)
                 downloads.retryWaiting();
         });
-    if (Spool::DownloadManager::mobile()) {
+#ifdef Q_OS_MACOS
+    constexpr bool monitorsDataCost = true;
+#else
+    const bool monitorsDataCost = Spool::DownloadManager::mobile();
+#endif
+    if (monitorsDataCost) {
         const auto updateMobileData = [&downloads, settings = controller->settings()] {
             downloads.setAllowMobileData(settings->value(QStringLiteral("downloads/onMobileData")).toBool());
         };
@@ -1609,6 +1614,7 @@ int main(int argc, char **argv)
     platformInfo->insert(QStringLiteral("isWebOS"), capabilities.isWebOS);
     platformInfo->insert(QStringLiteral("isAndroid"), capabilities.isAndroid);
     platformInfo->insert(QStringLiteral("isMobile"), capabilities.isMobile);
+    platformInfo->insert(QStringLiteral("monitorsDataCost"), monitorsDataCost);
 #ifdef Q_OS_TVOS
     platformInfo->insert(QStringLiteral("isTVOS"), true);
 #else

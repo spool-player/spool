@@ -531,6 +531,12 @@ else()
     target_link_libraries(spool-core PUBLIC JPEG::JPEG Qt6::GuiPrivate)
 endif()
 
+if(APPLE)
+    target_sources(spool-core PRIVATE src/platform/apple/AppleNetworkInUse.mm)
+    set_source_files_properties(src/platform/apple/AppleNetworkInUse.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(spool-core PRIVATE "-framework Network")
+endif()
+
 qt_add_executable(spool
     src/main.cpp
     src/app/GraphicsStartup.cpp
