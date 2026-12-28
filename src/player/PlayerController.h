@@ -13,6 +13,7 @@
 #include "PlaybackReporter.h"
 #include "PlaybackTimeline.h"
 #include "PlaybackTrackState.h"
+#include "QueueStall.h"
 #include "RenderTargetProfile.h"
 
 #include <QByteArray>
@@ -701,6 +702,8 @@ private:
     void failLoad(const QString& message);
     void updateBackgroundNetwork();
     void updateNetworkTransport();
+    void queryDemuxerUsage();
+    void setBuffering(bool buffering);
     void checkBrokenStream();
     double networkMediaBitrate() const;
     void logStreamingPerformance(qint64 inputBytesPerSecond);
@@ -899,6 +902,7 @@ private:
     bool m_buffering = false;
     QTimer m_bufferingNoticeTimer;
     QElapsedTimer m_lastStall;
+    QueueStall m_queueStall;
     PlaybackFailurePolicy::StreamStall m_streamStall;
     std::function<qint64()> m_stallClock;
     bool m_seeking = false;

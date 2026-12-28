@@ -1428,7 +1428,8 @@ void PlayerController::synchronizeWindowFullscreen(mpv_handle *handle)
 void PlayerController::observeMpvProperties(mpv_handle *handle)
 {
     mpv_observe_property(handle, 0, "pause", MPV_FORMAT_FLAG);
-    mpv_observe_property(handle, 0, "paused-for-cache", MPV_FORMAT_FLAG);
+    if (m_mpvOptionPlatform != MpvOptionProfile::Platform::WebOS)
+        mpv_observe_property(handle, 0, "paused-for-cache", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "seeking", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "seekable", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE);
@@ -4472,6 +4473,8 @@ void PlayerController::updateNetworkTransport()
         m_networkQueryPending
             = mpv_get_property_async(handle, kNetworkMetricsReply, "curl-transport-metrics", MPV_FORMAT_NODE) >= 0;
     }
+    if (m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS)
+        queryDemuxerUsage();
     checkBrokenStream();
 }
 
@@ -4954,6 +4957,7 @@ void PlayerController::handleMpvEvent(
         postMpvEvent(generation, [this, entryId] {
             // Every way an entry begins comes through here: what the last one
             // went through says nothing about this one.
+            m_queueStall = {};
             m_lastStall.invalidate();
             m_streamStall.reset();
             if (m_localPlaylist)
@@ -5041,6 +5045,7 @@ void PlayerController::handleMpvEvent(
         break;
     case MPV_EVENT_SEEK:
         postMpvEvent(generation, [this]() {
+            m_queueStall = {};
             m_lastStall.invalidate();
             m_streamStall.reset();
             m_positionTracker.seekStarted();
@@ -5269,20 +5274,43 @@ void PlayerController::handleMpvEvent(
         }
         if (event->reply_userdata == kDemuxerUsageReply) {
             const auto *property = static_cast<mpv_event_property *>(event->data);
-            qint64 bytes = -1;
+            qint64 bytes = -1, forward = -1;
+            bool underrun = false, eof = true;
+            double ahead = 0, end = 0;
             if (event->error >= 0 && property && property->data && property->format == MPV_FORMAT_NODE) {
                 const auto& node = *static_cast<const mpv_node *>(property->data);
-                if (node.format == MPV_FORMAT_NODE_MAP && node.u.list)
-                    for (int i = 0; i < node.u.list->num; ++i)
-                        if (strcmp(node.u.list->keys[i], "total-bytes") == 0
-                            && node.u.list->values[i].format == MPV_FORMAT_INT64)
-                            bytes = node.u.list->values[i].u.int64;
+                if (node.format == MPV_FORMAT_NODE_MAP && node.u.list) {
+                    for (int i = 0; i < node.u.list->num; ++i) {
+                        const auto key = QLatin1String(node.u.list->keys[i]);
+                        const auto& value = node.u.list->values[i];
+                        if (key == "total-bytes" && value.format == MPV_FORMAT_INT64)
+                            bytes = value.u.int64;
+                        else if (key == "fw-bytes" && value.format == MPV_FORMAT_INT64)
+                            forward = value.u.int64;
+                        else if (key == "underrun" && value.format == MPV_FORMAT_FLAG)
+                            underrun = value.u.flag;
+                        else if (key == "eof" && value.format == MPV_FORMAT_FLAG)
+                            eof = value.u.flag;
+                        else if (key == "cache-duration" && value.format == MPV_FORMAT_DOUBLE)
+                            ahead = value.u.double_;
+                        else if (key == "cache-end" && value.format == MPV_FORMAT_DOUBLE)
+                            end = value.u.double_;
+                    }
+                }
             }
-            postMpvEvent(generation, [this, bytes] {
+            postMpvEvent(generation, [this, bytes, forward, underrun, eof, ahead, end] {
                 m_demuxerUsagePending = false;
                 m_demuxerUsageKnown = bytes >= 0;
                 if (m_demuxerUsageKnown)
                     m_committedDemuxerBytes = bytes;
+                if (m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS && m_sessionActive && m_fileLoaded)
+                    setBuffering(m_queueStall.update(QDeadlineTimer::current().deadline(),
+                        { m_positionTracker.position(), m_positionTracker.duration(), ahead, forward, underrun, eof,
+                            pauseRequested() || m_paused,
+                            !m_seekDispatchReady || m_pendingSeek || m_seeking || m_scrubbing
+                                || m_positionTracker.seekInFlight(),
+                            m_session.live, m_mediaKind == QLatin1String("video") && isHttpUrl(m_session.url),
+                            end > 0 ? m_timeline.sourceSeconds(end) : 0 }));
             });
             break;
         }
@@ -5502,7 +5530,6 @@ void PlayerController::handleMpvEvent(
         } else if (strcmp(property->name, "paused-for-cache") == 0 && property->format == MPV_FORMAT_FLAG) {
             const bool buffering = *static_cast<int *>(property->data);
             postMpvEvent(generation, [this, buffering]() {
-                m_buffering = buffering;
                 if (buffering) {
                     // A link that runs dry again so soon is too slow for the
                     // film: gathering more stops it far less often for the same
@@ -5513,7 +5540,7 @@ void PlayerController::handleMpvEvent(
                         setAsyncMpvProperty(handle, "cache-pause-wait", again ? "4" : "1");
                     m_lastStall.start();
                 }
-                notifyPlaybackStateChanged();
+                setBuffering(buffering);
             });
         } else if (strcmp(property->name, "vo-delayed-frame-count") == 0 && property->format == MPV_FORMAT_INT64) {
             const qint64 count = *static_cast<int64_t *>(property->data);
@@ -5864,6 +5891,15 @@ void PlayerController::handleMpvEvent(
     }
 }
 
+void PlayerController::setBuffering(bool buffering)
+{
+    if (m_buffering == buffering)
+        return;
+    m_buffering = buffering;
+    qInfo() << "player: buffering" << buffering;
+    notifyPlaybackStateChanged();
+}
+
 void PlayerController::notifyPlaybackStateChanged()
 {
     const bool wasAdvancing = m_uiPositionTimer.isActive();
@@ -6189,6 +6225,12 @@ void PlayerController::applyStreamingMemory(
     }
     m_extraMemoryAllowanceBytes = allowance;
     m_committedMemoryExcessBytes = allocation.committedExcessBytes;
+    if (m_mpvOptionPlatform != MpvOptionProfile::Platform::WebOS)
+        queryDemuxerUsage();
+}
+
+void PlayerController::queryDemuxerUsage()
+{
     if (auto *handle = m_mpvLifecycle.handle(); handle && m_fileLoaded && !m_demuxerUsagePending)
         m_demuxerUsagePending
             = mpv_get_property_async(handle, kDemuxerUsageReply, "demuxer-cache-state", MPV_FORMAT_NODE) >= 0;
