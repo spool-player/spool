@@ -662,6 +662,33 @@ void requireWholeBudget(ArtworkService& service, ImageServer& server, const QStr
     require(finish(responses).count(QString()) == urls.size(), "pictures still arrive");
 }
 
+// A local file still ends after its tile is gone. The room it held must reach
+// the pictures that wait by then.
+void cancelledFiles()
+{
+    QTemporaryDir directory;
+    QStringList files;
+    for (int i = 0; i < 40; ++i) {
+        QFile file(directory.filePath(QStringLiteral("%1.png").arg(i)));
+        require(file.open(QIODevice::WriteOnly) && file.write("x") == 1, "a local picture");
+        files << QUrl::fromLocalFile(file.fileName()).toString();
+    }
+    ImageServer server;
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    service.setDownloadLimit(32);
+    QStringList urls;
+    for (int i = 0; i < 40; ++i)
+        urls << server.url(QStringLiteral("after-%1").arg(i));
+    // A long list keeps the network thread busy until all of this is asked for,
+    // so that the files end after the last request.
+    service.prefetch(QStringList(20000, server.url(QStringLiteral("ahead"))));
+    const auto gone = request(service, files);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    service.cancelRequests();
+    requireWholeBudget(service, server, urls);
+    finish(gone);
+}
+
 // What viewers, servers and the system do to pictures, at random.
 void budgetComesBack(quint32 seed)
 {
@@ -948,6 +975,7 @@ SPOOL_TEST_MAIN("artwork-service")
     hangingServer();
     refusingServer();
     scrollKeepsConnections();
+    cancelledFiles();
     budgetComesBack(1);
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     clearPictures();

@@ -523,14 +523,16 @@ private:
         m_reserved += kPosterBytes;
         reply->setReadBufferSize(kMaxArtworkBytes + 1);
         connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
+            const auto held = m_held.find(reply);
+            if (held == m_held.end())
+                return;
             const qint64 arrived = reply->bytesAvailable();
             if (arrived > kMaxArtworkBytes) {
                 reply->abort();
                 return;
             }
-            qint64& held = m_held[reply];
-            m_reserved += std::max<qint64>(0, arrived - held);
-            held = std::max(held, arrived);
+            m_reserved += std::max<qint64>(0, arrived - *held);
+            *held = std::max(*held, arrived);
         });
         return reply;
     }
@@ -578,7 +580,8 @@ private:
         return sharedWith;
     }
 
-    // Stops a fetch nobody waits for any more; its reply finishes unheard.
+    // Stops a fetch nobody waits for any more; its reply finishes unheard, a
+    // local file's only later. Its room is free now, before the caller drains.
     void abandon(QHash<QString, Fetch>::iterator fetch)
     {
         QNetworkReply *reply = fetch->reply;
@@ -588,6 +591,7 @@ private:
         else if (!reply)
             m_renderQueue.cancel(fetch->queueId);
         m_fetches.erase(fetch);
+        m_reserved -= m_held.take(reply);
         if (reply)
             reply->abort();
     }
