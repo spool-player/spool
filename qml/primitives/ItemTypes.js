@@ -110,3 +110,16 @@ function isWatched(item) {
     const unplayed = unplayedCount(item)
     return unplayed >= 0 ? unplayed === 0 : Boolean(item.played)
 }
+
+function durationText(ticks) {
+    const totalSeconds = Math.floor(Number(ticks || 0) / 10000000)
+    if (totalSeconds <= 0)
+        return ""
+    const hours = Math.floor(totalSeconds / 3600)
+    const minutes = Math.floor((totalSeconds % 3600) / 60)
+    const seconds = totalSeconds % 60
+    const sec = seconds < 10 ? "0" + seconds : String(seconds)
+    if (hours > 0)
+        return hours + ":" + (minutes < 10 ? "0" + minutes : String(minutes)) + ":" + sec
+    return minutes + ":" + sec
+}

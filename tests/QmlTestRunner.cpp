@@ -4,6 +4,7 @@
 #include "app/BrowseSessionController.h"
 #include "app/DisplayFormat.h"
 #include "app/PendingRowGuard.h"
+#include "app/ReaderView.h"
 #include "app/SearchController.h"
 #include "app/ShortcutRegistry.h"
 #include "app/SignIn.h"
@@ -123,6 +124,22 @@ public:
         s_instance = nullptr;
     }
 
+    Q_INVOKABLE bool scrollPage(QObject *item, bool forward) const
+    {
+        auto *iface = QAccessible::queryAccessibleInterface(item);
+        auto *actions = iface ? iface->actionInterface() : nullptr;
+        const auto action
+            = forward ? QAccessibleActionInterface::increaseAction() : QAccessibleActionInterface::decreaseAction();
+        if (!actions || !actions->actionNames().contains(action))
+            return false;
+        actions->doAction(action);
+        return true;
+    }
+
+    Q_INVOKABLE void setReaderActive(bool enabled)
+    {
+        QAccessible::setActive(enabled);
+    }
     Q_INVOKABLE QVariantMap inspect(QObject *object) const
     {
         const auto *iface = QAccessible::queryAccessibleInterface(object);
@@ -131,6 +148,20 @@ public:
         return { { "role", int(iface->role()) }, { "name", iface->text(QAccessible::Name) },
             { "description", iface->text(QAccessible::Description) }, { "focusable", bool(iface->state().focusable) },
             { "childCount", iface->childCount() } };
+    }
+
+    Q_INVOKABLE QStringList names(QObject *object) const
+    {
+        QStringList result;
+        const auto visit = [&](auto& self, QAccessibleInterface *node) -> void {
+            if (!node)
+                return;
+            result.append(node->text(QAccessible::Name));
+            for (int i = 0; i < node->childCount(); ++i)
+                self(self, node->child(i));
+        };
+        visit(visit, QAccessible::queryAccessibleInterface(object));
+        return result;
     }
 
 signals:
@@ -481,6 +512,7 @@ public slots:
 
     void applicationAvailable()
     {
+        Spool::ReaderView::install();
         if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")
             || qEnvironmentVariableIsSet("SPOOL_SURFACE_TESTS"))
             qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");

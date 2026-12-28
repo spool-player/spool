@@ -75,6 +75,12 @@ public:
     {
         return m_stateDirectory;
     }
+    // Written after each account removal, for other windows to watch. The
+    // database itself changes all the time.
+    QString removalNotice() const
+    {
+        return m_stateDirectory + QStringLiteral("/accounts.removed");
+    }
     void shutdown();
 
     // Why this session saves nothing to durable state (a full disk, an I/O

@@ -771,6 +771,15 @@ AppController::AppController(
     connect(m_player, &PlayerController::sessionActiveChanged, this, playerMayHaveClosed);
     connect(this, &AppController::playbackStartingChanged, this, playerMayHaveClosed);
     connect(this, &AppController::playbackTransitionChanged, this, playerMayHaveClosed);
+    // A stuck start must not hold a full-screen surface over nothing.
+    // The mini bar leaves the page and Stop usable until the attempt ends.
+    m_playbackTransitionTimer.setSingleShot(true);
+    connect(&m_playbackTransitionTimer, &QTimer::timeout, this, [this] {
+        if (m_playerMinimized && playbackStarting())
+            m_playbackTransitionTimer.start(); // looks again
+        else
+            setPlaybackTransition(false);
+    });
     connect(m_player, &PlayerController::visibleChanged, this, [this]() {
         if (m_player->visible())
             setPlaybackTransition(false);
@@ -988,8 +997,7 @@ void AppController::followAccount(const AccountTransition& change)
     }
     if (change.data == AccountData::Forget) {
         m_itemState->forgetAccount(id);
-        if (m_playQueue->forgetItems(owned))
-            m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
+        m_playQueue->forgetItems(owned);
     } else {
         m_itemState->hideAccount(id);
         // A group's rows are saved nowhere, so they stay for as long as it does.
@@ -1545,7 +1553,7 @@ void AppController::playQueueRow(const QString& id, bool transition)
     if (m_playQueue->currentItem().id != id)
         return fetchPlayItem();
     // Hold the surface across the gap while the item is negotiated and decoded.
-    if (transition)
+    if (transition || (m_playerMinimized && !m_player->visible()))
         setPlaybackTransition(true);
     startQueuedPlayback();
 }
@@ -2471,7 +2479,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_activePlayMethod = session.playMethod;
     // Both file delays survive a quality change and follow episodes of the same
     // series until playback stops. At EOF the player closes before the next start.
-    const bool keepDelays = restartActive
+    const bool keepDelays = restartActive || (start == PlayStart::Rejoin && m_player->playbackItemId() == playItem.id)
         || ((m_player->sessionActive() || (m_attempt && m_attempt->afterEnd))
             && m_player->playbackItemId() == m_historyPlaybackItem.id && playItem.itemType == QStringLiteral("Episode")
             && !playItem.seriesId.isEmpty() && playItem.seriesId == m_historyPlaybackItem.seriesId);
@@ -3320,18 +3328,11 @@ void AppController::setPlaybackTransition(bool transition)
     if (m_playbackTransition == transition)
         return;
     m_playbackTransition = transition;
+    if (transition)
+        m_playbackTransitionTimer.start(kPlaybackTransitionTimeoutMs);
+    else
+        m_playbackTransitionTimer.stop();
     emit playbackTransitionChanged();
-    if (!transition)
-        return;
-
-    // Normally the next item becoming visible clears this. If it never
-    // arrives — a negotiate that fails or hangs — the shell must not be left
-    // holding a player surface over nothing.
-    const quint64 generation = ++m_playbackTransitionGeneration;
-    QTimer::singleShot(kPlaybackTransitionTimeoutMs, this, [this, generation]() {
-        if (generation == m_playbackTransitionGeneration)
-            setPlaybackTransition(false);
-    });
 }
 
 void AppController::offerPlaybackRetry(const QString& message)

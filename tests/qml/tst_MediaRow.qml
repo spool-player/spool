@@ -1,6 +1,7 @@
 import QtQuick
 import Qt.labs.qmlmodels
 import QtTest
+import Spool
 import "../../qml/primitives" as Primitives
 import "../../qml/browse" as Browse
 import "../../qml/shell" as Shell
@@ -295,6 +296,107 @@ TestCase {
         compare(libraryRow.currentCard().subtitleText(), "movies")
         compare(libraryRow.currentCard().showSubtitle, false)
         compare(libraryRow.currentCard().emphasizedTitle, true)
+    }
+
+    Component {
+        id: pageList
+        ListView {
+            id: list
+            width: 200
+            height: 400
+            clip: true
+            model: 40
+            ReaderView {
+                content: list.contentItem
+            }
+            delegate: Item {
+                required property int index
+                width: 200
+                height: 50
+                Accessible.name: "Row " + index
+            }
+        }
+    }
+
+    function test_readerScrollsByPage() {
+        accessibilityProbe.setReaderActive(true)
+        const list = createTemporaryObject(pageList, testCase)
+        const names = () => accessibilityProbe.names(list.contentItem)
+        tryVerify(() => names().includes("Row 0"))
+        verify(!names().includes("Row 13"))
+        verify(accessibilityProbe.scrollPage(list.contentItem, true))
+        tryVerify(() => names().includes("Row 13") || !accessibilityProbe.scrollPage(list.contentItem, true))
+        verify(names().includes("Row 13"))
+        while (accessibilityProbe.scrollPage(list.contentItem, true)) {}
+        tryVerify(() => names().includes("Row 39"))
+        while (accessibilityProbe.scrollPage(list.contentItem, false)) {}
+        tryVerify(() => names().includes("Row 0"))
+        compare(list.contentY, 0)
+    }
+
+    Component {
+        id: unevenLine
+        Item {
+            id: line
+            width: 200
+            height: 100
+            ReaderView {
+                content: line
+            }
+            Item {
+                x: 150
+                width: 48
+                height: 48
+                Accessible.name: "Row button"
+            }
+            Item {
+                y: 12
+                width: 100
+                height: 24
+                Accessible.name: "Row title"
+            }
+            Item {
+                y: 50
+                width: 100
+                height: 24
+                Accessible.name: "Row below"
+            }
+        }
+    }
+
+    function test_readerTakesALineFromTheLeft() {
+        accessibilityProbe.setReaderActive(true)
+        const line = createTemporaryObject(unevenLine, testCase)
+        compare(accessibilityProbe.names(line).filter(name => name.startsWith("Row ")), ["Row title", "Row button",
+                                                                                         "Row below"])
+    }
+
+    function test_readerFollowsReusedCards() {
+        accessibilityProbe.setReaderActive(false)
+        recycledRow.cardKind = "landscape"
+        recycledRow.model = Array.from({
+                                           length: 24
+                                       }, (_, i) => ({
+                                           title: "Title " + i
+                                       }))
+        tryVerify(() => recycledRow.currentCard() !== null)
+        const list = recycledRow.currentCard().ListView.view
+        tryVerify(() => recycledRow.currentCard().Accessible.name === "")
+        accessibilityProbe.setReaderActive(true)
+        for (const index of [0, 13, 4, 20]) {
+            list.positionViewAtIndex(index, ListView.Beginning)
+            wait(100)
+            const expected = []
+            for (let i = 0; i < list.count; ++i) {
+                const card = list.itemAtIndex(i)
+                if (card && card.x < list.contentX + list.width && card.x + card.width > list.contentX)
+                    expected.push("Title " + i)
+            }
+            verify(expected.length > 0)
+            const names = accessibilityProbe.names(testCase.Window.window)
+            compare(names.filter(name => name.startsWith("Title ")), expected)
+        }
+        recycledRow.model = null
     }
 
     function test_recycledRowRebuildsCardsForANewKindOfModel() {

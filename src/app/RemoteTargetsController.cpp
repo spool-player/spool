@@ -482,6 +482,7 @@ void RemoteTargetsController::disconnectTarget()
     m_optimistic.clear();
     m_ackSequence.reset();
     m_pendingAdjustments.clear();
+    m_pendingTransport.clear();
     m_inFlightAction.clear();
     m_connecting = m_readBusy = m_readAgain = false;
     m_pendingTarget.clear();
@@ -711,6 +712,20 @@ void RemoteTargetsController::beginOptimistic(const QVariantMap& command)
     updateMediaSession();
 }
 
+// The target may be playing something else by now. What was asked for is
+// forgotten, so the next state read shows what the target really does.
+bool RemoteTargetsController::dropLateTransport()
+{
+    if (m_pendingTransport.isEmpty() || nowMs() - m_pendingTransportAt <= PendingTransportLimitMs)
+        return false;
+    m_pendingTransport.clear();
+    m_pendingAdjustments.clear();
+    m_optimistic.clear();
+    m_ackSequence.reset();
+    setProblem(tr("The target took too long to answer, so your last command was not sent. Try again."));
+    return true;
+}
+
 QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantMap value)
 {
     if (!isCurrent(selected) || selected.targetId.isEmpty() || m_connecting || commandBusy())
@@ -762,6 +777,12 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
         if (result.contains("commandSequence"))
             m_ackSequence = result.value("commandSequence").toULongLong();
         m_inFlightAction.clear();
+        if (m_problem == m_commandProblem)
+            setProblem({});
+        if (m_pendingTransport == name)
+            m_pendingTransport.clear(); // already done
+        if (!dropLateTransport() && !m_pendingTransport.isEmpty())
+            sendNow({ { "action", std::exchange(m_pendingTransport, {}) } });
         // A target can withdraw a capability before its queued command
         // starts. Drain refused adjustments until one starts or we are idle.
         while (!commandBusy() && !m_pendingAdjustments.isEmpty()) {
@@ -784,13 +805,21 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
         m_pendingAdjustments.clear();
         m_optimistic.clear();
         m_ackSequence.reset();
-        emit busyChanged();
         if (gone(QString::fromUtf8(error.what()))) {
             failTarget(selected, tr("The target is unavailable. Playback remains on its current device."));
         } else {
-            setProblem(QString::fromUtf8(error.what()).contains("mixed_source_queue")
+            // An uncertain response must not discard a later, explicit Stop or Pause.
+            const bool late = dropLateTransport();
+            if (!m_pendingTransport.isEmpty())
+                sendNow({ { "action", std::exchange(m_pendingTransport, {}) } });
+            if (!commandBusy())
+                emit busyChanged();
+            if (!late) {
+                m_commandProblem = QString::fromUtf8(error.what()).contains("mixed_source_queue")
                     ? tr("A remote queue can only contain media from the selected target’s account.")
-                    : tr("The remote command could not be confirmed. Refresh before trying again."));
+                    : tr("The remote command could not be confirmed. Refresh before trying again.");
+                setProblem(m_commandProblem);
+            }
             requestState();
             if (m_queueVisible && (name.startsWith("queue") || name == "play"))
                 requestQueuePage(true); // uncertain mutation: read, never retry
@@ -811,6 +840,12 @@ void RemoteTargetsController::seekRelativeMs(qint64 delta)
     send({ { "action", "seek" }, { "positionTicks", QString::number(ticks) } });
 }
 
+bool RemoteTargetsController::seekBlocked() const
+{
+    return m_inFlightAction == "next" || m_inFlightAction == "previous" || m_inFlightAction == "play"
+        || m_inFlightAction == "queuePlay" || m_inFlightAction == "stop" || m_pendingTransport == "stop";
+}
+
 void RemoteTargetsController::send(QVariantMap value)
 {
     const auto action = value.value("action").toString();
@@ -826,9 +861,26 @@ void RemoteTargetsController::send(QVariantMap value)
             ticks = std::min(ticks, runtime);
         value.insert("positionTicks", QString::number(ticks));
         // A skip on the old timeline must never seek into a new item.
-        if (m_inFlightAction == "next" || m_inFlightAction == "previous" || m_inFlightAction == "play"
-            || m_inFlightAction == "queuePlay" || m_inFlightAction == "stop")
+        if (seekBlocked())
             return;
+    }
+    // Only the press supersedes a waiting Play. Sending the deferred
+    // Stop later must leave a Play pressed in the meantime alone.
+    if (action == "stop" && !m_connecting && !m_selection.targetId.isEmpty()
+        && m_state.value("commands").toStringList().contains(action))
+        emit stopRequested();
+    if (commandBusy() && (action == "stop" || action == "pause" || action == "unpause")) {
+        if (!m_state.value("commands").toStringList().contains(action))
+            return;
+        // One desired playback state, ahead of the sliders. Never replay a
+        // sequence of toggles or seek on the timeline we just stopped.
+        m_pendingTransport = action;
+        m_pendingTransportAt = nowMs();
+        if (action == "stop")
+            m_pendingAdjustments.removeIf([](const QVariantMap& pending) { return pending.value("action") == "seek"; });
+        beginOptimistic(value);
+        emit busyChanged();
+        return;
     }
     if (commandBusy() && (action == "seek" || action == "volume")) {
         if (!m_state.value("commands").toStringList().contains(action))
@@ -844,6 +896,11 @@ void RemoteTargetsController::send(QVariantMap value)
         beginOptimistic(value);
         return;
     }
+    sendNow(std::move(value));
+}
+
+void RemoteTargetsController::sendNow(QVariantMap value)
+{
     Async::runScoped(
         this, command(m_selection, std::move(value)), [](bool) {},
         [this](const std::exception_ptr&) { setProblem(tr("The remote command could not be sent.")); },

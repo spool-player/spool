@@ -24,6 +24,7 @@ Item {
     property bool preferEpisodeTitle: false
     property real progress: -1
     property bool showWatchState: true
+    property bool rowCoversState: false
     property bool artworkVisible: true
     property bool artworkEnabled: true
     // Keep what is shown but start nothing new; see ImageCard.
@@ -96,6 +97,17 @@ Item {
         return item && item[field] !== undefined && item[field] !== null ? String(item[field]) : ""
     }
 
+    function spokenName() {
+        const parts = [titleText(), showSubtitle ? subtitleText() : ""]
+        if (unplayedLabel)
+            parts.push(qsTr("%1 left").arg(unplayedLabel))
+        if (watchedMarkShown)
+            parts.push(qsTr("Watched"))
+        if (downloadMark)
+            parts.push(downloadMark === "done" ? qsTr("Downloaded") : qsTr("Not downloaded yet"))
+        return parts.filter(Boolean).join(" · ")
+    }
+
     function titleText() {
         if (titleOverride.length > 0)
             return titleOverride
@@ -144,6 +156,7 @@ Item {
 
     ImageCard {
         id: art
+        decorative: root.rowCoversState
         objectName: "mediaCardArtwork"
         anchors.top: parent.top
         anchors.left: parent.left
@@ -227,7 +240,7 @@ Item {
                 id: stateMark
                 objectName: "mediaCardStateLabel"
                 anchors.centerIn: parent
-                Accessible.ignored: !stateBadge.visible
+                Accessible.ignored: root.rowCoversState || !stateBadge.visible
                 // Only titles with a file of their own are downloaded, and only titles that hold others have a count.
                 readonly property bool counts: root.unplayedLabel.length > 0
                 readonly property bool downloaded: root.downloadMark === "done"

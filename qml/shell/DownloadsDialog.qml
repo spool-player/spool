@@ -579,6 +579,9 @@ OverlayDialog {
 
     ListView {
         id: list
+        ReaderView {
+            content: list.contentItem
+        }
         objectName: "downloadsList"
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -663,6 +666,7 @@ OverlayDialog {
             }
             IconButton {
                 id: rowMenuButton
+                Accessible.ignored: !visible
                 objectName: "downloadRowMenuButton"
                 x: parent.width
                 height: parent.height
@@ -682,6 +686,7 @@ OverlayDialog {
                 radius: height / 2
                 color: Theme.border
                 visible: downloadRow.active && !downloadRow.unknown
+                Accessible.ignored: !visible
                 Accessible.role: Accessible.ProgressBar
                 Accessible.name: root.statusText(downloadRow.modelData)
                 Accessible.description: qsTr("Download progress")
@@ -700,6 +705,7 @@ OverlayDialog {
                 width: Metrics.scaled(18)
                 height: width
                 visible: downloadRow.unknown
+                Accessible.ignored: !visible
                 Accessible.role: Accessible.ProgressBar
                 Accessible.name: root.statusText(downloadRow.modelData)
                 running: visible && !Theme.reducedMotion

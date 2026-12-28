@@ -285,6 +285,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/TrickplayService.h
     src/app/PendingRowGuard.cpp
     src/app/PendingRowGuard.h
+    src/app/ReaderView.cpp
+    src/app/ReaderView.h
     src/app/TouchSpeed.cpp
     src/app/TouchSpeed.h
     src/app/TrickplayPreviewItem.cpp
@@ -1440,7 +1442,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     # spool-tests spawns SPOOL_TEST_WORKERS parallel child processes, so reserve
     # its processor slots to stop CTest from oversubscribing the runner.
     # High COST runs native unit tests first before long transport suites.
-    add_test(NAME traditional-native COMMAND spool-tests --run-all --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
+    # The limit only ends a hang, as for the window tests. Windows needs over
+    # two minutes for app-controller on an ordinary runner.
+    add_test(NAME traditional-native COMMAND spool-tests --run-all --timeout-ms 600000 --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
     set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}"
         PROCESSORS "${SPOOL_TRADITIONAL_PROCESSORS}" COST 500 TIMEOUT 0)
     add_test(NAME bundled-jellyfin-interpreter-explicit-fixture
@@ -1847,7 +1851,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             if(qml_test_name STREQUAL "route-stack")
                 set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "details-pages")
-                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\"); qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
+                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\"); qputenv(\"SPOOL_ACCESSIBILITY_TEST\", \"1\"); qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
             elseif(qml_test_name MATCHES "^(page-back|player-queue-panel|player-overlay-fixes|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide|file-drop-dialog)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name STREQUAL "shell-focus")
@@ -1856,11 +1860,13 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")
             elseif(qml_test_name STREQUAL "watch-history-page")
                 set(qml_environment "qputenv(\"SPOOL_WATCH_HISTORY_TEST\", \"1\");")
-            elseif(qml_test_name MATCHES "^(artwork-integration|library-filters|library-scale-profile)$")
+            elseif(qml_test_name STREQUAL "library-filters")
+                set(qml_environment "qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\"); qputenv(\"SPOOL_ACCESSIBILITY_TEST\", \"1\");")
+            elseif(qml_test_name MATCHES "^(artwork-integration|library-scale-profile)$")
                 set(qml_environment "qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
             elseif(qml_test_name STREQUAL "provider-forms")
                 set(qml_environment "qputenv(\"SPOOL_PROVIDER_FORMS_TEST\", \"1\");")
-            elseif(qml_test_name MATCHES "^(server-login|toast-layer)$")
+            elseif(qml_test_name MATCHES "^(server-login|toast-layer|media-row|media-item-card|remote-control-page)$")
                 set(qml_environment "qputenv(\"SPOOL_ACCESSIBILITY_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "home-search")
                 set(qml_environment "qputenv(\"SPOOL_HOME_SEARCH_FIXTURE\", \"1\");")

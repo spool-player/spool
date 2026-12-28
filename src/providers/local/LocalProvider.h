@@ -17,11 +17,11 @@
 #include <QString>
 #include <QTimer>
 
+#include <memory>
 #include <vector>
 
 #ifdef Q_OS_WIN
 #include <map>
-#include <memory>
 #else
 #include <QFileSystemWatcher>
 #endif
@@ -74,6 +74,7 @@ public:
     // Blocking convenience for noninteractive callers; disk work still runs on a worker.
     void scan();
     Q_INVOKABLE void rescan();
+    void setDownloadedFiles(QVariantList files);
 
     // Catalog, SearchSource, UserItemStateSink
     bool signedIn() const override
@@ -132,8 +133,7 @@ private:
 #endif
     };
     static ScanResult scanFolders(const QStringList& folders, const QVariantList& downloads, const QString& stateRoot);
-    // Returns what was not saved. Waits so long for another window.
-    static QJsonObject saveStates(const QString& stateRoot, const QJsonObject& states, int waitMs);
+    struct StateWrites;
     static void restoreState(MovieItem& item, const QJsonObject& state);
     // Watch and poll scans announce only real changes; explicit rescans always do.
     void startScan(bool announce);
@@ -142,7 +142,7 @@ private:
     bool setRecords(ScanResult result);
     void persistState(const Record& record);
     void savePendingStates();
-    void saved(const QJsonObject& failed);
+
     const Record *record(const QString& itemId) const;
     Record *record(const QString& itemId);
     std::vector<MovieItem> items(int startIndex, int limit) const;
@@ -157,7 +157,7 @@ private:
     bool m_initialScanApplied = false;
     QHash<QString, size_t> m_index;
     QJsonObject m_states;
-    QJsonObject m_pendingStates;
+    std::shared_ptr<StateWrites> m_writes;
     bool m_saveFailed = false;
 #ifdef Q_OS_WIN
     struct WindowsWatch;
@@ -171,12 +171,10 @@ private:
     QTimer m_pollTimer;
     QTimer m_saveTimer;
     QFutureWatcher<ScanResult> *m_scanWatcher = nullptr;
-    QFutureWatcher<QJsonObject> m_saveWatcher;
+    QFutureWatcher<bool> m_saveWatcher;
     bool m_rescanPending = false;
     bool m_announceScan = false;
     bool m_scanStarted = false;
-    bool m_saveInFlight = false;
-    bool m_stateDirty = false;
     bool m_shutdown = false;
     Playback *m_playback = nullptr;
 };

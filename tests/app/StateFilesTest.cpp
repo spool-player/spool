@@ -38,6 +38,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QTimeZone>
 #include <QTimer>
 
@@ -771,6 +772,13 @@ struct Window : Connection {
         SpoolTests::waitUntil([&] { return !registry.keptAccountIds().contains(id); }, "the removal commits");
     }
 
+    // Commits before any window, this one included, handles an event of it.
+    void removeUnheard(const QString& id)
+    {
+        registry.removeAccount(id);
+        database.flush();
+    }
+
     // After everything this window has saved so far.
     QString saved(const QString& key)
     {
@@ -886,6 +894,91 @@ void createdTogether(const QString& directory)
     }
 }
 
+void removalReachesOpenWindows(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    Window first(directory);
+    const auto gone = first.addFolder("leaving");
+    const auto other = first.addFolder("staying");
+    Window second(directory);
+    Connection third(directory);
+    ProviderRegistry waiting(&third.database);
+    QCoro::waitFor(waiting.restore());
+    require(waiting.waitingAccounts().size() == 2 && second.hub.source(gone), "both windows know the viewer");
+    QStringList forgotten;
+    QObject::connect(&second.registry, &ProviderRegistry::accountChanged, [&](const AccountTransition& change) {
+        if (change.data == AccountData::Forget)
+            forgotten.append(change.accountId);
+    });
+    first.remove(gone);
+    SpoolTests::waitUntil(
+        [&] { return second.registry.accounts().size() == 1 && waiting.waitingAccounts().size() == 1; },
+        "a removal reaches both the running and waiting account lists without another edit");
+    require(forgotten == QStringList { gone } && !second.hub.source(gone) && second.hub.source(other)
+            && !second.registry.accountSaved(gone) && !second.registry.openSettings(gone)
+            && !waiting.retainedAccountIds().contains(gone),
+        "only the removed account leaves playback and settings");
+    second.registry.retryAccount(gone);
+    second.registry.setAccountEnabled(other, false);
+    require(!second.hub.source(gone) && second.listed() == QStringList { other },
+        "a stale retry and a later save leave the account gone");
+}
+
+void noticeReplaced(const QString& directory, bool replace)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    Window first(directory);
+    const auto one = first.addFolder("first");
+    const auto two = first.addFolder("second");
+    Window second(directory);
+    const auto path = first.database.removalNotice();
+    if (replace) {
+        QSaveFile file(path);
+        require(file.open(QIODevice::WriteOnly) && file.write("replacement") > 0 && file.commit(),
+            "the notice is replaced atomically");
+    } else {
+        require(QFile::remove(path), "the notice is deleted");
+        SpoolTests::waitUntil([&] { return QFile::exists(path); }, "a window recreates the missing notice");
+    }
+    // The first write can precede delivery of the replacement event. Once
+    // the other window has caught up, the next write needs a working watch.
+    first.removeUnheard(one);
+    SpoolTests::waitUntil([&] { return !second.registry.accountSaved(one) && !first.registry.accountSaved(one); },
+        "the first removal reaches the other window");
+    first.remove(two);
+    SpoolTests::waitUntil([&] { return !second.registry.accountSaved(two); }, "the next removal reaches it too");
+}
+
+// A window that finds the list damaged keeps a copy and starts a new list. That
+// list names nobody from before, but nobody was removed.
+void newListIsNoRemoval(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    QString kept;
+    const auto progress = [&] { return localStateDirectory(directory, kept); };
+    {
+        Window first(directory);
+        kept = first.addFolder("first");
+        first.history.record(kept, film(), 100, 200, false);
+        queuePlay(first.outbox, kept);
+        require(first.saved(PlayOutboxKey).contains(kept) && QDir().mkpath(progress()), "the viewer has data");
+        SpoolTests::waitUntil([&] { return !CredentialStore::load(kept).isEmpty(); }, "the sign-in is stored");
+        alter(QDir(directory).filePath("state.sqlite"),
+            u"UPDATE kv SET value = '{\"format\":2,\"accounts\":' WHERE key = '%1'"_s.arg(ProviderAccountsKey));
+        Window second(directory);
+        require(second.registry.accounts().isEmpty(), "the damaged list opens empty");
+        second.addFolder("second");
+        first.addFolder("third");
+        second.remove(second.registry.accountList().front().id);
+        require(!first.listed().contains(kept), "the new list does not name the viewer");
+        require(first.saved(PlayOutboxKey).contains(kept), "a play not sent yet is kept");
+        require(first.hub.source(kept), "and the viewer stays until this window closes");
+    }
+    require(!CredentialStore::load(kept).isEmpty() && QDir(progress()).exists()
+            && read(QDir(directory).filePath("watch-history.json")).contains(kept.toUtf8()),
+        "the sign-in, progress and history of a viewer nobody removed are kept");
+}
+
 void twoWindows(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
@@ -901,14 +994,14 @@ void twoWindows(const QString& directory)
         a = first.addFolder("a");
         b = second.addFolder("b");
         require(second.listed() == QStringList { old, a, b }, "accounts added in two windows are both saved");
-        first.remove(old);
-        require(first.listed() == QStringList { a, b }, "a removal takes only its own account from the list");
+        first.removeUnheard(old);
 
         // The second window still shows the removed viewer, and saves again
         // with and without credentials.
         second.registry.setAccountEnabled(old, false);
         second.registry.restartAccount(old, { { "note", "late" } });
         second.registry.setAccountEnabled(b, false);
+        require(first.listed() == QStringList { a, b }, "a removal takes only its own account from the list");
         require(second.listed() == QStringList { a, b }, "an older window cannot bring a removed viewer back");
         const auto rows = QJsonDocument::fromJson(second.saved(key).toUtf8()).object().value("accounts").toArray();
         require(rows[0].toObject().value("enabled").toBool() && !rows[1].toObject().value("enabled").toBool(),
@@ -923,7 +1016,7 @@ void twoWindows(const QString& directory)
     Window first(directory);
     SpoolTests::waitUntil([&] { return CredentialStore::load(old).isEmpty(); }, "the next start removes it");
     Window second(directory);
-    first.remove(a);
+    first.removeUnheard(a);
     require(second.signIn("a") == a, "the other window still knows the viewer who signs in again");
     SpoolTests::waitUntil([&] { return second.listed() == QStringList { b, a }; }, "that sign-in is saved");
 
@@ -1060,6 +1153,7 @@ void windowsShareLists(const QString& directory)
         first.shutdown();
         QCoro::waitFor(second.setItemPlaybackPosition(id, 1234));
         second.shutdown();
+        require(QThreadPool::globalInstance()->waitForDone(10000), "both local edits reach disk");
         const auto saved = QJsonDocument::fromJson(read(QDir(states).filePath(id + u".json"_s))).object();
         require(saved.value("resumeTicks").toString() == u"1234"_s, "the second window's own change is saved");
         expect(saved.value("favorite").toBool(), "a favourite among files on this device");
@@ -1466,8 +1560,8 @@ void waitsForAnotherProcess(const QString& directory)
         "a save that had to wait keeps what the other process added");
 }
 
-// The other window writes for a removed viewer until it closes, and a folder
-// may refuse to go. The next start that can finishes both.
+// A write already under way may land after both windows learn of a removal,
+// and a folder may refuse to go. The next start that can finishes both.
 void cleanupIsRepeated(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
@@ -1502,13 +1596,19 @@ void cleanupIsRepeated(const QString& directory)
         Window first(directory);
         use(first, gone);
         use(first, kept);
+        const auto earlierPlays = first.saved(PlayOutboxKey);
         Window second(directory);
         first.remove(gone);
         require(!traces(first, gone).contains(true) && !QDir(progress(gone)).exists(),
             "a removal clears the viewer's data at once");
         require(!traces(first, kept).contains(false), "and leaves the other viewer's");
+        SpoolTests::waitUntil([&] { return !second.registry.accountSaved(gone); }, "both windows saw the removal");
+        // Write directly to each store, as if a save started before removal
+        // came in late. The outbox itself now refuses such an addition.
         use(second, gone, "tcp");
-        require(!traces(second, gone).contains(false), "the other window still writes for the removed viewer");
+        require(!second.saved(PlayOutboxKey).contains(gone), "the second window refuses a new play for that viewer");
+        second.database.saveSetting(PlayOutboxKey, earlierPlays);
+        require(!traces(second, gone).contains(false), "all six late writes reached disk");
     }
     QFile::setPermissions(progress(gone), QFileDevice::ReadOwner | QFileDevice::ExeOwner);
     [[maybe_unused]] const bool locked = !QFileInfo(progress(gone)).isWritable();
@@ -1617,7 +1717,7 @@ void signInDuringRemoval(const QString& directory)
     {
         std::optional<Window> first(std::in_place, directory);
         Window second(directory);
-        first->remove(returning);
+        first->removeUnheard(returning);
         first.reset(); // with its last write to the credential store
         {
             auto other = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"other-process"_s);
@@ -2266,6 +2366,10 @@ SPOOL_TEST_MAIN("state-files")
     quitDuringRemoval(directory(u"quit-during-removal"_s));
     viewerReturns(directory("returned"));
     createdTogether(directory("created-together"));
+    removalReachesOpenWindows(directory("live-removal"));
+    noticeReplaced(directory("replace-notice"), true);
+    noticeReplaced(directory("delete-notice"), false);
+    newListIsNoRemoval(directory("new-list"));
     twoWindows(directory("two-windows"));
     windowsShareLists(directory("shared-lists"));
     lockRules(directory("locks"));

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
@@ -289,6 +290,9 @@ FocusScope {
         }
         ListView {
             id: list
+            ReaderView {
+                content: list.contentItem
+            }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true

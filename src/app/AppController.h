@@ -60,6 +60,7 @@ class TlsTrustController;
 // which stands for every enabled account at once.
 class AppController final : public QObject {
     Q_OBJECT
+    friend struct AppControllerTestAccess;
     friend struct LiveTvAppTestAccess;
     friend struct PlaybackSourceSwitchTestAccess;
     friend struct PlaySequenceTestAccess;
@@ -120,10 +121,7 @@ public:
     {
         m_downloadOrigins = std::move(origins);
     }
-    void attachRemoteTargets(RemoteTargetsController *targets)
-    {
-        m_remoteTargets = targets;
-    }
+    void attachRemoteTargets(RemoteTargetsController *targets);
 
     WatchHistoryModel *watchHistory()
     {
@@ -662,7 +660,7 @@ private:
     PlayStart m_retryStart = PlayStart::Fresh;
     QList<QUrl> m_lastLocalFiles;
     bool m_lastLocalMuted = false;
-    quint64 m_playbackTransitionGeneration = 0;
+    QTimer m_playbackTransitionTimer;
     PlaybackStopPolicy m_playbackStopPolicy;
     UpNextPolicy m_upNextPolicy;
     UpNextPolicy::Countdown m_upNextCountdown;

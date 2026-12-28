@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
@@ -391,6 +392,10 @@ FocusScope {
 
             NavGrid {
                 id: channelList
+                ReaderView {
+                    id: reader
+                    content: channelList.contentItem
+                }
                 objectName: "liveTvChannelList"
                 // Open phones and tablets have room for two.
                 readonly property int columns: Metrics.mobileLayout && !root.compactLane ? 2 : 1
@@ -416,6 +421,17 @@ FocusScope {
                     id: channelRow
                     required property int index
                     required property var item
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: !reader.active ? "" : [item.channelNumber, item.title, item.airingTitle,
+                                                            item.favorite ? qsTr("Favorite") : ""].filter(Boolean).join(
+                                                          " · ")
+                    Accessible.focusable: true
+                    Accessible.focused: chosen
+                    Accessible.onPressAction: play()
+                    function play() {
+                        channelList.currentIndex = index
+                        LiveTv.playChannel(index)
+                    }
                     readonly property bool chosen: GridView.isCurrentItem && channelList.activeFocus
                     readonly property real progress: {
                         const start = Number(item.airingStartMs || 0)
@@ -436,10 +452,7 @@ FocusScope {
                         id: rowHover
                     }
                     TapHandler {
-                        onTapped: {
-                            channelList.currentIndex = channelRow.index
-                            LiveTv.playChannel(channelRow.index)
-                        }
+                        onTapped: channelRow.play()
                     }
 
                     RowLayout {
@@ -458,6 +471,7 @@ FocusScope {
                             elide: Text.ElideRight
                         }
                         ImageCard {
+                            decorative: true
                             Layout.preferredWidth: root.compactLane ? Metrics.scaled(44) : Metrics.scaled(56)
                             Layout.preferredHeight: root.compactLane ? Metrics.scaled(44) : Metrics.scaled(56)
                             imageUrl: Art.url(channelRow.item, "square", Metrics.scaled(112))

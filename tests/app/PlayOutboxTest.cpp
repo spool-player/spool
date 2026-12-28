@@ -12,8 +12,10 @@
 #include "models/MovieGridModel.h"
 #include "platform/CredentialStore.h"
 #include "platform/NativeAppWindow.h"
+#include "player/PlaybackReporter.h"
 #include "player/PlayerController.h"
 #include "provider/ProviderRegistry.h"
+#include "provider/ProviderUiContext.h"
 #include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
 
@@ -40,6 +42,10 @@ struct PlayOutboxTestAccess {
     static bool sending(const PlayOutbox& box)
     {
         return box.m_sending;
+    }
+    static bool empty(const PlayOutbox& box)
+    {
+        return box.m_entries.empty() && box.m_saved.empty();
     }
     static QTimer& retry(PlayOutbox& box)
     {
@@ -235,6 +241,8 @@ export function createSource(config) {
             QDir(root).filePath("offline-state"));
         offline->scan();
         hub->addSource(offline.get());
+        QObject::connect(downloads.get(), &DownloadManager::libraryChanged, offline.get(),
+            [this] { offline->setDownloadedFiles(downloads->libraryFiles()); });
         window = std::make_unique<NativeAppWindow>("play-outbox-test");
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
         QFile config(QDir(root).filePath("mpv.conf"));
@@ -339,7 +347,7 @@ export function createSource(config) {
 };
 
 // One finished download for each list: the items its file holds.
-void download(const QTemporaryDir& directory, const std::vector<QStringList>& files)
+void download(const QTemporaryDir& directory, const std::vector<QStringList>& files, const QString& type = "Movie")
 {
     QJsonArray jobs;
     for (const QStringList& ids : files) {
@@ -349,12 +357,62 @@ void download(const QTemporaryDir& directory, const std::vector<QStringList>& fi
             { "itemId", ids.front() }, { "title", "Film" }, { "destination", directory.path() },
             { "path", directory.filePath(name + ".wav") }, { "state", "complete" }, { "batch", "season" },
             { "metadata",
-                QJsonObject { { "title", "Film" }, { "type", "Movie" }, { "runtimeTicks", "600000000" },
+                QJsonObject { { "title", "Film" }, { "type", type }, { "runtimeTicks", "600000000" },
                     { "coveredItemIds", QJsonArray::fromStringList(ids) } } } });
     }
     QFile list(directory.filePath("downloads.json"));
     require(list.open(QIODevice::WriteOnly), "the download list opens");
     list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson());
+}
+
+void progressAcrossTransferHandoff()
+{
+    for (const QString type : { "AudioBook", "Movie" }) {
+        QTemporaryDir directory;
+        Server server;
+        const QString origin = SourceHub::scoped("fixture", "m1");
+        download(directory, { { origin }, { SourceHub::scoped("fixture", "m2") } }, type);
+        auto owner = std::make_unique<Run>(directory, server);
+        owner->waitForSavedSignIn();
+        Run run(directory, server);
+        require(run.downloads->elsewhere(), "the other window owns transfers");
+        const auto job = [&](const QString& id) { return run.downloads->statusFor(id).value("id").toString(); };
+        const QString id = run.downloads->offlineItemId(job(origin));
+        const auto details = [&] { return QCoro::waitFor(run.hub->fetchItemDetails(id)); };
+        const auto session = QCoro::waitFor(run.hub->playback()->resolvePlayback(details(), false));
+        require(session.itemType == type, "the download opens with its own media type");
+        PlaybackReporter reporter(run.hub->playback());
+        reporter.start(session, 1, 100, false);
+        reporter.reportProgress(10 * kSecond, false, 1, 100, false);
+        require(details().resumeTicks == 10 * kSecond, "the first position reaches the library");
+        owner.reset();
+        run.downloads->setEnabled(true);
+        run.downloads->start(origin, {}); // Take the lock now, without waiting for the retry timer.
+        require(!run.downloads->elsewhere(), "the playing window takes over");
+        run.offline->scan();
+        reporter.reportProgress(20 * kSecond, false, 1, 100, false);
+        require(details().resumeTicks == 20 * kSecond, "the same play keeps reporting after transfer handoff");
+        const QString other = job(SourceHub::scoped("fixture", "m2"));
+        const QString removed = run.downloads->offlineItemId(other);
+        PlaybackReporter deleted(run.hub->playback());
+        auto second = session;
+        second.itemId = removed;
+        deleted.start(second, 1, 100, false);
+        run.downloads->remove(other);
+        run.offline->scan();
+        require(QCoro::waitFor(run.offline->fetchLatestItems()).size() == 1, "the deleted file leaves the library");
+        deleted.stop(15 * kSecond, false);
+        reporter.stop(30 * kSecond, false);
+        run.quit();
+        run.offline->shutdown();
+        LocalProvider reopened(
+            "spool-downloads", {}, nullptr, run.downloads->libraryFiles(), directory.filePath("offline-state"));
+        reopened.scan();
+        require(!QFileInfo::exists(directory.filePath("offline-state/" + SourceHub::rawId(removed) + ".json")),
+            "a late stop cannot save progress for a removed download");
+        require(QCoro::waitFor(reopened.fetchItemDetails(SourceHub::rawId(id))).resumeTicks == 30 * kSecond,
+            "the last position survives a changed file list and shutdown");
+    }
 }
 
 // What the server holds is worth one request as a download opens, not more: it
@@ -1212,6 +1270,30 @@ void accountLeaves()
     QSqlDatabase::removeDatabase("witness");
 }
 
+void removedInAnotherWindow()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.away = true;
+    Run first(directory, server);
+    first.waitForSavedSignIn();
+    Run second(directory, server);
+    second.outbox().setHeld(true);
+    QPointer<ProviderUiContext> login
+        = qobject_cast<ProviderUiContext *>(second.registry->beginSetup("fixture.outbox", second.account, "reconnect"));
+    require(login && !login->closed(), "the second window is signing back in");
+    second.outbox().add(second.at("film", 30, now()));
+    require(!PlayOutboxTestAccess::empty(second.outbox()) && second.waiting() == QStringList { "film" },
+        "the other window holds a saved play");
+    first.registry->removeAccount(first.account);
+    waitUntil([&] { return !first.registry->accountSaved(first.account); }, "the removal commits");
+    require(first.waiting().isEmpty(), "the removal clears the saved play");
+    waitUntil([&] { return PlayOutboxTestAccess::empty(second.outbox()); },
+        "the waiting play leaves the other window without a send");
+    require((!login || login->closed()) && !second.registry->beginSetup("fixture.outbox", second.account, "reconnect"),
+        "a removed account cannot be offered for sign-in again");
+}
+
 // A second window saves its list of accounts over this one's.
 void unknownAccount()
 {
@@ -1396,6 +1478,8 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    progressAcrossTransferHandoff();
+    removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);
     retryTimer(RetryCase::Timeout);
     retryTimer(RetryCase::Later);

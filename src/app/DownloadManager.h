@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QVariantList>
 #include <memory>
+#include <optional>
 
 class QNetworkAccessManager;
 class QNetworkRequest;
@@ -44,8 +45,9 @@ class DownloadManager final : public QObject {
     // What a download can still use in the download folder, or -1 if unknown.
     Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY changed)
 public:
-    DownloadManager(
-        SourceHub *sources, QString dataRoot, TlsTrustController *trust = nullptr, QObject *parent = nullptr);
+    using DocumentLookup = QHash<QString, QUrl> (*)(const QUrl& folder, const QStringList& names);
+    DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustController *trust = nullptr,
+        QObject *parent = nullptr, DocumentLookup lookup = nullptr);
     ~DownloadManager() override;
     // Inventory rows are a snapshot of the last change: constructed once per
     // change (not per progress-driven status read) and shared implicitly.
@@ -218,6 +220,10 @@ private:
     // Only that window may change this download.
     bool elsewhere(const Job& job) const;
     void restore();
+    enum class Publication { Missing, Found, Unreadable };
+    Publication recoverDocument(Job& job, const QHash<QString, QUrl>& files);
+    // Ends the job when its file is already published, or nobody can tell.
+    bool checkPublication(const std::shared_ptr<Job>& job);
     // The job already holding this file, if one is underway or complete.
     std::shared_ptr<Job> liveJobFor(
         const QStringList& itemIds, const QString& mediaFileId, const QString& except) const;
@@ -239,6 +245,7 @@ private:
     StateFile::Status m_listStatus = StateFile::Status::Missing;
     QNetworkAccessManager *m_network;
     AndroidDownloadStorage *m_androidStorage;
+    DocumentLookup m_findDocuments;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;
     QStringList m_queue;

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
@@ -1902,19 +1903,6 @@ FocusScope {
         return parts.join(" / ")
     }
 
-    function trackDurationText(ticks) {
-        const totalSeconds = Math.floor(Number(ticks || 0) / 10000000)
-        if (totalSeconds <= 0)
-            return ""
-        const hours = Math.floor(totalSeconds / 3600)
-        const minutes = Math.floor((totalSeconds % 3600) / 60)
-        const seconds = totalSeconds % 60
-        const sec = seconds < 10 ? "0" + seconds : String(seconds)
-        if (hours > 0)
-            return hours + ":" + (minutes < 10 ? "0" + minutes : String(minutes)) + ":" + sec
-        return minutes + ":" + sec
-    }
-
     function trackNumberText(track, index) {
         const n = Number(track && track.episodeNumber || 0)
         const trackText = String(n > 0 ? n : index + 1)
@@ -2736,7 +2724,7 @@ FocusScope {
                         anchors.rightMargin: root.contentMargin
                         y: detailRowsArea.contextY
                         title: root.contextRowTitle()
-                        model: Content.detailSeasons
+                        model: root.albumDetail ? null : Content.detailSeasons
                         shell: root.shell
                         cardWidth: root.contextPosterCards ? root.rowPosterWidth : root.rowLandscapeWidth
                         cardKind: root.contextPosterCards ? "poster" : "landscape"
@@ -2936,6 +2924,10 @@ FocusScope {
 
                             Item {
                                 id: trackListArea
+                                ReaderView {
+                                    id: reader
+                                    content: trackListArea
+                                }
                                 width: parent.width
                                 y: tracksHeader.height + tracksColumn.gap
                                 height: albumTracksItem.totalListHeight
@@ -2966,6 +2958,7 @@ FocusScope {
                                         width: trackListArea.width
                                         height: albumTracksItem.rowHeight
                                         item: trackItem
+                                        readerActive: reader.active
                                         downloadMark: root.shell && root.shell.downloadMark ? root.shell.downloadMark(
                                                                                                   trackItem
                                                                                                   && trackItem.movieId) :
@@ -2975,7 +2968,7 @@ FocusScope {
                                         leadingWidth: root.albumHasMultipleDiscs ? Metrics.scaled(40) : Metrics.scaled(
                                                                                        26)
                                         subtitleOverride: inWindow ? root.trackArtistText(trackItem) : ""
-                                        trailingText: inWindow ? root.trackDurationText(trackItem
+                                        trailingText: inWindow ? ItemTypes.durationText(trackItem
                                                                                         && trackItem.runtimeTicks) : ""
                                         suppressDefaultSubtitle: true
                                         fallbackIcon: "music_note"

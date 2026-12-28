@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import "../theme"
 import "../primitives"
 import "../primitives/ModelAccess.js" as ModelAccess
@@ -107,6 +108,10 @@ FocusScope {
 
     MenuListView {
         id: list
+        ReaderView {
+            id: reader
+            content: list.contentItem
+        }
 
         anchors.fill: parent
         model: root.model
@@ -117,6 +122,7 @@ FocusScope {
         focus: true
 
         delegate: MediaListRow {
+            readerActive: reader.active
             required property int index
             required property var model
 

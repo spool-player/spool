@@ -1,6 +1,7 @@
 #include "AndroidDownloadStorage.h"
 
 #ifdef Q_OS_ANDROID
+#include <QJniArray>
 #include <QJniEnvironment>
 #include <QJniObject>
 #include <QMetaObject>
@@ -215,6 +216,34 @@ QUrl AndroidDownloadStorage::renameFile(const QUrl& document, const QString& nam
     Q_UNUSED(name)
     return {};
 #endif
+}
+
+QHash<QString, QUrl> AndroidDownloadStorage::findFiles(const QUrl& tree, const QStringList& names)
+{
+    QHash<QString, QUrl> files;
+#ifdef Q_OS_ANDROID
+    const auto resolver = contentResolver();
+    const auto uri = androidUri(tree);
+    if (!resolver.isValid() || !uri.isValid())
+        return files;
+    const QJniArray<QString> wanted(names);
+    const auto answer = QJniObject::callStaticObjectMethod("com/sachk/spool/SpoolActivity", "findDownloads",
+        "(Landroid/content/ContentResolver;Landroid/net/Uri;[Ljava/lang/String;)[Ljava/lang/String;",
+        resolver.object<jobject>(), uri.object<jobject>(), wanted.object<jobjectArray>());
+    if (!answer.isValid())
+        return files;
+    QJniEnvironment env;
+    for (qsizetype i = 0; i < names.size(); ++i) {
+        const auto found
+            = QJniObject::fromLocalRef(env->GetObjectArrayElement(answer.object<jobjectArray>(), jsize(i)));
+        if (found.isValid())
+            files.insert(names.at(i), QUrl(found.toString()));
+    }
+#else
+    Q_UNUSED(tree)
+    Q_UNUSED(names)
+#endif
+    return files;
 }
 
 bool AndroidDownloadStorage::removeFile(const QUrl& document)

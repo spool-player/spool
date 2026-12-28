@@ -2121,7 +2121,7 @@ void PlayerController::playSession(
     const bool restartingSession = continuing && m_sessionActive;
     if (m_picture != Picture::Retried || m_session.itemId != session.itemId)
         m_picture = Picture::None;
-    if (!restartingSession)
+    if (!continuing)
         m_pictureMode = QStringLiteral("fit");
     if (restartingSession) {
         // A pause can arrive while the old render context is being released.
@@ -2264,7 +2264,7 @@ void PlayerController::playSession(
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_initialSubtitleAdds = 0;
-    const bool carrySecondary = (restartingSession || session.switchingSource) && secondarySubtitleIndex() > 0;
+    const bool carrySecondary = (continuing || session.switchingSource) && secondarySubtitleIndex() > 0;
     m_playingStreams = session.restoreStreams;
     m_initialTrackSelectionPending = session.restoreStreams.any() || session.seriesTrackPreferences.audio
         || session.seriesTrackPreferences.subtitle || carrySecondary || m_tracks.awaited().any();

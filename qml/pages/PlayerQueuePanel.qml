@@ -447,6 +447,10 @@ FocusScope {
 
     MenuListView {
         id: list
+        ReaderView {
+            id: reader
+            content: list.contentItem
+        }
 
         width: Math.max(0, Math.min(root.panelWidth, root.width - panelSurface.leftInset - panelSurface.rightInset))
         anchors.top: heading.bottom
@@ -505,6 +509,7 @@ FocusScope {
         }
 
         delegate: PlayerQueueRow {
+            readerActive: reader.active
             required property int index
             required property var model
 

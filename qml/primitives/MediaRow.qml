@@ -474,8 +474,18 @@ FocusScope {
         MediaItemCard {
             id: card
 
+            property bool pooled: false
+            ListView.onPooled: pooled = true
+            ListView.onReused: pooled = false
+            Accessible.ignored: pooled || !root.visible
+            rowCoversState: true
             required property int index
             required property var modelData
+            Accessible.role: Accessible.Button
+            Accessible.name: reader.active ? spokenName() : ""
+            Accessible.focusable: true
+            Accessible.focused: focused
+            Accessible.onPressAction: root.activateIndex(index)
             // Qt supplies a live role object for our native models, and the
             // element itself for a QVariantList/JS array. Read the item role
             // directly so one changed row does not re-fetch every card.
@@ -674,6 +684,10 @@ FocusScope {
 
     ListView {
         id: listView
+        ReaderView {
+            id: reader
+            content: listView.contentItem
+        }
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: rowHeader.bottom

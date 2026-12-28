@@ -4,6 +4,7 @@ import "Artwork.js" as Artwork
 
 Item {
     id: root
+    property bool decorative: false
     property string imageUrl: ""
     property string fallbackText: ""
     // A library or an album with no artwork reads better as its own glyph on a
@@ -66,7 +67,7 @@ Item {
             readonly property int fallbackKind: 1
             anchors.centerIn: parent
             visible: root.fallbackKind === 1
-            Accessible.ignored: !visible
+            Accessible.ignored: root.decorative || !visible
             name: root.fallbackIcon
             iconColor: Qt.rgba(1, 1, 1, 0.82)
             iconSize: Math.round(Math.min(frame.width, frame.height) * 0.42)
@@ -81,7 +82,7 @@ Item {
             anchors.fill: parent
             anchors.margins: Metrics.scaled(10)
             visible: root.fallbackKind === 2
-            Accessible.ignored: !visible
+            Accessible.ignored: root.decorative || !visible
             text: root.fallbackText.length > 0 ? root.fallbackText : "…"
             color: Theme.textMuted
             horizontalAlignment: Text.AlignHCenter

@@ -37,6 +37,7 @@ class RemoteTargetsController final : public QObject {
     Q_PROPERTY(bool queueHasMore READ queueHasMore NOTIFY queueChanged)
     Q_PROPERTY(bool queueBusy READ queueBusy NOTIFY queueChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool seekBlocked READ seekBlocked NOTIFY busyChanged)
     Q_PROPERTY(bool commandBusy READ commandBusy NOTIFY busyChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY problemChanged)
     Q_PROPERTY(bool trickplayAvailable READ trickplayAvailable NOTIFY trickplayChanged)
@@ -94,6 +95,7 @@ public:
     {
         return m_connecting || commandBusy() || m_listActive > 0;
     }
+    bool seekBlocked() const;
     bool commandBusy() const
     {
         return !m_inFlightAction.isEmpty();
@@ -146,6 +148,7 @@ signals:
     void positionChanged();
     void queueChanged();
     void busyChanged();
+    void stopRequested();
     void problemChanged();
     void visibilityChanged();
     void groupLeaveConfirmationChanged();
@@ -158,6 +161,8 @@ private:
     // system ticks vs QElapsedTimer's QPC, or up to 5% coarse-timer jitter) so
     // a due periodic tick never misses the deadline and slips a full interval.
     static constexpr qint64 QueueRefreshTimerSlackMs = 250;
+    // Later than this, a waiting Stop could end something else.
+    static constexpr qint64 PendingTransportLimitMs = 5000;
 
     qint64 nowMs() const;
     void handleQueueRefreshTick();
@@ -174,6 +179,8 @@ private:
     void clearQueue();
     void updateMediaSession();
     void beginOptimistic(const QVariantMap& command);
+    void sendNow(QVariantMap value);
+    bool dropLateTransport();
     QCoro::Task<bool> command(Selection selection, QVariantMap command);
     QCoro::Task<void> loadQueue(Selection selection, bool reset, quint64 queueGeneration);
     void cancelSelection();
@@ -201,6 +208,10 @@ private:
     quint64 m_readSerial = 0;
     bool m_connecting = false;
     QString m_inFlightAction;
+    QString m_pendingTransport;
+    qint64 m_pendingTransportAt = 0;
+    // Shown while a later command was already on its way.
+    QString m_commandProblem;
     QList<QVariantMap> m_pendingAdjustments;
     bool m_readBusy = false;
     bool m_readAgain = false;

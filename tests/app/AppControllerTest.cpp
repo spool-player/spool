@@ -39,11 +39,30 @@
 #include <clocale>
 #include <functional>
 #include <iostream>
+#include <mpv/client.h>
 
 using namespace Spool;
 
 namespace Spool {
 struct AppControllerTestAccess {
+    static void interruptStream(PlayerController& player)
+    {
+        mpv_event_end_file end {};
+        end.reason = MPV_END_FILE_REASON_EOF;
+        mpv_event eof { MPV_EVENT_END_FILE, 0, 0, &end };
+        player.handleMpvEvent(&eof, player.m_mpvEventGeneration, nullptr, {});
+    }
+    static void expireTransition(AppController& app)
+    {
+        auto& timer = app.m_playbackTransitionTimer;
+        SpoolTests::require(timer.isActive(), "the surface deadline is armed");
+        timer.stop();
+        SpoolTests::require(QMetaObject::invokeMethod(&timer, "timeout"), "the surface deadline passes");
+    }
+    static void losePicture(PlayerController& player)
+    {
+        player.losePicture();
+    }
     static const PlaybackSession& session(const PlayerController& player)
     {
         return player.m_session;
@@ -120,7 +139,7 @@ export function createSource(configuration, sourceHost) {
     let missingPage = false;
     let expired = false;
     let reads = 0;
-    const remoteState = {state: 'stopped', commands: ['play', 'stop']};
+    const remoteState = {state: 'playing', positionTicks: '0', runtimeTicks: '600000000', commands: ['play', 'stop', 'seek']};
     return {
         describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, groupPlayback: true, search: true}}; },
         groupJoin() { return {}; },
@@ -254,12 +273,12 @@ export function createSource(configuration, sourceHost) {
             return {changed: true, itemId: args.itemId};
         },
         remoteTargets() {
-            return {targets: [{id: 'tv', name: 'TV', detail: 'Fixture target', commands: ['play', 'stop'],
+            return {targets: [{id: 'tv', name: 'TV', detail: 'Fixture target', commands: ['play', 'stop', 'seek'],
                 origins: [], queueEditing: 'none', customControls: false}]};
         },
         remoteConnect() { return remoteState; },
         remoteState() { return remoteState; },
-        remoteCommand(args) { remoteCommands.push(args.command); return {}; }
+        remoteCommand(args) { remoteCommands.push(args.command); return gated('remote:' + args.command.action, () => ({})); }
     };
 }
 )JS");
@@ -631,6 +650,37 @@ void shuffleToRemoteKeepsLocalQueue()
             });
         },
         "the shuffled play goes to the remote target");
+    waitUntil([&] { return !remote.commandBusy(); }, "the initial play settles");
+    const auto actions = [&] {
+        QStringList result;
+        for (const auto& command : f.stats().value("remoteCommands").toList())
+            result.append(command.toMap().value("action").toString());
+        return result;
+    };
+    enum class LastPress { Stop, PlayAgain, StopOnDevice };
+    for (const auto last : { LastPress::Stop, LastPress::PlayAgain, LastPress::StopOnDevice }) {
+        const auto beforeSeek = actions();
+        f.hold("remote:seek");
+        remote.send({ { "action", "seek" }, { "positionTicks", "10000000" } });
+        waitUntil([&] { return f.heldCalls("remote:seek") == 1; }, "the target is still seeking");
+        f.app->playModel(&model, false);
+        if (last == LastPress::StopOnDevice)
+            emit f.hub->accountEvent(f.account, "remote", { { "command", "stop" } });
+        else
+            remote.send({ { "action", "stop" } });
+        if (last == LastPress::PlayAgain)
+            f.app->playModel(&model, false);
+        f.release("remote:seek");
+        waitUntil([&] { return !remote.commandBusy(); }, "the seek and deferred stop settle");
+        QCoreApplication::sendPostedEvents(f.app.get(), QEvent::MetaCall);
+        waitUntil([&] { return !remote.commandBusy(); }, "the waiting play settles");
+        auto expected = beforeSeek + QStringList { "seek" };
+        if (last != LastPress::StopOnDevice)
+            expected.append("stop");
+        if (last == LastPress::PlayAgain)
+            expected.append("play");
+        require(actions() == expected, "only a Play pressed after Stop can start when the target becomes idle");
+    }
     f.app->attachRemoteTargets(nullptr);
     require(!f.app->playQueue()->shuffled() && f.queue() == before,
         "a shuffled play sent elsewhere leaves the local queue's order alone");
@@ -2573,6 +2623,71 @@ void episodeDelays()
     f.player->setSubtitleDelayMs(100);
     start(3);
     require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "a film starts in sync");
+    f.player->setFileAudioDelayMs(125);
+    f.player->setSubtitleDelayMs(-350);
+    f.hold("resolve:m3");
+    AppControllerTestAccess::losePicture(*f.player);
+    waitUntil([&] { return !f.player->sessionActive() && f.heldCalls("resolve:m3") == 1; },
+        "recovery negotiates after the old session closes");
+    f.release("resolve:m3");
+    waitUntil([&] { return f.player->fileLoaded(); }, "the film rejoins");
+    require(
+        f.player->fileAudioDelayMs() == 125 && f.player->subtitleDelayMs() == -350, "a rejoin keeps both file delays");
+    f.app->stopPlayback();
+    start(3);
+    require(
+        !f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "a new play of the same film starts in sync");
+}
+
+void minimizedQueueGap()
+{
+    Fixture f;
+    const auto media = f.enableAudio();
+    f.setMedia(media, { "m0", "m1", "m2" });
+    auto items = f.movies(3);
+    for (auto& item : items)
+        item.itemType = "Audio";
+    f.app->playQueue()->playNow(items, 0);
+    f.app->playQueueItem(0);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the first song starts");
+    f.app->setProperty("playerMinimized", true);
+    f.player->seek(35);
+    waitUntil(
+        [&] { return f.player->sampledPositionSeconds().value_or(0) >= 34; }, "the song has played enough to rejoin");
+    f.player->setFileAudioDelayMs(100);
+    f.player->setSubtitleDelayMs(-225);
+    f.hold("resolve:m0");
+    AppControllerTestAccess::interruptStream(*f.player);
+    waitUntil([&] { return f.heldCalls("resolve:m0") == 1; }, "the first song reconnects");
+    AppControllerTestAccess::expireTransition(*f.app);
+    require(f.app->property("playbackTransition").toBool(), "reconnecting past the surface deadline keeps the bar");
+    f.release("resolve:m0");
+    waitUntil([&] { return f.player->playbackStarted(); }, "the first song returns");
+    require(f.player->fileAudioDelayMs() == 100 && f.player->subtitleDelayMs() == -225,
+        "a broken stream rejoins with both file delays");
+    f.hold("resolve:m1");
+    f.hold("resolve:m2");
+    f.player->seek(59.5);
+    waitUntil([&] { return f.heldCalls("resolve:m1") == 1; }, "the first song ends");
+    const auto gap = [&] { return !f.player->visible() && f.app->property("playbackTransition").toBool(); };
+    require(gap(), "the bar stays while the next song loads");
+    f.app->stepLocalPlaybackQueue(1);
+    waitUntil([&] { return f.heldCalls("resolve:m2") == 1; }, "Next skips the loading song");
+    require(gap(), "Next between songs keeps the bar");
+    f.setMedia(media, { "m2" }); // The previous song will no longer play.
+    f.app->stepLocalPlaybackQueue(-1);
+    waitUntil([&] { return f.heldCalls("resolve:m1") == 2; }, "Previous goes back to the loading song");
+    require(gap(), "Previous between songs keeps the bar");
+    QObject::connect(f.app.get(), &AppController::playbackRetryMessageChanged, [&] {
+        if (!f.retryMessage().isEmpty())
+            f.app->stepLocalPlaybackQueue(1);
+    });
+    f.release("resolve:m1");
+    waitUntil([&] { return f.heldCalls("resolve:m2") == 2; }, "the failed song is skipped");
+    require(gap(), "skipping a failed song keeps the bar");
+    f.app->stopPlayback();
+    f.release("resolve:m2");
+    require(!gap() && !f.app->playbackStarting(), "Stop closes the bar and cancels the pending song");
 }
 
 void groupTrackTransitions()
@@ -2848,6 +2963,7 @@ SPOOL_TEST_MAIN("app-controller")
     }
     sleepTimerDeadlines();
     episodeDelays();
+    minimizedQueueGap();
     groupTrackTransitions();
     replaceMinimizedAudio();
     shuffleStartsAnywhere();

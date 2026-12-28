@@ -1625,6 +1625,10 @@ FocusScope {
 
             NavGrid {
                 id: grid
+                ReaderView {
+                    id: reader
+                    content: grid.contentItem
+                }
                 objectName: "libraryResultsGrid"
                 readonly property int memoryMiB: NativeWindow.systemMemoryBytes > 0 ? Math.round(
                                                                                           NativeWindow.systemMemoryBytes
@@ -1869,6 +1873,13 @@ FocusScope {
 
                     MediaItemCard {
                         id: gridDelegate
+                        Accessible.ignored: artworkPooled || !loaded
+                        Accessible.role: Accessible.Button
+                        Accessible.name: reader.active && loaded ? spokenName() : ""
+                        Accessible.focusable: true
+                        Accessible.focused: focused
+                        Accessible.onPressAction: root.openDetailsAt(index)
+                        rowCoversState: true
 
                         required property int index
                         required property bool loaded

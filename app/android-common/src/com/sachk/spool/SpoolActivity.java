@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
@@ -194,6 +195,45 @@ public class SpoolActivity extends QtActivity {
         final ProviderInfo provider = getPackageManager().resolveContentProvider(owner, 0);
         return provider != null && provider.exported && provider.readPermission == null
             && (provider.pathPermissions == null || provider.pathPermissions.length == 0);
+    }
+
+    // Document IDs are opaque. A rename can preserve the old ID or issue another.
+    // One listing answers for every name. Null means the folder could not be
+    // read as far as that name, an empty string means no match.
+    public static String[] findDownloads(ContentResolver resolver, Uri tree, String[] names)
+    {
+        final String[] found = new String[names.length];
+        try {
+            final Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                tree, DocumentsContract.getTreeDocumentId(tree));
+            final String[] columns = { DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE };
+            try (Cursor files = resolver.query(children, columns, null, null, null)) {
+                if (files == null)
+                    return found;
+                final int id = files.getColumnIndexOrThrow(columns[0]);
+                final int display = files.getColumnIndexOrThrow(columns[1]);
+                final int mime = files.getColumnIndexOrThrow(columns[2]);
+                while (files.moveToNext()) {
+                    for (int i = 0; i < names.length; ++i) {
+                        if (names[i].equals(files.getString(display))
+                            && !DocumentsContract.Document.MIME_TYPE_DIR.equals(files.getString(mime)))
+                            found[i] = DocumentsContract.buildDocumentUriUsingTree(tree, files.getString(id)).toString();
+                    }
+                }
+                final Bundle extras = files.getExtras();
+                if (extras.getBoolean(DocumentsContract.EXTRA_LOADING)
+                    || extras.containsKey(DocumentsContract.EXTRA_ERROR))
+                    return found;
+                for (int i = 0; i < found.length; ++i) {
+                    if (found[i] == null)
+                        found[i] = "";
+                }
+            }
+        } catch (RuntimeException unavailable) {
+            // What was found so far is there.
+        }
+        return found;
     }
 
     // Opens the very address that was lent. Android knows it by its spelling,

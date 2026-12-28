@@ -1545,8 +1545,11 @@ QFuture<bool> DatabaseManager::updateSetting(
     promise->start();
     QFuture<bool> future = promise->future();
     DatabaseWorker *worker = m_worker;
-    auto save = [worker, key, change = std::move(change), promise, removal] {
-        promise->addResult(worker && worker->updateValue(key, change, removal.get()));
+    auto save = [worker, key, change = std::move(change), promise, removal, notice = removalNotice()] {
+        const bool saved = worker && worker->updateValue(key, change, removal.get());
+        if (QFile file(notice); saved && removal && file.open(QIODevice::WriteOnly))
+            file.write(QByteArray::number(QDateTime::currentMSecsSinceEpoch()));
+        promise->addResult(saved);
         promise->finish();
     };
     if (!worker || !QMetaObject::invokeMethod(worker, save, Qt::QueuedConnection))

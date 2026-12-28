@@ -13,6 +13,7 @@
 #include "app/MemoryBudget.h"
 #include "app/OpenRequests.h"
 #include "app/PendingRowGuard.h"
+#include "app/ReaderView.h"
 #include "app/RemoteTargetsController.h"
 #include "app/RouterController.h"
 #include "app/SettingsSyncController.h"
@@ -1237,18 +1238,13 @@ int main(int argc, char **argv)
 #endif
     Spool::SourceHub hub(&providers);
     Spool::DownloadManager downloads(&hub, Spool::persistentDataRoot(), &tlsTrust);
-    std::unique_ptr<Spool::LocalProvider> offlineLibrary;
     const QString offlineAccountId = QStringLiteral("spool-downloads");
-    const auto refreshOfflineLibrary = [&] {
-        hub.replaceSource(offlineAccountId, [&]() -> Spool::Provider * {
-            offlineLibrary.reset(); // Flush its latest progress before the replacement reads state.
-            offlineLibrary = std::make_unique<Spool::LocalProvider>(offlineAccountId, QStringList {}, nullptr,
-                downloads.libraryFiles(), QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("offline-state")));
-            return offlineLibrary.get();
-        });
-    };
-    QObject::connect(&downloads, &Spool::DownloadManager::libraryChanged, &app, refreshOfflineLibrary);
-    refreshOfflineLibrary();
+    // A playing download reports to this source until its last position.
+    Spool::LocalProvider offlineLibrary(offlineAccountId, {}, nullptr, downloads.libraryFiles(),
+        QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("offline-state")));
+    hub.addSource(&offlineLibrary);
+    QObject::connect(&downloads, &Spool::DownloadManager::libraryChanged, &offlineLibrary,
+        [&] { offlineLibrary.setDownloadedFiles(downloads.libraryFiles()); });
     Spool::CollectionEditingController collectionEditing(&hub);
     Spool::ProviderCapabilities providerCapabilities;
     QObject::connect(&hub, &Spool::Provider::capabilitiesChanged, &providerCapabilities,
@@ -1664,6 +1660,7 @@ int main(int argc, char **argv)
     qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
     qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
     qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
+    Spool::ReaderView::install();
     qmlRegisterType<Spool::TouchSpeed>("Spool", 1, 0, "TouchSpeed");
     // Give completed identity/credential reads a chance to start provider HTTP
     // work before compiling the full shell. Never wait on network or user input.

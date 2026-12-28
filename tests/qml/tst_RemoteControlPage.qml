@@ -29,6 +29,7 @@ TestCase {
         property int pageRequests: 0
         property bool busy: false
         property bool commandBusy: false
+        property bool seekBlocked: false
         property string problem: ""
         property bool chooserVisible: false
         property bool queueVisible: false
@@ -935,9 +936,14 @@ TestCase {
         }
         compare(remote.sent.map(command => command.action), ["previous", "pause", "next"])
         remote.commandBusy = true
-        verify(!findChild(item, "remote-toggle").enabled)
-        item.pressTransport("toggle")
+        verify(!findChild(item, "remote-next").enabled)
+        item.pressTransport("next")
         compare(remote.sent.length, 3)
+        verify(findChild(item, "remote-toggle").enabled)
+        item.pressTransport("toggle")
+        compare(remote.sent[3].action, "pause")
+        activate(item, "stop")
+        compare(remote.sent[4].action, "stop")
     }
 
     function test_volumeDragDuringCommand() {

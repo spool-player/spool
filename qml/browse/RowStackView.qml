@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import "../theme"
 import "../primitives"
 import "../primitives/ModelAccess.js" as ModelAccess
@@ -377,6 +378,9 @@ FocusScope {
 
     ListView {
         id: sectionList
+        ReaderView {
+            content: sectionList.contentItem
+        }
 
         anchors.fill: parent
         model: sectionModel
