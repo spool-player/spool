@@ -269,6 +269,7 @@ public:
     QList<int> saidBefore; // how much had been said when each of them came
     QString seenPlaying;
     int slowWriter = -1;
+    int remoteChanges = 0;
 
     Fixture()
     {
@@ -334,6 +335,7 @@ public:
                 messages.append(QStringLiteral("dialog: ") + now);
             shown = now;
         });
+        QObject::connect(remote.get(), &RemoteTargetsController::busyChanged, app.get(), [this] { ++remoteChanges; });
         QObject::connect(remote.get(), &RemoteTargetsController::problemChanged, [this] {
             if (!remote->problem().isEmpty())
                 messages.append(QStringLiteral("remote: ") + remote->problem());
@@ -444,13 +446,20 @@ public:
             return;
         }
         f.call("setRules", { { QStringLiteral("rules"), rules } });
-        // Asked before anything is noted: the answer lets other events in.
-        failed = failures();
-        // One already on its way still arrives.
-        do
-            givenNow = television();
-        while (f.remote->commandBusy() && television() != givenNow);
-        groupsNow = f.call("stats").value(QStringLiteral("current")).toString();
+        // Reading the provider pumps events. If a command starts or finishes
+        // during the read, its snapshot may already be out of date.
+        int changes;
+        do {
+            changes = f.remoteChanges;
+            const auto stats = f.call("stats");
+            failed = stats.value(QStringLiteral("failures")).toInt();
+            givenNow = stats.value(QStringLiteral("television")).toStringList();
+            groupsNow = stats.value(QStringLiteral("current")).toString();
+            if (rules.take(QStringLiteral("before")) == QStringLiteral("tv")) {
+                f.call("release");
+                waitUntil([&] { return !television().isEmpty(); }, "the TV received the film before the press");
+            }
+        } while (changes != f.remoteChanges);
         AppController& app = *f.app;
         PlayQueueController& queue = *app.playQueue();
         const bool toTv = !f.remote->selectedTargetId().isEmpty();
@@ -758,10 +767,7 @@ private:
         last = {};
         quality = zapped = resumed = false;
         sent = 0;
-        // One already on its way still arrives.
-        do
-            givenNow = television();
-        while (f.remote->commandBusy() && television() != givenNow);
+        givenNow = television();
         takeBack();
         others.clear();
         earlier.clear();
@@ -1096,6 +1102,16 @@ SPOOL_TEST_MAIN("play-sequences")
         return broken.isEmpty() ? 0 : 1;
     }
     if (!qEnvironmentVariableIsSet("SPOOL_PLAY_SEEDS")) {
+        // The same lookup can finish on either side of opening a file.
+        for (const bool before : { true, false }) {
+            Sequence sequence;
+            sequence.run(QStringLiteral("tv"));
+            sequence.run(before ? QStringLiteral("film 4 details=late") : QStringLiteral("film 4 details=late500"));
+            waitUntil([&] { return sequence.f.call("stats").value(QStringLiteral("held")).toInt() == 1; },
+                "the film is waiting for details");
+            sequence.run(before ? QStringLiteral("file media before=tv") : QStringLiteral("file media"));
+            sequence.run(QStringLiteral("settle"));
+        }
         // A group switch for the first zap arrives while the next one gathers.
         {
             Sequence sequence;
