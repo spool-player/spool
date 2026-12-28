@@ -1233,9 +1233,10 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         co_return;
     }
     const QString suffix = QFileInfo(plan.url.path()).suffix().toLower();
-    if (!containers.contains(plan.container) || suffix == QStringLiteral("m3u8") || suffix == QStringLiteral("mpd")
-        || !m_sources->downloadOriginAllowed(job->itemId, plan.url) || !plan.url.userInfo().isEmpty()
-        || !plan.url.fragment().isEmpty()) {
+    const bool conversion = plan.container == QStringLiteral("mp4") || plan.container == QStringLiteral("mkv");
+    if ((request.transcode && !conversion) || !containers.contains(plan.container) || suffix == QStringLiteral("m3u8")
+        || suffix == QStringLiteral("mpd") || !m_sources->downloadOriginAllowed(job->itemId, plan.url)
+        || !plan.url.userInfo().isEmpty() || !plan.url.fragment().isEmpty()) {
         job->plan = std::move(plan);
         finish(job, tr("The provider did not offer an approved complete media file."), true);
         co_return;
@@ -1674,6 +1675,12 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
     // validators and restore takes the offset from the part's length, so it is
     // not rewritten (and fsynced on the GUI thread) for progress.
     if (job->received - job->checkpoint >= 4 * 1024 * 1024) {
+        if (job->option.value(QStringLiteral("mode")) == QStringLiteral("transcoded")) {
+            // A provider can return a success page or a segment under the negotiated extension.
+            const bool mp4 = job->metadata.value(QStringLiteral("container")) == QStringLiteral("mp4");
+            if (mp4 ? job->prefix.mid(4, 4) != "ftyp" : !job->prefix.startsWith("\x1a\x45\xdf\xa3"))
+                job->error = tr("The provider did not offer an approved complete media file.");
+        }
         if (!job->file.flush()) {
             writeFailed(job);
             return;
@@ -1824,6 +1831,12 @@ void DownloadManager::finish(
     if (!guard)
         return;
     if (job->error.isEmpty() && !job->temporary.isEmpty()) {
+        if (job->option.value(QStringLiteral("mode")) == QStringLiteral("transcoded")) {
+            // A provider can return a success page or a segment under the negotiated extension.
+            const bool mp4 = job->metadata.value(QStringLiteral("container")) == QStringLiteral("mp4");
+            if (mp4 ? job->prefix.mid(4, 4) != "ftyp" : !job->prefix.startsWith("\x1a\x45\xdf\xa3"))
+                job->error = tr("The provider did not offer an approved complete media file.");
+        }
         if (!job->file.flush())
             job->error = tr("Could not finish writing the media file.");
         job->file.close();

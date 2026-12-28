@@ -529,6 +529,8 @@ export function createSource(config, sourceHost) {
             })};
         },
         download: function(args, host) {
+            if (args.itemId === 'wrong-format')
+                return {url:config.origin + '/original.mp4',container:'mkv',headers:{Authorization:'Download account-secret'}};
             if (args.itemId === 'resume-fat')
                 return {url:config.origin + '/resume-fat.mp4',container:'mp4',size:'4294967296',headers:{Authorization:'Download account-secret'}};
             if (args.itemId === 'resume-no-space')
@@ -1626,6 +1628,18 @@ export function createSource(config, sourceHost) {
         const auto options = hub.downloadOptions(movie);
         require(options.size() > 1, "server quality offered for this account");
         const auto quality = options[1].toMap();
+        toastErrors.clear();
+        const auto wrong = hub.scoped(account, "wrong-format");
+        downloads.start(wrong, quality);
+        waitUntil(
+            [&] {
+                return downloads.statusFor(wrong).value("state") == "failed"
+                    || downloads.statusFor(wrong).value("state") == "complete";
+            },
+            "conversion finishes");
+        require(downloads.statusFor(wrong).value("state") == "failed" && downloads.libraryFiles().isEmpty(),
+            "a converted MP4 advertised as Matroska is rejected");
+        downloads.remove(downloads.statusFor(wrong).value("id").toString());
         toastErrors.clear();
         downloads.start(movie, quality);
         waitUntil([&] { return downloads.statusFor(movie).value("received").toLongLong() > 0; },
