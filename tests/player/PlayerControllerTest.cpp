@@ -144,6 +144,36 @@ namespace {
 } // namespace
 
 struct PlayerControllerTestAccess {
+    static void interruptedAudio(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_sessionActive = true;
+        player.m_mediaKind = QStringLiteral("audio");
+        const auto interrupt = [&] {
+            player.m_paused = false;
+            player.pauseForInterruption();
+            require(player.paused(), "an interruption pauses playback");
+        };
+        interrupt();
+        player.setPaused(true);
+        require(!player.takeInterruptionResume(true, true), "a second Pause or lost route cancels automatic resume");
+        interrupt();
+        ++player.m_playGeneration;
+        require(!player.takeInterruptionResume(true, true), "a replacement play never inherits an interruption");
+        interrupt();
+        require(player.takeInterruptionResume(true, false) && !player.takeInterruptionResume(true, false),
+            "uninterrupted intent lets audio resume once while locked");
+        interrupt();
+        require(!player.takeInterruptionResume(false, true), "a denied resume stays paused");
+        player.pauseForInterruption();
+        require(!player.takeInterruptionResume(true, true), "an already paused player stays paused");
+        player.m_mediaKind = QStringLiteral("video");
+        interrupt();
+        require(!player.takeInterruptionResume(true, false), "video cannot resume behind the lock screen");
+        player.m_sessionActive = false;
+    }
+
     static void queueVideoEnd(PlayerController& player, bool& delivered)
     {
         const auto generation = player.m_mpvEventGeneration;
@@ -5382,6 +5412,7 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+    PlayerControllerTestAccess::interruptedAudio(window);
     RecordingSource interrupted;
     PlayerControllerTestAccess::runInterruptedSeekContract(window, interrupted);
     require(interrupted.startedAt == 6.0 && !interrupted.progress.empty()

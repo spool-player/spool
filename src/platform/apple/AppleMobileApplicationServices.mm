@@ -22,7 +22,6 @@ struct PlatformApplicationServices::PlatformData : QObject {
     PlayerController *player;
     NSMutableArray *observers = [NSMutableArray array];
     std::unique_ptr<AppleSystemMediaControls> mediaControls;
-    bool resumeAfterInterruption = false;
 
     PlatformData(ApplicationHooks& hooks, NativeAppWindow& window)
         : hooks(hooks), window(window), player(hooks.player) { }
@@ -86,16 +85,14 @@ void PlatformApplicationServices::start()
             const auto type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
             QMetaObject::invokeMethod(p, [p, type, note] {
                 if (type == AVAudioSessionInterruptionTypeBegan) {
-                    p->resumeAfterInterruption = p->player->sessionActive() && !p->player->paused();
-                    p->player->setPaused(true);
+                    p->player->pauseForInterruption();
                 } else {
                     const auto options = [note.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue];
-                    if (p->resumeAfterInterruption && (options & AVAudioSessionInterruptionOptionShouldResume)
-                        && (p->player->mediaKind() == QStringLiteral("audio") || qGuiApp->applicationState() == Qt::ApplicationActive)) {
+                    if (p->player->takeInterruptionResume((options & AVAudioSessionInterruptionOptionShouldResume) != 0,
+                            qGuiApp->applicationState() == Qt::ApplicationActive)) {
                         p->syncSession();
                         p->player->setPaused(false);
                     }
-                    p->resumeAfterInterruption = false;
                 }
             }, Qt::QueuedConnection);
         }]];

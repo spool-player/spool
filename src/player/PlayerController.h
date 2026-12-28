@@ -316,6 +316,8 @@ public:
     Q_INVOKABLE bool forwardMpvKey(int key, int modifiers, const QString& text, bool pressed, bool repeat);
     Q_INVOKABLE void releaseMpvKeys();
     void setPaused(bool paused);
+    void pauseForInterruption();
+    bool takeInterruptionResume(bool permitted, bool foreground);
     Q_INVOKABLE void seekBack();
     Q_INVOKABLE void seekForward();
     Q_INVOKABLE void seek(double seconds);
@@ -881,6 +883,7 @@ private:
     bool m_seekDispatchReady = false;
     bool m_paused = false;
     quint64 m_pauseCommandSerial = 0;
+    std::optional<std::pair<quint64, quint64>> m_interruptedPause;
     bool m_pauseCommandTarget = false;
     bool m_pauseCommandRetried = false;
     QString m_pauseCommandState;
