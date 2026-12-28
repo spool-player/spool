@@ -619,6 +619,138 @@ void refusingServer()
         "pictures refused for being too many at once are asked for again");
 }
 
+// Far away, what a scroll leaves behind finishes: the next screen finds the
+// connections open, and a look back finds the pictures.
+void scrollKeepsConnections()
+{
+    ImageServer server;
+    server.standInForAll(500);
+    ArtworkService service(QString(), 0, 24 * 1024 * 1024, 1, nullptr);
+    const auto screen = [](int page) {
+        QStringList urls;
+        for (int i = 0; i < 16; ++i)
+            urls << QStringLiteral("http://distant.invalid/%1-%2.png").arg(page).arg(i);
+        return urls;
+    };
+    finish(request(service, { "http://distant.invalid/first.png" }));
+    server.hold = true;
+    const auto passed = request(service, screen(1));
+    SpoolTests::waitUntil([&] { return server.held() == 16; }, "a screen is on its way");
+    for (QQuickImageResponse *response : passed.list)
+        response->cancel();
+    finish(passed);
+    server.release();
+    require(finish(request(service, screen(2))).count(QString()) == 16 && server.connections == 16,
+        "the next screen uses the connections of the one scrolled past");
+    require(finish(request(service, screen(1))).count(QString()) == 16 && server.total() == 33,
+        "a look back needs no new downloads");
+}
+
+// The smallest budget has room for 32 posters. With a byte of it never given
+// back there would be room for fewer ever after, with a picture given back
+// twice for more.
+void requireWholeBudget(ArtworkService& service, ImageServer& server, const QStringList& urls)
+{
+    service.setDownloadLimit(32);
+    server.hold = true;
+    const auto responses = request(service, urls);
+    require(SpoolTests::waitForEvent([&] { return server.held() >= 32; }, 10000),
+        "the whole budget is free again once everything has settled");
+    pump(kLatencyMs);
+    require(server.held() == 32, "no more than the budget is free");
+    server.release();
+    require(finish(responses).count(QString()) == urls.size(), "pictures still arrive");
+}
+
+// What viewers, servers and the system do to pictures, at random.
+void budgetComesBack(quint32 seed)
+{
+    QRandomGenerator random(seed);
+    QTemporaryDir directory;
+    ImageServer server(true);
+    server.standInForAll(100);
+    QFile picture(directory.filePath(QStringLiteral("local.png")));
+    require(picture.open(QIODevice::WriteOnly) && picture.write(QByteArray(200 * 1024, 'x')) > 0, "a local picture");
+    picture.close();
+    auto service = std::make_unique<ArtworkService>(
+        directory.filePath(QStringLiteral("cache")), 8 * 1024 * 1024, 4 * 1024 * 1024, 1, nullptr);
+    const QStringList moods { "", "", "", "large-", "large-", "missing-", "moved-", "empty-", "cut-", "silent-" };
+    const auto someUrl = [&] {
+        if (random.bounded(20) == 0)
+            return QUrl::fromLocalFile(picture.fileName()).toString();
+        return QStringLiteral("http://%1.invalid/%2%3.png")
+            .arg(random.bounded(2) ? "one" : "two", moods[random.bounded(moods.size())])
+            .arg(random.bounded(60));
+    };
+    std::vector<QPointer<QQuickImageResponse>> shown;
+    for (int step = 0; step < 500; ++step) {
+        const int action = random.bounded(100);
+        if (action < 50) {
+            for (QQuickImageResponse *response : request(*service, { someUrl(), someUrl(), someUrl() }).list)
+                shown.push_back(response);
+            if (random.bounded(4) == 0) // The same picture in two tiles.
+                shown.push_back(request(*service, { someUrl() }).list.front());
+        } else if (action < 75 && !shown.empty()) {
+            // A row leaves the screen after a busy frame, so replies wait for
+            // tiles that go. Some tiles go without a word.
+            QThread::msleep(random.bounded(20));
+            const size_t row = std::min<size_t>(shown.size(), 1 + random.bounded(12));
+            for (size_t i = 0; i < row; ++i) {
+                if (shown[i] && random.bounded(8))
+                    shown[i]->cancel();
+                if (shown[i])
+                    shown[i]->deleteLater();
+            }
+            shown.erase(shown.begin(), shown.begin() + row);
+        } else if (action < 82)
+            service->prefetch({ someUrl(), someUrl(), someUrl(), someUrl() }, random.bounded(2));
+        else if (action < 85)
+            service->cancelPrefetches();
+        else if (action < 88)
+            service->releaseMemory(random.bounded(2));
+        else if (action < 90)
+            service->clearCache();
+        else if (action < 91)
+            service->cancelRequests();
+        else if (action < 93)
+            service->setMetered(random.bounded(2));
+        else if (action < 95)
+            service->setDownloadLimit(random.bounded(2) * 32);
+        else if (action < 97)
+            server.hangUp();
+        else
+            server.encoding = QList<QByteArray> { "", "chunked", "deflate" }[random.bounded(3)];
+        pump(random.bounded(12));
+    }
+    for (const auto& response : shown) {
+        if (response) {
+            response->cancel();
+            response->deleteLater();
+        }
+    }
+    service->cancelPrefetches();
+    SpoolTests::waitUntil(
+        [&] {
+            server.hangUp();
+            return !service->fetching() && service->outstandingRequests() == 0;
+        },
+        "everything asked for settles");
+
+    server.encoding.clear();
+    service->clearCache();
+    QStringList urls;
+    for (int i = 0; i < 24; ++i)
+        urls << QStringLiteral("http://one.invalid/after-%1.png").arg(i)
+             << QStringLiteral("http://two.invalid/after-%1.png").arg(i);
+    requireWholeBudget(*service, server, urls);
+
+    // Quitting in the middle of it.
+    const auto last = request(*service, { someUrl(), someUrl(), someUrl(), someUrl(), someUrl(), someUrl() });
+    pump(random.bounded(150));
+    service.reset();
+    finish(last);
+}
+
 void clearPictures()
 {
     QTemporaryDir directory;
@@ -757,6 +889,10 @@ int getsAfterLateCancel(const QString& name)
     }
     finish(responses);
     finish(request(service, { url }));
+    QStringList urls;
+    for (int i = 0; i < 40; ++i)
+        urls << server.url(QStringLiteral("after-%1").arg(i));
+    requireWholeBudget(service, server, urls);
     return server.gets(name);
 }
 
@@ -808,6 +944,8 @@ SPOOL_TEST_MAIN("artwork-service")
     encodedPictures("deflate");
     hangingServer();
     refusingServer();
+    scrollKeepsConnections();
+    budgetComesBack(1);
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     clearPictures();
     pageLoadFetchesOnce(false);
