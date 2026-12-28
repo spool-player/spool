@@ -314,6 +314,20 @@ AppController::AppController(
     connect(m_content, &ContentModelController::loadedDuringChange, m_itemState,
         &UserItemStateController::noteSourceChanges);
     connect(provider, &SourceHub::accountChanged, this, &AppController::followAccount);
+    provider->setInUse([guard = QPointer(this)] {
+        QStringList accounts;
+        if (!guard)
+            return accounts;
+        if (guard->m_group->enabled())
+            accounts.append(guard->m_group->accountId());
+        if (guard->m_remoteTargets)
+            accounts.append(guard->m_remoteTargets->selection().accountId);
+        if (guard->m_player->sessionActive())
+            accounts.append(guard->m_provider->accountOf(guard->m_player->playbackItemId()));
+        if (guard->m_playbackTransition)
+            accounts.append(guard->m_provider->accountOf(guard->m_activePlaybackItem.id));
+        return accounts;
+    });
     // Told at every start as well, for a removal that was saved after the app
     // had stopped following accounts.
     connect(provider, &SourceHub::homeOwnersChanged, m_playQueue, [this](const QSet<QString>& owners) {
@@ -582,7 +596,8 @@ AppController::AppController(
         // the library list and home rows are rebuilt too.
         m_home->invalidate();
         loadLibraries();
-        refreshBrowse();
+        if (!m_provider->offline())
+            refreshBrowse();
     });
     connect(m_provider, &Provider::userStateChanged, this, [this](const QString& itemId, const UserState& state) {
         // Every copy shows it already; only rows it may join or leave are
@@ -3020,10 +3035,16 @@ void AppController::refreshBrowse()
         return search->submit();
     const QString libraryId = m_browse->libraryId();
     const QString containerId = m_browse->containerId();
+    // A different server may have returned first. Keep the open page until
+    // its own account can refresh it.
+    const QString owner = m_provider->ownerOf(libraryId.isEmpty() ? containerId : libraryId);
+    if (!owner.isEmpty() && m_provider->accountEnabled(owner) && !m_provider->source(owner))
+        return;
     // Rows stay up while their replacements load, unless what they came from is gone.
     const bool available = libraryId.isEmpty()
         ? !containerId.isEmpty() && m_provider->source(m_provider->accountOf(containerId))
-        : !m_libraries.libraryById(libraryId).id.isEmpty();
+        : !m_libraries.libraryById(libraryId).id.isEmpty()
+            || (m_librariesLoading && m_provider->source(m_provider->accountOf(libraryId)));
     beginBrowse(available ? BrowseLoad::Refresh : BrowseLoad::Reset);
 }
 

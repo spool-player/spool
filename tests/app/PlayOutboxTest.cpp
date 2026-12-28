@@ -194,7 +194,7 @@ public:
     QString account;
     int errorToasts = 0;
 
-    Run(const QTemporaryDir& directory, const Server& server)
+    Run(const QTemporaryDir& directory, const Server& server, bool startOffline = false)
         : root(directory.path())
     {
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath("credentials").toUtf8());
@@ -242,13 +242,17 @@ export function createSource(config) {
         registry->setInstallDirectory(installs);
         registry->loadModules();
         hub = std::make_unique<SourceHub>(registry.get());
+        if (startOffline)
+            registry->networkChanged(false);
         QCoro::waitFor(registry->restore());
         if (registry->accounts().isEmpty())
             account = signIn(server);
         else
             account = registry->accounts().front().toMap().value("id").toString();
-        registry->useAccount(account);
-        waitUntil([&] { return hub->source(account); }, "the account starts");
+        if (!startOffline) {
+            registry->useAccount(account);
+            waitUntil([&] { return hub->source(account); }, "the account starts");
+        }
         downloads = std::make_unique<DownloadManager>(hub.get(), root);
         offline = std::make_unique<LocalProvider>("spool-downloads", QStringList {}, nullptr, downloads->libraryFiles(),
             QDir(root).filePath("offline-state"));
@@ -450,6 +454,68 @@ void opensOffline()
     run.watchSome(film);
     SpoolTests::waitForEvent([] { return false; }, 1500);
     require(asked == 1 && run.player->sessionActive(), "once, and not again while it plays");
+}
+
+void connectionDuringFilm(bool overrideLoss)
+{
+    QTemporaryDir directory;
+    Server server;
+    QString origin;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        origin = run.id("film");
+    }
+    download(directory, { { origin } });
+    Run run(directory, server);
+    const QString film = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
+    run.watchSome(film);
+    run.registry->networkChanged(true);
+    run.registry->networkChanged(false);
+    waitUntil([&] { return run.registry->offline(); }, "connection lost");
+    require(run.player->sessionActive(), "loss leaves the download playing");
+    run.player->stop();
+    run.outbox().send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "offline send settles");
+    require(run.waiting() == QStringList { "film" } && server.writes.isEmpty(), "plays wait offline");
+    if (overrideLoss)
+        run.registry->tryToConnect();
+    else
+        run.registry->networkChanged(true);
+    waitUntil([&] { return run.waiting().isEmpty(); }, "rejoining sends the waiting play");
+    require(server.items["film"].position >= 29 * kSecond, "server receives the saved position");
+}
+
+// The film comes from the server itself, which cannot be reached for a while.
+void connectionDuringStream()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.registry->networkChanged(true);
+    int told = 0, reloads = 0;
+    server.onRequest = [&](const QString& what) { told += what == "progress:film"; };
+    run.watchSome(run.id("film"));
+    waitUntil([&] { return told > 0; }, "the server follows the film");
+    const Provider *source = run.hub->source(run.account);
+    run.registry->networkChanged(false);
+    waitUntil([&] { return run.registry->offline(); }, "connection lost");
+    require(run.player->sessionActive() && run.hub->source(run.account) == source, "a gap leaves the film its source");
+    QObject::connect(
+        run.hub.get(), &Provider::contentChanged, run.app.get(), [&](const QString& id) { reloads += id.isEmpty(); });
+    run.registry->networkChanged(true);
+    waitUntil([&] { return reloads > 0; }, "the pages load again");
+    told = 0;
+    run.player->seek(40);
+    waitUntil([&] { return told > 0; }, "the server follows the same film afterwards");
+    run.player->stop();
+    waitUntil([&] { return server.writes == QStringList { "stop:film" }; }, "and hears of its end once");
+    waitUntil([&] { return run.waiting().isEmpty(); }, "nothing is left to report");
+    require(server.writes.size() == 1, "not twice");
+    // With nothing playing the source is paused as any other.
+    run.registry->networkChanged(false);
+    waitUntil([&] { return run.registry->offline(); }, "connection lost again");
+    require(!run.hub->source(run.account), "an idle source stops");
 }
 
 // A season is several files, and one of them may hold two episodes.
@@ -1659,6 +1725,30 @@ void hangingDisk()
     require(run.waiting() == QStringList { "m1" }, "the end did not wait until the write was given up");
 }
 
+void interruptedOffline()
+{
+    QTemporaryDir directory;
+    Server server;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        run.hub->setInUse([&] { return QStringList { run.account }; });
+        run.registry->networkChanged(false);
+        require(run.registry->offline() && run.hub->source(run.account), "the active source stays offline");
+        emit run.player->reporter()->reached(run.at("film", 30, now()), 1, 0);
+        run.outbox().setHeld(false);
+        run.outbox().send();
+        waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "offline send finishes");
+        require(run.waiting() == QStringList { "film" } && server.writes.isEmpty(), "the interrupted play waits");
+    }
+    Run next(directory, server, true);
+    require(next.registry->offline() && !next.hub->source(next.account), "restart without a network");
+    require(next.waiting() == QStringList { "film" } && server.writes.isEmpty(), "the checkpoint survives restart");
+    next.registry->networkChanged(true);
+    waitUntil([&] { return next.waiting().isEmpty(); }, "the recovered play reaches the server");
+    require(server.writes == QStringList { "position:film" }, "the position arrives once");
+}
+
 void recoveredStream(bool dated, bool resume)
 {
     QTemporaryDir directory;
@@ -1754,6 +1844,7 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    interruptedOffline();
     interruptedStream();
     recoveredStream(false, false);
     recoveredStream(true, false);
@@ -1762,6 +1853,9 @@ SPOOL_TEST_MAIN("play-outbox")
     interruptedRefused();
     lockFiles();
     hangingDisk();
+    connectionDuringFilm(false);
+    connectionDuringFilm(true);
+    connectionDuringStream();
     progressAcrossTransferHandoff();
     removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);

@@ -10,6 +10,18 @@ struct HomeModelControllerTestAccess {
         return home.loadCachedPayloadAsync();
     }
 
+    static void clearLatest(HomeModelController& home)
+    {
+        home.updateLatestLibraryRows({});
+        emit home.latestLibraryRowsChanged();
+    }
+
+    static void setLatest(HomeModelController& home, LibraryItem library, std::vector<MovieItem> items)
+    {
+        home.updateLatestLibraryRows({ { 0, std::move(library), std::move(items) } });
+        emit home.latestLibraryRowsChanged();
+    }
+
     static void setFailedRows(HomeModelController& home, const QVariantMap& rows)
     {
         home.m_failedRows = rows;

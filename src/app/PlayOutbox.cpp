@@ -77,6 +77,7 @@ PlayOutbox::PlayOutbox(
     });
     m_retry.start(kRetryMs);
     connect(&m_retry, &QTimer::timeout, this, &PlayOutbox::send);
+    connect(sources, &SourceHub::networkRestored, this, &PlayOutbox::send);
     connect(sources, &SourceHub::sourceAvailable, this, [this](const QString& account) {
         if (const auto pause = m_pauses.find(account); pause != m_pauses.end()) {
             pause->ms = 0;
@@ -105,7 +106,7 @@ PlayOutbox::PlayOutbox(
 void PlayOutbox::begin(const QStringList& itemIds)
 {
     m_before.clear();
-    if (itemIds.isEmpty())
+    if (itemIds.isEmpty() || m_sources->offline())
         return;
     Async::runScoped(
         this, m_sources->glanceAtItems(itemIds),
@@ -301,7 +302,7 @@ void PlayOutbox::send()
         m_retry.start(kRetryMs);
     // A source that answers again meanwhile may have been passed over.
     m_sendAgain = m_sending;
-    if (m_held || std::exchange(m_sending, true))
+    if (m_held || m_sources->offline() || std::exchange(m_sending, true))
         return;
     if (prune())
         save();
@@ -350,7 +351,9 @@ QCoro::Task<void> PlayOutbox::sendAll()
     for (const auto& entry : entries) {
         const auto& account = entry.account;
         const auto& play = entry.play;
-        const Provider *source = m_sources->source(account);
+        if (m_held || m_sources->offline())
+            break;
+        const QPointer<Provider> source = m_sources->source(account);
         if (!source || !source->ready() || !m_sources->accountEnabled(account) || m_sources->signInExpired(account)
             || away.contains(account))
             continue;
@@ -372,6 +375,9 @@ QCoro::Task<void> PlayOutbox::sendAll()
         } catch (const std::exception& error) {
             if (!guard)
                 co_return;
+            // Losing a runtime during a send says nothing about the play.
+            if (!source || source != m_sources->source(account) || m_sources->offline())
+                continue;
             if (dated || offline(error)) {
                 postpone(account);
                 away.insert(account);
@@ -394,6 +400,9 @@ QCoro::Task<void> PlayOutbox::sendAll()
 QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vector<Entry>& entries)
 {
     const QPointer<PlayOutbox> guard(this);
+    const QPointer<Provider> source = m_sources->source(account);
+    const auto available
+        = [&] { return guard && source && source == m_sources->source(account) && !m_sources->offline(); };
     std::vector<PastPlay> plays;
     for (const auto& entry : entries) {
         if (entry.account != account)
@@ -403,13 +412,15 @@ QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vecto
                 plays.push_back(entry.play);
         } catch (const std::exception& error) {
             const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
+            if (!available())
+                co_return false;
             if (offline(error) || (UserErrorFormatter::mayPass(family) && family != UserErrorFormatter::Family::Other))
                 throw;
             // One title's own trouble does not hold up the rest.
-            if (guard && !UserErrorFormatter::mayPass(family))
+            if (!UserErrorFormatter::mayPass(family))
                 settle(entry.play);
         }
-        if (!guard)
+        if (!available() || m_held)
             co_return false;
     }
     std::ranges::stable_sort(plays, {}, &PastPlay::deviceAtMs);
@@ -448,13 +459,16 @@ QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vecto
         try {
             reply = co_await m_sources->call(account, QStringLiteral("pastPlays"), args);
         } catch (const std::exception& error) {
-            if (guard
-                && UserErrorFormatter::classify(QString::fromUtf8(error.what())) == UserErrorFormatter::Family::Timeout)
+            if (!available())
+                co_return told;
+            if (UserErrorFormatter::classify(QString::fromUtf8(error.what())) == UserErrorFormatter::Family::Timeout)
                 m_pauses[account].resumeAt = next != plays.end() ? next->itemId : QString();
             if (offline(error))
                 throw;
             continue; // Keep this batch. The next may still succeed.
         }
+        if (!available())
+            co_return told;
         const auto results = reply.value(QStringLiteral("results")).toList();
         if (results.size() < rows.size())
             qWarning() << "pastPlays: received" << results.size() << "results for" << rows.size() << "plays";
@@ -483,9 +497,10 @@ QCoro::Task<bool> PlayOutbox::check(const Entry& entry)
     if (!mayTell(play))
         co_return false;
     const QPointer<PlayOutbox> guard(this);
+    const QPointer<Provider> source = m_sources->source(entry.account);
     const QStringList ids { play.itemId };
     const auto held = co_await m_sources->fetchSourceItems(ids);
-    if (!guard || !mayTell(play))
+    if (!guard || !source || source != m_sources->source(entry.account) || !mayTell(play))
         co_return false;
     if (!held.empty() && leadsOver(entry, held.front()))
         co_return true;
@@ -498,6 +513,7 @@ QCoro::Task<void> PlayOutbox::tell(const Entry& entry)
     const QPointer<PlayOutbox> guard(this);
     const auto& play = entry.play;
     if (co_await check(entry)) {
+        const QPointer<Provider> source = m_sources->source(entry.account);
         const QFuture<void> told = m_itemState->writePlay(play);
         co_await qCoro(told).waitForFinished();
         // Refused, or never sent. Only a source in trouble holds up the rest.
@@ -509,17 +525,18 @@ QCoro::Task<void> PlayOutbox::tell(const Entry& entry)
         }
         if (told.isCanceled())
             co_return;
-        if (guard)
+        if (guard && source && source == m_sources->source(entry.account) && !m_sources->offline())
             settle(play);
     }
 }
 
 bool PlayOutbox::mayTell(const PastPlay& play) const
 {
-    return !m_held && m_itemState->mayWritePlay(play.itemId) && std::ranges::any_of(m_entries, [&](const Entry& entry) {
-        return entry.play.itemId == play.itemId && entry.play.deviceAtMs == play.deviceAtMs
-            && (!entry.checkpoint || FileLock(lockPath(play.itemId)).take() != FileLock::State::Busy);
-    });
+    return !m_held && !m_sources->offline() && m_itemState->mayWritePlay(play.itemId)
+        && std::ranges::any_of(m_entries, [&](const Entry& entry) {
+               return entry.play.itemId == play.itemId && entry.play.deviceAtMs == play.deviceAtMs
+                   && (!entry.checkpoint || FileLock(lockPath(play.itemId)).take() != FileLock::State::Busy);
+           });
 }
 
 bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
