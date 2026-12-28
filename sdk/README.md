@@ -189,13 +189,14 @@ For servers without a generated test endpoint, pass
 static media file at least 4 MiB long. Spool supplies bounded `Range` headers,
 requires HTTP 206 and an exact `Content-Range` with a valid total size, and
 rejects servers that ignore ranges. URL placeholders are optional in this mode.
-Each parallel round uses disjoint ranges within the first 4 MiB. Cache-control
+Each parallel round uses disjoint ranges from the start of the file. Cache-control
 requests bypass HTTP caches. The measurement includes media-server storage
 and transport overhead, without starting playback or a transcoding session.
 Providers cannot supply their own `Range` or compression headers.
 
 The worker warms 512 KiB and always measures one, two and four connections.
-Generated endpoints use power-of-two 4/8/16/32 MiB batches; Range endpoints use 256 KiB to 4 MiB.
+Generated endpoints use power-of-two 4/8/16/32 MiB batches; Range endpoints start
+between 256 KiB and 4 MiB and grow with the link.
 Each point targets 400–800 ms, capped at 64 MiB and 2.5 seconds within the shared
 15-second operation deadline. Sustained rates exclude connection setup and
 the first burst when there is enough data. A timed-out curve returns a

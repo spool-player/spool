@@ -5,6 +5,7 @@
 #include "provider/ProviderCapabilityContract.h"
 #include "provider/ProviderPackage.h"
 #include "provider/ScriptBridge.h"
+#include "provider/SpeedTest.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -362,6 +363,7 @@ SPOOL_TEST_MAIN("script-runtime")
     int thinkGets = 0;
     std::function<void()> cancelSlow;
     int largestRange = 0;
+    bool stuck = false;
     QList<int> speedSizes;
     QSet<QString> speedNonces;
     QList<QTcpSocket *> failingRound;
@@ -439,8 +441,19 @@ SPOOL_TEST_MAIN("script-runtime")
                         headers += "Alt-Svc: h3=\":443\"; ma=86400\r\n";
                     if (target.path().startsWith(QStringLiteral("/range-link"))) {
                         // One shared link with a 200 ms round trip and an optional per-connection cap.
+                        if (target.path().endsWith("refuse") && speedActive > 4) {
+                            socket->write("HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            socket->disconnectFromHost();
+                            return;
+                        }
+                        if (target.path().endsWith("hang") && speedActive > 4)
+                            return;
+                        if (target.path().endsWith("stuck") && !std::exchange(stuck, true)) {
+                            socket->write(headers + "\r\n" + QByteArray(100'000, 'm'));
+                            return;
+                        }
                         const int link = target.path().endsWith("slow") ? 2 : 80;
-                        const int lane = target.path().endsWith("limited") ? 10 : link;
+                        const int lane = target.path().endsWith("shared") ? link : std::min(link, 10);
                         QTimer::singleShot(200, socket, [socket, headers, bytes, link, lane, &speedActive] {
                             socket->write(headers + "Connection: close\r\n\r\n");
                             auto *tick = new QTimer(socket);
@@ -795,6 +808,20 @@ SPOOL_TEST_MAIN("script-runtime")
     require(shared > 65 && shared < 100, "a long round trip does not lower sustained capacity");
     require(limited > 30 && limited < 90, "additional connections escape a per-connection cap");
     require(slow > 1.6 && slow < 2.5, "a genuinely slow connection is still measured");
+
+    // A cut-off warm-up, and an extra round that is refused or never ends,
+    // leave the finished 1/2/4 curve as it is.
+    for (const QString& path : { "stuck", "refuse", "hang" }) {
+        const auto result = awaitCall("interrupted range probe",
+            runtime->call("a", "speedTest", { { "url", origin + "/range-link" + path }, { "range", true } }));
+        waitForSpeedAbort();
+        require(!result.value("lower-bound").toBool() && result.value("bitrate").toLongLong() > 15'000'000,
+            "only the points of the curve decide whether it is complete");
+    }
+    require(Spool::SpeedTest::sharesConnection(20, 270, 80e6) && Spool::SpeedTest::sharesConnection(20, 5, 10e6),
+        "requests over one HTTP/2 connection are compared with separate connections, whatever their curve");
+    require(!Spool::SpeedTest::sharesConnection(11, 270, 10e6) && !Spool::SpeedTest::sharesConnection(20, 5, 900e6),
+        "separate connections and fast home networks need no comparison");
 
     // Check Alt-Svc on the existing immediate range fixture. The artificial
     // pacing used to measure parallelism only adds deadline risk to this check.
