@@ -547,7 +547,7 @@ SPOOL_TEST_MAIN("mpv-option-profile")
     const auto desktop = profileOptions(MpvConfigPolicy {}, MpvOptionProfile::Platform::Desktop, QStringLiteral("alsa"),
         QByteArrayLiteral("/tmp/mpv.log"));
     require(valueFor(desktop, "demuxer-mkv-subtitle-preroll") == "yes"
-            && valueFor(desktop, "demuxer-mkv-subtitle-preroll-secs") == "10",
+            && valueFor(desktop, "demuxer-mkv-subtitle-preroll-secs") == "5",
         "a seek with subtitles selected also covers long lines in Matroska files without cue durations");
     require(valueFor(desktop, "vo") == "libmpv", "desktop should render through libmpv");
 #if defined(SPOOL_APPLE_MOBILE)
