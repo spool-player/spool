@@ -707,6 +707,13 @@ and software/backend fallbacks are explicitly labelled. `upload` messages
 occur on decoded-output replacement, not on same-sheet crop movement.
 
 
+## LG TVs
+
+Spool needs **webOS 24 or newer** and does not start on older versions. With its
+software updates [LG brings these TVs to a newer version](https://www.lg.com/br/sobre-a-lg/press-media/a-nova-era-do-lg-webos/):
+
+- all 2023 and 2024 models;
+- of the 2022 models, the OLED TVs and the 8K QNED TVs (QNED99 and QNED95).
 
 ## Apple TV
 

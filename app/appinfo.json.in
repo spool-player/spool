@@ -8,7 +8,7 @@
   "icon": "icon.png",
   "largeIcon": "large-icon.png",
   "splashBackground": "splash.png",
-  "appDescription": "Very fast mpv-based media player for LG webOS.",
+  "appDescription": "Very fast mpv-based media player for LG TVs with webOS 24 or newer.",
   "tileSize": "normal",
   "supportTouchMode": "full",
   "spinnerOnLaunch": false,
