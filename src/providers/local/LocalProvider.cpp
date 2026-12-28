@@ -685,7 +685,9 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         record.path = path;
         record.modified = QFileInfo(path).lastModified();
         MovieItem& item = record.item;
-        item.id = QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex());
+        item.id = file.value(QStringLiteral("downloadId")).toString();
+        if (item.id.isEmpty())
+            item.id = QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex());
         item.title = meta.value(QStringLiteral("title")).toString();
         item.itemType = meta.value(QStringLiteral("type"), QStringLiteral("Movie")).toString();
         item.overview = meta.value(QStringLiteral("overview")).toString();

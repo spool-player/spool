@@ -95,12 +95,12 @@ bool DownloadManager::mobile()
     return false;
 #endif
 }
-bool DownloadManager::canChooseFolder()
+DownloadManager::Storage DownloadManager::platformStorage()
 {
 #if defined(Q_OS_IOS) || defined(Q_OS_TVOS)
-    return false;
+    return Storage::Private;
 #else
-    return true;
+    return Storage::Selectable;
 #endif
 }
 QString DownloadManager::defaultDestination()
@@ -138,11 +138,12 @@ QVariantList DownloadManager::destinationChoices()
 #endif
     return choices;
 }
-DownloadManager::DownloadManager(
-    SourceHub *sources, QString dataRoot, TlsTrustController *trust, QObject *parent, DocumentLookup lookup)
+DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustController *trust, QObject *parent,
+    Storage storage, DocumentLookup lookup)
     : QObject(parent)
     , m_sources(sources)
     , m_dataRoot(std::move(dataRoot))
+    , m_storage(storage)
     , m_transfers(QDir(m_dataRoot).filePath(QStringLiteral("transfers.lock")))
     , m_network(new QNetworkAccessManager(this))
     , m_androidStorage(new AndroidDownloadStorage(this))
@@ -306,6 +307,7 @@ QVariantList DownloadManager::libraryFiles() const
         const auto job = m_jobs.value(id);
         if (job->state == QStringLiteral("complete") && !job->unavailable)
             files.push_back(QVariantMap { { QStringLiteral("path"), job->path },
+                { QStringLiteral("downloadId"), canChooseFolder() ? QString() : job->id },
                 { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("size"), job->received } });
     }
     m_libraryFilesSnapshot = files;
@@ -1623,6 +1625,8 @@ namespace {
 
 void DownloadManager::resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs)
 {
+    if (!canChooseFolder())
+        return;
     QList<std::weak_ptr<Job>> targets;
     QStringList paths;
     for (const auto& job : jobs) {
@@ -1659,6 +1663,8 @@ QString DownloadManager::offlineItemId(const QString& id) const
     const auto job = m_jobs.value(id);
     if (!job || job->state != QStringLiteral("complete") || job->unavailable)
         return {};
+    if (!canChooseFolder())
+        return SourceHub::scoped(QStringLiteral("spool-downloads"), job->id);
     // Normally resolved at completion or launch; this covers a play that
     // arrives before that resolve lands, or after the job's path changed.
     if (job->canonicalSource != job->path || job->canonicalPath.isEmpty()) {
@@ -1686,7 +1692,7 @@ QStringList DownloadManager::originItemIds(const QString& offlineItemId) const
 
 void DownloadManager::setDestination(const QUrl& folder)
 {
-    if (!supported() || (!folder.isLocalFile() && !AndroidDownloadStorage::isTree(folder)))
+    if (!canChooseFolder() || !supported() || (!folder.isLocalFile() && !AndroidDownloadStorage::isTree(folder)))
         return;
     if (AndroidDownloadStorage::isTree(folder)) {
         const auto previous = m_destination;
@@ -1754,24 +1760,51 @@ QString DownloadManager::lostNotice() const
     return tr("Spool could not read its download list. The files are still on this device, usually in %1.")
         .arg(m_destination);
 }
+namespace {
+    // Only "./" introduces a path relative to the data folder. An Android
+    // document may have just a display name until publication.
+    QString savedPath(const QString& root, const QString& path)
+    {
+        if (!QDir::isAbsolutePath(path))
+            return path;
+        const QString relative = QDir(root).relativeFilePath(path);
+        if (QDir::isAbsolutePath(relative) || relative == QStringLiteral("..")
+            || relative.startsWith(QStringLiteral("../")))
+            return path;
+        return QStringLiteral("./") + relative;
+    }
+
+    QString restoredPath(const QString& root, const QString& path)
+    {
+        if (!path.startsWith(QStringLiteral("./")))
+            return path;
+        const QString relative = QDir::cleanPath(path);
+        if (QDir::isAbsolutePath(relative) || relative == QStringLiteral("..")
+            || relative.startsWith(QStringLiteral("../")))
+            return {};
+        return QDir(root).filePath(relative);
+    }
+}
 QJsonObject DownloadManager::list() const
 {
     QJsonArray rows;
     for (const auto& id : m_order) {
         const auto job = m_jobs.value(id);
-        rows.push_back(QJsonObject::fromVariantMap({ { QStringLiteral("id"), id },
-            { QStringLiteral("itemId"), job->itemId }, { QStringLiteral("title"), job->title },
-            { QStringLiteral("option"), job->option }, { QStringLiteral("destination"), job->destination },
-            { QStringLiteral("etag"), QString::fromLatin1(job->etag) },
-            { QStringLiteral("lastModified"), QString::fromLatin1(job->lastModified) },
-            { QStringLiteral("path"), job->path }, { QStringLiteral("temporary"), job->temporary },
-            { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("batch"), job->batch },
-            { QStringLiteral("anyNetwork"), job->anyNetwork }, { QStringLiteral("state"), job->state },
-            { QStringLiteral("error"), job->error }, { QStringLiteral("received"), QString::number(job->received) },
-            { QStringLiteral("total"), QString::number(job->total) } }));
+        rows.push_back(
+            QJsonObject::fromVariantMap({ { QStringLiteral("id"), id }, { QStringLiteral("itemId"), job->itemId },
+                { QStringLiteral("title"), job->title }, { QStringLiteral("option"), job->option },
+                { QStringLiteral("destination"), savedPath(m_dataRoot, job->destination) },
+                { QStringLiteral("etag"), QString::fromLatin1(job->etag) },
+                { QStringLiteral("lastModified"), QString::fromLatin1(job->lastModified) },
+                { QStringLiteral("path"), savedPath(m_dataRoot, job->path) },
+                { QStringLiteral("temporary"), savedPath(m_dataRoot, job->temporary) },
+                { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("batch"), job->batch },
+                { QStringLiteral("anyNetwork"), job->anyNetwork }, { QStringLiteral("state"), job->state },
+                { QStringLiteral("error"), job->error }, { QStringLiteral("received"), QString::number(job->received) },
+                { QStringLiteral("total"), QString::number(job->total) } }));
     }
-    return { { QStringLiteral("version"), listVersion }, { QStringLiteral("destination"), m_destination },
-        { QStringLiteral("jobs"), rows } };
+    return { { QStringLiteral("version"), listVersion },
+        { QStringLiteral("destination"), savedPath(m_dataRoot, m_destination) }, { QStringLiteral("jobs"), rows } };
 }
 bool DownloadManager::persist(int waitMs)
 {
@@ -1909,10 +1942,20 @@ void DownloadManager::restore()
     m_order.clear();
     // Lets go of the list before it looks at the files, on a drive that may be slow.
     const QJsonObject root = openList().root;
-    const QString savedDestination = root.value(QStringLiteral("destination")).toString();
-    if (!savedDestination.isEmpty()
+    const QString savedDestination = restoredPath(m_dataRoot, root.value(QStringLiteral("destination")).toString());
+    if (canChooseFolder() && !savedDestination.isEmpty()
         && (QFileInfo(savedDestination).isAbsolute() || AndroidDownloadStorage::isTree(QUrl(savedDestination))))
         m_destination = savedDestination;
+    // Apple may move the sandbox on update. Only the filename survives,
+    // even when the list still carries an absolute container path.
+    const auto filePath = [this](const QString& path) {
+        if (canChooseFolder())
+            return restoredPath(m_dataRoot, path);
+        const QString name = QFileInfo(path).fileName();
+        if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral(".."))
+            return QString();
+        return QDir(m_destination).filePath(name);
+    };
     QList<std::shared_ptr<Job>> complete, published;
     QHash<QString, QList<std::shared_ptr<Job>>> documents; // By folder, to list each one once.
     for (const auto& value : root.value(QStringLiteral("jobs")).toArray()) {
@@ -1921,14 +1964,15 @@ void DownloadManager::restore()
         job->id = row.value(QStringLiteral("id")).toString();
         job->itemId = row.value(QStringLiteral("itemId")).toString();
         job->title = row.value(QStringLiteral("title")).toString();
-        job->destination = row.value(QStringLiteral("destination")).toString();
+        if (canChooseFolder())
+            job->destination = restoredPath(m_dataRoot, row.value(QStringLiteral("destination")).toString());
         if (job->destination.isEmpty())
             job->destination = m_destination;
         job->etag = row.value(QStringLiteral("etag")).toString().toLatin1();
         job->lastModified = row.value(QStringLiteral("lastModified")).toString().toLatin1();
         job->option = row.value(QStringLiteral("option")).toObject().toVariantMap();
-        job->path = row.value(QStringLiteral("path")).toString();
-        job->temporary = row.value(QStringLiteral("temporary")).toString();
+        job->path = filePath(row.value(QStringLiteral("path")).toString());
+        job->temporary = filePath(row.value(QStringLiteral("temporary")).toString());
         job->metadata = row.value(QStringLiteral("metadata")).toObject().toVariantMap();
         job->batch = row.value(QStringLiteral("batch")).toString();
         job->anyNetwork = row.value(QStringLiteral("anyNetwork")).toBool();

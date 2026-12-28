@@ -324,16 +324,23 @@ void downloadRules(SourceHub& hub, const QString& directory)
     const QStringList copies = setAside(directory, name);
     require(copies.size() == 1 && read(QDir(directory).filePath(copies.front())) == damaged,
         "a damaged download list is set aside");
-    require(QJsonDocument::fromJson(read(path)).object().value("version").toInt() == 2,
+    require(QJsonDocument::fromJson(read(path)).object().value("version").toInt() == 3,
         "a new download list is written after the damaged one");
 }
 
 void jsonSamples(SourceHub& hub, const QString& directory)
 {
     const QString list = QDir(directory).filePath(u"downloads.json"_s);
+    write(list, sample("downloads-3.json"));
+    {
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
+        require(downloads.destination() == QDir(directory).filePath(u"downloads"_s)
+                && downloads.statusFor(u"0123abcd:film"_s).value(u"state"_s) == u"paused"_s,
+            "version 3 resolves paths relative to the current app data folder");
+    }
     write(list, sample("downloads-1.json"));
     {
-        DownloadManager downloads(&hub, directory);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
         const QVariantMap job = downloads.statusFor(u"0123abcd:film"_s);
         require(downloads.jobs().size() == 1 && job.value(u"title"_s) == u"Example Film"_s
                 && job.value(u"state"_s) == u"paused"_s && job.value(u"total"_s).toLongLong() == 2048,
@@ -344,7 +351,7 @@ void jsonSamples(SourceHub& hub, const QString& directory)
     }
     write(list, sample("downloads-2.json"));
     {
-        DownloadManager downloads(&hub, directory);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
         const QVariantMap episode = downloads.statusFor(u"0123abcd:episode-1"_s);
         const QVariantMap gone = downloads.statusFor(u"0123abcd:gone"_s);
         require(downloads.jobs().size() == 2 && episode.value(u"state"_s) == u"queued"_s
@@ -1192,8 +1199,7 @@ void windowsShareLists(const QString& directory)
             save();
             changeDownloadFolder(second, directory);
         }
-        require(
-            QJsonDocument::fromJson(read(list)).object().value("destination") == QDir(directory).filePath("downloads"),
+        require(QJsonDocument::fromJson(read(list)).object().value("destination") == u"./downloads"_s,
             "its own change is saved");
         expect(rows() == QStringList { "kept complete", "done complete", "added complete" }, "the list of downloads");
     }
@@ -1491,7 +1497,7 @@ void aloneWithLocks(const QString& directory, bool impossible)
     require(read(data.filePath("watch-history.json")).contains("Example Film"), "and what was watched");
 
     SourceHub hub(&window.registry);
-    DownloadManager downloads(&hub, directory);
+    DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
     const auto done = downloads.statusFor("done");
     require(done.value("state") == "complete" && done.value("received").toLongLong() == 5
             && !read(list).contains("downloading"),

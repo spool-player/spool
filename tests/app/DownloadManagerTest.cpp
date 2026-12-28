@@ -26,6 +26,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUuid>
 #include <algorithm>
@@ -148,6 +149,79 @@ private:
     }
 #endif
 };
+}
+
+static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie)
+{
+    using namespace Spool;
+    QTemporaryDir root;
+    const auto first = root.filePath("first");
+    const auto second = root.filePath("second");
+    const auto folder = first + "/downloads";
+    const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto partId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString finished = folder + "/Film-" + id + ".mp4";
+    const QString partial = folder + "/More-" + partId + ".mp4";
+    const auto write = [](const QString& name, const QByteArray& bytes) {
+        QFile file(name);
+        require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "write download fixture");
+    };
+    require(root.isValid() && QDir().mkpath(folder), "the first container exists");
+    write(finished, "movie");
+    write(partial + ".part", "half");
+    const QJsonArray jobs { QJsonObject { { "id", id }, { "destination", folder }, { "itemId", movie },
+                                { "title", "Film" }, { "path", finished }, { "state", "complete" } },
+        QJsonObject { { "id", partId }, { "destination", folder }, { "itemId", "other" }, { "path", partial },
+            { "temporary", partial + ".part" }, { "state", "paused" } } };
+    const auto save = [&](const QString& directory, const QJsonArray& rows) {
+        write(directory + "/downloads.json",
+            QJsonDocument(QJsonObject { { "version", 2 }, { "destination", folder }, { "jobs", rows } }).toJson());
+    };
+    const auto previousHome = qgetenv("SPOOL_DATA_HOME");
+    qputenv("SPOOL_DATA_HOME", first.toUtf8());
+    save(first, jobs);
+    const auto storage = DownloadManager::Storage::Private;
+    QString offline;
+    {
+        DownloadManager downloads(&hub, first, nullptr, nullptr, storage);
+        offline = downloads.offlineItemId(id);
+        require(!offline.isEmpty(), "the finished film has an identity");
+        LocalProvider local("spool-downloads", {}, nullptr, downloads.libraryFiles(), first + "/offline-state");
+        local.scan();
+        QCoro::waitFor(local.setItemPlaybackPosition(SourceHub::rawId(offline), 34567));
+    }
+    require(QThreadPool::globalInstance()->waitForDone(10000), "the first launch finishes saving playback progress");
+    require(QDir().rename(first, second), "the app container moves");
+    qputenv("SPOOL_DATA_HOME", second.toUtf8());
+    {
+        DownloadManager downloads(&hub, second, nullptr, nullptr, storage);
+        require(downloads.destination() == second + "/downloads" && downloads.offlineItemId(id) == offline,
+            "a container move keeps the film and its identity under the new default");
+        require(downloads.jobs().last().toMap().value("received").toLongLong() == 4, "a moved part keeps its bytes");
+        LocalProvider local("spool-downloads", {}, nullptr, downloads.libraryFiles(), second + "/offline-state");
+        local.scan();
+        require(QCoro::waitFor(local.fetchItemDetails(SourceHub::rawId(offline))).resumeTicks == 34567,
+            "the film resumes from the same point after an update");
+    }
+    save(second, {});
+    {
+        DownloadManager downloads(&hub, second, nullptr, nullptr, storage);
+        require(downloads.empty() && downloads.destination() == second + "/downloads",
+            "an empty list cannot pin the old container");
+    }
+    qputenv("SPOOL_DATA_HOME", previousHome);
+    if (DownloadManager::mobile())
+        return;
+    const auto third = root.filePath("third");
+    {
+        DownloadManager downloads(&hub, second);
+        downloads.setDestination(QUrl::fromLocalFile(second + "/downloads"));
+        require(!readFile(second + "/downloads.json").contains(second.toUtf8()),
+            "an app-owned destination is saved relative to data");
+    }
+    require(QDir().rename(second, third), "the selectable folder moves with the data");
+    DownloadManager restored(&hub, third);
+    require(restored.destination() == third + "/downloads", "a relative folder follows the data on desktop too");
 }
 
 SPOOL_TEST_MAIN("download-manager")
@@ -421,6 +495,7 @@ export function createSource(config, sourceHost) {
     QObject::connect(&registry, &ProviderRegistry::componentRequested, &app,
         [&](QObject *context) { pickers.push_back(qobject_cast<ProviderUiContext *>(context)); });
     const QString movie = hub.scoped(account, "movie");
+    movedDownloadFolder(hub, movie);
     QString completedId;
     QString completedPath;
     {
@@ -1359,10 +1434,11 @@ export function createSource(config, sourceHost) {
             };
             static int listings = 0;
             {
-                DownloadManager detached(&hub, ledger, nullptr, nullptr, [](const QUrl&, const QStringList&) {
-                    ++listings;
-                    return QHash<QString, QUrl>();
-                });
+                DownloadManager detached(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable,
+                    [](const QUrl&, const QStringList&) {
+                        ++listings;
+                        return QHash<QString, QUrl>();
+                    });
                 require(intact(detached) && detached.statusFor(movie).value("state") == "queued"
                         && saved().value("temporary") == part && saved().value("path") == "Film.mp4",
                     "an unavailable folder preserves unfinished downloads and both names");
@@ -1380,14 +1456,15 @@ export function createSource(config, sourceHost) {
             {
                 // The folder comes back between the start and the transfer.
                 static bool back = false;
-                DownloadManager late(&hub, ledger, nullptr, nullptr, [](const QUrl&, const QStringList& names) {
-                    QHash<QString, QUrl> files;
-                    if (back) {
-                        for (const auto& name : names)
-                            files.insert(name, QUrl("content://fixture/tree/usb/document/" + name));
-                    }
-                    return files;
-                });
+                DownloadManager late(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable,
+                    [](const QUrl&, const QStringList& names) {
+                        QHash<QString, QUrl> files;
+                        if (back) {
+                            for (const auto& name : names)
+                                files.insert(name, QUrl("content://fixture/tree/usb/document/" + name));
+                        }
+                        return files;
+                    });
                 back = true;
                 waitUntil([&] { return late.statusFor(movie).value("state") == "complete"; },
                     "a published file found before its transfer finishes the download");
@@ -1397,14 +1474,15 @@ export function createSource(config, sourceHost) {
                     && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()) > 0,
                 "interrupted publication writes once more");
             list.close();
-            DownloadManager restarted(&hub, ledger, nullptr, nullptr, [](const QUrl& folder, const QStringList& names) {
-                require(folder == QUrl("content://fixture/tree/usb"), "publication uses the original tree");
-                QHash<QString, QUrl> files;
-                for (const auto& name : names)
-                    files.insert(
-                        name, name == "Film.mp4" ? QUrl("content://fixture/tree/usb/document/opaque") : QUrl());
-                return files;
-            });
+            DownloadManager restarted(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable,
+                [](const QUrl& folder, const QStringList& names) {
+                    require(folder == QUrl("content://fixture/tree/usb"), "publication uses the original tree");
+                    QHash<QString, QUrl> files;
+                    for (const auto& name : names)
+                        files.insert(
+                            name, name == "Film.mp4" ? QUrl("content://fixture/tree/usb/document/opaque") : QUrl());
+                    return files;
+                });
             require(intact(restarted), "running and queued downloads can resume and paused downloads stay paused");
             const auto files = restarted.libraryFiles();
             require(restarted.statusFor(movie).value("state") == "complete" && files.size() == 1
@@ -1501,13 +1579,13 @@ export function createSource(config, sourceHost) {
                 }
             };
             {
-                DownloadManager first(&hub, relinkedLedger);
+                DownloadManager first(&hub, relinkedLedger, nullptr, nullptr, DownloadManager::Storage::Selectable);
                 require(playableOffline(first), "offline id resolves through the symlinked folder");
                 // Anything the first launch records must not pin its target.
                 first.setDestination(QUrl::fromLocalFile(destination));
             }
             require(QFile::remove(link) && QFile::link(secondTarget, link), "download folder link moves");
-            DownloadManager second(&hub, relinkedLedger);
+            DownloadManager second(&hub, relinkedLedger, nullptr, nullptr, DownloadManager::Storage::Selectable);
             // Let the launch's background resolve land before the play.
             QElapsedTimer settle;
             settle.start();
@@ -1546,7 +1624,7 @@ export function createSource(config, sourceHost) {
         QFile list(QDir(ledger).filePath("downloads.json"));
         require(list.open(QIODevice::WriteOnly) && list.write(ledgerBytes) > 0, "unmounted download ledger");
         list.close();
-        DownloadManager unmounted(&hub, ledger);
+        DownloadManager unmounted(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
         require(unmounted.jobs().size() == 1, "the unmounted download is listed");
         const auto id = job.value("id").toString();
         const auto before = unmounted.jobs().first().toMap();
@@ -1573,7 +1651,7 @@ export function createSource(config, sourceHost) {
         require(sidecar.open(QIODevice::WriteOnly), "create download metadata");
         sidecar.close();
         require(QDir().rename(folder, detached), "disconnect before opening Downloads");
-        DownloadManager openList(&hub, ledger);
+        DownloadManager openList(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
         openList.open();
         require(openList.libraryFiles().isEmpty(), "the drive is missing when Downloads opens");
         require(QDir().rename(detached, folder), "reconnect while Downloads stays open");
@@ -1601,7 +1679,7 @@ export function createSource(config, sourceHost) {
                     > 0,
             "missing document ledger");
         list.close();
-        DownloadManager missing(&hub, ledger);
+        DownloadManager missing(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
         require(missing.jobs().size() == 1, "the missing document can be managed");
         missing.remove(id);
         require(missing.jobs().isEmpty() && missing.statusFor("missing").isEmpty(),
