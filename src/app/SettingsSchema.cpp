@@ -877,7 +877,11 @@ const QVector<SettingSpec>& settingSpecs()
             SettingSpec { "home/hiddenProviderIds", "Accounts", "Providers on Home", "", SettingType::Action, "",
                 SettingTarget::External, SettingNormalizer::String },
 
+#ifdef Q_OS_TVOS
+            pageSpec("action/exportDiagnostics", "Diagnostics", "View diagnostics", "", SettingType::Action),
+#else
             pageSpec("action/exportDiagnostics", "Diagnostics", "Export diagnostics", "", SettingType::Action),
+#endif
             pageSpec("action/clearLogs", "Diagnostics", "Clear logs", "", SettingType::Action),
             selectSpec("diagnostics/mpvLogLevel", "Diagnostics", "mpv log level",
                 "Changes mpv logging immediately. Trace enables curl request tracing for newly opened transfers",

@@ -35,6 +35,8 @@
      "reaches": "Keychain round trip and sandbox persistence in a fresh tvOS process"}
   ],
   "host": {
+    "tests/common/DiagnosticRedactionTest.cpp": "redaction uses the preview and a supplied log folder. The state-files selector exercises the platform report path",
+    "tests/diagnostics/SupportReportTest.cpp": "tests the contents in memory. The state-files selector writes the report in the mobile sandbox",
     "tests/app/AppControllerTest.cpp": "queue, remote and browse logic has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
     "tests/app/GroupPlaybackPolicyTest.cpp": "group policy has no Apple mobile branch; it builds a PlayerController only to give the group controller one",
     "tests/common/UserErrorFormatterTest.cpp": "error wording has no Apple mobile branch; it builds a ProviderStore only to send its problem",

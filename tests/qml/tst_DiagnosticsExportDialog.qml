@@ -284,6 +284,19 @@ TestCase {
         tryVerify(() => view.contentY > 0, 2000, "the wheel scrolls the report")
     }
 
+    function test_previewOnly() {
+        openDialog(profiles[2])
+        const dialog = dialogLoader.item
+        dialog.confirmText = ""
+        verify(!findChild(dialog, "diagnosticsExportConfirm").visible)
+        compare(dialog.buttons.length, 1)
+        keyClick(Qt.Key_Right)
+        verify(findChild(dialog, "diagnosticsExportCancel").activeFocus)
+        keyClick(Qt.Key_Return)
+        compare(acceptedCalls, 0)
+        compare(dismissedCalls, 1)
+    }
+
     function test_remoteReachesBothButtons() {
         openDialog(profiles[2])
         const cancel = findChild(dialogLoader.item, "diagnosticsExportCancel")

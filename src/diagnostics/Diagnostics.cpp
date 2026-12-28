@@ -454,7 +454,9 @@ QString supportReportPreview()
 
 QString saveSupportReport()
 {
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
+    QString directory = QDir::tempPath();
+#elif defined(Q_OS_ANDROID)
     QString directory = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
 #else
     QString directory = appStorageLocation(QStandardPaths::DocumentsLocation);

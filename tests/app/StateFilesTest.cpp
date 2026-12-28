@@ -2455,6 +2455,11 @@ SPOOL_TEST_MAIN("state-files")
     require(QFileInfo(report).absolutePath() == data && QFileInfo(report).size() > 0,
         "diagnostics export writes a report under the writable tvOS data root");
     QFile::remove(report);
+#elif defined(Q_OS_IOS)
+    const auto report = Diagnostics::saveSupportReport();
+    require(QFileInfo(report).absoluteDir() == QDir::temp() && QFileInfo(report).size() > 0,
+        "the iOS share sheet gets a temporary file");
+    QFile::remove(report);
 #endif
     downloadRules(hub, directory(u"downloads-rules"_s));
     jsonSamples(hub, directory(u"samples"_s));

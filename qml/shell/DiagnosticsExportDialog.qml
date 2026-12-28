@@ -23,7 +23,7 @@ OverlayDialog {
     Accessible.role: Accessible.Dialog
     Accessible.name: title
 
-    readonly property var buttons: [cancelButton, confirmButton]
+    readonly property var buttons: confirmButton.visible ? [cancelButton, confirmButton] : [cancelButton]
 
     function scrollBy(delta) {
         wheel.stopScrolling()
@@ -55,14 +55,14 @@ OverlayDialog {
             return true
         }
         if (InputKeys.isHorizontal(key)) {
-            InputKeys.focus(key === Qt.Key_Left ? cancelButton : confirmButton)
+            InputKeys.focus(key === Qt.Key_Left || !confirmButton.visible ? cancelButton : confirmButton)
             return true
         }
         return InputKeys.isAccept(key)
     }
 
     function activate() {
-        if (confirmButton.activeFocus)
+        if (confirmButton.visible && confirmButton.activeFocus)
             accepted()
         else
             dismissed()
@@ -174,6 +174,7 @@ OverlayDialog {
         ActionButton {
             id: confirmButton
             objectName: "diagnosticsExportConfirm"
+            visible: root.confirmText.length > 0
             Layout.fillWidth: buttonRow.columns === 1
             Layout.minimumWidth: 0
             Layout.maximumWidth: buttonRow.available
