@@ -90,7 +90,7 @@ public:
     QHash<QString, QList<QString>> dates;
     bool away = false;
     qint64 clockMs = 0; // ahead of this device
-    QHash<QString, int> refuses; // status by what is asked
+    QHash<QString, int> refuses; // status by what is asked: "item", or "item:m1"
     std::function<void(const QString&)> onRequest; // before the answer: "item:m1"
     qint64 runtime = 60 * kSecond;
 
@@ -126,7 +126,7 @@ private:
         const QUrlQuery query(url);
         const QString id = query.queryItemValue(QStringLiteral("id"), QUrl::FullyDecoded);
         QByteArray body = "{}";
-        const int status = refuses.value(what, 200);
+        const int status = refuses.value(what + ':' + id, refuses.value(what, 200));
         if (const auto act = onRequest)
             act(what + ':' + id);
         if (what == "pastPlays") {
@@ -1584,6 +1584,38 @@ void interruptedGivesWay()
         "a place cleared since stays cleared, and the others are told");
 }
 
+// One title its server will not show says nothing about the rest of the account.
+void interruptedRefused()
+{
+    QTemporaryDir directory;
+    Server server;
+    QStringList sent;
+    server.pastPlays = [&](const QJsonArray& plays) {
+        QJsonArray results;
+        for (const auto& play : plays) {
+            sent.append(play.toObject()["itemId"].toString());
+            results.append("applied");
+        }
+        return results;
+    };
+    server.away = true;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        for (const QString id : { "gone", "odd", "film" })
+            run.outbox().add(run.at(id, 30, now()), 1, true);
+        require(run.waiting().size() == 3, "all three places reached disk");
+    }
+    server.refuses = { { "item:gone", 404 }, { "item:odd", 402 } };
+    server.away = false;
+    Run next(directory, server);
+    next.backUntil([&] { return sent.contains("film"); }, "the title that can be told is told");
+    waitUntil([&] { return next.waiting() == QStringList { "odd" }; }, "a refusal for good ends, another waits");
+    server.refuses.clear();
+    next.backUntil([&] { return next.waiting().isEmpty(); }, "and is told later");
+    require(sent == QStringList { "film", "odd" }, "each is told once");
+}
+
 void recoveredStream(bool dated, bool resume)
 {
     QTemporaryDir directory;
@@ -1684,6 +1716,7 @@ SPOOL_TEST_MAIN("play-outbox")
     recoveredStream(true, false);
     recoveredStream(false, true);
     interruptedGivesWay();
+    interruptedRefused();
     progressAcrossTransferHandoff();
     removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);

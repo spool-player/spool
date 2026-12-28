@@ -380,8 +380,17 @@ QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vecto
     for (const auto& entry : entries) {
         if (entry.account != account)
             continue;
-        if (!entry.checkpoint || co_await check(entry))
-            plays.push_back(entry.play);
+        try {
+            if (!entry.checkpoint || co_await check(entry))
+                plays.push_back(entry.play);
+        } catch (const std::exception& error) {
+            const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
+            if (offline(error) || (UserErrorFormatter::mayPass(family) && family != UserErrorFormatter::Family::Other))
+                throw;
+            // One title's own trouble does not hold up the rest.
+            if (guard && !UserErrorFormatter::mayPass(family))
+                settle(entry.play);
+        }
         if (!guard)
             co_return false;
     }
