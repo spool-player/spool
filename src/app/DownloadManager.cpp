@@ -1169,12 +1169,12 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
         return;
     }
-    if (document && (job->file.isSequential() || !job->file.seek(0) || job->file.size() != job->received)) {
+    if (document && (job->file.isSequential() || !job->file.seek(0))) {
         finish(job, tr("This folder couldn’t resume the download. Try again to restart it."));
         return;
     }
-    if (!document)
-        job->received = job->file.size();
+    // A card absent at startup may hold a different prefix from our last checkpoint.
+    job->received = job->file.size();
     // Appending without a usable validator risks mixing different representations.
     if (job->received > 0 && job->etag.isEmpty() && job->lastModified.isEmpty()) {
         if (!job->file.resize(0)) {

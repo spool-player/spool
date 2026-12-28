@@ -767,9 +767,53 @@ export function createSource(config, sourceHost) {
                     == "bytes=" + QByteArray::number(length) + '-',
             "the resolver reopens a document without truncating its prefix");
 
-        for (const auto& tree : { "pipe", "changed" }) {
-            folder(tree);
-            const QByteArray name = QByteArray("resume-document-") + tree;
+        {
+            folder("card");
+            const auto film = start("resume-document-card");
+            const auto id = idFor(film);
+            const auto list = QDir(ledger).filePath("downloads.json");
+            const auto snapshot = readFile(list);
+            const auto row = manifestRow(id);
+            const QUrl part(row.value("temporary").toString());
+            downloads.reset();
+            const auto offset = readFile(part.toString(QUrl::FullyEncoded)).size();
+            require(
+                offset > row.value("received").toString().toLongLong(), "the card holds more than the last checkpoint");
+            QFile saved(list);
+            require(saved.open(QIODevice::WriteOnly) && saved.write(snapshot) == snapshot.size(),
+                "restore the last checkpoint before the interruption");
+            saved.close();
+            // The file-backed provider hides the document while the card is out.
+            const auto hidden = AndroidDownloadStorage::renameFile(part, "away-" + id);
+            require(!hidden.isEmpty(), "disconnect the card");
+            downloads = std::make_unique<DownloadManager>(&hub, ledger);
+            ended(film);
+            require(stateOf(film) == "failed" && manifestRow(id).value("temporary") == row.value("temporary"),
+                "the missing card keeps the saved document address");
+            require(AndroidDownloadStorage::renameFile(hidden, row.value("path").toString() + ".part") == part,
+                "restore the card at the same document address");
+            downloads->retry(id);
+            ended(film);
+            require(stateOf(film) == "complete" && requests["/resume-document-card.mp4"].size() == 2
+                    && requests["/resume-document-card.mp4"].last().value("range").toByteArray()
+                        == "bytes=" + QByteArray::number(offset) + '-'
+                    && completedBytes(film) == media,
+                "Try again uses the card's actual prefix after an interrupted download");
+        }
+        {
+            folder("changed");
+            const auto film = start("resume-document-short");
+            downloads->pause(idFor(film));
+            const auto saved = downloads->statusFor(film).value("received").toLongLong();
+            downloads->resume(idFor(film));
+            require(completedBytes(film) == media
+                    && requests["/resume-document-short.mp4"].last().value("range").toByteArray()
+                        == "bytes=" + QByteArray::number(saved - 1) + '-',
+                "a card that lost the last byte resumes at its shorter length");
+        }
+        {
+            folder("pipe");
+            const QByteArray name("resume-document-pipe");
             const QString interrupted = start(name);
             downloads->pause(idFor(interrupted));
             downloads->resume(idFor(interrupted));
@@ -777,7 +821,7 @@ export function createSource(config, sourceHost) {
             const auto row = downloads->statusFor(interrupted);
             require(stateOf(interrupted) == "failed" && row.value("received").toLongLong() == 0
                     && row.value("error").toString().contains("restart") && requests["/" + name + ".mp4"].size() == 1,
-                "a pipe or changed length resets the partial download before requesting more bytes");
+                "a pipe resets the partial download before requesting more bytes");
             downloads->retry(idFor(interrupted));
             require(completedBytes(interrupted) == media
                     && requests["/" + name + ".mp4"].last().value("range").toByteArray().isEmpty(),
