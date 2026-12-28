@@ -19,6 +19,7 @@
 #include "media/MediaTypes.h"
 #include "models/WatchHistoryModel.h"
 #include "platform/CredentialStore.h"
+#include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
 #include "player/PlayQueueController.h"
 #include "provider/ProviderRegistry.h"
@@ -73,6 +74,14 @@ struct StateFileTestAccess {
 
 namespace {
 using SpoolTests::require;
+
+// DownloadManager::restore leaves the inventory alone on tvOS, where
+// televisionFolders() cannot supply a removable drive.
+#ifdef Q_OS_TVOS
+constexpr bool hasDownloads = false;
+#else
+constexpr bool hasDownloads = true;
+#endif
 
 const QString account = u"0123abcd-0000-4000-8000-000000000001"_s;
 
@@ -329,7 +338,7 @@ void downloadRules(SourceHub& hub, const QString& directory)
         "a new download list is written after the damaged one");
 }
 
-void jsonSamples(SourceHub& hub, const QString& directory)
+void downloadSamples(SourceHub& hub, const QString& directory)
 {
     const QString list = QDir(directory).filePath(u"downloads.json"_s);
     write(list, sample("downloads-1.json"));
@@ -473,7 +482,10 @@ void jsonSamples(SourceHub& hub, const QString& directory)
         require(missing(0) == "file", "a file known to be gone stays so while the folder is read again");
         SpoolTests::waitUntil([&] { return listings == 2; }, "reopening Downloads reads the folder again");
     }
+}
 
+void historySample(const QString& directory)
+{
     const QString path = QDir(directory).filePath(u"watch-history.json"_s);
     write(path, sample("watch-history-1.json"));
     WatchHistoryModel history(path);
@@ -1485,7 +1497,7 @@ void windowsShareLists(const QString& directory, const QDir& folder)
         require(saved.value("resumeTicks").toString() == u"1234"_s, "the second window's own change is saved");
         expect(saved.value("favorite").toBool(), "a favourite among files on this device");
     }
-    {
+    if (hasDownloads) {
         const auto list = QDir(directory).filePath("downloads.json");
         const auto rows = [&] {
             QStringList items;
@@ -1700,6 +1712,8 @@ void windowsTakeTurns(const QString& directory, const QDir& folder)
     };
     using Storage = DownloadManager::Storage;
     for (const auto storage : { Storage::Selectable, Storage::Private, Storage::Purgeable }) {
+        if (!hasDownloads && storage != Storage::Selectable)
+            continue;
         write(part, "part");
         write(failed, "failed");
         write(watched, "film");
@@ -2765,8 +2779,10 @@ SPOOL_TEST_MAIN("state-files")
     lockRules(directory("locks"));
     aloneWithLocks(directory("old-locks"), false);
     aloneWithLocks(directory("no-locks"), true);
-    downloadNeedsSignIn(directory("needs-sign-in"), downloadFolder);
-    oneWindowDownloads(directory("one-window-downloads"));
+    if (hasDownloads) {
+        downloadNeedsSignIn(directory("needs-sign-in"), downloadFolder);
+        oneWindowDownloads(directory("one-window-downloads"));
+    }
     windowsTakeTurns(directory("take-turns"), downloadFolder);
     waitsForAnotherProcess(directory("another-process"));
     signInDuringRemoval(directory("sign-in-during-removal"));
@@ -2780,10 +2796,18 @@ SPOOL_TEST_MAIN("state-files")
     SourceHub hub(&registry);
 #ifdef Q_OS_TVOS
     qunsetenv("SPOOL_DATA_HOME");
-    const auto destination = DownloadManager(&hub, directory("tv-downloads")).destination();
+    const auto folder = directory("tv-downloads");
+    const auto list = QDir(folder).filePath(u"downloads.json"_s);
+    const auto saved = sample("downloads-2.json");
+    write(list, saved);
+    {
+        DownloadManager downloads(&hub, folder);
+        require(downloads.destination().isEmpty() && downloads.empty(), "Apple TV leaves saved downloads offline");
+    }
+    require(read(list) == saved, "Apple TV leaves the saved download list untouched");
     qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
     const auto data = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath(u"data"_s);
-    require(destination == QDir(data).filePath(u"downloads"_s), "downloads use the writable tvOS data root");
+    require(persistentDataRoot() == data, "tvOS keeps state under the writable cache root");
     const auto report = Diagnostics::saveSupportReport();
     require(QFileInfo(report).absolutePath() == data && QFileInfo(report).size() > 0,
         "diagnostics export writes a report under the writable tvOS data root");
@@ -2795,6 +2819,9 @@ SPOOL_TEST_MAIN("state-files")
     QFile::remove(report);
 #endif
     downloadRules(hub, directory(u"downloads-rules"_s));
-    jsonSamples(hub, directory(u"samples"_s));
+    const auto samples = directory(u"samples"_s);
+    if (hasDownloads)
+        downloadSamples(hub, samples);
+    historySample(samples);
     return 0;
 }
