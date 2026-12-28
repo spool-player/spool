@@ -740,6 +740,21 @@ export function createSource(config, sourceHost) {
         require(questions == 2 && opened == 3, "unsafe links never reach the browser");
     }
 #endif
+#ifdef Q_OS_TVOS
+    {
+        // televisionFolders() has no removable storage on tvOS.
+        DownloadManager downloads(&hub, root.path());
+        require(!DownloadManager::supported() && !downloads.available() && !downloads.canChooseFolder()
+                && !downloads.askDestination() && DownloadManager::destinationChoices().isEmpty(),
+            "Apple TV offers no download folder");
+        const auto options = hub.downloadOptions(movie);
+        require(!options.isEmpty(), "the source offers a movie to download");
+        downloads.start(movie, options.front().toMap());
+        require(downloads.empty() && !QFile::exists(root.filePath("downloads.json")),
+            "Apple TV refuses the transfer without creating a download list");
+        return 0;
+    }
+#endif
     reclaimedDownloads(hub, movie);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Selectable);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Private);
