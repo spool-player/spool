@@ -786,11 +786,11 @@ int supervise(QCoreApplication& app)
     if (filter.isEmpty() && workers > 1) {
         qsizetype nextLong = 0;
         for (const char *name :
-            { "script-runtime", "provider-store", "download-manager", "play-sequences", "play-problem-start",
-                "play-problem-recovery", "app-stop-and-retry", "play-outbox-history", "play-outbox-reconnect",
-                "group-playback-controller", "app-state-refresh", "app-source-state", "remote-targets", "state-files",
-                "play-outbox-shutdown", "app-browse-and-queue", "settings-sync-controller", "live-tv-models",
-                "live-tv-app", "audio-filters-lavfi", "content-model-controller", "source-hub-speed-test" }) {
+            { "script-runtime", "download-manager", "play-sequences", "play-problem-start", "play-problem-recovery",
+                "app-stop-and-retry", "play-outbox-history", "play-outbox-reconnect", "group-playback-controller",
+                "app-state-refresh", "app-source-state", "remote-targets", "state-files", "play-outbox-shutdown",
+                "app-browse-and-queue", "settings-sync-controller", "live-tv-models", "live-tv-app",
+                "audio-filters-lavfi", "content-model-controller", "source-hub-speed-test", "provider-store" }) {
             const auto index = pending.indexOf(QLatin1String(name));
             if (index >= 0)
                 pending.move(index, nextLong++);
