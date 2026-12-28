@@ -3,7 +3,6 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -103,8 +102,7 @@ bool StateFile::saveWith(const QJsonObject& changed, const std::function<bool(QS
     // On Windows a reader can keep the target from being replaced even
     // while we hold the write lock. A failed commit discards the temporary
     // file, so write the same bytes again, briefly, under that same lock.
-    QElapsedTimer elapsed;
-    elapsed.start();
+    // Five tries, however long one takes: a slow disk must not use them up.
     for (int pauseMs = 10;; pauseMs *= 2) {
         QSaveFile file(m_path);
         if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
@@ -112,7 +110,7 @@ bool StateFile::saveWith(const QJsonObject& changed, const std::function<bool(QS
             return false;
         if (commit(file))
             return true;
-        if (file.error() != QFileDevice::RenameError || elapsed.elapsed() + pauseMs > 200)
+        if (file.error() != QFileDevice::RenameError || pauseMs > 80)
             return false;
         QThread::msleep(pauseMs);
     }
