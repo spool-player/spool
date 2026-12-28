@@ -115,6 +115,10 @@ void subtitleTextStyleOptions()
             && mpv_set_option_string(handle, "ao", "null") >= 0,
         "subtitle options need an isolated headless mpv handle");
     const bool releaseSupported = mpv_set_option_string(handle, "sub-sdf-release", "no") >= 0;
+#ifdef SPOOL_MPV_SUB_SDF_RELEASE
+    require(bool(SPOOL_MPV_SUB_SDF_RELEASE) == releaseSupported,
+        "webOS bitmap release support must match the pinned player");
+#endif
     require((indexOf(options, "sub-sdf-release") >= 0) == releaseSupported,
         "only send bitmap release to players that support it");
     if (releaseSupported) {

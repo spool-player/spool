@@ -200,14 +200,15 @@ namespace {
 
     void boundNetworkPoints(NetworkPoints& points)
     {
-        while (points.size() > 64) {
-            auto oldest = points.begin();
-            for (auto it = points.begin(); it != points.end(); ++it)
-                if (it.value().value(QStringLiteral("updated-at-ms")).toLongLong()
-                    < oldest.value().value(QStringLiteral("updated-at-ms")).toLongLong())
-                    oldest = it;
-            points.erase(oldest);
-        }
+        // Keep the completed curve (at most eight points) for its full lifetime.
+        // Otherwise a busy stream can evict it and trigger another idle test.
+        const auto priority = [](const QVariantMap& point) {
+            const bool completed = point.value(QStringLiteral("source")).toInt() == 1
+                && !point.value(QStringLiteral("lower-bound")).toBool();
+            return std::pair { completed, point.value(QStringLiteral("updated-at-ms")).toLongLong() };
+        };
+        while (points.size() > 64)
+            points.erase(std::ranges::min_element(points, {}, priority));
     }
 
     int networkMedium()
@@ -2354,7 +2355,8 @@ bool ProviderRegistry::speedTestRecent(const QString& accountId) const
         [&](const QVariant& point) {
             const auto sample = point.toMap();
             return sample.value(QStringLiteral("source")).toInt() == 1
-                && sample.value(QStringLiteral("updated-at-ms")).toLongLong() > since;
+                && (!sample.value(QStringLiteral("lower-bound")).toBool()
+                    || sample.value(QStringLiteral("updated-at-ms")).toLongLong() > since);
         });
 }
 

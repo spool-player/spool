@@ -193,6 +193,16 @@ if(TARGET PkgConfig::MPV AND NOT CMAKE_CROSSCOMPILING AND EXISTS "${MPV_ACTIVE_S
     set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${mpv_check}")
 endif()
 
+if(SPOOL_WEBOS OR TARGET check-mpv-revision)
+    # webOS must know this before the player thread loads libmpv.
+    set(mpv_options "${MPV_ACTIVE_SOURCE_DIR}/options/options.c")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mpv_options}")
+    file(STRINGS "${mpv_options}" mpv_sub_sdf_release LIMIT_COUNT 1 REGEX "\"sub-sdf-release\"")
+    list(LENGTH mpv_sub_sdf_release has_sub_sdf_release)
+    set_property(SOURCE src/player/MpvOptionProfile.cpp tests/player/MpvOptionProfileTest.cpp
+        APPEND PROPERTY COMPILE_DEFINITIONS SPOOL_MPV_SUB_SDF_RELEASE=${has_sub_sdf_release})
+endif()
+
 # Core never includes src/providers/ (native providers); every media source
 # is reached through src/provider/. tools/check-module-seam.sh enforces it
 # as the module-seam test.
@@ -1453,7 +1463,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     # spool-tests spawns SPOOL_TEST_WORKERS parallel child processes, so reserve
     # its processor slots to stop CTest from oversubscribing the runner.
     # High COST runs native unit tests first before long transport suites.
-    add_test(NAME traditional-native COMMAND spool-tests --run-all --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
+    # The limit only ends a hang, as for the window tests. Windows needs over
+    # two minutes for app-controller on an ordinary runner.
+    add_test(NAME traditional-native COMMAND spool-tests --run-all --timeout-ms 600000 --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
     set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}"
         PROCESSORS "${SPOOL_TRADITIONAL_PROCESSORS}" COST 500 TIMEOUT 0)
     add_test(NAME bundled-jellyfin-interpreter-explicit-fixture

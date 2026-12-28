@@ -1004,7 +1004,7 @@ bool MpvOptionProfile::supportsBitmapRelease()
 #ifdef SPOOL_WEBOS
     // The package carries the mpv it was built with. Asking would load libmpv
     // on the GUI thread, before the player has prepared it in the background.
-    return true;
+    return SPOOL_MPV_SUB_SDF_RELEASE;
 #else
     // Settings can open before the first player exists. Probe once without
     // initializing playback or reading the user's mpv configuration.

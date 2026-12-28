@@ -364,6 +364,9 @@ export function createSource(configuration) {
                         .toDouble()
                     == 30'000'000,
             "sixteen-request playback supplies learning and the last observed count");
+        const auto beforePlayback = QDateTime::currentMSecsSinceEpoch();
+        waitUntil([&] { return QDateTime::currentMSecsSinceEpoch() > beforePlayback; },
+            "playback samples must be newer than the completed probe");
         QVariantList full;
         for (int index = 0; index < 64; ++index)
             full.append(transportSample(10'000'000 + index * 1000, 1, 30, 0, 256 * 1024 + index * 64 * 1024));
@@ -373,6 +376,8 @@ export function createSource(configuration) {
         const auto learnedNj = hub.playback()->playbackNetworkProfile();
         require(learnedNj.value("transport-samples").toList().size() == 64,
             "an origin retains at most 64 effective profiles after merging new evidence");
+        require(registry.speedTestRecent(nj) && learnedNj.value("measured-bitrate").toLongLong() == 720'000'000,
+            "64 newer playback samples must retain the completed speed test and its peak");
         full.append(transportSample(11'000'000, 2, 30));
         bounded["stream-id"] = 7;
         bounded["transport-samples"] = full;
@@ -399,6 +404,7 @@ export function createSource(configuration) {
         QCoro::waitFor(registry.restore());
         hub.setPlaybackActive(true);
         waitUntil([&] { return hub.sources().size() == 3; }, "accounts restore after process lifetime");
+        require(registry.speedTestRecent(nj), "the completed speed test survives a restart after playback");
         hub.setMetered(true);
         require(hub.speedTestDescription().contains("Connection speed"), "metered startup keeps saved limits");
         int automatic = 0;
@@ -624,13 +630,15 @@ export function createSource(configuration) {
         hub.setPlaybackActive(true);
         waitUntil([&] { return hub.sources().size() == 3; }, "accounts restore with an earlier evening's speed");
         require(hub.speedTestDescription().contains("Connection speed: 2.6 Mbps"), "it still counts until then");
+        require(registry.speedTestRecent(melbourne), "a completed speed test still counts after two hours");
         bool again = false;
         QObject::connect(&hub, &SourceHub::accountEvent, &hub, [&](const QString& account, const QString& type) {
             again |= account == melbourne && type == "probeFinished";
         });
         hub.setPlaybackActive(false);
+        hub.refreshSpeedTests();
         waitUntil([&] { return again && hub.speedTestDescription().contains("Connection speed: 168 Mbps"); },
-            "a speed from hours ago is measured again and gives way to the better one");
+            "an explicit refresh replaces the earlier speed with the better one");
     }
     return 0;
 }
