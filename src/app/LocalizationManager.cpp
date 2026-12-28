@@ -93,13 +93,18 @@ QString LocalizationManager::displayNameFor(const QString& localeTag) const
     return QLocale(localeTag).nativeLanguageName();
 }
 
+QLocale LocalizationManager::formattingLocale(const QLocale& system, const QLocale& texts)
+{
+    // Keep regional overrides such as a 24-hour clock, but never mix
+    // scripts or month names from another language into the catalog.
+    return system.language() == texts.language() ? system : texts;
+}
+
 void LocalizationManager::applyLocale(const QString& localeTag)
 {
     const QString normalized = supportedLocale(localeTag);
-    // A named catalog locale drops the system's regional overrides, including
-    // the short clock format used by the guide and the player.
     const QLocale locale(normalized);
-    QLocale::setDefault(m_useSystem ? QLocale::system() : locale);
+    QLocale::setDefault(m_useSystem ? formattingLocale(QLocale::system(), locale) : locale);
 
     qApp->removeTranslator(&m_translator);
     const QString resourcePath = QStringLiteral(":/i18n/spool_%1.qm").arg(locale.name());

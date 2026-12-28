@@ -5,6 +5,7 @@
 #include "TestRequire.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QFile>
 #include <QLocale>
 #include <QPointer>
@@ -180,6 +181,16 @@ void localeTagsNormalize()
 
 void persistedAndSystemLocalesResolve()
 {
+    const QLocale us(QStringLiteral("en_US")), british(QStringLiteral("en_GB"));
+    require(LocalizationManager::formattingLocale(british, us) == british,
+        "English texts retain the British system clock and dates");
+    for (const auto& system : { QLocale::c(), QLocale(QStringLiteral("ar_EG")), QLocale(QStringLiteral("ja_JP")) }) {
+        const auto chosen = LocalizationManager::formattingLocale(system, us);
+        require(chosen.toString(QTime(21, 45), QLocale::ShortFormat) == us.toString(QTime(21, 45), QLocale::ShortFormat)
+                && chosen.toString(QDate(2026, 12, 8), QLocale::ShortFormat)
+                    == us.toString(QDate(2026, 12, 8), QLocale::ShortFormat),
+            "a system without English uses the clock and dates of the English texts");
+    }
     for (const QString& saved : { QStringLiteral("en_GB"), QStringLiteral("en_AU"), QStringLiteral("fr-FR"), QString(),
              QStringLiteral("system") }) {
         QSettings().setValue(QStringLiteral("i18n/locale"), saved);
@@ -192,8 +203,8 @@ void persistedAndSystemLocalesResolve()
         require(manager.currentLocale() == expected, "startup did not resolve the stored/system locale");
         require(manager.useSystemLocale() == system, "startup selected the wrong system mode");
         if (system)
-            require(QLocale().timeFormat(QLocale::ShortFormat) == QLocale::system().timeFormat(QLocale::ShortFormat),
-                "the system clock keeps its short time format even with a fallback catalog");
+            require(QLocale() == LocalizationManager::formattingLocale(QLocale::system(), QLocale(expected)),
+                "startup uses the regional formats for the selected texts");
     }
 }
 
@@ -237,7 +248,7 @@ void switchingSignalsAndLifetime()
             : QLocale::system().name() == QLatin1String("en_AU")                    ? QStringLiteral("en-AU")
                                                                                     : QStringLiteral("en-US");
         require(manager->currentLocale() == expected, "system selection did not use the supported fallback");
-        require(QLocale().timeFormat(QLocale::ShortFormat) == QLocale::system().timeFormat(QLocale::ShortFormat),
+        require(QLocale() == LocalizationManager::formattingLocale(QLocale::system(), QLocale(expected)),
             "switching back to System restores the viewer’s clock");
         manager->useSystemDefault();
         require(signalCount == before + 2, "direct system selection did not notify exactly once");
