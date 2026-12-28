@@ -197,6 +197,36 @@ public class SpoolActivity extends QtActivity {
             && (provider.pathPermissions == null || provider.pathPermissions.length == 0);
     }
 
+    // A storage provider can throw even for an advertised operation. Return
+    // failure to the download manager without leaving an exception in JNI.
+    public static Uri createDownload(ContentResolver resolver, Uri tree, String mime, String name)
+    {
+        try {
+            final Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+            return DocumentsContract.createDocument(resolver, parent, mime, name);
+        } catch (IOException | RuntimeException refused) {
+            return null;
+        }
+    }
+
+    public static Uri renameDownload(ContentResolver resolver, Uri document, String name)
+    {
+        try {
+            return DocumentsContract.renameDocument(resolver, document, name);
+        } catch (IOException | RuntimeException refused) {
+            return null;
+        }
+    }
+
+    public static boolean deleteDownload(ContentResolver resolver, Uri document)
+    {
+        try {
+            return DocumentsContract.deleteDocument(resolver, document);
+        } catch (IOException | RuntimeException refused) {
+            return false;
+        }
+    }
+
     public static boolean canRenameDownload(ContentResolver resolver, Uri document)
     {
         final String[] columns = { DocumentsContract.Document.COLUMN_FLAGS };
