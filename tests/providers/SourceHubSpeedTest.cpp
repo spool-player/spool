@@ -326,6 +326,15 @@ export function createSource(configuration) {
         require(probe(1'000'000, true), "a timed-out probe is a lower bound");
         require(registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 320'000'000,
             "a partial result cannot lower a known sustained speed or apply a quality discount to its display");
+        require(probe(1'000'000)
+                && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 320'000'000,
+            "one completed slow probe cannot lower a known speed");
+        require(probe(1'000'000)
+                && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 96'000'000,
+            "a second completed slow probe confirms a drop");
+        require(probe(40'000'000)
+                && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 320'000'000,
+            "an improved measurement applies immediately");
         hub.playback()->updatePlaybackNetworkProfile(njOrigin, feedback(3, 8'000'000, 4));
         require(hub.playback()->playbackNetworkProfile().value("last-selected-requests").toInt() == 4,
             "profile reports the actual count even when a probe demonstrated a faster count");
@@ -450,7 +459,7 @@ export function createSource(configuration) {
             "learning storage contains only endpoint hashes and numeric data, not addresses or credentials");
         auto profiles = root.value("networkProfiles").toObject();
         melbourneEndpoint = root.value("networkEndpoints").toObject().value(melbourne).toString();
-        require(profiles.value(melbourneEndpoint).toObject().value("format").toInt() == 2,
+        require(profiles.value(melbourneEndpoint).toObject().value("format").toInt() == 3,
             "the learned payload format is stored on each origin, independent of the account envelope");
         const QString njEndpoint = root.value("networkEndpoints").toObject().value(nj).toString();
         require(profiles.value(njEndpoint).toObject().value("transport-samples").toArray().size() == 64,

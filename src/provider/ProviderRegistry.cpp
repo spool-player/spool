@@ -67,6 +67,7 @@ namespace {
             "ProviderRegistry", "Spool couldn’t save this sign-in to the system credential store.");
     }
 
+    constexpr int kNetworkProfileFormat = 3;
     constexpr qint64 kNetworkMaxAge = 24LL * 60 * 60 * 1000;
 
     // Provider-supplied text shown on one line (account label or detail):
@@ -216,7 +217,7 @@ namespace {
     NetworkPoints networkPoints(const QVariantMap& saved, qint64 now)
     {
         NetworkPoints points;
-        if (!networkInteger(saved.value(QStringLiteral("format")), 2, 2)
+        if (!networkInteger(saved.value(QStringLiteral("format")), kNetworkProfileFormat, kNetworkProfileFormat)
             || saved.value(QStringLiteral("medium")).toInt() != networkMedium())
             return points;
         for (const QVariant& value : saved.value(QStringLiteral("transport-samples")).toList()) {
@@ -1205,7 +1206,8 @@ QCoro::Task<void> ProviderRegistry::restore()
     // are reset, leaving account metadata and credential restoration intact.
     const qsizetype savedProfiles = m_networkProfiles.size();
     for (auto it = m_networkProfiles.begin(); it != m_networkProfiles.end();) {
-        if (!networkInteger(it.value().toMap().value(QStringLiteral("format")), 2, 2))
+        if (!networkInteger(
+                it.value().toMap().value(QStringLiteral("format")), kNetworkProfileFormat, kNetworkProfileFormat))
             it = m_networkProfiles.erase(it);
         else
             ++it;
@@ -2325,8 +2327,12 @@ bool ProviderRegistry::updatePlaybackNetworkProfile(
         else
             ++it;
     }
-    saved = { { QStringLiteral("format"), 2 }, { QStringLiteral("last-selected-requests"), requests },
-        { QStringLiteral("updated-at-ms"), now }, { QStringLiteral("transport-samples"), networkSamples(points) } };
+    const qint64 slowProbe = saved.value(QStringLiteral("slow-probe-at-ms")).toLongLong();
+    saved = { { QStringLiteral("format"), kNetworkProfileFormat },
+        { QStringLiteral("last-selected-requests"), requests }, { QStringLiteral("updated-at-ms"), now },
+        { QStringLiteral("transport-samples"), networkSamples(points) } };
+    if (freshNetworkSample(slowProbe, now))
+        saved.insert(QStringLiteral("slow-probe-at-ms"), slowProbe);
     storeNetworkProfile(key, saved);
     m_networkFeedback.insert(key, { stream, count });
     m_networkPointSamples.insert(key, seen);
@@ -2346,6 +2352,7 @@ bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantM
     if (input.size() < 3 || input.size() > 8)
         return false;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    double best = 0;
     QVariantList samples;
     for (qsizetype index = 0; index < input.size(); ++index) {
         const auto sample = input[index].toMap();
@@ -2370,6 +2377,7 @@ bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantM
             || !networkRate(rate) || !networkNumber(sample.value(QStringLiteral("ttfb-ms"))) || ttfb < 0
             || ttfb > 60000)
             return false;
+        best = std::max(best, rate);
         samples.append(
             QVariantMap { { QStringLiteral("requests"), expected }, { QStringLiteral("http-version"), httpVersion },
                 { QStringLiteral("receive-profile"), 0 }, { QStringLiteral("receive-bytes"), 0 },
@@ -2384,8 +2392,24 @@ bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantM
     QVariantMap saved = m_networkProfiles.value(key).toMap();
     NetworkPoints points = networkPoints(saved, now);
     bool playback = false;
-    for (const auto& point : points)
-        playback |= point.value(QStringLiteral("source")).toInt() == 2;
+    double previousBest = 0;
+    for (const auto& point : points) {
+        if (point.value(QStringLiteral("source")).toInt() == 2)
+            playback = true;
+        else
+            previousBest = std::max(previousBest, point.value(QStringLiteral("ordered-bytes-per-second")).toDouble());
+    }
+    // Keep the entire previous curve until a second completed test confirms
+    // the drop. Do not refresh its age on the first slow result.
+    if (best < previousBest && !freshNetworkSample(saved.value(QStringLiteral("slow-probe-at-ms")).toLongLong(), now)) {
+        saved.insert(QStringLiteral("slow-probe-at-ms"), now);
+        storeNetworkProfile(key, saved);
+        persist(false);
+        return true;
+    }
+    // Replace all probe points together, including any optional WAN round
+    // missing from this test. Playback observations have their own lifetime.
+    points.removeIf([](NetworkPoints::iterator it) { return it.value().value(QStringLiteral("source")).toInt() == 1; });
     for (const auto& sample : samples)
         mergeNetworkPoint(points, sample.toMap());
     boundNetworkPoints(points);
@@ -2393,7 +2417,7 @@ bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantM
     const int last = playback             ? saved.value(QStringLiteral("last-selected-requests"), 1).toInt()
         : networkInteger(selected, 1, 16) ? selected.toInt()
                                           : 1;
-    saved = { { QStringLiteral("format"), 2 }, { QStringLiteral("last-selected-requests"), last },
+    saved = { { QStringLiteral("format"), kNetworkProfileFormat }, { QStringLiteral("last-selected-requests"), last },
         { QStringLiteral("updated-at-ms"), now }, { QStringLiteral("transport-samples"), networkSamples(points) } };
     storeNetworkProfile(key, saved);
     if (!m_networkEndpoints.contains(accountId))
