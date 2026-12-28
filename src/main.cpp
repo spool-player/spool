@@ -1480,8 +1480,7 @@ int main(int argc, char **argv)
         &window, &Spool::NativeAppWindow::closeRequested, controller.get(),
         [controller = controller.get()]() {
             logLine("window close requested: stopping controllers");
-            controller->stopPlayback();
-            controller->shutdown();
+            controller->shutdown(true);
         },
         Qt::DirectConnection);
 

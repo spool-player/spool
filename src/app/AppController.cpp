@@ -292,13 +292,17 @@ AppController::AppController(
                 // at its origin, so it keeps the time the position last moved.
                 if (play.played)
                     play.deviceAtMs = stopDeviceAtMs;
-                m_outbox->add(play, reportId);
+                m_outbox->add(play, reportId, !stopDeviceAtMs);
             }
             for (const QString& id : play.played ? origins : origins.mid(0, 1))
                 m_outbox->add({ id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played });
+            // A closing app can be cut off as soon as the stop goes out.
+            if (m_shuttingDown)
+                m_outbox->finishSaving();
         });
     connect(player->reporter(), &PlaybackReporter::placeTaken, m_outbox, &PlayOutbox::remove);
-    connect(m_itemState, &UserItemStateController::playUnsent, m_outbox, &PlayOutbox::add);
+    connect(m_itemState, &UserItemStateController::playUnsent, m_outbox,
+        [this](const PastPlay& play, quint64 id) { m_outbox->add(play, id); });
     connect(m_itemState, &UserItemStateController::playSuperseded, m_outbox, &PlayOutbox::remove);
     connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);
     connect(m_player, &PlayerController::sessionActiveChanged, m_outbox,
@@ -2600,12 +2604,16 @@ void AppController::onMemoryPressure(const QString& level)
 #endif
 }
 
-void AppController::shutdown()
+void AppController::shutdown(bool windowClosed)
 {
     Diagnostics::Phase phase(QStringLiteral("shutdown"), QStringLiteral("app_controller_shutdown"));
     if (m_shuttingDown)
         return;
     m_shuttingDown = true;
+    // Closing the window still counts as an explicit stop. Its report must
+    // see that this is the last chance to save.
+    if (windowClosed)
+        stopPlayback();
     m_settings->flushLevels();
     qInfo() << "app: shutdown requested";
     m_playQueue->flushPersistence();
@@ -2614,6 +2622,7 @@ void AppController::shutdown()
     // Before the player stops, so that the others do not wait for this member.
     m_group->leaveGroup();
     m_player->prepareForShutdown();
+    m_outbox->finishSaving(); // A stop may already have been in flight.
     m_prefetch->stop();
     m_libraryRetry.stop();
     m_provider->shutdown();

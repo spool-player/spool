@@ -190,7 +190,7 @@ public:
     }
 
     Q_INVOKABLE void initialize();
-    void shutdown();
+    void shutdown(bool windowClosed = false);
     // Waits for the last stop report, item writes and the group's farewell on
     // their way to a source, which go with the providers. Runs its own event loop.
     void finishReports(int timeoutMs);
