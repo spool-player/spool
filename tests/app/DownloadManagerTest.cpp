@@ -5,6 +5,7 @@
 #include "TestRequire.h"
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
+#include "platform/AndroidDownloadStorage.h"
 #include "platform/CredentialStore.h"
 #include "platform/NetworkInUse.h"
 #include "provider/ProviderRegistry.h"
@@ -634,6 +635,16 @@ export function createSource(config, sourceHost) {
             waitUntil(
                 [&] { return stateOf(item) == "complete" || stateOf(item) == "failed"; }, "document transfer ends");
         };
+        folder("external");
+        const QString external = beginDocument("resume-external");
+        ended(external);
+        const auto externalId = idFor(external);
+        const auto externalUri = QUrl(manifestRow(externalId).value("path").toString());
+        require(stateOf(external) == "complete" && AndroidDownloadStorage::removeFile(externalUri),
+            "another app deletes the document");
+        downloads->remove(externalId);
+        require(idFor(external).isEmpty(), "a listed Android folder confirms the deleted document is gone");
+
         folder("fixed");
         const QString fixed = beginDocument("resume-fixed");
         ended(fixed);
@@ -1852,6 +1863,23 @@ export function createSource(config, sourceHost) {
         openList.open();
         require(openList.libraryFiles().isEmpty(), "the drive is missing when Downloads opens");
         require(QDir().rename(detached, folder), "reconnect while Downloads stays open");
+        // A second list tests the answer to an already open question.
+        const auto separate = root.filePath("missing-entry");
+        require(QDir().mkpath(separate), "second ledger folder");
+        QFile copy(QDir(separate).filePath("downloads.json"));
+        require(copy.open(QIODevice::WriteOnly) && copy.write(ledgerBytes) > 0, "copy the absent drive row");
+        copy.close();
+        require(QDir().rename(folder, detached), "disconnect before asking to remove from the list");
+        {
+            DownloadManager entry(&hub, separate, nullptr, nullptr, DownloadManager::Storage::Selectable);
+            require(entry.jobs().first().toMap().value("missing") == "drive", "confirm only removal from the list");
+            require(QDir().rename(detached, folder), "the drive returns before the answer");
+            entry.remove(id, true);
+            require(entry.jobs().isEmpty() && readFile(file) == media && sidecar.exists(),
+                "removing the entry leaves a reconnected film and metadata alone");
+        }
+        DownloadManager reopened(&hub, separate, nullptr, nullptr, DownloadManager::Storage::Selectable);
+        require(reopened.jobs().isEmpty(), "removal from the list survives restart");
         // A drive pulled without ejecting often comes back read-only.
         QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
         if (!QFileInfo(folder).isWritable()) {
@@ -1863,6 +1891,41 @@ export function createSource(config, sourceHost) {
         openList.remove(id);
         require(openList.jobs().isEmpty() && !QFileInfo::exists(file) && !sidecar.exists(),
             "Remove deletes the file and metadata from a drive reconnected while Downloads was open");
+    }
+    {
+        const QString ledger = root.filePath("lost-parts");
+        const QString folder = root.filePath("missing-drive");
+        const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QString other = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto row = [&](const QString& key, const QString& state) {
+            return QJsonObject { { "id", key }, { "itemId", key }, { "destination", folder },
+                { "path", folder + "/" + key }, { "temporary", folder + "/" + key + ".part" }, { "state", state },
+                { "received", "5" } };
+        };
+        require(QDir().mkpath(ledger), "lost parts ledger");
+        QFile list(QDir(ledger).filePath("downloads.json"));
+        require(list.open(QIODevice::WriteOnly)
+                && list.write(QJsonDocument(QJsonObject { { "version", 2 },
+                                                { "jobs", QJsonArray { row(id, "failed"), row(other, "cancelled") } } })
+                           .toJson())
+                    > 0,
+            "write missing drive parts");
+        list.close();
+        DownloadManager lost(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
+        require(lost.jobs().size() == 2 && lost.jobs().first().toMap().value("missing") == "drive"
+                && lost.jobs().last().toMap().value("missing") == "drive",
+            "failed and cancelled parts on a lost drive offer removal from the list");
+        lost.clearFinished();
+        require(lost.jobs().size() == 2, "without confirmation a missing drive keeps its rows");
+        require(QDir().mkpath(folder), "the drive returns during confirmation");
+        for (const auto& key : { id, other }) {
+            QFile part(folder + "/" + key + ".part");
+            require(part.open(QIODevice::WriteOnly) && part.write("saved") == 5, "the part is back");
+        }
+        lost.clearFinished({ id, other });
+        require(lost.jobs().isEmpty() && readFile(folder + "/" + id + ".part") == "saved"
+                && readFile(folder + "/" + other + ".part") == "saved",
+            "confirmed list removal never deletes a reconnected part");
     }
     {
         const auto ledger = root.filePath("missing-document");
@@ -1882,6 +1945,9 @@ export function createSource(config, sourceHost) {
         require(missing.jobs().size() == 1 && missing.statusFor("missing").value("state") == "complete"
                 && missing.problem().contains("Could not remove"),
             "an inaccessible Android document stays listed when deletion fails");
+        missing.remove(id, true);
+        require(missing.jobs().isEmpty() && missing.problem().isEmpty(),
+            "an inaccessible document can be removed from the list after confirmation");
     }
     return 0;
 }

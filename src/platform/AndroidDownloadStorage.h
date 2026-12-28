@@ -28,6 +28,7 @@ public:
     // Lists the folder once. A name that is absent has an empty URL, one the
     // folder could not be read for has no entry.
     static QHash<QString, QUrl> findFiles(const QUrl& tree, const QStringList& names);
+    static bool isMissing(const QUrl& tree, const QUrl& document);
     static bool removeFile(const QUrl& document);
 
 signals:

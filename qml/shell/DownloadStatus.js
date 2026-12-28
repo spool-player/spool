@@ -94,7 +94,7 @@ function offers(job, enabled) {
         enabled && state === "paused" && "resume",
         enabled && (ended(job) || (state === "complete" && !here)) && "retry",
         here && !job.missing && "play",
-        unfinished(job) ? "cancel" : here ? "delete" : "remove"
+        unfinished(job) ? "cancel" : here && !job.missing ? "delete" : "remove"
     ].filter(Boolean)
 }
 

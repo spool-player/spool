@@ -290,21 +290,33 @@ namespace {
     }
 
     // A removable drive may come back. A purged cache needs a fresh download.
-    bool fileIsGone(const QString& path, DownloadManager::Storage storage)
+    bool fileIsGone(const QString& path, const QString& folder, DownloadManager::Storage storage)
     {
+        if (path.startsWith(QStringLiteral("content://")))
+            return AndroidDownloadStorage::isMissing(QUrl(folder), QUrl(path));
         const QFileInfo file(path);
-        return !path.startsWith(QStringLiteral("content://")) && !file.exists()
-            && (storage == DownloadManager::Storage::Purgeable || file.dir().exists());
+        return !file.exists() && (storage == DownloadManager::Storage::Purgeable || file.dir().exists());
     }
 
-    bool removeDownloadFile(const QString& path, DownloadManager::Storage storage)
+    bool removeDownloadFile(const QString& path, const QString& folder, DownloadManager::Storage storage)
     {
         // A failed document operation cannot tell a missing file from a
         // revoked grant or an unplugged drive. Only forget a confirmed removal.
-        if (path.startsWith(QStringLiteral("content://")))
-            return AndroidDownloadStorage::removeFile(QUrl(path));
-        return QFile::remove(path) || fileIsGone(path, storage);
+        const bool removed = path.startsWith(QStringLiteral("content://"))
+            ? AndroidDownloadStorage::removeFile(QUrl(path))
+            : QFile::remove(path);
+        return removed || fileIsGone(path, folder, storage);
     }
+}
+
+void DownloadManager::checkAvailability(Job& job) const
+{
+    const bool complete = job.state == QStringLiteral("complete");
+    const QString& path = complete ? job.path : job.temporary;
+    const bool inaccessible = !path.isEmpty() && !QFile(path).open(QIODevice::ReadOnly);
+    const bool missing = inaccessible && fileIsGone(path, job.destination, m_storage);
+    job.gone = complete && missing;
+    job.unavailable = inaccessible && (complete || !missing);
 }
 
 qint64 DownloadManager::freeBytes() const
@@ -404,9 +416,8 @@ void DownloadManager::open(const QString& itemId, const QVariantMap& about)
     for (const auto& job : m_jobs) {
         if (!job->unavailable)
             continue;
-        job->unavailable = !QFile(job->path).open(QIODevice::ReadOnly);
-        job->gone = job->unavailable && fileIsGone(job->path, m_storage);
-        if (!job->unavailable)
+        checkAvailability(*job);
+        if (!job->unavailable && job->state == QStringLiteral("complete"))
             returned.append(job);
     }
     m_jobsSnapshotValid = false;
@@ -1466,7 +1477,7 @@ void DownloadManager::stop(const std::shared_ptr<Job>& job)
 bool DownloadManager::discardPartial(const std::shared_ptr<Job>& job)
 {
     job->file.close();
-    if (!job->temporary.isEmpty() && !removeDownloadFile(job->temporary, m_storage))
+    if (!job->temporary.isEmpty() && !removeDownloadFile(job->temporary, job->destination, m_storage))
         return false;
     job->temporary.clear();
     job->readyToPublish = false;
@@ -1562,6 +1573,8 @@ void DownloadManager::reportFinished(const std::shared_ptr<Job>& job, int paused
 {
     const QPointer<DownloadManager> guard(this);
     job->state = job->error.isEmpty() ? QStringLiteral("complete") : QStringLiteral("failed");
+    if (!job->error.isEmpty())
+        checkAvailability(*job);
     // A finished file stays even when the list cannot be saved: the next save
     // may work, and the viewer has the file either way.
     const bool listed = persist();
@@ -1626,6 +1639,7 @@ void DownloadManager::resume(const QString& id)
     if (!m_enabled || !job || !job->stopped || elsewhere(*job)
         || (job->state != QStringLiteral("paused") && job->state != QStringLiteral("failed")))
         return;
+    job->unavailable = false;
     if (job->readyToPublish) {
         publish(job);
         notifyChanged();
@@ -1660,6 +1674,8 @@ bool DownloadManager::cancelJob(const std::shared_ptr<Job>& job)
     job->anyNetwork = false;
     job->state = removed ? QStringLiteral("cancelled") : QStringLiteral("failed");
     job->error = removed ? QString() : tr("Could not remove the unfinished download.");
+    if (!removed)
+        checkAvailability(*job);
     release(m_sources, std::move(job->plan)).then([] { });
     return guard;
 }
@@ -1684,25 +1700,29 @@ void DownloadManager::retry(const QString& id)
         job->state = QStringLiteral("failed");
     resume(id);
 }
-bool DownloadManager::removeJob(const std::shared_ptr<Job>& job)
+bool DownloadManager::removeJob(const std::shared_ptr<Job>& job, bool listOnly)
 {
     if (!job || !job->stopped || job->publishing() || elsewhere(*job))
         return false;
-    if ((job->state == QStringLiteral("complete") && !removeDownloadFile(job->path, m_storage))
-        || !discardPartial(job)) {
-        m_problem = tr("Could not remove the downloaded file. Check the folder and try again.");
-        notifyChanged();
-        return false;
+    // Honour the confirmation even if the drive reconnected while it was open.
+    if (!listOnly) {
+        if ((job->state == QStringLiteral("complete") && !removeDownloadFile(job->path, job->destination, m_storage))
+            || !discardPartial(job)) {
+            checkAvailability(*job);
+            m_problem = tr("Could not remove the downloaded file. Check the folder and try again.");
+            notifyChanged();
+            return false;
+        }
+        if (QFileInfo(job->path).isAbsolute() && !job->path.startsWith(QStringLiteral("content://")))
+            QFile::remove(job->path + QStringLiteral(".spool.json"));
     }
-    if (QFileInfo(job->path).isAbsolute() && !job->path.startsWith(QStringLiteral("content://")))
-        QFile::remove(job->path + QStringLiteral(".spool.json"));
     m_jobs.remove(job->id);
     m_order.removeAll(job->id);
     return true;
 }
-void DownloadManager::remove(const QString& id)
+void DownloadManager::remove(const QString& id, bool listOnly)
 {
-    if (!removeJob(m_jobs.value(id)))
+    if (!removeJob(m_jobs.value(id), listOnly))
         return;
     persist();
     const QPointer<DownloadManager> guard(this);
@@ -1725,13 +1745,13 @@ void DownloadManager::cancelAll()
     if (cancelled)
         settle();
 }
-void DownloadManager::clearFinished()
+void DownloadManager::clearFinished(const QStringList& listOnly)
 {
     bool removed = false;
     for (const auto& id : QStringList(m_order)) {
         const auto job = m_jobs.value(id);
         if (job && (job->state == QStringLiteral("failed") || job->state == QStringLiteral("cancelled")))
-            removed = removeJob(job) || removed;
+            removed = removeJob(job, listOnly.contains(id)) || removed;
     }
     if (removed)
         settle();
@@ -2003,6 +2023,7 @@ DownloadManager::Publication DownloadManager::recoverDocument(Job& job, const QH
         return Publication::Missing;
     job.path = document->toString(QUrl::FullyEncoded);
     job.temporary.clear();
+    job.unavailable = false;
     job.state = QStringLiteral("complete");
     job.error.clear();
     QFile file(job.path);
@@ -2091,8 +2112,12 @@ void DownloadManager::restore()
             // An unreadable part (e.g. an unmounted USB folder) keeps its path:
             // resuming reopens it, or starts again from zero if it is gone.
             const bool opened = partial.open(QIODevice::ReadOnly);
-            if (opened || !document)
-                job->received = opened ? partial.size() : 0;
+            if (opened)
+                job->received = partial.size();
+            else if (job->state == QStringLiteral("failed") || job->state == QStringLiteral("cancelled"))
+                job->unavailable = !fileIsGone(job->temporary, job->destination, m_storage);
+            else if (!document)
+                job->received = 0;
             // A part that is still short was not published.
             if (m_owner && document && (!opened || job->received >= job->total))
                 documents[job->destination].push_back(job);
@@ -2106,8 +2131,7 @@ void DownloadManager::restore()
             if (m_owner)
                 pending.push_back(job);
         } else if (job->state == QStringLiteral("complete")) {
-            job->unavailable = !QFile(job->path).open(QIODevice::ReadOnly);
-            job->gone = job->unavailable && fileIsGone(job->path, m_storage);
+            checkAvailability(*job);
             if (!job->unavailable)
                 complete.push_back(job);
         } else if (job->state == QStringLiteral("preparing") || job->state == QStringLiteral("downloading")
@@ -2140,6 +2164,7 @@ void DownloadManager::restore()
     }
     for (const auto& job : published) {
         job->state = QStringLiteral("complete");
+        job->unavailable = false;
         job->error.clear();
         job->temporary.clear();
         job->readyToPublish = false;

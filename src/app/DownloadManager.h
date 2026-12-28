@@ -133,7 +133,7 @@ public:
     Q_INVOKABLE void resume(const QString& id);
     Q_INVOKABLE void cancel(const QString& id);
     Q_INVOKABLE void retry(const QString& id);
-    Q_INVOKABLE void remove(const QString& id);
+    Q_INVOKABLE void remove(const QString& id, bool listOnly = false);
     Q_INVOKABLE void setDestination(const QUrl& folder);
     Q_INVOKABLE void resetDestination();
     Q_INVOKABLE void chooseFolder();
@@ -142,7 +142,7 @@ public:
     QStringList originItemIds(const QString& offlineItemId) const;
     Q_INVOKABLE QVariantMap statusFor(const QString& itemId, const QStringList& coveredItemIds = {}) const;
     Q_INVOKABLE void cancelAll();
-    Q_INVOKABLE void clearFinished();
+    Q_INVOKABLE void clearFinished(const QStringList& listOnly = {});
 signals:
     void changed();
     void enabledChanged();
@@ -196,7 +196,8 @@ private:
     // the next start, so a bulk action does each of those once.
     bool pauseJob(const std::shared_ptr<Job>& job);
     bool cancelJob(const std::shared_ptr<Job>& job);
-    bool removeJob(const std::shared_ptr<Job>& job);
+    bool removeJob(const std::shared_ptr<Job>& job, bool listOnly);
+    void checkAvailability(Job& job) const;
     // Saves and announces what the calls above changed, then starts what may.
     void settle();
     bool discardPartial(const std::shared_ptr<Job>& job);

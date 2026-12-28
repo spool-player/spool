@@ -237,6 +237,34 @@ public class SpoolActivity extends QtActivity {
         }
     }
 
+    // An opaque document ID survives a change of display name. Only a
+    // complete listing of its own directory can establish that it is gone.
+    public static boolean downloadMissing(ContentResolver resolver, Uri tree, Uri document)
+    {
+        try {
+            if (!tree.getAuthority().equals(document.getAuthority())
+                    || !DocumentsContract.getTreeDocumentId(tree).equals(DocumentsContract.getTreeDocumentId(document)))
+                return false;
+            final String id = DocumentsContract.getDocumentId(document);
+            final Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                tree, DocumentsContract.getTreeDocumentId(tree));
+            final String[] columns = { DocumentsContract.Document.COLUMN_DOCUMENT_ID };
+            try (Cursor files = resolver.query(children, columns, null, null, null)) {
+                if (files == null || files.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)
+                        || files.getExtras().containsKey(DocumentsContract.EXTRA_ERROR))
+                    return false;
+                final int column = files.getColumnIndexOrThrow(columns[0]);
+                while (files.moveToNext()) {
+                    if (files.isNull(column) || id.equals(files.getString(column)))
+                        return false;
+                }
+                return true;
+            }
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     public static boolean canRenameDownload(ContentResolver resolver, Uri document)
     {
         final String[] columns = { DocumentsContract.Document.COLUMN_FLAGS };

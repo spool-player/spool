@@ -276,6 +276,23 @@ QHash<QString, QUrl> AndroidDownloadStorage::findFiles(const QUrl& tree, const Q
     return files;
 }
 
+bool AndroidDownloadStorage::isMissing(const QUrl& tree, const QUrl& document)
+{
+#ifdef Q_OS_ANDROID
+    const auto resolver = contentResolver();
+    const auto folder = androidUri(tree);
+    const auto uri = androidUri(document);
+    return resolver.isValid() && folder.isValid() && uri.isValid()
+        && QJniObject::callStaticMethod<jboolean>("com/sachk/spool/SpoolActivity", "downloadMissing",
+            "(Landroid/content/ContentResolver;Landroid/net/Uri;Landroid/net/Uri;)Z", resolver.object<jobject>(),
+            folder.object<jobject>(), uri.object<jobject>());
+#else
+    Q_UNUSED(tree)
+    Q_UNUSED(document)
+    return false;
+#endif
+}
+
 bool AndroidDownloadStorage::removeFile(const QUrl& document)
 {
 #ifdef Q_OS_ANDROID
