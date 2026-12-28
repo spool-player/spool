@@ -135,6 +135,10 @@ qt_deploy_macdeployqt_shadow() {
   if [[ ! -d "$qml_import_dir" ]]; then
     qml_import_dir="$(qt_deploy_query_path QT_INSTALL_QML)"
   fi
+  if [[ ! -d "$qml_import_dir/QtQuick" ]]; then
+    printf 'error: missing QtQuick module under %s\n' "$qml_import_dir" >&2
+    return 1
+  fi
 
   local shadow_bin="$shadow_root/bin"
   local shadow_libexec="$shadow_root/libexec"
@@ -142,13 +146,15 @@ qt_deploy_macdeployqt_shadow() {
   mkdir -p "$shadow_bin" "$shadow_libexec"
   cp "$macdeployqt_bin" "$shadow_bin/macdeployqt"
   chmod +x "$shadow_bin/macdeployqt"
+  # Nix's macdeployqt passes every QML2_IMPORT_PATH entry to the scanner.
+  # Only some Qt outputs ship QML modules. A missing directory aborts the scan.
   cat >"$shadow_libexec/qmlimportscanner" <<EOF
 #!/usr/bin/env bash
 args=()
 while [[ \$# -gt 0 ]]; do
   case "\$1" in
     -importPath)
-      if [[ \$# -gt 1 && -n "\$2" ]]; then
+      if [[ \$# -gt 1 && -d "\$2" ]]; then
         args+=("\$1" "\$2")
       fi
       shift 2
