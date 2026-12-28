@@ -27,7 +27,6 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -120,7 +119,6 @@ void replacingState(const QString& directory)
     const QJsonObject next { { u"version"_s, 1 }, { u"saved"_s, true } };
     // QSaveFile rejects a directory at open, so block just the rename on each
     // attempt until the destination becomes available.
-    QElapsedTimer elapsed;
     int attempts = 0;
     const auto blocked = [&](QSaveFile& pending) {
         ++attempts;
@@ -130,10 +128,12 @@ void replacingState(const QString& directory)
         require(QDir().rmdir(path), "let the next temporary file open");
         return saved;
     };
-    elapsed.start();
     require(StateFileTestAccess::save(StateFile::open(path, 1), first,
                 [&](QSaveFile& pending) {
-                    return attempts == 0 || elapsed.elapsed() < 60 ? blocked(pending) : pending.commit();
+                    // A disk so slow that one try takes longer than all pauses.
+                    if (attempts == 0)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    return attempts < 3 ? blocked(pending) : pending.commit();
                 }),
         "a briefly blocked replacement succeeds");
     require(StateFile::read(path, 1).root == first, "the whole document was saved");
@@ -155,8 +155,8 @@ void replacingState(const QString& directory)
 
     require(QFile::remove(path), "make room for the persistent blocker");
     attempts = 0;
-    require(!StateFileTestAccess::save(StateFile::open(path, 1), next, blocked) && attempts > 1 && attempts <= 5,
-        "a persistent replacement error is reported after a few tries");
+    require(!StateFileTestAccess::save(StateFile::open(path, 1), next, blocked) && attempts == 5,
+        "a persistent replacement error is reported after five tries");
 
     attempts = 0;
     const bool cancelled = StateFileTestAccess::save(StateFile::open(path, 1), next, [&](QSaveFile& pending) {
