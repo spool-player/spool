@@ -974,6 +974,12 @@ FocusScope {
     }
 
     function toggleViewMode() {
+        // The rows move the moment the mode changes. Note what is in view
+        // first: a finger or a wheel scrolls without moving the selection,
+        // and rows it left behind are not what the viewer is looking at.
+        grid.viewSwitched = true
+        grid.revealSelection = grid.selectionInView()
+        grid.scheduleGeometryRelayout()
         listMode = !listMode
     }
 
@@ -1001,11 +1007,9 @@ FocusScope {
 
     onListModeChanged: {
         touchPreviewItemId = ""
-        Qt.callLater(function () {
-            grid.forceLayout()
-            grid.ensureCurrentVisible()
-            grid.requestMoreIfNeeded()
-        })
+        if (!grid.viewSwitched)
+            grid.viewSwitched = grid.revealSelection = true
+        grid.scheduleGeometryRelayout()
     }
 
     // Kodi-style media info for the focused item, formatted natively in one
@@ -1298,6 +1302,7 @@ FocusScope {
         return false
     }
     ColumnLayout {
+        id: libraryLayout
         anchors.fill: parent
         anchors.leftMargin: Metrics.pageMarginPx
         anchors.rightMargin: Metrics.pageMarginPx
@@ -1410,11 +1415,12 @@ FocusScope {
                 }
 
                 BusySpinner {
+                    objectName: "libraryHeaderSpinner"
                     anchors.right: headerDetailText.left
                     anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 28
-                    height: 28
+                    width: Metrics.scaled(28)
+                    height: width
                     running: root.browseLoading
                     visible: running
                 }
@@ -1627,6 +1633,8 @@ FocusScope {
                                                                          12
                 readonly property int focusPadding: Math.max(2, Metrics.scaled(2))
                 property int geometryAnchorIndex: -1
+                property bool viewSwitched: false
+                property bool revealSelection: false
                 holdTraversalSeconds: root.listMode && count > 200 ? 3.5 : 5
                 holdSpeedMultiplier: root.listMode ? 1 : 0.5
                 Layout.fillWidth: true
@@ -1756,7 +1764,19 @@ FocusScope {
                 }
 
                 function applyGeometryRelayout() {
-                    restoreShapeAnchor(geometryAnchorIndex)
+                    const anchor = geometryAnchorIndex
+                    if (viewSwitched) {
+                        // The preview column changes the grid width at polish.
+                        // Finish that resize before placing anything.
+                        libraryLayout.ensurePolished()
+                        geometryRelayout.stop()
+                    }
+                    if (revealSelection) {
+                        forceLayout()
+                        ensureCurrentVisible()
+                    } else
+                        restoreShapeAnchor(anchor)
+                    viewSwitched = revealSelection = false
                     geometryAnchorIndex = -1
                     requestMoreIfNeeded()
                 }
@@ -1765,6 +1785,11 @@ FocusScope {
                     id: geometryRelayout
                     interval: 0
                     onTriggered: grid.applyGeometryRelayout()
+                }
+
+                function selectionInView() {
+                    const card = currentItem
+                    return Boolean(card) && card.y + card.height > contentY && card.y < contentY + height
                 }
 
                 function ensureCurrentVisible() {

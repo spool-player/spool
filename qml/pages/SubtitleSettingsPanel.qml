@@ -296,7 +296,10 @@ FocusScope {
         }
         if (target < 0)
             return false
-        focusRow(target)
+        if (activeFocus)
+            focusRow(target)
+        else
+            list.currentIndex = target
         if (target > 0)
             list.positionViewAtIndex(target - 1, ListView.Beginning)
         list.positionViewAtIndex(target, ListView.Contain)

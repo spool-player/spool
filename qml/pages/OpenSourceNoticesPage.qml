@@ -80,7 +80,6 @@ FocusScope {
     ]
 
     focus: true
-    Component.onCompleted: InputKeys.focus(root)
 
     function scrollBy(delta) {
         const maximum = Math.max(0, noticesFlick.contentHeight - noticesFlick.height)
