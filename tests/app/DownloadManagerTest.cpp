@@ -681,6 +681,22 @@ export function createSource(config, sourceHost) {
                 "a retry starts the document from zero");
         }
 
+        folder("resume");
+        const QString busy = beginDocument("queue-document-running");
+        waitUntil([&] { return downloads->statusFor(busy).value("received").toLongLong() == 64; },
+            "one transfer occupies a slot while the other runs out of space");
+        folder("full");
+        const QString full = beginDocument("resume-full");
+        const QString behind = beginDocument("queue-document-behind");
+        ended(full);
+        require(downloads->statusFor(full).value("error").toString().contains("Not enough space")
+                && stateOf(behind) == "paused" && requests["/queue-document-behind.mp4"].isEmpty(),
+            "a full document store pauses queued work and explains the lack of space");
+        downloads->cancel(idFor(busy));
+        downloads->cancel(idFor(behind));
+        downloads->clearFinished();
+        queueRequests.clear();
+
         {
             DownloadManager denied(&hub, root.filePath("refused-deletion"));
             denied.setDestination(QUrl("content://com.sachk.spool.tests.downloads/tree/denied"));

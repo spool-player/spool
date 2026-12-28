@@ -1327,12 +1327,17 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
             }
             job->checked = job->prefix.size() >= 256;
         }
-        if (job->file.write(buffer, count) != count) {
-            job->received = job->file.pos();
-            writeFailed(job);
-            return;
+        // A full volume may accept a short write before reporting ENOSPC.
+        qint64 written = 0;
+        while (written < count) {
+            const auto bytes = job->file.write(buffer + written, count - written);
+            if (bytes <= 0) {
+                writeFailed(job);
+                return;
+            }
+            written += bytes;
+            job->received += bytes;
         }
-        job->received += count;
         if ((job->total >= 0 && job->received > job->total)
             || (job->responseEnd >= 0 && job->received > job->responseEnd + 1)) {
             finish(job, tr("The server returned more data than expected."));
@@ -1413,6 +1418,10 @@ void DownloadManager::stopForSpace(const std::shared_ptr<Job>& job, qint64 neede
         if (!guard)
             return;
     }
+    if (available < 0) {
+        finish(job, tr("Not enough space in the download folder."), true, paused);
+        return;
+    }
     finish(job,
         tr("Not enough space: needs %1, %2 free.")
             .arg(
@@ -1424,7 +1433,10 @@ void DownloadManager::writeFailed(const std::shared_ptr<Job>& job)
     const qint64 available = job->temporary.startsWith(QStringLiteral("content://"))
         ? -1
         : StorageSpace::availableBytes(QFileInfo(job->temporary).absolutePath());
-    if (available >= 0 && available < StorageSpace::LowThresholdBytes)
+    // Qt reports ENOSPC on the open descriptor even if the document
+    // provider does not publish a free space estimate.
+    if (job->file.error() == QFileDevice::ResourceError
+        || (available >= 0 && available < StorageSpace::LowThresholdBytes))
         stopForSpace(job, std::max<qint64>(0, job->total - job->received), available);
     else
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
