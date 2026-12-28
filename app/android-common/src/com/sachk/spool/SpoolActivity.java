@@ -32,6 +32,7 @@ import android.window.OnBackInvokedDispatcher;
 import java.io.File;
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.TreeMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -311,7 +312,7 @@ public class SpoolActivity extends QtActivity {
         try {
             final String parent = downloadParent(tree);
             final HashMap<String, Integer> byId = new HashMap<>();
-            final HashMap<String, Integer> byName = new HashMap<>();
+            final TreeMap<String, Integer> byName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
             for (int i = 0; i < names.length; ++i) {
                 if (names[i].startsWith("content://")) {
                     final Uri uri = Uri.parse(names[i]);
