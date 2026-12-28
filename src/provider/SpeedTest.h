@@ -77,6 +77,7 @@ private:
     int m_remaining = 0;
     int m_round = -1;
     int m_transfer = 0;
+    qint64 m_rangeLimit = 64 * 1024 * 1024;
     qint64 m_chunkBytes = 4 * 1024 * 1024;
     qint64 m_firstByteNs = -1;
     qint64 m_baselineNs = 0;

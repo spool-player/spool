@@ -253,6 +253,7 @@ bool SpeedTest::checkResponse(int index)
             finish(QStringLiteral("invalid_sample"));
             return false;
         }
+        m_rangeLimit = std::min(m_rangeLimit, total);
     }
     const QByteArray encoding = reply->rawHeader("Content-Encoding");
     if ((!encoding.isEmpty() && encoding.compare("identity", Qt::CaseInsensitive) != 0)
@@ -349,18 +350,16 @@ void SpeedTest::completeRound()
                                                      : sample.receivedBytes * 8.0 / sample.durationS;
         if (httpVersion > 0)
             sample.httpVersion = httpVersion;
+        // Grow the aggregate range on fast links, including repeated batches
+        // at this concurrency. Keep lane sizes equal even for odd-sized parts.
+        if (m_range && sample.rateBps / 8 > m_chunkBytes * 1.5)
+            m_chunkBytes = std::min(m_chunkBytes * 2, m_rangeLimit);
         // Short transfers get more wall time instead of rewarding a single
-        // millisecond-scale result. Bound both traffic and duration; Range
-        // probes repeat the minimum-size resource rather than reading past it.
+        // millisecond-scale result. Bound both traffic and duration.
         const double goal = sample.ttfbMs >= 60 && sample.sustainedSeconds > 0 ? 0.8 : 0.4;
-        if (m_remaining == 0 && sample.durationS < goal && sample.receivedBytes < 64 * 1024 * 1024
+        if (m_remaining == 0 && sample.durationS < goal && sample.receivedBytes + m_count <= 64 * 1024 * 1024
             && m_pointElapsed.elapsed() < 2400)
             return round(m_count, std::min(m_chunkBytes, 64LL * 1024 * 1024 - sample.receivedBytes), m_forceHttp1);
-
-        // Keep enough payload per connection to see steady delivery at the
-        // next concurrency, without overrunning a slow link or a small part.
-        if (m_range && sample.rateBps / 8 > m_chunkBytes * 1.5 && m_chunkBytes < 4 * 1024 * 1024)
-            m_chunkBytes *= 2;
 
         // After the 1/2/4-lane baseline curve finishes, probe higher WAN
         // concurrency or escape an HTTPS HTTP/2 single-socket bottleneck when
@@ -387,6 +386,7 @@ void SpeedTest::completeRound()
         if (m_range) {
             // A media part need only contain 4 MiB. Pick a complete sample
             // even on a slow link instead of always hitting the deadline.
+            m_chunkBytes = std::min(m_chunkBytes, m_rangeLimit);
             while (m_chunkBytes > 256 * 1024 && m_chunkBytes > predicted * 3)
                 m_chunkBytes /= 2;
         } else {

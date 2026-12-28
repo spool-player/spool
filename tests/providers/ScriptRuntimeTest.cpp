@@ -361,6 +361,7 @@ SPOOL_TEST_MAIN("script-runtime")
     int closedSlow = 0;
     int thinkGets = 0;
     std::function<void()> cancelSlow;
+    int largestRange = 0;
     QList<int> speedSizes;
     QSet<QString> speedNonces;
     QList<QTcpSocket *> failingRound;
@@ -417,13 +418,15 @@ SPOOL_TEST_MAIN("script-runtime")
                     require(bounds.size() == 2, "media probe supplies a single byte range");
                     const int start = bounds[0].toInt();
                     const int end = bounds[1].toInt();
-                    require(start >= 0 && end >= start && end < 4 * 1024 * 1024,
-                        "media samples stay within the declared minimum resource size");
+                    const int size = target.path().startsWith("/range-link") ? 32 * 1024 * 1024 : 4 * 1024 * 1024;
+                    require(
+                        start >= 0 && end >= start && end < size, "media samples stay inside the advertised resource");
+                    largestRange = std::max(largestRange, end - start + 1);
                     require(request.contains("Authorization: a-token"), "media ranges use account authentication");
                     socket->setProperty("speedActive", true);
                     ++speedActive;
                     const int bytes = end - start + 1;
-                    QByteArray responseRange = "bytes " + range + "/8388608";
+                    QByteArray responseRange = "bytes " + range + "/" + QByteArray::number(size);
                     if (target.path() == QStringLiteral("/range-wrong"))
                         responseRange = "bytes 1-" + QByteArray::number(bytes) + "/8388608";
                     if (target.path() == QStringLiteral("/range-short-total"))
@@ -785,6 +788,7 @@ SPOOL_TEST_MAIN("script-runtime")
         return best;
     };
     const double shared = simulate("shared");
+    require(largestRange > 4 * 1024 * 1024, "a fast link gets larger ranges when the media part permits");
     const double limited = simulate("limited");
     const double slow = simulate("slow");
     std::fprintf(stderr, "Paced links Mbps shared=%.2f limited=%.2f slow=%.2f\n", shared, limited, slow);
