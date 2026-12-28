@@ -602,9 +602,10 @@ private:
         if (!m_network)
             return;
         while (auto next = m_renderQueue.takeNext([this](const QString& key) {
-            if (m_reserved + kPosterBytes > m_budget)
-                return false;
             Origin& origin = originFor(key);
+            // One server that hangs may hold the whole budget, but not up the others.
+            if (m_reserved + kPosterBytes > m_budget && origin.inFlight >= ArtworkConcurrency::kMinimum)
+                return false;
             return (!origin.resume || !origin.resume->isActive()) && origin.inFlight < origin.control.limit();
         })) {
             const auto fetch = m_fetches.find(next->key);

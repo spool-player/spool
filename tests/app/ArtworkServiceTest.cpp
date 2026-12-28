@@ -583,6 +583,28 @@ void encodedPictures(const QByteArray& encoding)
     require(finish(pictures).count(QString()) == 2, "large pictures arrive without a declared length or compressed");
 }
 
+// Two servers behind one budget: whatever the first leaves open, the second
+// still gets its turn.
+void hangingServer()
+{
+    ImageServer server;
+    server.standInForAll(1);
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    service.setDownloadLimit(32);
+    QStringList silent;
+    for (int i = 0; i < 40; ++i)
+        silent << QStringLiteral("http://asleep.invalid/silent-%1.png").arg(i);
+    const auto waiting = request(service, silent);
+    SpoolTests::waitUntil([&] { return server.total() == 32; }, "a server that does not answer holds 32 downloads");
+    const auto others = request(
+        service, { "http://awake.invalid/a.png", "http://awake.invalid/b.png", "http://awake.invalid/c.png" });
+    require(SpoolTests::waitForEvent([&] { return *others.finished == 3; }, 10000),
+        "a server that hangs does not hold up another server's pictures");
+    require(finish(others).count(QString()) == 3, "they arrive");
+    service.cancelRequests();
+    finish(waiting);
+}
+
 void clearPictures()
 {
     QTemporaryDir directory;
@@ -770,6 +792,8 @@ SPOOL_TEST_MAIN("artwork-service")
     largePictures();
     encodedPictures("chunked");
     encodedPictures("deflate");
+    hangingServer();
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     clearPictures();
     pageLoadFetchesOnce(false);
     pageLoadFetchesOnce(true);
