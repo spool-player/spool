@@ -397,32 +397,32 @@ namespace {
     const QStringList& deviceSyncKeys()
     {
         static const QStringList keys { QStringLiteral("artwork/format"), QStringLiteral("artwork/webpQuality"),
-            QStringLiteral("subtitles/releaseBitmapMemory"), QStringLiteral("artwork/downloads"),
-            QStringLiteral("playback/maxStreamingHeight"), QStringLiteral("playback/manualStreamingBitrate"),
-            QStringLiteral("playback/maxStreamingBitrateMbps"), QStringLiteral("playback/unlimitedLocalBitrate"),
-            QStringLiteral("artwork/jpegQuality"), QStringLiteral("settings/audioDelayMs"),
-            QStringLiteral("playback/showVolumeSlider"), QStringLiteral("playback/controlFadeDelaySeconds"),
-            QStringLiteral("playback/seekPreviews"), QStringLiteral("playback/accurateTrickplay"),
-            QStringLiteral("playback/trickplayPreviewScalePercent"), QStringLiteral("playback/videoOutput"),
-            QStringLiteral("playback/softwareRenderer"), QStringLiteral("playback/hardwareDecoding"),
-            QStringLiteral("playback/renderQuality"), QStringLiteral("playback/autoAdjustQuality"),
-            QStringLiteral("playback/graphicsApi"), QStringLiteral("playback/hdrOutput"),
-            QStringLiteral("playback/hdrPeakNits"), QStringLiteral("settings/audioOutputMode"),
-            QStringLiteral("playback/alsaBufferMs"), QStringLiteral("playback/forwardCacheSizeMiB"),
-            QStringLiteral("playback/threadedStreaming"), QStringLiteral("playback/maxStreamingThreads"),
-            QStringLiteral("playback/forceStreamingThreads"), QStringLiteral("subtitles/hdrBrightnessPercent"),
-            QStringLiteral("input/redButton"), QStringLiteral("input/greenButton"),
-            QStringLiteral("input/yellowButton"), QStringLiteral("input/blueButton"),
-            QStringLiteral("updates/automatic"), QStringLiteral("providers/updates"),
-            QStringLiteral("shell/diagnostics"), QStringLiteral("settings/toneMappingVisualization"),
-            QStringLiteral("shell/latencyGuard"), QStringLiteral("shell/latencyOverlay"),
-            QStringLiteral("theme/antialiasedText"), QStringLiteral("theme/renderMode"),
-            QStringLiteral("playback/streamingExplore"), QStringLiteral("playback/streamingMemoryLoan"),
-            QStringLiteral("playback/streamingHttpVersion"), QStringLiteral("playback/streamingReceiveWindowMode"),
+            QStringLiteral("artwork/downloads"), QStringLiteral("playback/maxStreamingHeight"),
+            QStringLiteral("playback/manualStreamingBitrate"), QStringLiteral("playback/maxStreamingBitrateMbps"),
+            QStringLiteral("playback/unlimitedLocalBitrate"), QStringLiteral("artwork/jpegQuality"),
+            QStringLiteral("settings/audioDelayMs"), QStringLiteral("playback/showVolumeSlider"),
+            QStringLiteral("playback/controlFadeDelaySeconds"), QStringLiteral("playback/seekPreviews"),
+            QStringLiteral("playback/accurateTrickplay"), QStringLiteral("playback/trickplayPreviewScalePercent"),
+            QStringLiteral("playback/videoOutput"), QStringLiteral("playback/softwareRenderer"),
+            QStringLiteral("playback/hardwareDecoding"), QStringLiteral("playback/renderQuality"),
+            QStringLiteral("playback/autoAdjustQuality"), QStringLiteral("playback/graphicsApi"),
+            QStringLiteral("playback/hdrOutput"), QStringLiteral("playback/hdrPeakNits"),
+            QStringLiteral("settings/audioOutputMode"), QStringLiteral("playback/alsaBufferMs"),
+            QStringLiteral("playback/forwardCacheSizeMiB"), QStringLiteral("playback/threadedStreaming"),
+            QStringLiteral("playback/maxStreamingThreads"), QStringLiteral("playback/forceStreamingThreads"),
+            QStringLiteral("subtitles/hdrBrightnessPercent"), QStringLiteral("input/redButton"),
+            QStringLiteral("input/greenButton"), QStringLiteral("input/yellowButton"),
+            QStringLiteral("input/blueButton"), QStringLiteral("updates/automatic"),
+            QStringLiteral("providers/updates"), QStringLiteral("shell/diagnostics"),
+            QStringLiteral("settings/toneMappingVisualization"), QStringLiteral("shell/latencyGuard"),
+            QStringLiteral("shell/latencyOverlay"), QStringLiteral("theme/antialiasedText"),
+            QStringLiteral("theme/renderMode"), QStringLiteral("playback/streamingExplore"),
+            QStringLiteral("playback/streamingMemoryLoan"), QStringLiteral("playback/streamingHttpVersion"),
+            QStringLiteral("playback/streamingReceiveWindowMode"),
             QStringLiteral("playback/maxExtraStreamingMemoryMiB"),
             // Tied to this device's receiver and storage, but kept with it in sync.
             QStringLiteral("playback/audioPassthrough"), QStringLiteral("downloads/enabled"),
-            QStringLiteral("downloads/onMobileData") };
+            QStringLiteral("downloads/onMobileData"), QStringLiteral("subtitles/releaseBitmapMemory") };
         return keys;
     }
 
@@ -1156,6 +1156,8 @@ SettingSyncPolicy settingSyncPolicy(const SettingSpec& spec, const QVariant& val
 
 bool settingSupportedOnPlatform(const SettingSpec& spec)
 {
+    if (spec.target == SettingTarget::SubtitleReleaseBitmapMemory)
+        return MpvOptionProfile::supportsBitmapRelease();
     if (spec.platform == SettingPlatform::All)
         return true;
     if (spec.platform == SettingPlatform::ColourKeys) {
@@ -1215,8 +1217,6 @@ QVariantList settingSchemaModel()
     QVariantList model;
     model.reserve(settingSpecs().size());
     for (const SettingSpec& spec : settingSpecs()) {
-        if (spec.target == SettingTarget::SubtitleReleaseBitmapMemory && !MpvOptionProfile::supportsBitmapRelease())
-            continue;
         QVariantMap row { { QStringLiteral("key"), QLatin1String(spec.key) },
             { QStringLiteral("source"), spec.persisted ? QStringLiteral("settings") : QStringLiteral("page") },
             { QStringLiteral("group"), QLatin1String(spec.group) },
