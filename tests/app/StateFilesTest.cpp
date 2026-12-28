@@ -969,6 +969,9 @@ void purgedState(const QString& directory, const std::shared_ptr<StateCopyStore>
         remove(db);
         const auto removed = store->read();
         require(removed != original, "removal reaches the copy before its future resolves");
+        db.saveSetting(PlayOutboxKey, play);
+        require(db.savedNow(PlayOutboxKey)->contains("waiting") && store->read() == removed,
+            "a late play for the removed viewer reaches SQLite but stays out of the copy");
     }
     require(CredentialStore::save(account, "{}"), "simulate a kill before credential cleanup");
     purge();
