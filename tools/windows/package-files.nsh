@@ -2,7 +2,7 @@
 
 ; Setup and Uninstall both consume the list from the installed version.
 ; Without one (including 0.12.0) never guess which other files are ours.
-!macro RemovePackage
+!macro RemovePackage MODE
     ClearErrors
     FileOpen $0 "$InstDir\.spool-files" r
     IfErrors done
@@ -16,6 +16,16 @@ next:
     StrCpy $2 $1 1 -1
     StrCmp $2 "$\r" 0 +2
     StrCpy $1 $1 -1
+!if "${MODE}" == "update"
+    ; File overwrites spool.exe with read sharing. Deleting it first
+    ; would reserve its name until the last scanner handle closes.
+    ; Still unlink a replaced symlink instead of writing through it.
+    StrCmp $1 "spool.exe" 0 checkPath
+    System::Call 'kernel32::GetFileAttributesW(w "$InstDir\spool.exe") i.r3'
+    IntOp $3 $3 & 0x400
+    StrCmp $3 0 next
+checkPath:
+!endif
     ; Reject traversal and never follow a directory replaced by a junction.
     StrCpy $1 "$InstDir\$1"
     GetFullPathName $2 "$1"

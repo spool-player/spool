@@ -138,13 +138,22 @@ While-Running $installed {
         throw 'Setup or uninstall modified a running installation.'
     }
 }
-Run-Silent $setup
-if ((Test-Path "$installed\obsolete") -or (Get-Content "$installed\mpv-2.dll") -ne 'second') {
+# Distinguish a replaced executable from the original fixture left in place.
+$exe = Join-Path $installed 'spool.exe'
+[IO.File]::AppendAllText($exe, 'old')
+$reader = [IO.File]::Open($exe, 'Open', 'Read', 'ReadWrite, Delete')
+try {
+    Run-Silent $setup
+} finally {
+    $reader.Dispose()
+}
+if ((Test-Path "$installed\obsolete") -or (Get-Content "$installed\mpv-2.dll") -ne 'second' -or
+    (Get-FileHash $exe).Hash -ne (Get-FileHash "$stage\spool.exe").Hash) {
     throw 'Update left the old package behind.'
 }
 # Simulate a scanner that permits changes. Windows can defer deleting
 # spool.exe until the reader closes, so release it before counting files.
-$reader = [IO.File]::Open((Join-Path $installed 'spool.exe'), 'Open', 'Read', 'ReadWrite, Delete')
+$reader = [IO.File]::Open($exe, 'Open', 'Read', 'ReadWrite, Delete')
 try {
     Run-Silent "$installed\Uninstall.exe"
     # NSIS relaunches the uninstaller from a temporary directory.

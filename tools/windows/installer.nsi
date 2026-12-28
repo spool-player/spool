@@ -78,7 +78,7 @@ Section "Spool" SEC_APP
     !insertmacro RequireClosed
     SetShellVarContext current
     SetOutPath "$InstDir"
-    !insertmacro RemovePackage
+    !insertmacro RemovePackage update
     File /oname=.spool-files "${FILE_LIST}"
     File /r "${STAGE_DIR}\*"
 
@@ -144,7 +144,7 @@ Section "Uninstall"
     DeleteRegKey HKCU "${OPEN_WITH_KEY}"
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
-    !insertmacro RemovePackage
+    !insertmacro RemovePackage uninstall
     Delete "$InstDir\Uninstall.exe"
     RMDir "$InstDir"
 SectionEnd

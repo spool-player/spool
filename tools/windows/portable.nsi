@@ -163,7 +163,7 @@ listed:
     System::Call 'kernel32::DeleteFileW(w "$InstDir\spool.exe") i.r7'
     StrCmp $7 0 prune_next
     Delete "$InstDir\.payload-complete"
-    !insertmacro RemovePackage
+    !insertmacro RemovePackage prune
     RMDir "$InstDir"
 
 prune_next:
