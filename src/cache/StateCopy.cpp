@@ -89,16 +89,22 @@ namespace {
     }
 } // namespace
 
-QVariantMap StateCopy::read(QString& notice)
+QByteArray StateCopy::readHeader(QString& notice)
 {
     const auto bytes = store->read();
-    if (bytes.isEmpty())
-        return {};
     if (bytes.startsWith("S") && !bytes.startsWith("S1")) {
         notice = u"Spool could not read the saved copy. Another version may have written it."_s;
         store.reset();
         return {};
     }
+    return bytes;
+}
+
+QVariantMap StateCopy::read(QString& notice)
+{
+    const auto bytes = readHeader(notice);
+    if (bytes.isEmpty())
+        return {};
     notice = u"Spool could not recover its saved data."_s;
     if (!bytes.startsWith("S1") || bytes.size() < 38 || bytes.size() > MaxCopy)
         return {};
@@ -119,21 +125,25 @@ QVariantMap StateCopy::read(QString& notice)
     return rows.toVariantMap();
 }
 
-bool StateCopy::save(const QSqlDatabase& database, bool immediateOnly)
+bool StateCopy::save(const QSqlDatabase& database, Save mode)
 {
     QSqlQuery query(database);
     QJsonObject rows, essential;
-    if (query.exec(u"SELECT key,value FROM kv"_s)) {
-        while (query.next()) {
-            const auto key = query.value(0).toString();
-            rows.insert(key, query.value(1).toString());
-            if (key.startsWith(Removed) || key == ProviderAccountsKey || key == "client/deviceId"
-                || key == "state/accountSaved")
-                essential.insert(key, rows.value(key));
-        }
+    const bool selected = query.exec(u"SELECT key,value FROM kv"_s);
+    while (selected && query.next()) {
+        const auto key = query.value(0).toString();
+        rows.insert(key, query.value(1).toString());
+        if (key.startsWith(Removed) || key == ProviderAccountsKey || key == "client/deviceId"
+            || key == "state/accountSaved")
+            essential.insert(key, rows.value(key));
     }
+    // A failed snapshot says nothing about the last good copy. Only a
+    // removal makes that copy unsafe to keep.
+    const bool complete = selected && !query.lastError().isValid();
+    if (!complete && mode != Save::Removal)
+        return false;
     QSet<QString> live;
-    const bool valid = !query.lastError().isValid() && selectAccounts(essential, live);
+    const bool valid = complete && selectAccounts(essential, live);
     query.finish();
     if (!live.contains(rows[SyncAccount].toString()))
         rows.remove(SyncAccount);
@@ -151,7 +161,7 @@ bool StateCopy::save(const QSqlDatabase& database, bool immediateOnly)
     // Periodic network measurements rewrite the account row during playback.
     // They must not flush a pending preference change along with them.
     const auto current = digest(QJsonDocument(immediate).toJson(QJsonDocument::Compact));
-    if (immediateOnly && current == immediateDigest)
+    if (mode == Save::Immediate && current == immediateDigest)
         return true;
     immediateDigest = current;
     auto copy = localSettings(rows);
@@ -161,7 +171,8 @@ bool StateCopy::save(const QSqlDatabase& database, bool immediateOnly)
     // The marker belongs to the removal transaction too. If neither writing
     // nor clearing worked, the next open must retry before accepting changes.
     const auto mark = [&](const QString& value) {
-        query.prepare(u"INSERT OR REPLACE INTO kv(key,value) VALUES(?,?)"_s);
+        if (!query.prepare(u"INSERT OR REPLACE INTO kv(key,value) VALUES(?,?)"_s))
+            return false;
         query.addBindValue(Marker);
         query.addBindValue(value);
         return query.exec();
@@ -190,7 +201,7 @@ bool StateCopy::save(const QSqlDatabase& database, bool immediateOnly)
     }
     if (valid && copy.isEmpty() && !rows.contains(Marker))
         return true;
-    if (rows.value(Marker).toString() != "cleared")
+    if (!complete || rows.value(Marker).toString() != "cleared")
         mark(store->write({}) ? u"cleared"_s : u"stale"_s);
     immediateDigest.clear();
     return false;

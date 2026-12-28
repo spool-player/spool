@@ -147,42 +147,28 @@ public:
             qWarning() << "database: SQLite driver unavailable; local account data left unchanged";
             return false;
         }
+        m_copy.store = store;
         const QFileInfo cacheInfo(cachePath);
+        const QString statePath = cacheInfo.dir().filePath(QStringLiteral("state.sqlite"));
         if (!QDir().mkpath(cacheInfo.absolutePath())) {
             qWarning() << "database: failed to create data directory for" << cachePath;
-            return initializeTransient();
+            return initializeTransient(statePath);
         }
         QFile::setPermissions(
             cacheInfo.absolutePath(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 
-        const QString statePath = cacheInfo.dir().filePath(QStringLiteral("state.sqlite"));
         // A set a crash left half moved is finished before its file opens.
         if (!finishInterruptedMoves(statePath)) {
             qWarning() << "database: could not finish an interrupted backup move; not saving this session";
-            return initializeTransient();
+            return initializeTransient(statePath);
         }
-        m_copy.store = store;
-        if (store && !QFileInfo::exists(statePath)) {
-            for (const auto suffix : { "-wal", "-shm", "-journal" }) {
-                if (QFileInfo::exists(statePath + suffix) && !QFile::remove(statePath + suffix))
-                    return false;
-            }
-            const auto rows = m_copy.read(m_recoveryNotice);
-            if (!rows.isEmpty()) {
-                // Never let a killed restore leave an empty live database that
-                // would take precedence over the copy at the next launch.
-                QTemporaryDir staging(statePath + QStringLiteral(".XXXXXX"));
-                const auto staged = staging.filePath(QStringLiteral("state.sqlite"));
-                if (!staging.isValid() || !openState(staged).ready() || !writeValues(rows))
-                    return false;
-                m_database.close();
-                if (!QFile::rename(staged, statePath))
-                    return false;
-            }
-        }
-        const StoreOpen state = openState(statePath);
+        const bool missing = store && !QFileInfo::exists(statePath);
+        const StoreOpen state = missing ? restoreCopy(statePath, false) : openState(statePath);
         switch (state.status) {
         case StoreStatus::Ready:
+            // Even a healthy database must leave a newer copy alone.
+            if (store && !missing)
+                m_copy.readHeader(m_recoveryNotice);
             // A .corrupt-* set may have been made before the last removal.
             if (!store && restoreFromBackup(statePath))
                 addNotice(QStringLiteral(
@@ -208,6 +194,8 @@ public:
             addNotice(m_unsavedReason);
             break;
         }
+        if (store && m_database.databaseName() == QStringLiteral(":memory:"))
+            return openCache(QStringLiteral(":memory:")).ready();
         if (m_copy.store && m_unsavedReason.isEmpty()) {
             m_copyTimer = new QTimer(this);
             m_copyTimer->setSingleShot(true);
@@ -621,17 +609,33 @@ private:
         return {};
     }
 
-    void saveCopy(bool immediateOnly = false)
+    void saveCopy(StateCopy::Save mode = StateCopy::Save::All)
     {
         m_copyTimer->stop();
-        m_copyDirty = immediateOnly;
-        if (!m_copy.save(m_database, immediateOnly) && !std::exchange(m_copy.warned, true)) {
+        m_copyDirty = mode == StateCopy::Save::Immediate;
+        if (!m_copy.save(m_database, mode) && !std::exchange(m_copy.warned, true)) {
             const auto warning = QStringLiteral("Spool could not keep a complete copy of your data outside the cache.");
             if (m_initialized)
                 emit savingStopped(warning);
             else
                 addNotice(warning);
         }
+    }
+
+    QSqlError insertValues(const QVariantMap& values)
+    {
+        QSqlQuery query(m_database);
+        if (!query.prepare(QStringLiteral("INSERT INTO kv(key, value) VALUES(?, ?) "
+                                          "ON CONFLICT(key) DO UPDATE SET value = excluded.value")))
+            return query.lastError();
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+            query.bindValue(0, it.key());
+            const QString text = it.value().toString();
+            query.bindValue(1, text.isNull() ? QStringLiteral("") : text);
+            if (!query.exec())
+                return query.lastError();
+        }
+        return {};
     }
 
     // Writes values in one transaction, with the account marker when they
@@ -675,30 +679,19 @@ private:
             values.insert(QString(AccountSavedKey), QStringLiteral("1"));
         if (!error.isValid() && removal)
             error = retireAccounts(values, *removal);
-        if (!error.isValid()) {
-            QSqlQuery query(m_database);
-            bool ok = query.prepare(QStringLiteral("INSERT INTO kv(key, value) VALUES(?, ?) "
-                                                   "ON CONFLICT(key) DO UPDATE SET value = excluded.value"));
-            for (auto it = values.cbegin(); ok && it != values.cend(); ++it) {
-                query.bindValue(0, it.key());
-                const QString text = it.value().toString();
-                query.bindValue(1, text.isNull() ? QStringLiteral("") : text);
-                ok = query.exec();
-            }
-            if (!ok)
-                error = query.lastError();
-        }
+        if (!error.isValid())
+            error = insertValues(values);
         // A completed removal must never be followed by an older queued copy.
         const bool removing = removal && m_copyTimer && !error.isValid();
         if (removing)
-            saveCopy();
+            saveCopy(StateCopy::Save::Removal);
         if (!error.isValid())
             error = runStatement(m_database, QStringLiteral("COMMIT"));
         if (!error.isValid()) {
             if (m_copyTimer && !removing) {
                 if (values.contains(QString(ProviderAccountsKey)) || values.contains(QString(PlayOutboxKey))
                     || values.contains(QStringLiteral("client/deviceId")))
-                    saveCopy(m_copy.playing);
+                    saveCopy(m_copy.playing ? StateCopy::Save::Immediate : StateCopy::Save::All);
                 else {
                     m_copyDirty = true;
                     if (!m_copyTimer->isActive())
@@ -1185,14 +1178,49 @@ private:
         return true;
     }
 
+    // Never expose a half-written database. On a full disk SQLite can
+    // leave committed rows in the WAL even after the last connection closes.
+    bool stageCopy(const QString& path, const QVariantMap& rows)
+    {
+        QTemporaryDir staging(path + QStringLiteral(".XXXXXX"));
+        if (!staging.isValid())
+            return false;
+        const auto staged = staging.filePath(QStringLiteral("state.sqlite"));
+        const bool written = openState(staged).ready() && writeValues(rows);
+        m_database.close();
+        return written && !QFileInfo::exists(staged + QStringLiteral("-wal")) && inspectState(staged).ready()
+            && QFile::rename(staged, path);
+    }
+
+    // Called only when the live file is missing or has just been set aside.
+    StoreOpen restoreCopy(const QString& path, bool setAside)
+    {
+        const auto rows = m_copy.read(m_recoveryNotice);
+        for (const auto suffix : { "-wal", "-shm", "-journal" }) {
+            if (QFileInfo::exists(path + suffix) && !QFile::remove(path + suffix))
+                return transientState(rows);
+        }
+        if (rows.isEmpty())
+            return openState(path);
+        if (!stageCopy(path, rows) || !openState(path).ready())
+            return transientState(rows);
+        if (setAside)
+            addNotice(QStringLiteral("Spool set aside the unreadable data and restored your saved copy."));
+        return {};
+    }
+
     // Sets the damaged or outdated file aside with its WAL and starts afresh
     // at path, restoring the newest sound backup's accounts if it has one.
     // If the file cannot be moved, nothing is saved this session.
     bool recoverState(const QString& path, StoreStatus status)
     {
         closeForRecovery(m_database);
-        if (preserveBrokenDatabase(path, restorableBackup(path)) && openState(path).ready()) {
-            if (!m_copy.store && restoreFromBackup(path))
+        const bool useCopy = bool(m_copy.store);
+        const bool preserved = preserveBrokenDatabase(path, restorableBackup(path));
+        if (!preserved && useCopy)
+            return transientState(m_copy.read(m_recoveryNotice)).ready();
+        if (preserved && (useCopy ? restoreCopy(path, true) : openState(path)).ready()) {
+            if (!useCopy && restoreFromBackup(path))
                 addNotice(QStringLiteral("Saved data was damaged and was set aside. Spool restored your accounts "
                                          "from an earlier backup."));
             else if (status == StoreStatus::Outdated)
@@ -1219,12 +1247,26 @@ private:
         return openCache(QStringLiteral(":memory:")).ready();
     }
 
-    bool initializeTransient()
+    StoreOpen transientState(const QVariantMap& rows)
     {
-        setUnsaved(
-            QStringLiteral("Local storage is unavailable, so Spool will not save changes. Restart to try again."));
+        closeForRecovery(m_database);
+        setUnsaved(rows.isEmpty()
+                ? QStringLiteral("Local storage is unavailable, so Spool will not save changes. Restart to try again.")
+                : QStringLiteral("Spool is using your saved copy for this session and cannot save changes. "
+                                 "Free some space and restart to try again."));
         m_recoveryNotice = m_unsavedReason;
-        return openState(QStringLiteral(":memory:")).ready() && openCache(QStringLiteral(":memory:")).ready();
+        const auto state = openState(QStringLiteral(":memory:"));
+        if (state.ready() && !rows.isEmpty()) {
+            if (const auto error = insertValues(rows); error.isValid())
+                return failure(error);
+        }
+        return state;
+    }
+
+    bool initializeTransient(const QString& statePath)
+    {
+        const auto rows = m_copy.store && !QFileInfo::exists(statePath) ? m_copy.read(m_recoveryNotice) : QVariantMap();
+        return transientState(rows).ready() && openCache(QStringLiteral(":memory:")).ready();
     }
 
     // The first notice is the one that matters most; later ones are logged.

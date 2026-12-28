@@ -814,8 +814,11 @@ struct MemoryCopy final : StateCopyStore {
     int writes = 0;
     bool failSave = false;
     bool failClear = false;
+    std::function<void()> onRead;
     QByteArray read() override
     {
+        if (onRead)
+            onRead();
         return data;
     }
     bool write(const QByteArray& bytes) override
@@ -827,6 +830,82 @@ struct MemoryCopy final : StateCopyStore {
         return true;
     }
 };
+
+void copyFailures(const QString& directory, const QByteArray& original)
+{
+    const auto store = std::make_shared<MemoryCopy>();
+    store->data = original;
+    const auto cache = QDir(directory).filePath("cache.sqlite");
+    const auto state = QDir(directory).filePath("state.sqlite");
+    const auto accounts = QString(ProviderAccountsKey);
+    write(state, "broken");
+    {
+        DatabaseManager db;
+        QString notice;
+        QObject::connect(&db, &DatabaseManager::recoveryNotice, &db, [&](const QString& text) { notice = text; });
+        db.initialize(cache, store);
+        require(db.savedNow(accounts)->contains(account) && db.savedNow(PlayOutboxKey)->contains("waiting"),
+            "a damaged database is set aside and replaced from the copy");
+        SpoolTests::waitUntil([&] { return !notice.isEmpty(); }, "the viewer hears about the recovery");
+        require(notice.contains("restored") && !notice.contains("reset"), "the notice describes the restoration");
+        db.saveDeviceId("another-room");
+        db.flush();
+    }
+    require(QFile::remove(state), "purge the recovered database");
+    const auto recovered = store->data;
+    const int writes = store->writes;
+    // The file is missing at startup, but the rename cannot take place.
+    store->onRead = [&] { require(QDir().mkdir(state), "block publication of the staged file"); };
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(QCoro::waitFor(db.loadDeviceIdAsync()) == "another-room" && db.savedNow(accounts)->contains(account)
+                && db.savedNow(PlayOutboxKey)->contains("waiting"),
+            "a failed restore keeps the device, accounts and waiting plays in memory");
+        require(!db.unsavedReason().isEmpty() && !db.commitSetting("theme/accent", "red").result(),
+            "the viewer is warned and changes are refused for the session");
+    }
+    require(store->writes == writes && store->data == recovered, "the failed restore leaves the copy alone");
+    store->onRead = {};
+    require(QDir().rmdir(state), "unblock publication");
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(db.savedNow(accounts)->contains(account) && db.unsavedReason().isEmpty(),
+            "the next start restores the same account to disk");
+        db.setPlaybackActive(true);
+        db.saveSetting("theme/accent", "red");
+        require(db.savedNow("theme/accent") == "red", "a preference is waiting to be copied");
+        alter(state, "DROP TABLE kv");
+        db.flush();
+        require(store->writes == writes && store->data == recovered, "a failed snapshot cannot erase a good copy");
+    }
+    {
+        auto database = QSqlDatabase::addDatabase("QSQLITE", "failed-removal");
+        database.setDatabaseName(":memory:");
+        require(database.open(), "open a database without the settings table");
+        StateCopy copy;
+        copy.store = store;
+        require(!copy.save(database, StateCopy::Save::Removal) && store->data.isEmpty(),
+            "a failed snapshot during removal clears the copy so the viewer cannot return");
+    }
+    QSqlDatabase::removeDatabase("failed-removal");
+
+    require(QFile::remove(state), "start without local state");
+    const auto newer = "S2"_ba + original.mid(2);
+    store->data = newer;
+    for (const auto device : { "first", "second" }) {
+        DatabaseManager db;
+        int notices = 0;
+        QObject::connect(&db, &DatabaseManager::recoveryNotice, &db, [&](const QString&) { ++notices; });
+        db.initialize(cache, store);
+        db.saveDeviceId(device);
+        db.flush();
+        require(db.savedNow("client/deviceId") == device && store->data == newer,
+            "a newer copy survives writes with and without a live database");
+        SpoolTests::waitUntil([&] { return notices == 1; }, "one warning per launch for a newer copy");
+    }
+}
 
 void purgedState(const QString& directory, const std::shared_ptr<StateCopyStore>& store)
 {
@@ -905,6 +984,7 @@ void purgedState(const QString& directory, const std::shared_ptr<StateCopyStore>
     }
     if (!fake)
         return;
+    copyFailures(directory, original);
     for (auto bad : { original.first(original.size() - 1), original + "x", original + QByteArray(256 * 1024, 'x') }) {
         purge();
         fake->data = bad;

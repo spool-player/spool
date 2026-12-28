@@ -22,13 +22,16 @@ std::shared_ptr<StateCopyStore> tvStateCopy(const QString& key);
 #endif
 
 struct StateCopy {
+    enum class Save { All, Immediate, Removal };
+
     std::shared_ptr<StateCopyStore> store;
     QByteArray immediateDigest;
     bool playing = false;
     bool warned = false;
 
+    QByteArray readHeader(QString& notice);
     QVariantMap read(QString& notice);
-    bool save(const QSqlDatabase& database, bool immediateOnly);
+    bool save(const QSqlDatabase& database, Save mode);
 };
 
 } // namespace Spool
