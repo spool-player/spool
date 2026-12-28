@@ -870,6 +870,7 @@ void SourceHub::addSource(Provider *provider)
     m_entries.insert(prefixOf(accountId), { accountId, provider, browse });
     const auto profile = m_registry->playbackNetworkProfile(accountId);
     auto& restored = m_entries[prefixOf(accountId)];
+    restored.minimumBitrate = profile.value(QStringLiteral("minimum-bitrate")).toLongLong();
     restored.measuredBitrate = profile.value(QStringLiteral("measured-bitrate")).toLongLong();
     // Above any film's rate there is nothing to gain from asking again.
     if (restored.measuredBitrate > 200'000'000 || m_registry->speedTestRecent(accountId))

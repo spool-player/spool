@@ -67,7 +67,7 @@ namespace {
             "ProviderRegistry", "Spool couldn’t save this sign-in to the system credential store.");
     }
 
-    constexpr int kNetworkProfileFormat = 3;
+    constexpr int kNetworkProfileFormat = 4;
     constexpr qint64 kNetworkMaxAge = 24LL * 60 * 60 * 1000;
 
     // Provider-supplied text shown on one line (account label or detail):
@@ -181,6 +181,8 @@ namespace {
         for (const char *field : { "requests", "http-version", "receive-profile", "receive-bytes", "range-bytes",
                  "updated-at-ms", "source", "samples" })
             sample.insert(QLatin1String(field), point.value(QLatin1String(field)).toLongLong());
+        if (point.value(QStringLiteral("source")).toInt() == 1 && point.value(QStringLiteral("lower-bound")).toBool())
+            sample.insert(QStringLiteral("lower-bound"), true);
         sample.insert(QStringLiteral("ordered-bytes-per-second"), rate);
         sample.insert(QStringLiteral("ttfb-ms"), ttfb);
         return sample;
@@ -2201,15 +2203,18 @@ QVariantMap ProviderRegistry::playbackNetworkProfile(const QString& accountId, c
     const QVariantMap saved = m_networkProfiles.value(key).toMap();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const NetworkPoints points = networkPoints(saved, now);
-    double best = 0;
-    for (const auto& point : points)
-        best = std::max(best, point.value(QStringLiteral("ordered-bytes-per-second")).toDouble());
+    double best = 0, minimum = 0;
+    for (const auto& point : points) {
+        auto& rate = point.value(QStringLiteral("lower-bound")).toBool() ? minimum : best;
+        rate = std::max(rate, point.value(QStringLiteral("ordered-bytes-per-second")).toDouble());
+    }
     const QVariant selected = saved.value(QStringLiteral("last-selected-requests"));
     const bool recent
         = !points.isEmpty() && freshNetworkSample(saved.value(QStringLiteral("updated-at-ms")).toLongLong(), now);
     return { { QStringLiteral("format"), 2 },
         { QStringLiteral("last-selected-requests"), recent && networkInteger(selected, 1, 16) ? selected.toInt() : 1 },
         { QStringLiteral("measured-bitrate"), qint64(best * 8) },
+        { QStringLiteral("minimum-bitrate"), qint64(minimum * 8) },
         { QStringLiteral("transport-samples"), networkSamples(points) } };
 }
 
@@ -2364,6 +2369,7 @@ bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantM
         return false;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     double best = 0;
+    const bool partial = result.value(QStringLiteral("lower-bound")).toBool();
     QVariantList samples;
     for (qsizetype index = 0; index < input.size(); ++index) {
         const auto sample = input[index].toMap();
@@ -2389,17 +2395,13 @@ bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantM
             || ttfb > 60000)
             return false;
         best = std::max(best, rate);
-        samples.append(
-            QVariantMap { { QStringLiteral("requests"), expected }, { QStringLiteral("http-version"), httpVersion },
-                { QStringLiteral("receive-profile"), 0 }, { QStringLiteral("receive-bytes"), 0 },
-                { QStringLiteral("range-bytes"), 0 }, { QStringLiteral("ordered-bytes-per-second"), rate },
-                { QStringLiteral("ttfb-ms"), ttfb }, { QStringLiteral("updated-at-ms"), now },
-                { QStringLiteral("source"), 1 }, { QStringLiteral("samples"), 1 } });
+        samples.append(QVariantMap { { QStringLiteral("requests"), expected },
+            { QStringLiteral("http-version"), httpVersion }, { QStringLiteral("receive-profile"), 0 },
+            { QStringLiteral("receive-bytes"), 0 }, { QStringLiteral("range-bytes"), 0 },
+            { QStringLiteral("ordered-bytes-per-second"), rate }, { QStringLiteral("ttfb-ms"), ttfb },
+            { QStringLiteral("updated-at-ms"), now }, { QStringLiteral("source"), 1 }, { QStringLiteral("samples"), 1 },
+            { QStringLiteral("lower-bound"), partial } });
     }
-    // A timed-out probe only establishes a lower bound. Never replace a
-    // completed curve or turn that minimum into a ceiling for a conversion.
-    if (result.value(QStringLiteral("lower-bound")).toBool())
-        return true;
     QVariantMap saved = m_networkProfiles.value(key).toMap();
     NetworkPoints points = networkPoints(saved, now);
     bool playback = false;
@@ -2407,9 +2409,12 @@ bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantM
     for (const auto& point : points) {
         if (point.value(QStringLiteral("source")).toInt() == 2)
             playback = true;
-        else
+        else if (!point.value(QStringLiteral("lower-bound")).toBool())
             previousBest = std::max(previousBest, point.value(QStringLiteral("ordered-bytes-per-second")).toDouble());
     }
+    // Partial curves can seed the connection count but never displace a complete one.
+    if (partial && previousBest > 0)
+        return true;
     // Keep the entire previous curve until a second completed test confirms
     // the drop. Do not refresh its age on the first slow result.
     if (best < previousBest && !freshNetworkSample(saved.value(QStringLiteral("slow-probe-at-ms")).toLongLong(), now)) {

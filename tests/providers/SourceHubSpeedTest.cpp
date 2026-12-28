@@ -465,7 +465,7 @@ export function createSource(configuration) {
             "learning storage contains only endpoint hashes and numeric data, not addresses or credentials");
         auto profiles = root.value("networkProfiles").toObject();
         melbourneEndpoint = root.value("networkEndpoints").toObject().value(melbourne).toString();
-        require(profiles.value(melbourneEndpoint).toObject().value("format").toInt() == 3,
+        require(profiles.value(melbourneEndpoint).toObject().value("format").toInt() == 4,
             "the learned payload format is stored on each origin, independent of the account envelope");
         const QString njEndpoint = root.value("networkEndpoints").toObject().value(nj).toString();
         require(profiles.value(njEndpoint).toObject().value("transport-samples").toArray().size() == 64,
@@ -495,7 +495,7 @@ export function createSource(configuration) {
         SourceHub hub(&registry);
         QCoro::waitFor(registry.restore());
         hub.setPlaybackActive(true);
-        waitUntil([&] { return hub.source(melbourne) != nullptr; }, "aged account restores");
+        waitUntil([&] { return hub.source(melbourne) && hub.source(nj); }, "aged accounts restore");
         MovieItem item;
         item.id = hub.scoped(melbourne, "movie");
         QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
@@ -504,6 +504,19 @@ export function createSource(configuration) {
                 && profile.value("measured-bitrate").toLongLong() == 0
                 && profile.value("last-selected-requests").toInt() == 1,
             "expired measurements cannot seed capacity or retain an unsupported observed count");
+        QVariantList partial;
+        for (int requests : { 1, 2, 4 })
+            partial.append(QVariantMap {
+                { "requests", requests }, { "capacity-bytes-per-second", requests * 10e6 }, { "ttfb-ms", 50 } });
+        require(registry.recordSpeedTest(nj,
+                    { { "origin", "https://nj.invalid" }, { "lower-bound", true }, { "parallelRequests", 4 },
+                        { "concurrency-samples", partial } }),
+            "partial measurement accepted");
+        const auto prior = registry.playbackNetworkProfile(nj);
+        require(prior.value("last-selected-requests").toInt() == 4
+                && prior.value("transport-samples").toList().size() == 3 && registry.speedTestRecent(nj)
+                && prior.value("measured-bitrate").toLongLong() == 0,
+            "an at-least measurement seeds playback without limiting quality or requiring another test");
         auto root = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync("providers/accounts/2")).toUtf8())
                         .object();
         auto profiles = root.value("networkProfiles").toObject();
@@ -527,6 +540,12 @@ export function createSource(configuration) {
         QCoro::waitFor(registry.restore());
         hub.setPlaybackActive(true);
         waitUntil([&] { return hub.sources().size() == 3; }, "all accounts survive a learned-format reset");
+        const auto restored = registry.playbackNetworkProfile(nj);
+        require(restored.value("last-selected-requests").toInt() == 4
+                && restored.value("transport-samples").toList().size() == 3 && registry.speedTestRecent(nj)
+                && restored.value("measured-bitrate").toLongLong() == 0
+                && hub.speedTestDescription().contains("At least 320 Mbps"),
+            "the lower bound survives restart as a connection hint and a minimum speed");
         MovieItem item;
         item.id = hub.scoped(melbourne, "movie");
         QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
@@ -586,7 +605,7 @@ export function createSource(configuration) {
         const int medium
             = QNetworkInformation::instance() ? int(QNetworkInformation::instance()->transportMedium()) : 0;
         profiles.insert(melbourneEndpoint,
-            QJsonObject { { "format", 3 }, { "medium", medium }, { "last-selected-requests", 1 },
+            QJsonObject { { "format", 4 }, { "medium", medium }, { "last-selected-requests", 1 },
                 { "updated-at-ms", measured },
                 { "transport-samples", QJsonArray { QJsonObject::fromVariantMap(sample) } } });
         root.insert("networkProfiles", profiles);
