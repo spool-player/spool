@@ -97,6 +97,47 @@ done:
     System::Call 'kernel32::CloseHandle(p r8)'
 SectionEnd
 
+; RMDir /r can follow junctions inside the payload. Abort the walk
+; before it descends into any reparse point.
+Function CheckLegacyEntry
+    System::Call 'kernel32::GetFileAttributesW(w R9) i.r0'
+    IntOp $0 $0 & 0x400
+    StrCmp $0 0 +2
+    SetErrors
+    Push ""
+FunctionEnd
+
+; Through 0.12.0 the launcher wrote the 16 lowercase hex digits of the
+; payload ID, without a newline, and had no file list. Round-trip the
+; entire folder name so partial or noncanonical versions never match.
+Function PruneLegacyPayload
+    System::Call 'msvcrt::swscanf(w r6, w "0.%2u.%5u-%16[0-9a-f]", *i .r1, *i .r2, w .r3) i.r0 ?c'
+    StrCmp $0 3 0 done
+    StrCmpS $6 "0.$1.$2-$3" 0 done
+    StrLen $0 $3
+    StrCmp $0 16 0 done
+    IntCmpU $1 12 0 older done
+    StrCmp $2 0 0 done
+older:
+    IntCmpU $2 65535 0 0 done
+    ClearErrors
+    FileOpen $0 "$InstDir\.payload-complete" r
+    IfErrors done
+    FileSeek $0 0 END $1
+    FileSeek $0 0 SET
+    FileRead $0 $2 16
+    FileClose $0
+    IfErrors done
+    StrCmp $1 16 0 done
+    StrCmpS $2 $3 0 done
+    ${Locate} "$InstDir" "/L=FD" CheckLegacyEntry
+    IfErrors done
+    System::Call 'kernel32::DeleteFileW(w "$InstDir\spool.exe") i.r7'
+    StrCmp $7 0 done
+    RMDir /r "$InstDir"
+done:
+FunctionEnd
+
 Function PruneOldPayloads
     FindFirst $5 $6 "$LocalAppData\spool-jellyfin\portable\*"
 
@@ -107,10 +148,16 @@ prune_loop:
     StrCmp $6 "${VERSION}-${PAYLOAD_ID}" prune_next
     StrCpy $InstDir "$LocalAppData\spool-jellyfin\portable\$6"
     System::Call 'kernel32::GetFileAttributesW(w "$InstDir") i.r7'
-    IntOp $7 $7 & 0x400
-    StrCmp $7 0 0 prune_next
+    IntOp $7 $7 & 0x410 ; directory, excluding reparse points
+    IntCmp $7 0x10 0 prune_next prune_next
     IfFileExists "$InstDir\.payload-complete" 0 prune_next
-    IfFileExists "$InstDir\.spool-files" 0 prune_next
+    System::Call 'kernel32::GetFileAttributesW(w "$InstDir\.spool-files") i.r7 ?e'
+    Pop $0
+    StrCmp $7 -1 0 listed
+    StrCmp $0 2 0 prune_next ; ERROR_FILE_NOT_FOUND, not access denied
+    Call PruneLegacyPayload
+    Goto prune_next
+listed:
     ; Windows refuses to delete a running image. Claim it first, so a
     ; failed attempt leaves even the files not yet loaded untouched.
     System::Call 'kernel32::DeleteFileW(w "$InstDir\spool.exe") i.r7'

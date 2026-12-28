@@ -65,6 +65,12 @@ function While-Running($folder, [scriptblock]$check) {
         if (-not $running.WaitForExit(15000)) { throw 'Fixture did not exit.' }
     }
 }
+function New-LegacyPayload($version, $id, $marker = $id) {
+    $folder = New-Item -ItemType Directory -Path "$portable\$version-$id"
+    Copy-Item "$stage\spool.exe", "$stage\mpv-2.dll" -Destination $folder.FullName
+    Set-Content "$folder\.payload-complete" $marker -Encoding ascii -NoNewline
+    return $folder.FullName
+}
 
 Build-Fixture
 $movies = '"C:\Media\映画 one.mkv" "C:\Media\Two films.mp4"'
@@ -91,7 +97,27 @@ While-Running $older {
     Run-Silent $launcher
     if (-not (Test-Path "$older\obsolete\old file.dll")) { throw 'A running payload was pruned.' }
 }
+$legacy = New-LegacyPayload '0.12.0' '0123456789abcdef'
+$busy = New-LegacyPayload '0.11.0' '0123456789abcdef'
+$wrong = New-LegacyPayload '0.12.0' '1111111111111111' '2222222222222222'
+$extra = New-LegacyPayload '0.12.0' '2222222222222222' "2222222222222222`n"
+$newer = New-LegacyPayload '0.12.1' '0123456789abcdef'
+$linked = New-LegacyPayload '0.12.0' '3333333333333333'
+New-Item -ItemType Junction -Path "$linked\plugins" -Target $stage.FullName | Out-Null
+$junction = "$portable\0.12.0-4444444444444444"
+Set-Content "$stage\.payload-complete" '4444444444444444' -Encoding ascii -NoNewline
+New-Item -ItemType Junction -Path $junction -Target $stage.FullName | Out-Null
+While-Running $busy {
+    Run-Silent $launcher
+    if (Test-Path $legacy) { throw 'The stopped 0.12.0 payload was left behind.' }
+    foreach ($kept in $busy, $wrong, $extra, $newer, $linked, $junction) {
+        if (-not (Test-Path "$kept\spool.exe") -or -not (Test-Path "$kept\mpv-2.dll")) {
+            throw "Unsafe legacy payload cleanup in $kept"
+        }
+    }
+}
 Run-Silent $launcher
+if (Test-Path $busy) { throw 'The older payload was left behind after exit.' }
 if ((Test-Path "$older\spool.exe") -or -not (Test-Path "$older\arguments")) {
     throw 'Pruning must remove the inactive package and preserve foreign files.'
 }
