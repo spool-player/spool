@@ -39,6 +39,7 @@ public:
     {
     }
     Q_INVOKABLE void setImmersive(bool) { }
+    Q_INVOKABLE void setTitlebarVisible(bool) { }
     Q_INVOKABLE void setScreenBrightness(qreal) { }
     Q_INVOKABLE void goHome() { }
     Q_INVOKABLE void stepLocalPlaybackQueue(int step)

@@ -185,6 +185,8 @@ TestCase {
         function toggleFullScreen() {
             fullScreen = !fullScreen
         }
+        function setTitlebarVisible(visible) {
+        }
     }
 
     QtObject {
