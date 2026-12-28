@@ -690,9 +690,12 @@ an artificial download endpoint. It never falls back to downloading a whole
 file when a server ignores Range.
 
 `SourceHub` probes enabled accounts one at a time after five idle seconds.
-Starting playback or other foreground loading cancels an in-flight probe;
+Starting playback, a download or other foreground loading cancels an in-flight probe;
 pending probes resume when idle. Account removal/restart discards its result.
-Probe and playback evidence is persisted per origin and expires after 30 days.
+Probe and playback evidence expires after 24 hours. A start of the app measures
+again when the last test is over an hour old, unless the server was faster than
+any film needs. Spool reuses it for the
+same origin and network medium when the platform reports one.
 Failure leaves playback usable and keeps earlier valid evidence.
 
 Native optimized playback installs its per-playback transport facts before loading
@@ -705,11 +708,16 @@ set. Memory-cache artwork hits and local-file decoding do not set it.
 
 The benchmark warms 512 KiB and always measures one, two and four requests.
 Generated endpoints use adaptive 4/8/16/32 MiB batches, preserving common server
-buffer size classes; Range endpoints use 4 MiB batches.
-Each operating point repeats until 400 ms or 64 MiB, with a 2.5-second cap inside
-the shared 15-second operation deadline. Rates use actual received bytes and
-elapsed wall time, including connection/setup costs. The quality ceiling is
-75% of the best measured rate.
+buffer size classes. Range batches start between 256 KiB and 4 MiB and grow with
+the link, up to the size of the file or 64 MiB. HTTP/2 carries all of these over
+one connection, so a slow or distant HTTP/2 server gets one more round of four
+requests over separate HTTP/1.1 connections.
+Each operating point aims for 400 ms locally and 800 ms on higher-latency
+links with sustained delivery, up to 64 MiB or 2.5 seconds per point inside
+the 15-second operation deadline. Spool measures payload delivered after
+the first burst when there is a sustained transfer, otherwise the whole
+transfer. An interrupted curve can show a lower bound but cannot become
+a quality ceiling. The quality ceiling reserves 25% of measured bandwidth.
 
 Selection prefers the fewest requests within 15% of peak capacity, or providing
 1.75× media demand when that requires less capacity. If no count meets demand,
@@ -717,7 +725,7 @@ it still chooses the near-fastest measured configuration, not a previously
 slower high count. Fresh actual curl evidence overrides probe evidence at the
 same concurrency. The complete curve and conservative ceiling reach native
 playback; providers receive `measuredBitrate` and `parallelRequests`.
-The player reselects within **Maximum concurrent requests** (default 4), using
+The player reselects within **Maximum concurrent requests** (default 8), using
 the current file's bitrate. Forced counts bypass adaptation; disabling
 **Optimized streaming** uses stock mpv networking. Explicit quality choices
 still override the measurement.
@@ -731,9 +739,9 @@ worker CPU time, not elapsed network time. `ring-wait-seconds` sums producer
 backpressure across streams; `consumer-wait-seconds` sums completed empty-ring
 waits. These counters and actual throughput are available through spoolet.
 
-The player's Quality → Auto detail shows the active account's measured limit.
+The player's Quality → Auto detail shows the active account's speed.
 Settings → Streaming → Connection speed shows each enabled account and offers
-“Measure again”; this remains deferred during playback. Providers without the
+“Measure again”. Tests wait during playback and on metered connections. Providers without the
 capability do not acquire a speed-test control or a measured ceiling.
 
 Quality ceilings remain provider-neutral: explicit player bitrate, then

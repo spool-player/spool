@@ -52,6 +52,31 @@ TestCase {
         tryCompare(row, "count", 0)
         tryVerify(() => imageCard(row) === null)
     }
+    Component {
+        id: playbackPoster
+        Image {
+            cache: false
+            width: 32
+            height: 18
+        }
+    }
+    function test_postersOnBack() {
+        const poster = createTemporaryObject(playbackPoster, testCase)
+        const show = index => {
+            poster.source = ArtworkFixture.playbackPoster(index)
+            tryCompare(poster, "status", Image.Ready)
+        }
+        for (let i = 0; i < 9; ++i)
+            show(i)
+        poster.source = ""
+        const requests = ArtworkFixture.requestedItems.length
+        Art.setVideoExpanded(true)
+        Art.setVideoExpanded(false)
+        show(0)
+        waitForRendering(poster)
+        verify(grabImage(poster).green(16, 9) > 140)
+        compare(ArtworkFixture.requestedItems.length, requests)
+    }
     function test_firstDataAndResize() {
         currentModel = ArtworkModel
         verifyPicture()

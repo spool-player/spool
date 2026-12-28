@@ -64,9 +64,39 @@ void AppController::observeBuffering()
         m_rebufferTick.start();
     else
         m_rebufferTick.stop();
-    if (m_rebuffer.update(
-            m_rebufferClock.elapsed(), m_player->fileLoaded(), m_player->buffering(), m_player->seeking()))
+    const bool repeated = m_rebuffer.repeated();
+    const bool offer = m_rebuffer.update(
+        m_rebufferClock.elapsed(), m_player->fileLoaded(), m_player->buffering(), m_player->seeking());
+    if (!repeated && m_rebuffer.repeated() && lowerQualityAfterBuffering())
+        return;
+    if (offer)
         offerBetterSource(itemId);
+}
+
+bool AppController::lowerQualityAfterBuffering()
+{
+    if (!m_quality || m_quality->bitrateOverride() || m_quality->heightOverride() || m_busy || replacing()
+        || m_activePlaybackLive || inGroup() || m_player->mediaKind() != QStringLiteral("video")
+        || m_player->playbackItemId() != m_activePlaybackItem.id
+        || m_activePlayMethod.compare(QStringLiteral("Transcode"), Qt::CaseInsensitive) == 0)
+        return false;
+    const QString account = m_provider->accountOf(m_activePlaybackItem.id);
+    const auto *provider = m_provider->source(account);
+    if (!provider || !provider->capabilities().testFlag(Provider::StreamQuality)
+        || m_settings->effectiveValue(QStringLiteral("playback/manualStreamingBitrate"), account).toBool())
+        return false;
+
+    const auto source = typedSourceAnalysis();
+    const int limit = m_settings->effectiveValue(QStringLiteral("playback/maxStreamingHeight"), account).toInt();
+    for (const auto& rung : m_quality->ladder(source.bitrate, source.qualityHeight)) {
+        if (rung.bitrate <= 0 || rung.bitrate > source.bitrate / 2 || (limit > 0 && rung.height > limit))
+            continue;
+        setBufferingPrompt({});
+        selectStreamingQuality(rung.bitrate, rung.height);
+        m_loweredForBuffering = true;
+        return true;
+    }
+    return false;
 }
 
 void AppController::offerBetterSource(const QString& itemId)

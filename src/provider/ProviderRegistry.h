@@ -258,6 +258,9 @@ public:
     QUrl lastPlaybackOrigin(const QString& accountId) const;
     bool updatePlaybackNetworkProfile(const QString& accountId, const QUrl& origin, const QVariantMap& metrics);
     bool recordSpeedTest(const QString& accountId, const QVariantMap& result);
+    // An hour old, a speed still guides playback but is measured again: a busy
+    // evening must not hold films back until the next one.
+    bool speedTestRecent(const QString& accountId) const;
 
     QVariantList modules() const;
     QVariantList accounts() const;

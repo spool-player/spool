@@ -214,6 +214,9 @@ public:
     void setPlaybackActive(bool active);
     void setMetered(bool metered);
     void refreshSpeedTests();
+    // No speed test runs until this transfer is gone: both would come out slow.
+    void holdSpeedTests(QObject *transfer);
+    void noteDownloadSpeed(const QString& itemId, const QUrl& url, qint64 bitsPerSecond);
     QString speedTestDescription() const;
     // Automation-safe numeric observations only; never account names or origins.
     QVariantMap speedTestStatus() const;
@@ -393,7 +396,7 @@ private:
         bool browse = true;
         enum class SpeedState { Pending, Running, Complete, Failed };
         SpeedState speedState = SpeedState::Pending;
-        bool speedTestRequested = false;
+        qint64 minimumBitrate = 0;
         qint64 measuredBitrate = 0;
         struct RemotePreview {
             QString urlTemplate;
@@ -483,6 +486,7 @@ private:
     quint64 m_speedTestGeneration = 0;
     bool m_playbackActive = false;
     bool m_metered = false;
+    int m_transfers = 0;
     QString m_lastDetailsAccount;
     QHash<QString, QStringList> m_alternates; // by every member's scoped ID
     QHash<QString, SourceCandidate> m_sourceDetails; // file facts by scoped ID

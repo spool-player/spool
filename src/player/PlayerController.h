@@ -13,6 +13,7 @@
 #include "PlaybackReporter.h"
 #include "PlaybackTimeline.h"
 #include "PlaybackTrackState.h"
+#include "QueueStall.h"
 #include "RenderTargetProfile.h"
 
 #include <QByteArray>
@@ -484,6 +485,10 @@ public:
     // What the video leaves free of the window beside or above an open panel.
     Q_INVOKABLE void setVideoInsets(int top, int right, int bottom);
     void setDemuxerBudget(StreamingCacheTarget target);
+    void setBackJumpSeconds(int seconds)
+    {
+        m_backJumpSeconds = seconds;
+    }
     void setForwardCacheSizeMiB(int sizeMiB);
     void setThreadedStreaming(bool enabled);
     void setMaxStreamingThreads(int threads);
@@ -492,7 +497,9 @@ public:
     void setMpvLogLevel(const QString& level);
     void setLogPlayerStats(bool enabled);
     void setStreamingExplore(bool enabled);
-    void setStreamingMemoryLoan(bool enabled);
+    void setManualStreamingMemory(bool enabled);
+    // The system is short of memory: back to the smallest buffers for a while.
+    void releaseStreamingMemory();
     void setMaxExtraStreamingMemoryMiB(int size);
     void setStreamingReceiveWindowMode(const QString& mode);
     void setStreamingHttpVersion(const QString& mode);
@@ -695,6 +702,8 @@ private:
     void failLoad(const QString& message);
     void updateBackgroundNetwork();
     void updateNetworkTransport();
+    void queryDemuxerUsage();
+    void setBuffering(bool buffering);
     void checkBrokenStream();
     double networkMediaBitrate() const;
     void logStreamingPerformance(qint64 inputBytesPerSecond);
@@ -893,6 +902,7 @@ private:
     bool m_buffering = false;
     QTimer m_bufferingNoticeTimer;
     QElapsedTimer m_lastStall;
+    QueueStall m_queueStall;
     PlaybackFailurePolicy::StreamStall m_streamStall;
     std::function<qint64()> m_stallClock;
     bool m_seeking = false;
@@ -942,6 +952,7 @@ private:
     bool m_demuxerCacheFailed = false;
     qint64 m_committedDemuxerBytes = 0;
     bool m_demuxerUsageKnown = false;
+    QElapsedTimer m_memoryPressure;
     bool m_demuxerUsagePending = false;
     std::function<PlatformStreamingMemoryState()> m_memoryProbe = platformStreamingMemoryState;
     std::function<int(mpv_handle *, quint64, const char *, qint64)> m_cachePropertyWriter;
@@ -1035,6 +1046,7 @@ private:
     bool m_activeUserMpvConfig = false;
     TlsTrustController *m_tlsTrust = nullptr;
     const QByteArray m_subtitleFontsPath;
+    int m_backJumpSeconds = kSeekStepSeconds;
     int m_forwardCacheSizeMiB = 0;
     SubtitlePreferences m_subtitlePreferences;
     std::optional<SubtitlePreferences> m_previewSubtitlePreferences;

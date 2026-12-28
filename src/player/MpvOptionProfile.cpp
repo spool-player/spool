@@ -558,6 +558,10 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         { "log-file", logPath },
         { "demuxer-lavf-analyzeduration", "1" },
         { "demuxer-lavf-probesize", "1048576" },
+        // Without cue durations Matroska otherwise looks back just one second.
+        // mpv skips this read entirely when no embedded subtitle is selected.
+        { "demuxer-mkv-subtitle-preroll", "yes" },
+        { "demuxer-mkv-subtitle-preroll-secs", "5" },
         { "cache", "yes" },
         // A film that runs out of data stops, picture and sound together, until
         // there is enough to go on. Not on webOS: its sound clock runs on
@@ -995,6 +999,27 @@ std::vector<MpvOption> MpvOptionProfile::subtitleLayout(
     return options;
 }
 
+bool MpvOptionProfile::supportsBitmapRelease()
+{
+#ifdef SPOOL_WEBOS
+    // The package carries the mpv it was built with. Asking would load libmpv
+    // on the GUI thread, before the player has prepared it in the background.
+    return true;
+#else
+    // Settings can open before the first player exists. Probe once without
+    // initializing playback or reading the user's mpv configuration.
+    static const bool supported = [] {
+        mpv_handle *handle = mpv_create();
+        if (!handle)
+            return false;
+        const int result = mpv_set_option_string(handle, "sub-sdf-release", "no");
+        mpv_terminate_destroy(handle);
+        return result >= 0;
+    }();
+    return supported;
+#endif
+}
+
 std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const SubtitlePreferences& prefs, bool subtitlesEnabled, bool hdrPlayback, bool dual, SubtitleViewport viewport)
 {
@@ -1059,6 +1084,8 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         { "sub-image-color-mode", "replace" },
         { "sub-image-outline-color", recolorImages ? QByteArrayLiteral("#FF000000") : disabledColor },
     };
+    if (supportsBitmapRelease())
+        options.push_back({ "sub-sdf-release", mpvBool(prefs.releaseBitmapMemory) });
     const auto layout = subtitleLayout(prefs, hdrPlayback, viewport);
     options.insert(options.end(), layout.begin(), layout.end());
     return options;

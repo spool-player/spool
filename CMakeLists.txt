@@ -262,6 +262,7 @@ set(SPOOL_PLAYER_SOURCES
     src/player/PlaybackTrackState.h
     src/player/PlayerController.cpp
     src/player/PlayerController.h
+    src/player/QueueStall.h
     src/player/RenderTargetProfile.cpp
     src/player/RenderTargetProfile.h
     src/player/UpNextPolicy.cpp

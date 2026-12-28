@@ -25,6 +25,9 @@ public:
     SpeedTest(ScriptAccess *access, Completion completion, QObject *parent);
     ~SpeedTest() override;
     void start(const QVariantMap& options);
+    // Whether a curve says nothing about separate connections and one more
+    // round over HTTP/1.1 has to.
+    static bool sharesConnection(int httpVersion, double ttfbMs, double rateBps);
 
 private:
     struct Lane {
@@ -47,6 +50,8 @@ private:
         double ttfbMs = 0.0;
         double durationS = 0.0;
         qint64 receivedBytes = 0;
+        qint64 sustainedBytes = 0;
+        double sustainedSeconds = 0;
     };
 
     void round(int lanes, qint64 totalBytes, bool forceHttp1 = false);
@@ -54,7 +59,7 @@ private:
     bool checkResponse(int lane);
     void finished(int lane);
     void completeRound();
-    void finish(QString error = {}, qint64 bitrate = 0);
+    void finish(QString error);
     void abort();
 
     ScriptAccess *m_access;
@@ -75,13 +80,17 @@ private:
     int m_remaining = 0;
     int m_round = -1;
     int m_transfer = 0;
+    qint64 m_rangeLimit = 64 * 1024 * 1024;
     qint64 m_chunkBytes = 4 * 1024 * 1024;
+    qint64 m_firstByteNs = -1;
+    qint64 m_baselineNs = 0;
+    qint64 m_baselineBytes = 0;
+    bool m_lowerBound = false;
     bool m_done = false;
     bool m_range = false;
     bool m_forceHttp1 = false;
+    bool m_separateWarm = false;
     bool m_h3Advertised = false;
-    bool m_addedWideRound = false;
-    bool m_addedHttp1Round = false;
 };
 
 } // namespace Spool

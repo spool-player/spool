@@ -202,6 +202,8 @@ FocusScope {
                 canMinimize: root.canMinimize
                 notice: root.notice
                 dialogOpen: root.dialogOpen
+                onControlsVisibleChanged: if (!controlsVisible)
+                                              App.releasePreviewMemory()
                 onPlaybackBackRequested: item => root.playbackBackRequested(item)
                 onMinimizeRequested: root.minimizeRequested()
                 onGuideRequested: root.guideRequested()

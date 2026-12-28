@@ -39,6 +39,7 @@ public:
     bool contains(const QString& key);
     void insert(const QString& key, QByteArray bytes);
     void clear();
+    void setMaximumBytes(int bytes);
 
 private:
     QMutex m_mutex;
@@ -78,6 +79,11 @@ public:
     void cancelRequests();
     void clearCache();
     void releaseMemory(bool aggressive);
+    void setLowMemory(bool lowMemory)
+    {
+        m_lowMemory = lowMemory;
+    }
+    Q_INVOKABLE void setVideoExpanded(bool expanded);
     // Artwork downloads open at once per server: zero adapts to the server's
     // latency and load, a positive number is fixed.
     void setDownloadLimit(int fixed);
@@ -179,6 +185,8 @@ private:
     int m_webpQuality = 75;
     int m_jpegQuality = 82;
     int m_uiWidth = 1920;
+    bool m_lowMemory = false;
+    const int m_byteCacheBytes;
     std::shared_ptr<ArtworkByteCache> m_byteCache;
     mutable QMutex m_decodeTotalsMutex;
     DecodeTotals m_decodeTotals;

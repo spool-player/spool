@@ -213,9 +213,9 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
     } else if (name == QStringLiteral("seek")) {
         inGroup() ? m_group->requestSeek(seconds()) : m_player->seek(seconds());
     } else if (name == QStringLiteral("rewind")) {
-        inGroup() ? m_group->requestRelativeSeek(-10.0) : m_player->seekBack();
+        inGroup() ? m_group->requestRelativeSeek(-kSeekStepSeconds) : m_player->seekBack();
     } else if (name == QStringLiteral("fastForward")) {
-        inGroup() ? m_group->requestRelativeSeek(10.0) : m_player->seekForward();
+        inGroup() ? m_group->requestRelativeSeek(kSeekStepSeconds) : m_player->seekForward();
     } else if (name == QStringLiteral("next")) {
         stepPlaybackQueue(1, true, PlayAttempt::Asker::Device);
     } else if (name == QStringLiteral("previous")) {

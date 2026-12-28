@@ -91,17 +91,20 @@ namespace {
 PlatformStreamingMemoryState platformStreamingMemoryState()
 {
 #if defined(Q_OS_LINUX)
+    qint64 total = 0;
     for (const auto& line : read(QStringLiteral("/proc/meminfo")).split('\n')) {
+        const auto fields = line.simplified().split(' ');
+        if (line.startsWith("MemTotal:"))
+            total = fields.value(1).toLongLong() * 1024;
         if (!line.startsWith("MemAvailable:"))
             continue;
         bool ok = false;
-        const auto fields = line.simplified().split(' ');
         const qint64 kib = fields.size() >= 2 ? fields[1].toLongLong(&ok) : 0;
         if (!ok || kib < 0 || kib > std::numeric_limits<qint64>::max() / 1024)
             return {};
         qint64 available = kib * 1024;
         applyCgroupLimit(available);
-        return { available, true };
+        return { available, true, total };
     }
 #elif defined(Q_OS_WIN)
     MEMORYSTATUSEX state {};

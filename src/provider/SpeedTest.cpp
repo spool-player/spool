@@ -24,7 +24,18 @@ namespace {
         return lower.contains("h3=") || lower.contains("h3-29=");
     }
 
+    // One, two and four requests; at most one more round follows.
+    constexpr int kBaselineRounds = 3;
+
 } // namespace
+
+// HTTP/2 carries every request over one connection, so a rise from one to four
+// requests is only that connection warming up. Playback opens separate ones. On
+// a fast home network there is nothing to find.
+bool SpeedTest::sharesConnection(int httpVersion, double ttfbMs, double rateBps)
+{
+    return httpVersion == 20 && (ttfbMs >= 40 || rateBps < 50e6);
+}
 
 SpeedTest::SpeedTest(ScriptAccess *access, Completion completion, QObject *parent)
     : QObject(parent)
@@ -65,12 +76,17 @@ void SpeedTest::abort()
     }
 }
 
-void SpeedTest::finish(QString error, qint64 bitrate)
+void SpeedTest::finish(QString error)
 {
     if (m_done)
         return;
     m_done = true;
     abort();
+    // A server that refuses the extra round still answered the whole curve.
+    if (!error.isEmpty() && m_round == kBaselineRounds) {
+        error.clear();
+        m_samples.pop_back();
+    }
     auto completion = std::move(m_completion);
     QVariantMap result;
     if (error.isEmpty()) {
@@ -108,9 +124,12 @@ void SpeedTest::finish(QString error, qint64 bitrate)
         endpoint.setScheme(m_request.url().scheme());
         endpoint.setHost(m_request.url().host());
         endpoint.setPort(m_request.url().port());
-        result = { { QStringLiteral("bitrate"), bitrate }, { QStringLiteral("parallelRequests"), lanes },
-            { QStringLiteral("http-version"), bestHttpVersion }, { QStringLiteral("h3-advertised"), m_h3Advertised },
-            { QStringLiteral("concurrency-samples"), samples }, { QStringLiteral("origin"), endpoint.toString() } };
+        result = { { QStringLiteral("lower-bound"), m_lowerBound },
+            { QStringLiteral("minimum-bitrate"), std::llround(maxRate) },
+            { QStringLiteral("bitrate"), m_lowerBound ? 0 : std::llround(maxRate * 0.75) },
+            { QStringLiteral("parallelRequests"), lanes }, { QStringLiteral("http-version"), bestHttpVersion },
+            { QStringLiteral("h3-advertised"), m_h3Advertised }, { QStringLiteral("concurrency-samples"), samples },
+            { QStringLiteral("origin"), endpoint.toString() } };
     }
     completion(std::move(error), std::move(result));
 }
@@ -184,6 +203,8 @@ void SpeedTest::round(int lanes, qint64 totalBytes, bool forceHttp1)
     m_remaining = m_count;
     m_expected = totalBytes / m_count;
     m_forceHttp1 = forceHttp1;
+    m_firstByteNs = -1;
+    m_baselineNs = m_baselineBytes = 0;
     m_elapsed.start();
     const bool continuing = m_round >= 0 && m_round < static_cast<int>(m_samples.size())
         && m_samples[static_cast<size_t>(m_round)].receivedBytes > 0;
@@ -212,7 +233,7 @@ void SpeedTest::round(int lanes, qint64 totalBytes, bool forceHttp1)
         }
         QNetworkReply *reply = m_access->network->get(request);
         Http::abortAfter(reply, 10000);
-        reply->setReadBufferSize(m_buffer.size());
+        reply->setReadBufferSize(64 * 1024 * m_count);
         m_lanes[i] = { reply, 0, false, -1, 0 };
         connect(reply, &QNetworkReply::metaDataChanged, this, [this, i] {
             m_lanes[i].responseChecked = false;
@@ -248,6 +269,7 @@ bool SpeedTest::checkResponse(int index)
             finish(QStringLiteral("invalid_sample"));
             return false;
         }
+        m_rangeLimit = std::min(m_rangeLimit, total);
     }
     const QByteArray encoding = reply->rawHeader("Content-Encoding");
     if ((!encoding.isEmpty() && encoding.compare("identity", Qt::CaseInsensitive) != 0)
@@ -280,6 +302,18 @@ bool SpeedTest::drain(int index)
         if (lane.received > m_expected) {
             finish(QStringLiteral("response_limit"));
             return false;
+        }
+    }
+    // Measure bytes and time over the same interval, skipping the handshake
+    // and first burst. A reply delivered all at once has no usable slope.
+    if (lane.received > 0) {
+        if (m_firstByteNs < 0)
+            m_firstByteNs = lane.firstByteNs;
+        if (m_elapsed.nsecsElapsed() - m_firstByteNs <= 100'000'000) {
+            m_baselineNs = m_elapsed.nsecsElapsed();
+            m_baselineBytes = 0;
+            for (int i = 0; i < m_count; ++i)
+                m_baselineBytes += m_lanes[i].received;
         }
     }
     return true;
@@ -316,7 +350,10 @@ void SpeedTest::completeRound()
         if (m_lanes[i].httpVersion > 0)
             httpVersion = m_lanes[i].httpVersion;
     }
+    const bool complete = m_remaining == 0;
     abort();
+    if (m_forceHttp1 && complete && !std::exchange(m_separateWarm, true))
+        return round(m_count, std::min(m_chunkBytes * m_count, m_rangeLimit), true);
     if (m_round >= 0) {
         RoundSample& sample = m_samples[static_cast<size_t>(m_round)];
         const double previousDuration = sample.durationS;
@@ -324,29 +361,52 @@ void SpeedTest::completeRound()
         sample.durationS += nanoseconds / 1.0e9;
         sample.ttfbMs
             = (sample.ttfbMs * previousDuration + latency / m_count * (nanoseconds / 1.0e9)) / sample.durationS;
-        sample.rateBps = sample.receivedBytes * 8.0 / sample.durationS;
+        if (received > m_baselineBytes && nanoseconds - m_baselineNs >= 80'000'000) {
+            sample.sustainedBytes += received - m_baselineBytes;
+            sample.sustainedSeconds += (nanoseconds - m_baselineNs) / 1.0e9;
+        }
+        sample.rateBps = sample.sustainedSeconds > 0 ? sample.sustainedBytes * 8.0 / sample.sustainedSeconds
+                                                     : sample.receivedBytes * 8.0 / sample.durationS;
         if (httpVersion > 0)
             sample.httpVersion = httpVersion;
+        // Grow the aggregate range on fast links, including repeated batches
+        // at this concurrency. Keep lane sizes equal even for odd-sized parts.
+        const qint64 previousChunk = m_chunkBytes;
+        while (m_range && m_chunkBytes < m_rangeLimit && sample.rateBps / 8 > m_chunkBytes * 1.5)
+            m_chunkBytes = std::min(m_chunkBytes * 2, m_rangeLimit);
+        // One that arrives within a round trip shows a connection warming up,
+        // not the link.
+        const double firstByteMs = latency / m_count;
+        if (m_range && complete && m_chunkBytes == previousChunk && firstByteMs >= 60
+            && nanoseconds / 1.0e6 < firstByteMs * 2)
+            m_chunkBytes = std::min(m_chunkBytes * 2, m_rangeLimit);
         // Short transfers get more wall time instead of rewarding a single
-        // millisecond-scale result. Bound both traffic and duration; Range
-        // probes repeat the minimum-size resource rather than reading past it.
-        if (sample.durationS < 0.4 && sample.receivedBytes < 64 * 1024 * 1024 && m_pointElapsed.elapsed() < 2500)
+        // millisecond-scale result. Bound both traffic and duration.
+        const double goal = sample.ttfbMs >= 60 && sample.sustainedSeconds > 0 ? 0.8 : 0.4;
+        if (m_remaining == 0 && sample.durationS < goal && sample.receivedBytes + m_count <= 64 * 1024 * 1024
+            && m_pointElapsed.elapsed() < 2400)
             return round(m_count, std::min(m_chunkBytes, 64LL * 1024 * 1024 - sample.receivedBytes), m_forceHttp1);
 
-        // After the 1/2/4-lane baseline curve finishes, probe higher WAN
-        // concurrency or escape an HTTPS HTTP/2 single-socket bottleneck when
-        // evidence warrants it and ample wall-clock budget remains.
-        if (m_round == 2 && m_samples.size() >= 3) {
+        // A point cut off by time is a minimum, and so is the result, unless it
+        // is the extra round and a finished one is about as fast.
+        if (m_remaining > 0)
+            m_lowerBound |= m_round < kBaselineRounds
+                || std::ranges::none_of(
+                    m_samples,
+                    [&sample](
+                        const auto& other) { return &other != &sample && other.rateBps * 1.15 >= sample.rateBps; });
+
+        // After the 1/2/4-lane baseline curve finishes, compare separate
+        // connections or probe higher WAN concurrency when evidence warrants
+        // it and ample wall-clock budget remains.
+        if (m_round == kBaselineRounds - 1) {
             const double ttfb0 = m_samples[0].ttfbMs;
-            const bool https = m_request.url().scheme() == QStringLiteral("https");
-            const bool h2Stalled = https && m_samples[2].httpVersion == 20 && ttfb0 >= 40.0
-                && m_samples[2].rateBps < m_samples[0].rateBps * 1.35;
-            if (h2Stalled && !m_addedHttp1Round && m_totalElapsed.elapsed() < 9500) {
-                m_addedHttp1Round = true;
-                m_schedule.push_back({ 4, true });
-            } else if (!m_addedWideRound && ttfb0 >= 60.0 && m_samples[2].rateBps >= m_samples[1].rateBps * 1.25
+            if (sharesConnection(m_samples[2].httpVersion, ttfb0, m_samples[2].rateBps)) {
+                // It takes two rounds, the first to open the connections.
+                if (m_totalElapsed.elapsed() < 7000)
+                    m_schedule.push_back({ 4, true });
+            } else if (ttfb0 >= 60.0 && m_samples[2].rateBps >= m_samples[1].rateBps * 1.25
                 && m_totalElapsed.elapsed() < 8500) {
-                m_addedWideRound = true;
                 m_schedule.push_back({ 8, false });
             }
         }
@@ -355,7 +415,13 @@ void SpeedTest::completeRound()
         // Power-of-two batches fit common server buffer size classes, while
         // each lane still gets exactly the requested bounded payload.
         m_chunkBytes = 4 * 1024 * 1024;
-        if (!m_range) {
+        if (m_range) {
+            // A media part need only contain 4 MiB. Pick a complete sample
+            // even on a slow link instead of always hitting the deadline.
+            m_chunkBytes = std::min(m_chunkBytes, m_rangeLimit);
+            while (m_chunkBytes > 256 * 1024 && m_chunkBytes > predicted * 3)
+                m_chunkBytes /= 2;
+        } else {
             while (m_chunkBytes < 32 * 1024 * 1024 && m_chunkBytes * 2 <= predicted)
                 m_chunkBytes *= 2;
         }
@@ -363,13 +429,10 @@ void SpeedTest::completeRound()
     if (++m_round < static_cast<int>(m_schedule.size())) {
         const RoundSpec spec = m_schedule[static_cast<size_t>(m_round)];
         m_samples.push_back(RoundSample { spec.lanes, spec.forceHttp1 ? 11 : 0, 0.0, 0.0, 0.0, 0 });
-        return round(spec.lanes, m_chunkBytes, spec.forceHttp1);
+        // New connections spend their first batch on handshakes and slow start.
+        return round(spec.lanes, spec.forceHttp1 ? 256 * 1024 : m_chunkBytes, spec.forceHttp1);
     }
-    double maxRate = 0.0;
-    for (const RoundSample& s : m_samples)
-        maxRate = std::max(maxRate, s.rateBps);
-    const qint64 bitrate = std::llround(maxRate * 0.75);
-    finish({}, bitrate);
+    finish({});
 }
 
 } // namespace Spool

@@ -147,6 +147,31 @@ void TrickplayService::clear()
     emit changed();
 }
 
+void TrickplayService::releaseMemory()
+{
+    // A foreground decode may still finish after the controls disappear.
+    // Only the next selection should start looking ahead again.
+    m_prefetchAnchor = -1;
+    if (m_reply && m_fetchSpeculative)
+        abortFetch();
+    if (m_decoding && m_decodeSpeculative)
+        m_decodeCancelled->store(true);
+
+    const int current = m_selectedIndex < 0 ? -1 : textureIndex(m_selectedIndex);
+    for (int key : m_images.keys()) {
+        if (key != current)
+            m_images.remove(key);
+    }
+    // Large sheets are cropped per frame. Keep their compressed backing,
+    // just as we keep the single BIF file for the whole session.
+    const int sheet
+        = current < 0 || m_info.format == QLatin1String("bif") ? -1 : current / (m_info.tileWidth * m_info.tileHeight);
+    for (int key : m_sheets.keys()) {
+        if (key != sheet)
+            m_sheets.remove(key);
+    }
+}
+
 void TrickplayService::setAccurateDecoding(bool accurate)
 {
     if (m_accurateDecoding == accurate)
@@ -580,7 +605,7 @@ void TrickplayService::decode(int index, QByteArray bytes, bool speculative, qsi
 
 void TrickplayService::prefetch()
 {
-    if (m_selectedIndex < 0 || !available() || m_reply || m_decoding || m_pendingIndex >= 0
+    if (m_prefetchAnchor < 0 || !available() || m_reply || m_decoding || m_pendingIndex >= 0
         || !m_images.contains(textureIndex(m_selectedIndex)))
         return;
     const bool bif = m_info.format == QLatin1String("bif");

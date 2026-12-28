@@ -43,6 +43,7 @@ public:
         m_providerName = std::move(name);
     }
     void clear();
+    void releaseMemory();
     void setAccurateDecoding(bool accurate);
     void setEnabled(bool enabled);
     bool available() const;

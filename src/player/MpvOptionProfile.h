@@ -83,7 +83,7 @@ public:
         int maxRequests = 8;
         int fixedRequests = 0;
         bool explore = true;
-        bool allowExtraMemory = true;
+        bool manualMemory = false;
         qint64 maxExtraBytes = 0;
         int receiveMode = 1;
         qint64 receiveBytes = 0;
@@ -138,6 +138,7 @@ public:
     // What depends on the window and on a second subtitle.
     static std::vector<MpvOption> subtitleLayout(
         const SubtitlePreferences& preferences, bool hdrPlayback, const SubtitleViewport& viewport);
+    static bool supportsBitmapRelease();
     static std::vector<MpvOption> subtitleOptions(const SubtitlePreferences& preferences, bool subtitlesEnabled,
         bool hdrPlayback = false, bool dual = false, SubtitleViewport viewport = {});
 };

@@ -21,6 +21,10 @@ public:
     // Feed every state change, and keep feeding while buffering so a long
     // stall is seen. Returns true the one time the threshold is crossed.
     bool update(qint64 nowMs, bool fileLoaded, bool buffering, bool seeking);
+    bool repeated() const
+    {
+        return int(m_rebuffers.size()) >= kRebuffers;
+    }
     bool fired() const
     {
         return m_fired;
