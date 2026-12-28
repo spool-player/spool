@@ -652,6 +652,78 @@ SPOOL_TEST_MAIN("remote-targets")
     waitUntil([&] { return remote.selectedTargetId().isEmpty(); }, "vanished target detaches");
     require(remote.state().isEmpty() && remote.queue().isEmpty() && !remote.problem().isEmpty(),
         "a disappeared target clears its models and offers explicit local selection without fallback playback");
+    require(remote.problem().contains("Lost a"), "a vanished target is remembered by name");
+    remote.setForeground(false);
+    configure({ { "gone", false } });
+    remote.setForeground(true);
+    waitUntil([&] { return remote.selectedTargetId() == targetA && !remote.busy(); },
+        "returning to the foreground reconnects even with the chooser hidden");
+    require(remote.problem().isEmpty() && stats().value("commands").toList().isEmpty(),
+        "reconnecting clears the warning without transferring playback");
+    const auto lose = [&] {
+        configure({ { "gone", true } });
+        publish();
+        waitUntil([&] { return remote.selectedTargetId().isEmpty(); }, "lost the selected device");
+        configure({ { "gone", false } });
+    };
+    const auto devices = [](QString a, QString b) {
+        return QVariantMap { { "devices", QVariantMap { { "a", a }, { "b", b } } }, { "name", "Living room" } };
+    };
+    setup(devices("tv", "other"));
+    select();
+    lose();
+    configure(devices("other", "third"));
+    remote.refreshTargets();
+    waitUntil([&] { return !remote.busy(); }, "other devices discovered");
+    require(remote.selectedTargetId().isEmpty() && stats().value("connects").toList().size() == 1,
+        "a reused session id, shared name or another account cannot identify the lost device");
+    configure(devices("tv", "tv"));
+    remote.refreshTargets();
+    waitUntil([&] { return !remote.busy(); }, "ambiguous discovery completed");
+    require(stats().value("connects").toList().size() == 1, "two matching sessions do not choose for the viewer");
+    configure(devices("other", "tv"));
+    remote.refreshTargets();
+    waitUntil([&] { return remote.selectedTargetId() == targetB; }, "the same device returns under a new session");
+    require(remote.problem().isEmpty() && stats().value("commands").toList().isEmpty(),
+        "switching to the new session sends no playback commands");
+
+    setup();
+    select();
+    lose();
+    configure({ { "connectDelay", 150 } });
+    remote.refreshTargets();
+    waitUntil([&] { return stats().value("connects").toList().size() == 2; }, "reconnection in flight");
+    remote.selectTarget({});
+    elapse(250);
+    require(remote.selectedTargetId().isEmpty() && remote.problem().isEmpty(),
+        "choosing this device cancels even a pending reconnect");
+    setup();
+    select();
+    lose();
+    select(targetB);
+    remote.setChooserVisible(true);
+    waitUntil([&] { return !remote.busy(); }, "discovery after changing device");
+    require(
+        remote.selectedTargetId() == targetB && remote.problem().isEmpty(), "a new choice supersedes the lost target");
+
+    qint64 now = 0;
+    Access::setClock(remote, [&] { return now; });
+    setup();
+    select();
+    lose();
+    configure({ { "disappear", true } });
+    now += 181000;
+    remote.setChooserVisible(true);
+    waitUntil([&] { return !remote.busy(); }, "retry deadline reached");
+    require(!remote.problem().isEmpty() && !remote.problem().contains("Reconnecting"),
+        "the ordinary warning replaces the retry message");
+    configure({ { "disappear", false } });
+    remote.refreshTargets();
+    waitUntil([&] { return !remote.busy(); }, "discovery after deadline");
+    require(remote.selectedTargetId().isEmpty() && remote.problem().isEmpty()
+            && stats().value("connects").toList().size() == 1,
+        "a later sighting clears the warning without reconnecting past the deadline");
+    Access::setClock(remote, {});
     setup();
     select();
     QCoro::waitFor(hub.call(account, "dropCapabilities"));

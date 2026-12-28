@@ -32,6 +32,16 @@ namespace Spool {
 // Heavy buffering cannot be staged with a local file; the offer it leads to
 // is asked for directly.
 struct PlaybackSourceSwitchTestAccess {
+    static void endFile(PlayerController& player, bool completed, bool interrupted = false)
+    {
+        const auto id = player.playbackItemId();
+        const auto ticks = player.resumeTicks();
+        const auto paused = player.pauseRequested();
+        player.scheduleMpvTeardown();
+        player.stopProgressReporting(!completed && !interrupted, completed);
+        if (interrupted)
+            emit player.playbackInterrupted(id, ticks, true, {}, paused);
+    }
     static void heavyBuffering(AppController& app)
     {
         app.offerBetterSource(app.m_activePlaybackItem.id);
@@ -1257,6 +1267,43 @@ SPOOL_TEST_MAIN("playback-source-switch")
                 && sent.value("index").toInt() == 0 && sent.value("positionTicks").toLongLong() >= 29 * second,
             "the other account receives its copy at the new position");
         f.app->attachRemoteTargets(nullptr);
+    }
+
+    enum class End { Failed, Interrupted, Completed, Stopped };
+    for (const auto end : { End::Failed, End::Interrupted, End::Completed, End::Stopped }) {
+        f.opens([&] { f.app->playItemIdFrom(a, 40 * second, 100 * second); }, "the first copy plays");
+        waitUntil([&] { return f.player->sampledPositionSeconds().value_or(0) >= 39; }, "the film has resumed");
+        const bool converted = end == End::Interrupted;
+        f.configure(f.second, "setAnswer",
+            { { "answer", converted ? "Transcode" : "DirectPlay" }, { "fromPosition", converted } });
+        f.configure(f.second, "hold", { { "holding", true } });
+        const auto asked = f.resolves(f.second).size();
+        f.app->switchPlaybackSource(b);
+        waitUntil([&] { return f.resolves(f.second).size() > asked; }, "the other server is answering");
+        if (end == End::Completed || end == End::Stopped) {
+            if (end == End::Completed)
+                Access::endFile(*f.player, true);
+            else
+                f.app->stopPlayback();
+            f.configure(f.second, "hold", { { "holding", false } });
+            waitUntil([&] { return !Access::awaitingReply(*f.app); }, "the late answer settles");
+            require(!f.player->sessionActive() && !f.app->playbackStarting(), "an ended film stays stopped");
+        } else {
+            f.player->setPaused(true);
+            f.player->seek(20);
+            waitUntil(
+                [&] {
+                    return f.player->paused() && std::abs(f.player->sampledPositionSeconds().value_or(0) - 20) < 0.5;
+                },
+                "the viewer pauses and seeks back during the switch");
+            Access::endFile(*f.player, false, end == End::Interrupted);
+            f.opens([&] { f.configure(f.second, "hold", { { "holding", false } }); }, "the replacement opens");
+            require(f.app->playingItemId() == b && std::abs(f.player->positionSeconds() - 30) < 0.5,
+                "the switch keeps the last seek in the broken copy, scaled to the longer cut");
+            require(f.player->paused(), "the pause survives the broken stream");
+            f.app->stopPlayback();
+        }
+        f.configure(f.second, "setAnswer", {});
     }
 
     // Replacing the offline download library while a download is playing must keep

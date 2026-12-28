@@ -111,6 +111,14 @@ void AppController::dismissBufferingPrompt()
     setBufferingPrompt({});
 }
 
+bool AppController::noteBrokenCopy(const QString& itemId, qint64 positionTicks, bool paused)
+{
+    if (!m_attempt || !m_attempt->switchingFrom || m_attempt->switchingFrom->itemId != itemId)
+        return false;
+    m_attempt->switchingFrom = PlayAttempt::SourceSwitch { itemId, positionTicks, paused };
+    return true;
+}
+
 void AppController::switchPlaybackSource(const QString& itemId)
 {
     const QString current = m_activePlaybackItem.id;
@@ -120,24 +128,27 @@ void AppController::switchPlaybackSource(const QString& itemId)
         showErrorToast(tr("Leave Watch together to play this from another account."));
         return;
     }
-    if (!m_player->sessionActive() || !playbackAlternates().contains(itemId))
+    if (!m_player->sessionActive() || m_player->playbackItemId() != current || !playbackAlternates().contains(itemId))
         return;
     setBufferingPrompt({});
     if (!beginAttempt({ .asker = PlayAttempt::Asker::Queue, .itemId = itemId, .local = true }))
         return;
     // The copy that plays now is not let go before the other one is known.
     m_attempt->playedId = current;
+    m_attempt->switchingFrom = PlayAttempt::SourceSwitch { current, playbackPositionTicks(m_player->positionSeconds()),
+        m_player->pauseRequested() };
     const auto generation = lookUp(tr("Looking on the other account…"));
     setStage(PlayAttempt::Stage::Starting);
     Async::runLatest(
         this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
         [this, current](const MovieItem& details) {
-            if (!playbackStarting() || m_activePlaybackItem.id != current || !m_player->sessionActive()) {
+            if (!playbackStarting() || m_activePlaybackItem.id != current || !m_attempt->switchingFrom) {
                 endAttempt();
                 return;
             }
             const MovieItem previous = m_activePlaybackItem;
-            const auto position = playbackPositionTicks(m_player->positionSeconds());
+            const auto position = m_player->sessionActive() ? playbackPositionTicks(m_player->positionSeconds())
+                                                            : m_attempt->switchingFrom->positionTicks;
             const MovieItem next = PlaybackFailurePolicy::retryItem(
                 details, SourceRanking::mapPosition(position, previous.runtimeTicks, details.runtimeTicks));
             const bool queued = m_playQueue->currentItem().id == current;

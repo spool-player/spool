@@ -1,17 +1,25 @@
 #include "player/MpvLifecycle.h"
+#include "common/TrimHeap.h"
 
 #include <mpv/client.h>
 
+#include <QThreadPool>
+
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <fstream>
 #include <future>
 #include <iostream>
+#include <latch>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace Spool;
 using namespace std::chrono_literals;
@@ -299,6 +307,7 @@ void rendererDestroysTheCoreItStillHolds()
         "a successor must not wait for a core its renderer keeps");
     require(!lifecycle.handle() && !lifecycle.core(), "teardown must withdraw a core its renderer keeps");
     require(handle.command == "stop", "a core its renderer keeps must not play on");
+    require(MpvCore::threads().waitForDone(2000), "the unload worker releases the core");
     waitFor(handle, [&] { return renderer.use_count() == 1; }, "a core its renderer keeps must have no other owner");
     // mpv is slow to end here, and the renderer draws: it must not wait.
     renderer.reset();
@@ -310,15 +319,109 @@ void rendererDestroysTheCoreItStillHolds()
     waitFor(handle, [&] { return handle.destroyed == 1; }, "the renderer must destroy the core it held last");
 }
 
+// ASan and TSan replace the allocator, so malloc_trim cannot reclaim their pages.
+#if defined(__GLIBC__) && defined(__linux__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)        \
+    && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
+#define SPOOL_TEST_GLIBC_HEAP
+
+// glibc still counts pages it has returned with madvise as free arena space.
+// Count the pages the process actually keeps instead.
+long privateDirtyKiB()
+{
+    std::ifstream rollup("/proc/self/smaps_rollup");
+    std::string line;
+    while (std::getline(rollup, line)) {
+        if (line.starts_with("Private_Dirty:"))
+            return std::stol(line.substr(line.find(':') + 1));
+    }
+    return -1;
+}
+
+void returnsFilmMemory(bool keepRenderer)
+{
+    const long before = privateDirtyKiB();
+    if (before < 0)
+        return; // No smaps_rollup on older kernels.
+
+    mpv_handle handle;
+    auto core = MpvCore::own(&handle);
+    // Three short-lived decoders leave 48 MiB between live allocations.
+    // Pin the ends of 512 KiB runs so even 64 KiB pages can be returned
+    // without shrinking the arena at the top.
+    std::vector<std::shared_ptr<int>> pins;
+    for (int i = 0; i < 3; ++i) {
+        std::thread([&] {
+            for (int run = 0; run < 32; ++run) {
+                for (int block = 0; block < 16; ++block)
+                    core->keep(std::make_shared<std::array<char, 32 * 1024>>());
+                pins.push_back(std::make_shared<int>());
+            }
+        }).join();
+    }
+    auto renderer = keepRenderer ? core : nullptr;
+    MpvCore::retire(std::move(core), MpvCore::Retirement::TrimHeap);
+    require(MpvCore::threads().waitForDone(60000), "film teardown finishes");
+    const long after = privateDirtyKiB();
+    require(after >= 0 && after < before + 16 * 1024, "the unloaded film returns its pages to the system");
+    renderer.reset();
+    require(MpvCore::threads().waitForDone(60000), "the renderer releases the core");
+}
+
+void rapidFilmsReuseArenas()
+{
+    if (privateDirtyKiB() < 0 || heapArenaLimitOverridden())
+        return;
+
+    // Keep the decoders alive together until each has allocated. Otherwise
+    // even an uncapped allocator can reuse a single exited thread's arena.
+    for (int film = 0; film < 12; ++film) {
+        mpv_handle handle;
+        auto core = MpvCore::own(&handle);
+        std::array<std::shared_ptr<void>, 12> frames;
+        std::latch ready(frames.size());
+        std::vector<std::thread> decoders;
+        for (auto& frame : frames) {
+            decoders.emplace_back([&] {
+                frame = std::make_shared<std::array<char, 32 * 1024>>();
+                ready.arrive_and_wait();
+            });
+        }
+        for (auto& decoder : decoders)
+            decoder.join();
+        for (auto& frame : frames)
+            core->keep(std::move(frame));
+        MpvCore::retire(std::move(core), MpvCore::Retirement::TrimHeap);
+        require(MpvCore::threads().waitForDone(60000), "rapid film teardown finishes");
+    }
+
+    // glibc retains arenas after thread exit. Count them directly so the
+    // assertion is independent of page sizes and background memory use.
+    char *xml = nullptr;
+    size_t length = 0;
+    auto *stream = open_memstream(&xml, &length);
+    require(stream && malloc_info(0, stream) == 0 && fclose(stream) == 0, "read allocator statistics");
+    const std::string_view stats(xml, length);
+    require(stats.find("<heap nr=\"0\"") != stats.npos && stats.find("<heap nr=\"4\"") == stats.npos,
+        "rapid films use at most four arenas");
+    std::free(xml);
+}
+#endif
+
 } // namespace
 
 int main()
 {
+    Spool::limitHeapArenas();
     idleWaitAndTeardown();
     wakeBeforeWait();
     shutdownEventStopsItsOwnLoop();
     asynchronousDestroyJoinsCallbacksThenAllowsReuse();
     asynchronousDestroyReportsRetirement();
     rendererDestroysTheCoreItStillHolds();
+#if defined(SPOOL_TEST_GLIBC_HEAP)
+    returnsFilmMemory(false);
+    returnsFilmMemory(true);
+    rapidFilmsReuseArenas();
+#endif
     return EXIT_SUCCESS;
 }

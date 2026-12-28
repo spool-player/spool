@@ -46,7 +46,6 @@ RemoteTargetsController::RemoteTargetsController(
     m_clock.start();
     rebuildTargets();
     connect(&m_pollTimer, &QTimer::timeout, this, &RemoteTargetsController::requestState);
-    m_listTimer.setInterval(30000);
     connect(&m_listTimer, &QTimer::timeout, this, &RemoteTargetsController::refreshTargets);
     m_queueTimer.setInterval(int(QueueRefreshIntervalMs));
     // Keep precise scheduling so periodic queue refreshes track the five-second
@@ -90,7 +89,7 @@ RemoteTargetsController::RemoteTargetsController(
     if (group) {
         connect(group, &GroupPlaybackController::groupChanged, this, [this] {
             if (m_group->enabled()) {
-                if (!m_selection.targetId.isEmpty())
+                if (!m_selection.targetId.isEmpty() || m_lost)
                     disconnectTarget(); // detach only: the peer keeps playing
             } else if (m_leavingGroup && !m_pendingTarget.isEmpty()) {
                 const QString target = m_pendingTarget;
@@ -201,9 +200,11 @@ void RemoteTargetsController::updateTimers()
     } else {
         m_pollTimer.stop();
     }
-    if (m_foreground && m_chooserVisible) {
-        if (!m_listTimer.isActive())
-            m_listTimer.start();
+    const bool retry = reconnecting();
+    if (m_foreground && (m_chooserVisible || retry)) {
+        const int listInterval = retry ? 5000 : 30000;
+        if (!m_listTimer.isActive() || m_listTimer.interval() != listInterval)
+            m_listTimer.start(listInterval);
     } else {
         m_listTimer.stop();
     }
@@ -264,11 +265,16 @@ void RemoteTargetsController::setForeground(bool value)
     m_foreground = value;
     if (value) {
         requestState();
-        if (m_chooserVisible)
+        if (m_chooserVisible || m_lost)
             refreshTargets();
         if (m_queueVisible)
             requestQueuePage(true);
     } else {
+        if (m_lost && m_lost->checking) {
+            m_lost->checking = false;
+            ++m_selection.generation;
+            m_registry->cancelSourceScope(m_lost->target.value("accountId").toString(), ConnectScope);
+        }
         ++m_commandEpoch;
         ++m_readSerial;
         ++m_queueGeneration;
@@ -288,16 +294,20 @@ void RemoteTargetsController::setForeground(bool value)
 
 void RemoteTargetsController::refreshTargets()
 {
-    if (!m_foreground || !m_chooserVisible || m_listActive > 0)
+    if (m_lost && !reconnecting()) {
+        setProblem(m_lost->problem);
+        updateTimers();
+    }
+    if (!m_foreground || (!m_chooserVisible && !reconnecting()) || m_listActive > 0)
         return;
     ++m_listGeneration;
     m_listNext = 0;
     m_listAccounts.clear();
     for (const auto& account : m_registry->accountList())
-        if (m_hub->remoteAvailable(account.id))
+        if (m_hub->remoteAvailable(account.id) && (m_chooserVisible || m_lost->target.value("accountId") == account.id))
             m_listAccounts.append(account.id);
     for (auto it = m_accountTargets.begin(); it != m_accountTargets.end();) {
-        if (!m_listAccounts.contains(it.key()))
+        if (!m_hub->remoteAvailable(it.key()))
             it = m_accountTargets.erase(it);
         else
             ++it;
@@ -345,9 +355,12 @@ void RemoteTargetsController::finishList(QString account, quint64 generation, QV
         }
     } else {
         m_accountTargets.remove(account);
-        setProblem(tr("Some remote targets could not be discovered. Refresh to try again."));
+        if (!m_lost)
+            setProblem(tr("Some remote targets could not be discovered. Refresh to try again."));
     }
     rebuildTargets();
+    if (!failed && m_lost && m_lost->target.value("accountId") == account)
+        tryReconnect();
     launchListRequests();
 }
 namespace {
@@ -446,7 +459,8 @@ void RemoteTargetsController::cancelSelection()
 {
     if (m_trickplay)
         m_trickplay->clear();
-    const auto account = m_selection.accountId;
+    const auto account = m_lost ? m_lost->target.value("accountId").toString() : m_selection.accountId;
+    m_lost.reset();
     ++m_selection.generation;
     ++m_commandEpoch;
     ++m_readSerial;
@@ -498,12 +512,90 @@ void RemoteTargetsController::disconnectTarget()
     emit busyChanged();
     emit groupLeaveConfirmationChanged();
 }
+void RemoteTargetsController::cancelReconnect()
+{
+    if (!m_lost)
+        return;
+    cancelSelection();
+    updateTimers();
+    setProblem({});
+}
 void RemoteTargetsController::failTarget(const Selection& selection, const QString& problem)
 {
     if (!isCurrent(selection))
         return;
+    const auto lost = m_target;
+    const bool retry = !m_connecting && m_hub->remoteAvailable(selection.accountId);
     disconnectTarget();
-    setProblem(problem);
+    if (!retry) {
+        setProblem(problem);
+        return;
+    }
+    m_lost = LostTarget { lost, problem, nowMs() + 180000 };
+    setProblem(tr("Lost %1. Reconnecting…").arg(lost.value("name").toString()));
+    updateTimers();
+}
+
+bool RemoteTargetsController::reconnecting() const
+{
+    return m_lost && nowMs() < m_lost->deadline;
+}
+
+void RemoteTargetsController::tryReconnect()
+{
+    // A display name can belong to several players. Only the same session or
+    // a unique device on the original account can take over the controls.
+    const auto& lost = m_lost->target;
+    const auto device = lost.value("deviceId").toString();
+    QVariantMap match;
+    for (const auto& value : std::as_const(m_targets)) {
+        const auto row = value.toMap();
+        if (row.value("accountId") != lost.value("accountId"))
+            continue;
+        if (device.isEmpty() ? row.value("id") != lost.value("id") : row.value("deviceId") != device)
+            continue;
+        if (!match.isEmpty())
+            return;
+        match = row;
+    }
+    if (match.isEmpty())
+        return;
+    if (!reconnecting()) {
+        m_lost.reset();
+        setProblem({});
+        return;
+    }
+    if (m_lost->checking)
+        return;
+    const auto account = match.value("accountId").toString();
+    const auto origins = match.value("origins").toStringList();
+    if (!origins.isEmpty() && !m_registry->accountOriginAllowed(account, QUrl(origins.first())))
+        return;
+    // Probe while detached. A stale discovery row must neither switch playback
+    // destinations nor make the chooser flash in and out on every retry.
+    m_lost->checking = true;
+    const auto selected = m_selection;
+    Async::runScoped(
+        this, m_hub->remoteState(match.value("id").toString(), true, ConnectScope),
+        [this, selected, match, account](QVariantMap state) {
+            if (!isCurrent(selected) || !m_lost)
+                return;
+            m_lost->checking = false;
+            if (!m_foreground || !reconnecting() || !m_hub->remoteAvailable(account))
+                return;
+            m_lost.reset();
+            m_target = match;
+            m_selection = { match.value("id").toString(), account, selected.generation + 1 };
+            setProblem({});
+            emit selectionChanged();
+            applyState(std::move(state));
+            updateTimers();
+        },
+        [this, selected](const std::exception_ptr&) {
+            if (isCurrent(selected) && m_lost)
+                m_lost->checking = false;
+        },
+        "reconnect remote target");
 }
 void RemoteTargetsController::connectTarget(QVariantMap target)
 {

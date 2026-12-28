@@ -169,6 +169,8 @@ public:
         return index < 0 || index >= rowCount() ? MovieItem {} : m_entries[static_cast<size_t>(index)];
     }
     std::vector<PlaybackQueueItem> nowPlayingQueue() const;
+    // Reporting identity in playback order. Ordinary rows have no provider playlist ID.
+    QString reportingEntryId(int orderIndex) const;
     // Index in nowPlayingQueue(), including when the same item occurs twice.
     int nowPlayingIndex() const
     {
@@ -239,6 +241,8 @@ private:
     // Parallel to m_entries. Provenance belongs to this queue, not to the
     // item, so it does not go on the shared MovieItem gadget.
     std::vector<bool> m_userQueued;
+    QStringList m_reportingIds;
+    void insertReportingIds(int first, int count);
     std::vector<int> m_order;
     int m_orderIndex = -1;
     bool m_shuffled = false;

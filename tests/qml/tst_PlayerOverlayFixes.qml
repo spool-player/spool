@@ -1887,10 +1887,19 @@ TestCase {
             textInputActive: Window.activeFocusItem instanceof TextInput
             Shell.VideoSurface {
                 id: page
-                active: true
+                active: player.sessionActive
                 anchors.fill: parent
             }
         }
+    }
+
+    function test_musicFirst() {
+        failOnWarning(/TypeError/)
+        player.mediaKind = "audio"
+        player.sessionActive = false
+        const page = createTemporaryObject(routedPlayer, testCase).activeTarget
+        page.active = true
+        verify(page.overlay !== null)
     }
 
     function test_pictureClearOfPanel_data() {

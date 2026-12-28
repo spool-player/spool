@@ -570,11 +570,9 @@ public:
     // surface begin shutting down. Safe to call repeatedly.
     void prepareForShutdown();
 
-    // Called from main on aboutToQuit so we tear down before the scene graph
-    // stops accepting render jobs. Safe to call repeatedly. Pass async from
-    // playback paths: the core is then destroyed on a worker, and the next
-    // core's preparation waits for it there rather than on the GUI thread.
-    void teardownMpv();
+    // The core ends on a worker. On quit, call before the scene graph stops
+    // accepting render jobs. A replacement defers trimming past startup.
+    void teardownMpv(MpvCore::Retirement reason = MpvCore::Retirement::SkipTrim);
 
 private:
     friend struct GroupPlaybackControllerTestAccess;
@@ -726,7 +724,8 @@ private:
     // Zero while unknown and for a live stream.
     qint64 knownRuntimeTicks() const;
     // Reads mpv's position first: the last observation can trail it.
-    void refreshPositionThenReport(const char *cause, const QString& reason);
+    void refreshPositionThenReport(const char *cause);
+    void reportRefreshedPosition();
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
     bool catchUp(int limitMs);
@@ -821,8 +820,8 @@ private:
     QTimer m_progressTimer;
     quint64 m_positionRefreshSerial = 0;
     std::optional<double> m_checkpointSeconds;
-    bool m_reportAfterPositionRefresh = false;
-    QString m_refreshReportReason;
+    bool m_pauseReportPending = false;
+    bool m_seekReportPending = false;
     std::function<bool(const QString&, bool)> m_advancesAfterEnd;
     // Where the last report said playback is paused.
     std::optional<double> m_pausedReportSeconds;
@@ -954,7 +953,8 @@ private:
     // The opening seconds are where a device that cannot keep up says so:
     // the picture is being scaled and tone-mapped from the first frame, and
     // nothing has warmed a cache yet.
-    QTimer m_renderStrainTimer;
+    QTimer m_openingTimer;
+    bool m_trimAfterStart = false;
     bool m_renderStrainReported = false;
     bool m_embeddedVideoOutput = false;
     // Whether the film has shown its picture, or was started anew to get it back.

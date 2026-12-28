@@ -163,6 +163,8 @@ QCoro::Task<QVariantList> SourceHub::remoteTargets(QString accountId, QString sc
             { "queueEditing", mode }, { "isLocal", false } };
         if (present(row, "detail"))
             target.insert("detail", text(row.value("detail")));
+        if (present(row, "deviceId"))
+            target.insert("deviceId", text(row.value("deviceId"), 1024, true));
         if (present(row, "customControls"))
             target.insert("customControls", boolean(row.value("customControls")));
         if (present(row, "origins")) {

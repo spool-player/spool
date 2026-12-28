@@ -401,6 +401,7 @@ private:
     void setPlaybackRetrying(bool retrying);
     void offerPlaybackRetry(const QString& message);
     void clearPlaybackRetry();
+    void syncLocalQueue();
     void rememberLocalQueue();
     void setLastLocalFiles(QList<QUrl> files);
     void setErrorText(const QString& errorText);
@@ -555,6 +556,7 @@ private:
     };
     SourceAnalysis typedSourceAnalysis() const;
     void connectSourceSwitching();
+    bool noteBrokenCopy(const QString& itemId, qint64 positionTicks, bool paused);
     void observeBuffering();
     void offerBetterSource(const QString& itemId);
     void setBufferingPrompt(const QVariantMap& prompt);

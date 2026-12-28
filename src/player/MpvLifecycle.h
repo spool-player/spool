@@ -30,7 +30,7 @@ public:
     // the last of them has returned by then; only the self-contained core may
     // outlive it. The future is that of MpvCore::retire(), so that a successor
     // can wait for the old core's media resources (invalid without a core).
-    std::shared_future<void> retire();
+    std::shared_future<void> retire(MpvCore::Retirement reason = MpvCore::Retirement::SkipTrim);
 
     void beginFileLoad();
     void cancelFileLoad();

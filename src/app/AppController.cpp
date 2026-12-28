@@ -5,6 +5,7 @@
 #include "../common/AsyncTask.h"
 #include "../common/LentFile.h"
 #include "../common/StorageSpace.h"
+#include "../common/TrimHeap.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/PlatformPaths.h"
 #include "../player/PlayQueueController.h"
@@ -40,6 +41,7 @@
 #include <QRandomGenerator>
 #include <QSet>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUuid>
 #include <QVariantMap>
@@ -49,9 +51,6 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
-#if defined(__GLIBC__)
-#include <malloc.h>
-#endif
 
 namespace Spool {
 
@@ -206,8 +205,10 @@ AppController::AppController(
         const auto ordered = m_playQueue->nowPlayingQueue();
         std::vector<SourceHub::ReportingQueueEntry> entries;
         entries.reserve(ordered.size());
-        for (const auto& item : ordered)
-            entries.push_back({ item.itemId, item.playlistItemId, audioItems.value(item.itemId) });
+        for (int i = 0; i < static_cast<int>(ordered.size()); ++i) {
+            const auto& id = ordered[static_cast<size_t>(i)].itemId;
+            entries.push_back({ id, m_playQueue->reportingEntryId(i), audioItems.value(id) });
+        }
         m_provider->setPlaybackQueue(std::move(entries), m_playQueue->nowPlayingIndex());
     };
     connect(m_playQueue, &PlayQueueController::queueChanged, this, updateReportingQueue);
@@ -217,6 +218,8 @@ AppController::AppController(
         // A library queue has taken over while the last file was still playing.
         // Neither a late playlist read nor its closing notification owns that queue.
         if (!m_activePlaybackItem.id.isEmpty()) {
+            if (!m_player->localPlaylist())
+                setLastLocalFiles({});
             updateReportingQueue();
             return;
         }
@@ -225,28 +228,7 @@ AppController::AppController(
             m_playQueue->setPersistenceEnabled(!inGroup());
             return;
         }
-        m_playQueue->setPersistenceEnabled(false);
-        std::vector<MovieItem> items;
-        int currentIndex = -1;
-        const QVariantList entries = m_player->localPlaylistEntries();
-        items.reserve(entries.size());
-        for (const QVariant& value : entries) {
-            const QVariantMap row = value.toMap();
-            MovieItem item;
-            item.playlistItemId = row.value(QStringLiteral("id")).toString();
-            item.id = QStringLiteral("local-playlist:") + item.playlistItemId;
-            item.title = row.value(QStringLiteral("title")).toString();
-            item.itemType
-                = row.value(QStringLiteral("audio")).toBool() ? QStringLiteral("Audio") : QStringLiteral("Video");
-            if (row.value(QStringLiteral("current")).toBool())
-                currentIndex = static_cast<int>(items.size());
-            items.push_back(std::move(item));
-        }
-        m_playQueue->setShuffled(false);
-        if (!items.empty())
-            m_playQueue->playNow(items, std::max(0, currentIndex), true);
-        else
-            m_playQueue->clear();
+        syncLocalQueue();
     });
     connect(m_player, &PlayerController::localFilesLoaded, this,
         [this](const QList<QUrl>& added, const QStringList& refused, bool opening) {
@@ -679,6 +661,8 @@ AppController::AppController(
     connect(m_player, &PlayerController::playbackInterrupted, this,
         [this](
             const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute, bool paused) {
+            if (noteBrokenCopy(itemId, positionTicks, paused))
+                return;
             if (itemId.isEmpty() || itemId != m_activePlaybackItem.id || replacing() || m_openingReplaced)
                 return;
             if (!m_activePlaybackLive && positionTicks > 0)
@@ -804,6 +788,8 @@ AppController::AppController(
     connect(m_player, &PlayerController::playbackLoadFailed, this,
         [this](const QString& itemId, qint64 positionTicks, const QString& message, bool retryableCodecFailure,
             std::optional<bool> retryMute, bool paused) {
+            if (noteBrokenCopy(itemId, positionTicks, paused))
+                return;
             // A newer start took its place, on its way or failed since.
             if (replacing() || m_openingReplaced)
                 return;
@@ -845,7 +831,7 @@ AppController::AppController(
             }
             m_codecFallbackAttempted = true;
             const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
-            m_player->teardownMpv();
+            m_player->teardownMpv(MpvCore::Retirement::Replace);
             continueAttempt(tr("Trying another version…"));
             setPlaybackRetrying(true);
             Async::runScoped(
@@ -1356,6 +1342,31 @@ void AppController::setLastLocalFiles(QList<QUrl> files)
     emit localFilesChanged();
 }
 
+void AppController::syncLocalQueue()
+{
+    m_playQueue->setPersistenceEnabled(false);
+    std::vector<MovieItem> items;
+    int currentIndex = -1;
+    const QVariantList entries = m_player->localPlaylistEntries();
+    items.reserve(entries.size());
+    for (const QVariant& value : entries) {
+        const QVariantMap row = value.toMap();
+        MovieItem item;
+        item.playlistItemId = row.value(QStringLiteral("id")).toString();
+        item.id = QStringLiteral("local-playlist:") + item.playlistItemId;
+        item.title = row.value(QStringLiteral("title")).toString();
+        item.itemType = row.value(QStringLiteral("audio")).toBool() ? QStringLiteral("Audio") : QStringLiteral("Video");
+        if (row.value(QStringLiteral("current")).toBool())
+            currentIndex = static_cast<int>(items.size());
+        items.push_back(std::move(item));
+    }
+    m_playQueue->setShuffled(false);
+    if (!items.empty())
+        m_playQueue->playNow(items, std::max(0, currentIndex), true);
+    else
+        m_playQueue->clear();
+}
+
 void AppController::rememberLocalQueue()
 {
     // mpv owns entry order and can expand a playlist or move/remove its rows.
@@ -1398,6 +1409,8 @@ void AppController::retryPlayback()
     m_liveReconnects = 0;
     const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, live ? 0 : positionTicks);
     const StreamChoice awaited = m_player->awaitedTracks();
+    if (m_remoteTargets)
+        m_remoteTargets->cancelReconnect();
     cancelPendingPlaybackRequests();
     m_player->awaitTracks(awaited);
     setPlaybackRetrying(true);
@@ -1488,6 +1501,8 @@ void AppController::stepPlaybackQueue(int direction, bool local, PlayAttempt::As
 {
     const bool next = direction > 0;
     if (m_player->localPlaylist()) {
+        if (m_remoteTargets)
+            m_remoteTargets->cancelReconnect();
         cancelPendingPlaybackRequests();
         m_player->stepLocalPlaylist(direction);
     } else if (!local && m_remoteTargets && !m_remoteTargets->selection().targetId.isEmpty()) {
@@ -1558,6 +1573,8 @@ void AppController::playGroupRow(int index, bool autoAdvance, PlayAttempt::Asker
 void AppController::playQueueItem(int index)
 {
     if (m_player->localPlaylist()) {
+        if (m_remoteTargets)
+            m_remoteTargets->cancelReconnect();
         cancelPendingPlaybackRequests();
         m_player->selectLocalPlaylistEntry(queueEntryId(index));
         return;
@@ -2331,8 +2348,8 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     if (start == PlayStart::Fresh)
         m_retryStart = PlayStart::Fresh;
     clearPlaybackRetry();
-    setLastLocalFiles({});
-    m_lastLocalMuted = false;
+    if (!m_player->localPlaylist())
+        setLastLocalFiles({});
     PlaybackSession session;
     const bool liveChannel = playItem.itemType == QStringLiteral("TvChannel");
     m_retryPositionTicks = liveChannel ? 0 : std::max<qint64>(0, playItem.resumeTicks);
@@ -2393,12 +2410,15 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 session = std::move(*resolved);
                 if (!switchingFromRuntime)
                     break;
-                // The first copy still plays. Map its latest moment into the other cut.
+                // Map the latest moment in the first copy into the other cut.
                 co_await m_settings->applyDeferredTrackDefaults();
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     co_return;
-                const auto position = SourceRanking::mapPosition(
-                    playbackPositionTicks(m_player->positionSeconds()), *switchingFromRuntime, playItem.runtimeTicks);
+                if (!m_attempt || !m_attempt->switchingFrom)
+                    co_return;
+                const auto ticks = m_player->sessionActive() ? playbackPositionTicks(m_player->positionSeconds())
+                                                             : m_attempt->switchingFrom->positionTicks;
+                const auto position = SourceRanking::mapPosition(ticks, *switchingFromRuntime, playItem.runtimeTicks);
                 if (position >= session.timelineOriginTicks) {
                     session.startTimeTicks = m_retryPositionTicks = position;
                     break;
@@ -2516,8 +2536,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_retryStart = PlayStart::Rejoin;
     const bool starting = attemptPlays(playItem.id);
     m_openingReplaced = false;
-    if (switchingFromRuntime)
-        startPaused = m_player->pauseRequested();
+    if (switchingFromRuntime && m_attempt && m_attempt->switchingFrom) {
+        startPaused = m_player->sessionActive() ? m_player->pauseRequested() : m_attempt->switchingFrom->paused;
+        m_attempt->switchingFrom.reset();
+    }
     m_player->play(session, startPaused, start != PlayStart::Fresh, parkedSeek);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
@@ -2570,11 +2592,11 @@ void AppController::onMemoryPressure(const QString& level)
     if (m_artwork)
         m_artwork->releaseMemory(aggressive);
     QPixmapCache::clear();
-#if defined(__GLIBC__)
-    malloc_trim(0);
-#endif
     if (aggressive)
         emit aggressiveMemoryPressure();
+#if defined(__GLIBC__)
+    QThreadPool::globalInstance()->start(trimHeap);
+#endif
 }
 
 void AppController::shutdown()
@@ -2594,7 +2616,7 @@ void AppController::shutdown()
     m_prefetch->stop();
     m_libraryRetry.stop();
     m_provider->shutdown();
-    m_player->teardownMpv();
+    m_player->teardownMpv(MpvCore::Retirement::SkipTrim);
 }
 
 void AppController::finishReports(int timeoutMs)
@@ -3272,6 +3294,10 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
         ? m_playQueue->nextUnplayedEpisode(m_activePlaybackItem)
         : MovieItem {};
     m_itemState->recordPlaybackStopped(m_activePlaybackItem, itemId, positionTicks, watched, successor, reportId);
+    if (reachedEnd && m_attempt && m_attempt->switchingFrom && m_attempt->switchingFrom->itemId == itemId) {
+        cancelPendingPlaybackRequests();
+        return;
+    }
     if (itemId == m_activePlaybackItem.id && !m_activePlaybackLive && positionTicks > 0)
         m_retryPositionTicks = watched ? 0 : positionTicks;
     if (!reachedEnd || m_activePlaybackItem.id != itemId || beforeOpening()) {
