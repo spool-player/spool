@@ -9,7 +9,7 @@ export function createSource(config, sourceHost) {
     let revision = 1;
     let native = config.native || {audioLanguage: 'eng', audioMode: 'Default', subtitleLanguage: '', subtitleMode: 'Default'};
     let writable = config.writable || ['audioLanguage', 'audioMode', 'subtitleLanguage', 'subtitleMode'];
-    let options = {};
+    let options = config.options || {};
     let storageReads = 0, preferenceReads = 0, snapshotReads = 0, snapshotDeletes = 0;
     let writes = [], preferenceWrites = [];
     const keyReads = {};
@@ -24,7 +24,13 @@ export function createSource(config, sourceHost) {
             pendingResponses[operation].push(() => resolve(delay(host, ms, result)));
         });
     };
-    const fail = () => { if (options.offline) throw new Error('source_unavailable'); };
+    const fail = () => {
+        if (options.networkFailures > 0) {
+            --options.networkFailures;
+            throw new Error('network_error');
+        }
+        if (options.offline) throw new Error('source_unavailable');
+    };
     return {
         describe(args, host) { return delay(host, config.describeDelay || 0, {capabilities}); },
         configure(args) {
@@ -74,6 +80,7 @@ export function createSource(config, sourceHost) {
         },
         dataWrite(args, host) {
             fail();
+            if (options.refuseWrites) throw new Error('http_503');
             if (args.key !== settingsKey) {
                 const snapshot = snapshots[args.key];
                 if (config.cas && (snapshot ? args.expectedRevision !== String(snapshot.revision) : args.expectedRevision !== null))
@@ -112,6 +119,7 @@ export function createSource(config, sourceHost) {
         },
         preferencesWrite(args, host) {
             fail();
+            if (options.refuseWrites) throw new Error('http_503');
             for (const key of Object.keys(args.values))
                 if (writable.indexOf(key) < 0) throw new Error('permission_denied');
             preferenceWrites.push(clone(args.values));

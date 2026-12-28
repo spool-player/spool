@@ -221,13 +221,15 @@ QVariantList SettingsSyncController::accounts() const
     return result;
 }
 
-bool SettingsSyncController::accountActive() const
+bool SettingsSyncController::accountActive(bool allowRetry) const
 {
     for (const auto& item : m_registry->accounts()) {
         const auto row = item.toMap();
         if (row.value(QStringLiteral("id")).toString() == m_accountId)
             return row.value(QStringLiteral("enabled")).toBool()
-                && row.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active");
+                && (row.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active")
+                    || (allowRetry && row.value(QStringLiteral("running")).toBool()
+                        && m_registry->phase(m_accountId) == AccountPhase::Failed));
     }
     return false;
 }
@@ -1022,14 +1024,14 @@ void SettingsSyncController::reconcileAccounts()
 
 bool SettingsSyncController::current(Token token) const
 {
-    return m_generation.isCurrent(token) && m_enabled && m_foreground && accountActive();
+    return m_generation.isCurrent(token) && m_enabled && m_foreground && accountActive(true);
 }
 
 void SettingsSyncController::schedule(int delay, bool manual)
 {
     m_requested = true;
     m_manualRequested = m_manualRequested || manual;
-    if (!m_loaded || (!m_enabled && !deviceDocumentDeletionPending()) || !m_foreground || !accountActive()
+    if (!m_loaded || (!m_enabled && !deviceDocumentDeletionPending()) || !m_foreground || !accountActive(true)
         || m_persistenceFailed || m_controlWrites || m_pendingLocalCommits || m_busy)
         return;
     if (!m_manualRequested)
@@ -1039,7 +1041,8 @@ void SettingsSyncController::schedule(int delay, bool manual)
 
 void SettingsSyncController::refresh()
 {
-    if (m_clock.elapsed() - m_lastAttempt >= 60000)
+    // The first timer tick can fall just short of a minute after startup.
+    if (m_lastConnectionState == QStringLiteral("failed") || m_clock.elapsed() - m_lastAttempt >= 60000)
         schedule();
 }
 
@@ -1092,7 +1095,7 @@ void SettingsSyncController::setForeground(bool foreground)
 
 void SettingsSyncController::startCycle()
 {
-    if (m_busy || !m_loaded || (!m_enabled && !deviceDocumentDeletionPending()) || !m_foreground || !accountActive()
+    if (m_busy || !m_loaded || (!m_enabled && !deviceDocumentDeletionPending()) || !m_foreground || !accountActive(true)
         || m_controlWrites || m_pendingLocalCommits || m_persistenceFailed)
         return;
     m_requested = false;
