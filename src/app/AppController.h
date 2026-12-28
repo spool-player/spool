@@ -382,6 +382,7 @@ signals:
     void errorTextChanged();
     void startupErrorChanged();
     void initializedChanged();
+    void releasePreviewMemory();
     void aggressiveMemoryPressure();
     void toastMessage(const QString& message, bool isError);
     // At most once a session, and taken back when saving works again.

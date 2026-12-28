@@ -12,10 +12,10 @@ MemoryBudget MemoryBudget::detect()
     MemoryBudget budget;
     budget.memTotalBytes = policy.totalBytes;
     const qint64 effectiveMem = budget.memTotalBytes > 0 ? budget.memTotalBytes : policy.fallbackBytes;
-    const bool lowMemory = effectiveMem < policy.lowMemoryBytes;
+    budget.lowMemory = effectiveMem < policy.lowMemoryBytes;
 
     budget.qmlImageDiskCacheBytes
-        = lowMemory ? policy.baseQmlImageDiskCacheBytes / 2 : policy.baseQmlImageDiskCacheBytes;
+        = budget.lowMemory ? policy.baseQmlImageDiskCacheBytes / 2 : policy.baseQmlImageDiskCacheBytes;
     budget.artworkByteCacheBytes = static_cast<int>(
         std::clamp(effectiveMem / policy.artworkDivisor, policy.minimumArtworkBytes, policy.maximumArtworkBytes));
 

@@ -32,7 +32,7 @@ public:
     }
 
     ArtworkIntegration()
-        : artwork(directory.path(), 0, 1024 * 1024, 1, nullptr)
+        : artwork(directory.path(), 32 * 1024 * 1024, 16 * 1024 * 1024, 1, nullptr)
     {
         QImage image(32, 18, QImage::Format_RGB32);
         image.fill(QColor(30, 180, 70));
@@ -55,8 +55,12 @@ public:
                     const auto target = QUrl(QString::fromUtf8(request.split(' ').value(1)));
                     requestedItems.push_back(QUrlQuery(target).queryItemValue("owner"));
                     emit requestsChanged();
+                    QByteArray body = png;
+                    if (requestedItems.last().startsWith("playback-"))
+                        body.append(QByteArray(1024 * 1024, '\0'));
                     socket->write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: "
-                        + QByteArray::number(png.size()) + "\r\nConnection: close\r\n\r\n" + png);
+                        + QByteArray::number(body.size())
+                        + "\r\nCache-Control: public, max-age=3600\r\nConnection: close\r\n\r\n" + body);
                     socket->disconnectFromHost();
                 });
                 QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
@@ -81,8 +85,15 @@ public:
         person.imageTag = "portrait";
         item.people = { person };
         model.setMovies({ item });
+        artwork.setLowMemory(true);
         artwork.setSource(this);
         qmlRegisterSingletonInstance("Spool", 1, 0, "Art", &artwork);
+    }
+    Q_INVOKABLE QString playbackPoster(int index) const
+    {
+        return QStringLiteral("image://artwork/")
+            + QString::fromLatin1(QUrl::toPercentEncoding(
+                QStringLiteral("http://127.0.0.1:%1/green.png?owner=playback-%2").arg(server.serverPort()).arg(index)));
     }
     QString imageUrl(const ImageRequest& request) const override
     {

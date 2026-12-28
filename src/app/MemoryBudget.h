@@ -7,6 +7,7 @@
 namespace Spool {
 
 struct MemoryBudget {
+    bool lowMemory = false;
     qint64 memTotalBytes = 0;
     qint64 qmlImageDiskCacheBytes = 0;
     int artworkByteCacheBytes = 0;

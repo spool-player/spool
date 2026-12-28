@@ -2617,6 +2617,7 @@ void AppController::onMemoryPressure(const QString& level)
     m_player->releaseStreamingMemory();
     if (m_artwork)
         m_artwork->releaseMemory(aggressive);
+    emit releasePreviewMemory();
     QPixmapCache::clear();
     if (aggressive)
         emit aggressiveMemoryPressure();

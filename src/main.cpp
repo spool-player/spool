@@ -1291,6 +1291,7 @@ int main(int argc, char **argv)
     auto artworkService
         = std::make_unique<Spool::ArtworkService>(qmlImageCachePath, memoryBudget.qmlImageDiskCacheBytes,
             memoryBudget.artworkByteCacheBytes, cpuTopology.artworkDecodeThreads, &tlsTrust);
+    artworkService->setLowMemory(memoryBudget.lowMemory);
     artworkService->setUiWidth(window.width());
     artworkService->setSource(hub.artwork());
     artworkService->setNetworkProfileLookup(
@@ -1326,6 +1327,9 @@ int main(int argc, char **argv)
     updateApplicationIcon();
 #endif
     auto controller = std::make_unique<Spool::AppController>(&database, &hub, artworkService.get(), player.get());
+    for (auto *service : { &trickplay, &remoteTrickplay })
+        QObject::connect(controller.get(), &Spool::AppController::releasePreviewMemory, service,
+            &Spool::TrickplayService::releaseMemory);
     appController = controller.get();
     if (!databaseInitError.isEmpty())
         controller->setStartupError(databaseInitError);
