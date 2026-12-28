@@ -702,7 +702,13 @@ void SourceHub::downloadInBrowser(const QString& itemId)
             m_pendingBrowserDownload = open;
             emit confirmBrowserDownload();
         },
-        [failed](const std::exception_ptr&) { failed(); }, "browser download");
+        [this](const std::exception_ptr& error) {
+            // Closing the picker of versions is an answer, not a failure.
+            const QString code = exceptionMessage(error);
+            if (code != QLatin1String("download_cancelled"))
+                emit toastRequested(UserErrorFormatter::format(code, UserErrorFormatter::Context::Download), true);
+        },
+        "browser download");
 }
 
 void SourceHub::answerBrowserDownload(bool accepted)

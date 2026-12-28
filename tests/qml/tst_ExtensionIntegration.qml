@@ -1003,6 +1003,27 @@ TestCase {
         compare(homeRow.moved, 0)
     }
 
+    // The page behind the question keeps still, and only Open opens the link.
+    function test_browserDownloadQuestion() {
+        const shell = openShell(false)
+        shell.pushRoute("settings")
+        compare(Router.route, "settings")
+        shell.back()
+        compare(Router.route, "home")
+        verify(Router.canForward)
+        Sources.confirmBrowserDownload()
+        const dialog = shell.consentDialog
+        verify(dialog)
+        tryVerify(() => dialog.buttons.some(button => button.activeFocus && button.text === dialog.cancelText))
+        shell.forward()
+        compare(Router.route, "home")
+        keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        compare(Router.route, "home")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !shell.consentDialog)
+        compare(Router.route, "home")
+    }
+
     // OK acts on its release here, and only where it went down.
     function test_aHeldOkStaysWithItsButton() {
         const shell = openDesktopSettings()

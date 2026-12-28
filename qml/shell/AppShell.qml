@@ -1287,7 +1287,7 @@ KeyRouter {
     }
 
     function forward() {
-        if (networkConsentPending || tlsTrustPending || textInputActive || (navBar.visible && navBar.menuOpen)
+        if (consentDialog || tlsTrustPending || textInputActive || (navBar.visible && navBar.menuOpen)
                 || diagnosticsVisible || itemMenuOpen || providerOverlay || Downloads.opened || mediaInfoVisible
                 || playerHoldsScreen)
             return true
@@ -1477,7 +1477,7 @@ KeyRouter {
                 delete pressedShortcutKeys[key]
             return true
         }
-        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active || playProblemPending
+        if (repeat || consentDialog || shortcutsHelpOpen || conflictPrompt.active || playProblemPending
                 || busyOverlayLoader.item?.cancellable)
             return false
         const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)

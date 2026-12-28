@@ -5,6 +5,7 @@
 #include "TestRequire.h"
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
+#include "common/UserErrorFormatter.h"
 #include "platform/AndroidDownloadStorage.h"
 #include "platform/CredentialStore.h"
 #include "platform/NetworkInUse.h"
@@ -546,6 +547,7 @@ export function createSource(config, sourceHost) {
         },
         browserDownload: function(args) {
             if (args.itemId === 'denied') throw new Error('download_forbidden');
+            if (args.itemId === 'editions') return {pick:{kind:'download',variants:[{id:'edition',label:'Edition'}]}};
             if (args.itemId === 'foreign') return {url:'https://foreign.invalid/private-link',signedIn:false};
             if (args.itemId === 'bad') return {url:'file:///private-link',signedIn:false};
             return {url:config.origin + '/private-link', signedIn:args.itemId !== 'public'};
@@ -613,10 +615,12 @@ export function createSource(config, sourceHost) {
         });
         int questions = 0;
         int errors = 0;
+        QString lastError;
         QObject::connect(&hub, &SourceHub::confirmBrowserDownload, &context, [&] { ++questions; });
         QObject::connect(&hub, &SourceHub::toastRequested, &context, [&](const QString& message, bool error) {
             require(error && !message.isEmpty() && !message.contains("private-link"), "safe browser error");
             ++errors;
+            lastError = message;
         });
         require(hub.canDownloadInBrowser(movie), "optional browser download available");
         hub.downloadInBrowser(hub.scoped(account, "public"));
@@ -635,6 +639,15 @@ export function createSource(config, sourceHost) {
             hub.downloadInBrowser(hub.scoped(account, id));
             waitUntil([&] { return errors > before; }, "bad links and refusals explain the failure");
         }
+        require(lastError == UserErrorFormatter::format("download_forbidden", UserErrorFormatter::Context::Download),
+            "a refusal by the server says so");
+        hub.downloadInBrowser(hub.scoped(account, "editions"));
+        waitUntil([&] { return pickers.size() == 1; }, "browser download asks which edition");
+        const int beforeNext = errors;
+        pickers.takeFirst()->close();
+        hub.downloadInBrowser(hub.scoped(account, "bad"));
+        waitUntil([&] { return errors > beforeNext; }, "a later failure is reported");
+        require(errors == beforeNext + 1, "closing the picker is not a failure");
         qInstallMessageHandler(previous);
         require(!leaked, "browser links never reach the log");
         require(questions == 2 && opened == 3, "unsafe links never reach the browser");

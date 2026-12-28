@@ -309,8 +309,9 @@ With `downloads`, add `browserDownload` to `optionalCapabilities` and offer it i
 `describe` when granted. Desktop hosts call `browserDownload({itemId, mode: "original"}, host)`
 with the same picker replies as `download`. Check download permission and return a fresh
 `{url, signedIn}` for the original file on an approved HTTP(S) origin, without headers.
-Set `signedIn` to true for a reusable sign-in. Never log the link. The host asks before
-opening such a link for the first time per account in this session.
+Set `signedIn` to true for a sign-in that works more than once, even one that expires.
+Never log the link. The host asks before opening such a link for the first time per
+account in this session.
 
 ## Offline downloads
 
@@ -581,7 +582,7 @@ missing rows.
 
 ## Capabilities
 
-Manifest `capabilities` declares package features using these 26 names:
+Manifest `capabilities` declares package features using these 27 names:
 
 | Area | Names |
 | --- | --- |
