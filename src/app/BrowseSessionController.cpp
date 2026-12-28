@@ -754,9 +754,8 @@ bool BrowseSessionController::failLoad(const QString& message)
         scheduleMissing();
         return false;
     }
-    const QString normalized = message.trimmed().isEmpty()
-        ? QStringLiteral("Spool could not complete this action. Try again.")
-        : message.trimmed();
+    const QString normalized
+        = message.trimmed().isEmpty() ? tr("Spool could not complete this action. Try again.") : message.trimmed();
     if (m_loadError != normalized) {
         m_loadError = normalized;
         emit loadErrorChanged();

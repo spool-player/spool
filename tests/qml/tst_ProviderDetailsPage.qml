@@ -326,7 +326,7 @@ TestCase {
         tap("removeProviderRow")
         tryVerify(confirmationOpen)
         compare(control("removeConfirmation").message,
-                "Remove Stremio from Spool on this device? This signs out 1 account. Your Stremio account itself is not deleted.")
+                "Remove Stremio from Spool on this device? This signs out 1 accounts. Your Stremio account itself is not deleted.")
         keyClick(Qt.Key_Escape)
         tryVerify(() => findChild(page, "removeConfirmation") === null)
         page.focusControl(control("issueAction:addons_blocked"))

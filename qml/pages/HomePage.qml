@@ -27,7 +27,7 @@ FocusScope {
         return account.enabled && (account.needsSignIn || (!pendingContent && account.connectionState === "failed" &&
                                                            !homeRows.retryAccounts.has(account.id)))
     }).map(account => {
-        const problem = account.errorText || (account.needsSignIn ? "Sign in again to use this profile." : qsTr(
+        const problem = account.errorText || (account.needsSignIn ? qsTr("Sign in again to use this profile.") : qsTr(
                                                                         "Couldn’t reach this server."))
         return String(account.detail || account.providerName) + ": " + problem
     }).join("\n")
@@ -45,14 +45,14 @@ FocusScope {
             Providers.accounts
         return {
             "key": "libraries",
-            "title": "Libraries",
+            "title": qsTr("Libraries"),
             "model": Home.libraries,
             "kind": "library",
             "moveItem": (from, to) => Home.libraries.moveLibrary(from, to),
             "contextMenu": (library, anchor, context) => root.shell ? root.shell.openLibraryMenu(library, anchor,
                                                                                                  context) : false,
             "reserveWhenEmpty": hasHiddenLibraries,
-            "headerActionText": "Show hidden libraries",
+            "headerActionText": qsTr("Show hidden libraries"),
             "headerAction": hasHiddenLibraries ? (() => root.shell ? root.shell.openLibraryMenu(null, null, {
                                                                                                     "showHidden": true
                                                                                                 }) : false) : null,
@@ -325,7 +325,7 @@ FocusScope {
         RowLayout {
             Layout.fillWidth: true
             AppText {
-                text: "Home"
+                text: qsTr("Home")
                 font.pixelSize: Metrics.titleSizePx
                 Layout.fillWidth: true
             }
@@ -339,7 +339,7 @@ FocusScope {
                     color: Theme.textMuted
                 }
                 SecondaryText {
-                    text: "Loading more…"
+                    text: qsTr("Loading more…")
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
                 }
@@ -374,7 +374,7 @@ FocusScope {
             }
             ActionButton {
                 id: accountsButton
-                text: "Accounts"
+                text: qsTr("Accounts")
                 onClicked: if (root.shell)
                                root.shell.pushRoute("accounts")
             }
@@ -394,7 +394,7 @@ FocusScope {
             color: Theme.textMuted
         }
         SecondaryText {
-            text: "Loading your libraries…"
+            text: qsTr("Loading your libraries…")
             color: Theme.textMuted
             font.pixelSize: Metrics.bodySizePx
         }

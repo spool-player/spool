@@ -68,7 +68,7 @@ FocusScope {
 
             AppText {
                 Layout.fillWidth: true
-                text: "Certificate trust required"
+                text: qsTr("Certificate trust required")
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
@@ -76,7 +76,8 @@ FocusScope {
 
             AppText {
                 Layout.fillWidth: true
-                text: "The secure connection could not be verified. Compare this SHA-256 fingerprint with the server administrator before continuing."
+                text: qsTr(
+                          "The secure connection could not be verified. Compare this SHA-256 fingerprint with the server administrator before continuing.")
                 color: Theme.textSecondary
                 font.pixelSize: Metrics.bodySizePx
                 wrapMode: Text.Wrap
@@ -89,7 +90,7 @@ FocusScope {
                 rowSpacing: Metrics.scaled(8)
 
                 AppText {
-                    text: "Connection"
+                    text: qsTr("Connection")
                     color: Theme.textSecondary
                 }
                 SecondaryText {
@@ -98,16 +99,16 @@ FocusScope {
                     wrapMode: Text.WrapAnywhere
                 }
                 AppText {
-                    text: "Issuer"
+                    text: qsTr("Issuer")
                     color: Theme.textSecondary
                 }
                 SecondaryText {
                     Layout.fillWidth: true
-                    text: root.trustController.pendingIssuer || "Not provided"
+                    text: root.trustController.pendingIssuer || qsTr("Not provided")
                     wrapMode: Text.WrapAnywhere
                 }
                 AppText {
-                    text: "Fingerprint"
+                    text: qsTr("Fingerprint")
                     color: Theme.textSecondary
                 }
                 SecondaryText {
@@ -116,12 +117,12 @@ FocusScope {
                     wrapMode: Text.WrapAnywhere
                 }
                 AppText {
-                    text: "TLS error"
+                    text: qsTr("TLS error")
                     color: Theme.textSecondary
                 }
                 AppText {
                     Layout.fillWidth: true
-                    text: root.trustController.pendingErrors || "Certificate verification failed"
+                    text: root.trustController.pendingErrors || qsTr("Certificate verification failed")
                     color: Theme.errorText
                     wrapMode: Text.Wrap
                 }
@@ -135,7 +136,7 @@ FocusScope {
                 ActionButton {
                     id: cancelButton
                     Layout.fillWidth: true
-                    text: "Cancel"
+                    text: qsTr("Cancel")
                     onActiveFocusChanged: if (activeFocus)
                                               root.actionIndex = 0
                     onClicked: root.trustController.cancel()
@@ -151,7 +152,7 @@ FocusScope {
                 ActionButton {
                     id: rememberButton
                     Layout.fillWidth: true
-                    text: "Remember"
+                    text: qsTr("Remember")
                     onActiveFocusChanged: if (activeFocus)
                                               root.actionIndex = 2
                     kind: "primary"

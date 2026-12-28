@@ -152,7 +152,7 @@ Item {
             id: dividerLabel
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.verticalCenter: parent.verticalCenter
-            text: "Added by you"
+            text: qsTr("Added by you")
             color: Theme.textMuted
             font.pixelSize: Metrics.metaSizePx
         }

@@ -86,7 +86,7 @@ function detailsContext(args, browse) {
         item = snapshot && itemIdFor(snapshot) === id ? snapshot : {
                                                             movieId: id,
                                                             itemType: itemType,
-                                                            title: String(routeArgs.title || "Selected item"),
+                                                            title: String(routeArgs.title || qsTr("Selected item")),
                                                             seriesId: String(routeArgs.seriesId || ""),
                                                             seasonId: String(routeArgs.seasonId || ""),
                                                             playable: ItemTypes.isPlayable({

@@ -1,5 +1,6 @@
 #include "HttpRequest.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QNetworkReply>
 #include <QTimer>
@@ -170,11 +171,11 @@ bool timedOut(const QNetworkReply *reply)
 QString failure(const QNetworkReply *reply)
 {
     if (timedOut(reply))
-        return QStringLiteral("The network request timed out.");
+        return QCoreApplication::translate("HttpRequest", "The network request timed out.");
     const int code = status(reply);
     if (code >= 300)
-        return QStringLiteral("HTTP %1").arg(code);
-    return QStringLiteral("Network request failed (%1).").arg(int(reply->error()));
+        return QCoreApplication::translate("HttpRequest", "HTTP %1").arg(code);
+    return QCoreApplication::translate("HttpRequest", "Network request failed (%1).").arg(int(reply->error()));
 }
 
 namespace {

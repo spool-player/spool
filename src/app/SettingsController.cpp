@@ -182,6 +182,8 @@ void SettingsController::flushLevels()
 QStringList SettingsController::subtitleLanguageOptions() const
 {
     loadSubtitleLanguages();
+    if (!m_subtitleLanguageLabels.isEmpty())
+        m_subtitleLanguageLabels[0] = tr("Any language");
     return m_subtitleLanguageLabels;
 }
 int SettingsController::subtitleLanguageIndex() const
@@ -212,6 +214,8 @@ void SettingsController::attachLocalization(LocalizationManager *localization)
     if (!localization)
         return;
     const auto mirror = [this] {
+        m_schema.clear();
+        emit settingsSchemaChanged();
         mirrorExternalValue(QStringLiteral("i18n/locale"),
             m_localization->useSystemLocale() ? QStringLiteral("system") : m_localization->currentLocale());
     };
@@ -416,7 +420,7 @@ QString SettingsController::serverPlaybackSummary(const QString& accountId) cons
 {
     const auto rows = m_serverOverrides.value(accountId).toMap();
     if (rows.isEmpty())
-        return QStringLiteral("Using your defaults");
+        return tr("Using your defaults");
     QStringList labels;
     for (const auto& spec : settingSpecs()) {
         const QString key = keyString(spec);
@@ -429,19 +433,19 @@ QString SettingsController::serverPlaybackSummary(const QString& accountId) cons
         const QVariant current = rows.value(key);
         QString label;
         if (key == QLatin1String("playback/manualStreamingBitrate"))
-            label = QStringLiteral("Automatic bitrate limit");
+            label = tr("Automatic bitrate limit");
         for (qsizetype i = 0; i < spec.choiceCount; ++i)
             if (current.toString() == QLatin1String(spec.choices[i].value))
                 label = settingText(spec.choices[i].label);
         if (label.isEmpty())
             label = settingText(spec.title) + QStringLiteral(": ")
-                + (spec.type == SettingType::Toggle ? (current.toBool() ? QStringLiteral("On") : QStringLiteral("Off"))
+                + (spec.type == SettingType::Toggle ? (current.toBool() ? tr("On") : tr("Off"))
                                                     : current.toString() + QLatin1String(spec.unit));
         labels.append(label);
         if (labels.size() == 2)
             break;
     }
-    return labels.isEmpty() ? QStringLiteral("Custom playback settings") : labels.join(QStringLiteral(", "));
+    return labels.isEmpty() ? tr("Custom playback settings") : labels.join(QStringLiteral(", "));
 }
 
 void SettingsController::preparePlayback(const QString& accountId)

@@ -7,11 +7,11 @@ import "../theme"
 FocusScope {
     id: root
 
-    property string title: "Confirm"
+    property string title: qsTr("Confirm")
     property string message: ""
-    property string confirmText: "Confirm"
+    property string confirmText: qsTr("Confirm")
     property bool destructive: false
-    property string cancelText: "Cancel"
+    property string cancelText: qsTr("Cancel")
     // An optional second answer between Cancel and the confirmation.
     property string alternativeText: ""
     property list<string> extraChoices: []

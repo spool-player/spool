@@ -3,7 +3,7 @@ import "../theme"
 
 Surface {
     id: root
-    property string title: "Nothing here yet"
+    property string title: qsTr("Nothing here yet")
     property string detail: "..."
     property bool error: false
     property string actionText: ""

@@ -356,7 +356,7 @@ void UpdateController::download()
 #else
     if (!QDir().mkpath(QDir(m_cacheRoot).filePath(QStringLiteral("updates")))) {
 #endif
-        fail(QStringLiteral("Could not create a safe location for the update."));
+        fail(tr("Could not create a safe location for the update."));
         return;
     }
     m_receivedBytes = 0;
@@ -393,7 +393,7 @@ void UpdateController::finishDownload(const QString& error)
     m_speedTimer.stop();
     if (!error.isEmpty()) {
         QFile::remove(packagePath());
-        fail(QStringLiteral("The update download failed: %1").arg(error));
+        fail(tr("The update download failed: %1").arg(error));
         return;
     }
     // The parts arrive out of order, so the package is hashed once it is
@@ -414,8 +414,8 @@ void UpdateController::verifyPackage(quint64 verification, const QByteArray& dig
     m_verifying = false;
     if (digest != m_release.packageSha256) {
         QFile::remove(packagePath());
-        fail(digest.isEmpty() ? QStringLiteral("The downloaded update could not be read back.")
-                              : QStringLiteral("The downloaded package did not match its checksum and was discarded."));
+        fail(digest.isEmpty() ? tr("The downloaded update could not be read back.")
+                              : tr("The downloaded package did not match its checksum and was discarded."));
         return;
     }
 #if defined(SPOOL_WEBOS)
@@ -423,7 +423,7 @@ void UpdateController::verifyPackage(quint64 verification, const QByteArray& dig
         = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther;
     if (!QFile::setPermissions(packagePath(), packagePermissions)) {
         QFile::remove(packagePath());
-        fail(QStringLiteral("The verified IPK could not be made readable by the installer service."));
+        fail(tr("The verified IPK could not be made readable by the installer service."));
         return;
     }
 #endif
@@ -457,7 +457,7 @@ void UpdateController::install()
         return;
     }
     if (!AndroidUpdateInstaller::install(packagePath()))
-        fail(QStringLiteral("Android could not open the package installer."));
+        fail(tr("Android could not open the package installer."));
 #elif defined(SPOOL_WEBOS)
     if (m_installer->isRunning())
         return;
@@ -475,7 +475,7 @@ void UpdateController::openInstallSettings()
     if (m_stage != Stage::PermissionRequired)
         return;
     if (!AndroidUpdateInstaller::openInstallSettings()) {
-        fail(QStringLiteral("Android could not open the ‘Install unknown apps’ setting."));
+        fail(tr("Android could not open the ‘Install unknown apps’ setting."));
         return;
     }
     m_waitingForPermission = true;

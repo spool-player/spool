@@ -186,7 +186,7 @@ FocusScope {
                     objectName: "playProblemRetry"
                     Layout.fillWidth: true
                     visible: Boolean(root.problem.retry) && root.action !== "retry"
-                    text: "Try again"
+                    text: qsTr("Try again")
                     onClicked: root.press(() => App.retryPlay())
                 }
                 ActionButton {
@@ -194,14 +194,14 @@ FocusScope {
                     objectName: "playProblemNext"
                     Layout.fillWidth: true
                     visible: Boolean(root.problem.next)
-                    text: "Skip to next"
+                    text: qsTr("Skip to next")
                     onClicked: root.press(() => App.playQueueNext())
                 }
                 ActionButton {
                     id: closeButton
                     objectName: "playProblemClose"
                     Layout.fillWidth: true
-                    text: "Close"
+                    text: qsTr("Close")
                     onClicked: root.press(root.close)
                 }
             }

@@ -270,7 +270,8 @@ bool configurePlatformMpvSurface(
         return true;
 
     if (!activity().isValid()) {
-        errorMessage = QStringLiteral("The video surface is unavailable. Return to the library and try again.");
+        errorMessage = QCoreApplication::translate(
+            "PlaybackSurface", "The video surface is unavailable. Return to the library and try again.");
         return false;
     }
     core.keep(std::make_shared<DirectView>(core));
@@ -278,7 +279,8 @@ bool configurePlatformMpvSurface(
     QMutexLocker locker(&state.mutex);
     if (!state.waitFor(AndroidDirectOutput::State::Open, kSurfaceWaitMs)) {
         qCritical() << "playback surface: android video surface did not arrive";
-        errorMessage = QStringLiteral("The video surface did not become ready. Return to the library and try again.");
+        errorMessage = QCoreApplication::translate(
+            "PlaybackSurface", "The video surface did not become ready. Return to the library and try again.");
         return false;
     }
     locker.unlock();
@@ -326,7 +328,8 @@ bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVi
     auto *videoItem = MpvVideoItem::instance();
     if (!videoItem) {
         qCritical() << "playback surface: MpvVideoItem instance is missing";
-        errorMessage = QStringLiteral("The video surface is unavailable. Return to the library and try again.");
+        errorMessage = QCoreApplication::translate(
+            "PlaybackSurface", "The video surface is unavailable. Return to the library and try again.");
         return false;
     }
     QObject::disconnect(g_renderErrorConnection);
@@ -346,8 +349,8 @@ void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QOb
         return;
     }
     auto *videoItem = MpvVideoItem::instance();
-    const QString unavailable
-        = QStringLiteral("The video renderer did not become ready. Return to the library and try again.");
+    const QString unavailable = QCoreApplication::translate(
+        "PlaybackSurface", "The video renderer did not become ready. Return to the library and try again.");
     if (!videoItem) {
         callback(false, unavailable);
         return;

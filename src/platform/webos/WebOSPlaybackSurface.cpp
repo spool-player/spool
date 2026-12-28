@@ -4,6 +4,7 @@
 #include "player/MpvCore.h"
 #include "player/MpvVideoItem.h"
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <QMetaObject>
 #include <QObject>
@@ -51,7 +52,7 @@ bool configurePlatformMpvSurface(
         && MpvOptionProfile::queueProperty(handle, "vo-starfish-window-height", QByteArray::number(window.height()))) {
         return true;
     }
-    errorMessage = QStringLiteral("Failed to configure the native video surface.");
+    errorMessage = QCoreApplication::translate("PlaybackSurface", "Failed to configure the native video surface.");
     return false;
 }
 
@@ -63,8 +64,8 @@ bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVi
     auto *videoItem = MpvVideoItem::instance();
     if (!videoItem) {
         qCritical() << "playback surface: MpvVideoItem instance is missing";
-        errorMessage
-            = QStringLiteral("The software video surface is unavailable. Return to the library and try again.");
+        errorMessage = QCoreApplication::translate(
+            "PlaybackSurface", "The software video surface is unavailable. Return to the library and try again.");
         return false;
     }
     QObject::disconnect(g_renderErrorConnection);
@@ -84,8 +85,8 @@ void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QOb
         return;
     }
     auto *videoItem = MpvVideoItem::instance();
-    const QString unavailable
-        = QStringLiteral("The software video renderer did not become ready. Return to the library and try again.");
+    const QString unavailable = QCoreApplication::translate(
+        "PlaybackSurface", "The software video renderer did not become ready. Return to the library and try again.");
     if (!videoItem) {
         callback(false, unavailable);
         return;

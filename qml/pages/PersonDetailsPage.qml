@@ -135,7 +135,7 @@ FocusScope {
 
                 AppText {
                     Layout.fillWidth: true
-                    text: root.person.name || "Person"
+                    text: root.person.name || qsTr("Person")
                     font.pixelSize: Math.min(Metrics.scaled(46), Metrics.titleSizePx + Metrics.scaled(8))
                     font.weight: Font.DemiBold
                     maximumLineCount: 2

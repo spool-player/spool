@@ -74,7 +74,7 @@ function sectionLabel(sortBy, item) {
     case "Runtime":
     {
         const ticks = Number(value(item, "runtimeTicks") || 0)
-        return ticks > 0 ? String(Math.max(1, Math.round(ticks / 600000000))) + " min" : "#"
+        return ticks > 0 ? qsTr("%1 min").arg(Math.max(1, Math.round(ticks / 600000000))) : "#"
     }
     default:
         return "#"

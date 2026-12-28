@@ -132,7 +132,7 @@ FocusScope {
                 visible: frame.showCloseButton
                 anchors.verticalCenter: parent.verticalCenter
                 iconName: root.overlay ? "close" : "arrow_back"
-                accessibleName: root.overlay ? "Close" : "Back"
+                accessibleName: root.overlay ? qsTr("Close") : qsTr("Back")
                 onClicked: root.back()
             }
 
@@ -165,7 +165,7 @@ FocusScope {
             Component.onCompleted: root.load()
             onLoaded: InputKeys.focus(item)
             onStatusChanged: if (status === Loader.Error && root.context) {
-                                 App.showErrorToast("This provider's screen could not be opened")
+                                 App.showErrorToast(qsTr("This provider’s screen could not be opened"))
                                  root.context.close()
                              }
         }

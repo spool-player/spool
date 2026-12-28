@@ -32,11 +32,11 @@ namespace {
 QString defaultActionLabel(const QString& action)
 {
     if (action == QLatin1String("settings"))
-        return QStringLiteral("Open settings");
+        return QCoreApplication::translate("ProviderIssue", "Open settings");
     if (action == QLatin1String("signIn"))
-        return QStringLiteral("Sign in again");
+        return QCoreApplication::translate("ProviderIssue", "Sign in again");
     if (action == QLatin1String("retry"))
-        return QStringLiteral("Try again");
+        return QCoreApplication::translate("ProviderIssue", "Try again");
     return {};
 }
 
@@ -70,10 +70,11 @@ std::optional<QVariantMap> decodeIssue(const QVariant& value)
         // The words may not be shown, but what helps is still offered.
         if (summary.isEmpty() || action.isEmpty())
             return std::nullopt;
-        summary = action == QLatin1String("signIn") ? QStringLiteral("This account needs you to sign in again.")
+        summary = action == QLatin1String("signIn")
+            ? QCoreApplication::translate("ProviderIssue", "This account needs you to sign in again.")
             : action == QLatin1String("settings")
             ? QCoreApplication::translate("ProviderIssue", "This account’s settings need a look.")
-            : QStringLiteral("That did not work this time. Try again.");
+            : QCoreApplication::translate("ProviderIssue", "That did not work this time. Try again.");
     }
     QStringList details;
     for (const QVariant& line : issue.value(QStringLiteral("details")).toList()) {

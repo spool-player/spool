@@ -4,7 +4,7 @@ import "../theme"
 SecondaryText {
     id: root
     property string metadata: ""
-    text: metadata.length > 0 ? metadata : "Technical metadata unavailable"
+    text: metadata.length > 0 ? metadata : qsTr("Technical metadata unavailable")
     color: metadata.length > 0 ? Theme.textSecondary : Theme.textMuted
     wrapMode: Text.Wrap
     maximumLineCount: 2

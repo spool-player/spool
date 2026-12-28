@@ -1,5 +1,6 @@
 #include "UpdateManifest.h"
 
+#include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -53,24 +54,27 @@ UpdateManifestResult selectUpdate(
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(manifest, &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject())
-        return { {}, QStringLiteral("The update information is not valid JSON.") };
+        return { {}, QCoreApplication::translate("UpdateManifest", "The update information is not valid JSON.") };
 
     const QJsonObject root = document.object();
     if (root.value(QStringLiteral("schemaVersion")).toInt() != 1)
-        return { {}, QStringLiteral("The update information uses an unsupported format.") };
+        return { {},
+            QCoreApplication::translate("UpdateManifest", "The update information uses an unsupported format.") };
 
     const QJsonValue releasesValue = root.value(QStringLiteral("releases"));
     if (!releasesValue.isArray())
-        return { {}, QStringLiteral("The update information has no release list.") };
+        return { {}, QCoreApplication::translate("UpdateManifest", "The update information has no release list.") };
 
     std::optional<UpdateRelease> selected;
     for (const QJsonValue& value : releasesValue.toArray()) {
         if (!value.isObject())
-            return { {}, QStringLiteral("The update information contains an invalid release.") };
+            return { {},
+                QCoreApplication::translate("UpdateManifest", "The update information contains an invalid release.") };
         const QJsonObject object = value.toObject();
         const auto channel = parseChannel(object.value(QStringLiteral("channel")).toString());
         if (!channel)
-            return { {}, QStringLiteral("The update information contains an unknown channel.") };
+            return { {},
+                QCoreApplication::translate("UpdateManifest", "The update information contains an unknown channel.") };
         if (*channel == UpdateChannel::Prerelease && !allowPrerelease)
             continue;
 
@@ -82,17 +86,19 @@ UpdateManifestResult selectUpdate(
         const QJsonValue assetsValue = object.value(QStringLiteral("assets"));
         if (version.isEmpty() || versionCode <= 0 || !isExpectedReleaseUrl(releaseUrl, false)
             || !assetsValue.isObject())
-            return { {}, QStringLiteral("The update information contains incomplete release details.") };
+            return { {},
+                QCoreApplication::translate(
+                    "UpdateManifest", "The update information contains incomplete release details.") };
 
         const QJsonValue assetValue = assetsValue.toObject().value(assetKey);
         if (!assetValue.isObject())
-            return { {}, QStringLiteral("This update has no package for this device.") };
+            return { {}, QCoreApplication::translate("UpdateManifest", "This update has no package for this device.") };
         const QJsonObject asset = assetValue.toObject();
         const QUrl packageUrl(asset.value(QStringLiteral("url")).toString());
         const QString sha256 = asset.value(QStringLiteral("sha256")).toString();
         const qint64 size = asset.value(QStringLiteral("size")).toInteger();
         if (!isExpectedReleaseUrl(packageUrl, true) || !isHexSha256(sha256) || size <= 0)
-            return { {}, QStringLiteral("The update package details are invalid.") };
+            return { {}, QCoreApplication::translate("UpdateManifest", "The update package details are invalid.") };
 
         UpdateRelease candidate {
             .channel = *channel,

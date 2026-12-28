@@ -429,25 +429,25 @@ FocusScope {
         for (let i = 0; i < sortEntries.length; ++i)
             if (sortEntries[i].value === by)
                 return sortEntries[i].label
-        return "Sort"
+        return qsTr("Sort")
     }
 
     function buildSortEntries() {
         const entries = [
                   {
-                      label: "Name",
+                      label: qsTr("Name"),
                       value: "SortName"
                   },
                   {
-                      label: "Random",
+                      label: qsTr("Random"),
                       value: "Random"
                   },
                   {
-                      label: "Community rating",
+                      label: qsTr("Community rating"),
                       value: "CommunityRating"
                   },
                   {
-                      label: "Date added",
+                      label: qsTr("Date added"),
                       value: "DateCreated"
                   },
                   {
@@ -455,41 +455,41 @@ FocusScope {
                       value: isSeriesLibrary() ? "SeriesDatePlayed" : "DatePlayed"
                   },
                   {
-                      label: "Parental rating",
+                      label: qsTr("Parental rating"),
                       value: "OfficialRating"
                   },
                   {
-                      label: "Release date",
+                      label: qsTr("Release date"),
                       value: "PremiereDate"
                   }
               ]
         if (isSeriesLibrary())
             entries.splice(4, 0, {
-                               label: "Date episode added",
+                               label: qsTr("Date episode added"),
                                value: "DateLastContentAdded"
                            })
         else
             entries.splice(3, 0, {
-                               label: "Critic rating",
+                               label: qsTr("Critic rating"),
                                value: "CriticRating"
                            })
         entries.push({
-                         label: "Play count",
+                         label: qsTr("Play count"),
                          value: "PlayCount"
                      })
         entries.push({
-                         label: "Runtime",
+                         label: qsTr("Runtime"),
                          value: "Runtime"
                      })
         return [
                     {
-                        label: currentSortOrder(),
+                        label: currentSortOrder() === "Ascending" ? qsTr("Ascending") : qsTr("Descending"),
                         iconName: currentSortOrder() === "Ascending" ? "arrow_upward" : "arrow_downward",
                         value: currentSortOrder() === "Ascending" ? "order:Descending" : "order:Ascending"
                     },
                     {
                         section: true,
-                        label: "Sort by"
+                        label: qsTr("Sort by")
                     }
                 ].concat(entries)
     }
@@ -561,70 +561,79 @@ FocusScope {
 
     function buildFilterChoices() {
         const entries = LibraryFilters.richChoices(libraryQuery || {}, dynamicList("genres"), dynamicList("years"))
-        addSection(entries, "Status")
-        addListFilter(entries, "Status", qsTr("Favourite"), "filters", "IsFavorite")
+        const statusSection = qsTr("Status")
+        addSection(entries, statusSection)
+        addListFilter(entries, statusSection, qsTr("Favourite"), "filters", "IsFavorite")
 
         const itemTypes = dynamicList("itemTypes")
         if (itemTypes.length > 0) {
-            addSection(entries, "Media type")
+            const mediaTypeSection = qsTr("Media type")
+            addSection(entries, mediaTypeSection)
             for (let i = 0; i < itemTypes.length; ++i)
-                addListFilter(entries, "Media type", itemTypes[i].label, "includeItemTypes", itemTypes[i].value)
+                addListFilter(entries, mediaTypeSection, itemTypes[i].label, "includeItemTypes", itemTypes[i].value)
         }
 
         if (collectionType === "movies")
-            addListFilter(entries, "Status", "Collections", "includeItemTypes", "BoxSet")
+            addListFilter(entries, statusSection, qsTr("Collections"), "includeItemTypes", "BoxSet")
         if (isMovieLikeLibrary()) {
-            addSection(entries, "Video")
-            addNullableBoolFilter(entries, "Video", "HD", "isHd", true)
-            addNullableBoolFilter(entries, "Video", "SD", "isHd", false)
-            addBoolFilter(entries, "Video", "4K", "is4K")
-            addBoolFilter(entries, "Video", "HDR", "isHdr")
-            addBoolFilter(entries, "Video", "3D", "is3D")
-            addListFilter(entries, "Video", "DVD", "videoTypes", "Dvd")
-            addListFilter(entries, "Video", "Blu-ray", "videoTypes", "BluRay")
-            addListFilter(entries, "Video", "ISO", "videoTypes", "Iso")
+            const videoSection = qsTr("Video")
+            addSection(entries, videoSection)
+            addNullableBoolFilter(entries, videoSection, "HD", "isHd", true)
+            addNullableBoolFilter(entries, videoSection, "SD", "isHd", false)
+            addBoolFilter(entries, videoSection, "4K", "is4K")
+            addBoolFilter(entries, videoSection, "HDR", "isHdr")
+            addBoolFilter(entries, videoSection, "3D", "is3D")
+            addListFilter(entries, videoSection, "DVD", "videoTypes", "Dvd")
+            addListFilter(entries, videoSection, "Blu-ray", "videoTypes", "BluRay")
+            addListFilter(entries, videoSection, "ISO", "videoTypes", "Iso")
         }
 
-        addSection(entries, "Features")
-        addBoolFilter(entries, "Features", "Subtitles", "hasSubtitles")
-        addBoolFilter(entries, "Features", "Trailers", "hasTrailer")
-        addBoolFilter(entries, "Features", "Extras", "hasSpecialFeature")
-        addBoolFilter(entries, "Features", "Theme songs", "hasThemeSong")
-        addBoolFilter(entries, "Features", "Theme videos", "hasThemeVideo")
+        const featuresSection = qsTr("Features")
+        addSection(entries, featuresSection)
+        addBoolFilter(entries, featuresSection, qsTr("Subtitles"), "hasSubtitles")
+        addBoolFilter(entries, featuresSection, qsTr("Trailers"), "hasTrailer")
+        addBoolFilter(entries, featuresSection, qsTr("Extras"), "hasSpecialFeature")
+        addBoolFilter(entries, featuresSection, qsTr("Theme songs"), "hasThemeSong")
+        addBoolFilter(entries, featuresSection, qsTr("Theme videos"), "hasThemeVideo")
 
         if (isSeriesLibrary()) {
-            addSection(entries, "Series status")
-            addListFilter(entries, "Series status", "Continuing", "seriesStatus", "Continuing")
-            addListFilter(entries, "Series status", "Ended", "seriesStatus", "Ended")
-            addListFilter(entries, "Series status", "Unreleased", "seriesStatus", "Unreleased")
+            const seriesStatusSection = qsTr("Series status")
+            addSection(entries, seriesStatusSection)
+            addListFilter(entries, seriesStatusSection, qsTr("Continuing"), "seriesStatus", "Continuing")
+            addListFilter(entries, seriesStatusSection, qsTr("Ended"), "seriesStatus", "Ended")
+            addListFilter(entries, seriesStatusSection, qsTr("Unreleased"), "seriesStatus", "Unreleased")
         }
 
         const ratings = dynamicList("officialRatings")
         if (ratings.length > 0) {
-            addSection(entries, "Parental ratings")
+            const ratingsSection = qsTr("Parental ratings")
+            addSection(entries, ratingsSection)
             for (let i = 0; i < ratings.length; ++i)
-                addListFilter(entries, "Parental ratings", String(ratings[i]), "officialRatings", String(ratings[i]))
+                addListFilter(entries, ratingsSection, String(ratings[i]), "officialRatings", String(ratings[i]))
         }
 
         const tags = dynamicList("tags")
         if (tags.length > 0) {
-            addSection(entries, "Tags")
+            const tagsSection = qsTr("Tags")
+            addSection(entries, tagsSection)
             for (let i = 0; i < tags.length; ++i)
-                addListFilter(entries, "Tags", String(tags[i]), "tags", String(tags[i]))
+                addListFilter(entries, tagsSection, String(tags[i]), "tags", String(tags[i]))
         }
 
         const years = dynamicList("years")
         if (years.length > 0) {
-            addSection(entries, "Years")
+            const yearsSection = qsTr("Years")
+            addSection(entries, yearsSection)
             for (let i = 0; i < years.length; ++i)
-                addListFilter(entries, "Years", String(years[i]), "years", String(years[i]))
+                addListFilter(entries, yearsSection, String(years[i]), "years", String(years[i]))
         }
 
         const studios = dynamicList("studios")
         if (studios.length > 0) {
-            addSection(entries, "Studios")
+            const studiosSection = qsTr("Studios")
+            addSection(entries, studiosSection)
             for (let i = 0; i < studios.length; ++i)
-                addListFilter(entries, "Studios", studios[i].name || "", "studioIds", studios[i].id || "")
+                addListFilter(entries, studiosSection, studios[i].name || "", "studioIds", studios[i].id || "")
         }
         return entries
     }
@@ -1353,7 +1362,7 @@ FocusScope {
                         id: titleText
                         anchors.verticalCenter: parent.verticalCenter
                         width: Math.max(0, titleRow.width - 30)
-                        text: Browse.title.length > 0 ? Browse.title : "Library"
+                        text: Browse.title.length > 0 ? Browse.title : qsTr("Library")
                         font.pixelSize: Metrics.bodySizePx + 4
                         font.weight: Font.DemiBold
                         maximumLineCount: 1
@@ -1437,14 +1446,16 @@ FocusScope {
                 id: viewButton
                 objectName: "libraryViewButton"
                 iconName: root.listMode ? "view_list" : "grid_view"
-                label: root.listMode ? "List" : "Posters"
+                label: root.listMode ? qsTr("List") : qsTr("Posters")
                 onActivated: root.toggleViewMode()
             }
 
             ToolbarButton {
                 id: sortButton
                 objectName: "librarySortButton"
-                accessibleLabel: qsTr("Sort by %1, %2").arg(label).arg(root.currentSortOrder())
+                accessibleLabel: qsTr("Sort by %1, %2").arg(label).arg(root.currentSortOrder() === "Ascending" ? qsTr(
+                                                                                                                     "Ascending") :
+                                                                                                                 qsTr("Descending"))
                 visible: !root.isFixedBrowseView
                 iconName: root.currentSortOrder() === "Descending" ? "south" : "north"
                 label: root.currentSortLabel()
@@ -1458,7 +1469,7 @@ FocusScope {
                 accessibleLabel: qsTr("Filters (%1 active)").arg(root.activeFilterCount)
                 visible: !root.isFixedBrowseView
                 iconName: "filter_list"
-                label: "Filter"
+                label: qsTr("Filter")
                 checked: root.filtersOpen
                 badge: root.activeFilterCount > 0
                 onActivated: root.filtersOpen ? root.closeMenus() : root.openFilterMenu()
@@ -2049,7 +2060,7 @@ FocusScope {
             SecondaryText {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: root.typeAheadMissed
-                text: Platform.isTV ? "OK to search" : "Enter to search"
+                text: Platform.isTV ? qsTr("OK to search") : qsTr("Enter to search")
                 font.pixelSize: Metrics.metaSizePx
             }
         }

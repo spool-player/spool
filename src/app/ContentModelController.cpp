@@ -446,15 +446,14 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
         m_personItemSections.push_back(PersonItemSection { std::move(title), std::move(kind), std::move(model) });
     };
 
-    appendSection(QStringLiteral("Movies"), QStringLiteral("poster"), std::move(movies));
-    appendSection(QStringLiteral("Shows"), QStringLiteral("poster"), std::move(shows));
+    appendSection(tr("Movies"), QStringLiteral("poster"), std::move(movies));
+    appendSection(tr("Shows"), QStringLiteral("poster"), std::move(shows));
     for (SeasonGroup& group : seasonGroups) {
-        const QString seasonName
-            = group.seasonNumber > 0 ? QStringLiteral("Season %1").arg(group.seasonNumber) : QStringLiteral("Specials");
+        const QString seasonName = group.seasonNumber > 0 ? tr("Season %1").arg(group.seasonNumber) : tr("Specials");
         appendSection(QStringLiteral("%1 · %2").arg(group.seriesName, seasonName), QStringLiteral("landscape"),
             std::move(group.episodes));
     }
-    appendSection(QStringLiteral("TV Episodes"), QStringLiteral("landscape"), std::move(ungroupedEpisodes));
+    appendSection(tr("TV Episodes"), QStringLiteral("landscape"), std::move(ungroupedEpisodes));
 }
 
 void ContentModelController::clearPersonItems()

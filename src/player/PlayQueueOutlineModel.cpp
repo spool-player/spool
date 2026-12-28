@@ -22,9 +22,9 @@ namespace {
         if (!code.isEmpty())
             return code;
         if (isMultiEpisode(item))
-            return QStringLiteral("Episodes %1\u2013%2").arg(item.episodeNumber).arg(item.episodeNumberEnd);
+            return PlayQueueOutlineModel::tr("Episodes %1\u2013%2").arg(item.episodeNumber).arg(item.episodeNumberEnd);
         if (item.episodeNumber > 0)
-            return QStringLiteral("Episode %1").arg(item.episodeNumber);
+            return PlayQueueOutlineModel::tr("Episode %1").arg(item.episodeNumber);
         return item.title;
     }
 
@@ -146,20 +146,19 @@ void PlayQueueOutlineModel::rebuild() const
         group.key = QStringLiteral("%1|%2").arg(runKey, side);
         group.expanded = m_expanded.contains(group.key);
 
-        const QString episodes = span == 1 ? QStringLiteral("episode") : QStringLiteral("episodes");
         switch (fold) {
         case Fold::Before:
-            group.label = QStringLiteral("%1 earlier %2").arg(span).arg(episodes);
+            group.label = tr("%n earlier episodes", "", static_cast<int>(span));
             group.detail = rangeText(firstItem, lastItem);
             break;
         case Fold::After:
-            group.label = QStringLiteral("%1 more %2").arg(span).arg(episodes);
+            group.label = tr("%n more episodes", "", static_cast<int>(span));
             group.detail = rangeText(firstItem, lastItem);
             break;
         case Fold::Whole: {
             const QString series = firstItem.seriesName.isEmpty() ? firstItem.title : firstItem.seriesName;
             const bool oneSeason = firstItem.seasonNumber > 0 && firstItem.seasonNumber == lastItem.seasonNumber;
-            group.label = oneSeason ? QStringLiteral("%1 · Season %2").arg(series).arg(firstItem.seasonNumber) : series;
+            group.label = oneSeason ? tr("%1 · Season %2").arg(series).arg(firstItem.seasonNumber) : series;
             group.detail = oneSeason
                 ? pluralEpisodes(span)
                 : QStringLiteral("%1 · %2").arg(pluralEpisodes(span), rangeText(firstItem, lastItem));

@@ -45,7 +45,7 @@ FocusScope {
     }
 
     function people(count) {
-        return count + (count === 1 ? " person" : " people")
+        return qsTr("%n people", "", count)
     }
 
     function buildEntries() {
@@ -72,27 +72,28 @@ FocusScope {
                          })
             out.push({
                          kind: "repeat",
-                         label: "Repeat",
-                         sub: Group.repeatMode === "RepeatAll" ? "Queue" : Group.repeatMode === "RepeatOne"
-                                                                 ? "Current item" : "Off",
+                         label: qsTr("Repeat"),
+                         sub: Group.repeatMode === "RepeatAll" ? qsTr("Queue") : Group.repeatMode === "RepeatOne" ? qsTr(
+                                                                                                                        "Current item") :
+                                                                                                                    qsTr("Off"),
                          icon: Group.repeatMode === "RepeatOne" ? "repeat_one" : "repeat"
                      }, {
                          kind: "shuffle",
-                         label: "Shuffle",
+                         label: qsTr("Shuffle"),
                          sub: "",
                          icon: "shuffle",
                          checked: Group.shuffled
                      }, {
                          kind: "ignoreWait",
                          label: qsTr("Don’t wait for me"),
-                         sub: Group.ignoreWait ? "The group keeps playing while this device buffers" :
-                                                 "The group pauses while this device buffers",
+                         sub: Group.ignoreWait ? qsTr("The group keeps playing while this device buffers") : qsTr(
+                                                     "The group pauses while this device buffers"),
                          icon: "hourglass_empty",
                          checked: Group.ignoreWait
                      })
             out.push({
                          kind: "leave",
-                         label: "Leave",
+                         label: qsTr("Leave"),
                          sub: "",
                          icon: "logout"
                      })
@@ -108,7 +109,7 @@ FocusScope {
             out.push({
                          kind: "join",
                          groupId: group.id,
-                         label: group.name || "Group",
+                         label: group.name || qsTr("Group"),
                          sub: (names || people(participants.length)) + (accounts.length > 1 ? qsTr(" · via %1").arg(
                                                                                                   group.accountLabel) :
                                                                                               ""),
@@ -118,7 +119,7 @@ FocusScope {
         if (groups.length === 0)
             out.push({
                          kind: "info",
-                         label: Group.loadingGroups ? "Looking for groups…" : "No groups yet",
+                         label: Group.loadingGroups ? qsTr("Looking for groups…") : qsTr("No groups yet"),
                          sub: "",
                          icon: Group.loadingGroups ? "hourglass_empty" : "block"
                      })
@@ -127,7 +128,7 @@ FocusScope {
                          kind: "create",
                          accountId: source.id,
                          groupName: qsTr("%1's group").arg(source.label || source.providerName),
-                         label: "New group",
+                         label: qsTr("New group"),
                          sub: source.label ? source.label + " · " + source.providerName : source.providerName,
                          icon: "add"
                      })
@@ -231,7 +232,7 @@ FocusScope {
             AppText {
                 Layout.fillWidth: true
                 Layout.leftMargin: Metrics.scaled(4)
-                text: "Watch together"
+                text: qsTr("Watch together")
                 color: Theme.textMuted
                 font.pixelSize: Metrics.scaled(12)
                 font.weight: Font.DemiBold

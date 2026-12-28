@@ -1,5 +1,6 @@
 #include "platform/webos/WebOSAudioSyncPolicy.h"
 
+#include <QCoreApplication>
 #include <QRegularExpression>
 #include <QStringList>
 #include <QtGlobal>
@@ -18,17 +19,17 @@ QString outputDisplayName(const QString& output)
 {
     const QString key = normalizedOutputKey(output);
     if (key == QStringLiteral("tv_speaker"))
-        return QStringLiteral("TV speakers");
+        return QCoreApplication::translate("WebOSAudioSyncPolicy", "TV speakers");
     if (key == QStringLiteral("external_arc"))
-        return QStringLiteral("ARC / eARC");
+        return QCoreApplication::translate("WebOSAudioSyncPolicy", "ARC / eARC");
     if (key == QStringLiteral("bt_soundbar"))
-        return QStringLiteral("Bluetooth soundbar");
+        return QCoreApplication::translate("WebOSAudioSyncPolicy", "Bluetooth soundbar");
     if (key == QStringLiteral("external_optical"))
-        return QStringLiteral("Optical output");
+        return QCoreApplication::translate("WebOSAudioSyncPolicy", "Optical output");
     if (key == QStringLiteral("headphone"))
         return QStringLiteral("Headphones");
     if (key == QStringLiteral("unknown"))
-        return QStringLiteral("Current output");
+        return QCoreApplication::translate("WebOSAudioSyncPolicy", "Current output");
 
     QStringList words = key.split(QLatin1Char('_'), Qt::SkipEmptyParts);
     for (QString& word : words) {
