@@ -221,6 +221,7 @@ PY
       cp -f "$apk" "$ROOT/dist/android/${target}-${ABI}.apk"
     done
   else
+    python3 "$ROOT/tools/package-audit.py" apk "$apk"
     cp -f "$apk" "$ROOT/dist/android/spool-${ABI}.apk"
   fi
 }
