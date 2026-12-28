@@ -4,18 +4,12 @@
 
 namespace Spool {
 
-inline QStringList webOSVideoCodecs(QStringList hardware = {})
+inline QStringList webOSVideoCodecs()
 {
-    // LG lists AVC and HEVC at Full HD on all webOS TV 22 models.
-    if (hardware.isEmpty())
-        hardware = { QStringLiteral("h264"), QStringLiteral("hevc") };
-    static const QStringList software { QStringLiteral("mpeg1video"), QStringLiteral("mpeg2video"),
-        QStringLiteral("mpeg4"), QStringLiteral("h263"), QStringLiteral("vc1") };
-    for (const QString& codec : software) {
-        if (!hardware.contains(codec, Qt::CaseInsensitive))
-            hardware.push_back(codec);
-    }
-    return hardware;
+    // The four decoders registered by mpv/video/decode/vd_starfish.c, then software decoding.
+    return { QStringLiteral("h264"), QStringLiteral("hevc"), QStringLiteral("vp9"), QStringLiteral("av1"),
+        QStringLiteral("mpeg1video"), QStringLiteral("mpeg2video"), QStringLiteral("mpeg4"), QStringLiteral("h263"),
+        QStringLiteral("vc1") };
 }
 
 } // namespace Spool

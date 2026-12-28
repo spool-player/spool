@@ -8,11 +8,8 @@ using SpoolTests::require;
 
 SPOOL_TEST_MAIN("webos-video-codecs")
 {
-    const auto initial = webOSVideoCodecs();
-    require(initial.contains("h264") && initial.contains("hevc"), "a cold start can play AVC and HEVC");
-    require(webOSVideoCodecs({}) == initial, "an empty probe keeps the initial codecs");
-    const auto limited = webOSVideoCodecs({ "h264" });
-    require(!limited.contains("hevc") && limited.contains("mpeg2video"),
-        "a shorter hardware list replaces the initial one and retains software decoding");
+    require(webOSVideoCodecs()
+            == QStringList { "h264", "hevc", "vp9", "av1", "mpeg1video", "mpeg2video", "mpeg4", "h263", "vc1" },
+        "all Starfish and software codecs are available at startup");
     return 0;
 }

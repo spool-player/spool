@@ -1270,8 +1270,8 @@ int main(int argc, char **argv)
     Spool::ProviderCapabilities providerCapabilities;
     QObject::connect(&hub, &Spool::Provider::capabilitiesChanged, &providerCapabilities,
         [&hub, &providerCapabilities] { providerCapabilities.setFlags(hub.capabilities()); });
-    Spool::configurePlatformPlaybackCapabilities(
-        [&hub](const QStringList& codecs, bool restrict) { hub.setVideoCodecs(codecs, restrict); }, hub);
+    if (const auto codecs = Spool::platformVideoCodecs(); !codecs.isEmpty())
+        hub.setVideoCodecs(codecs, true);
     // Only an open build may be pointed at another store; a curated one is
     // curated by this one.
     const QString officialStore = QStringLiteral("https://spool-player.github.io/spool-providers/");
