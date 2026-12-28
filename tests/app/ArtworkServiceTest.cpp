@@ -768,10 +768,12 @@ void budgetComesBack(quint32 seed)
     server.encoding.clear();
     server.most = 0;
     service->clearCache();
+    // From servers not asked before: Qt never uses a connection again whose
+    // request was cancelled while Qt connected anew to repeat it.
     QStringList urls;
     for (int i = 0; i < 24; ++i)
-        urls << QStringLiteral("http://one.invalid/after-%1.png").arg(i)
-             << QStringLiteral("http://two.invalid/after-%1.png").arg(i);
+        urls << QStringLiteral("http://three.invalid/after-%1.png").arg(i)
+             << QStringLiteral("http://four.invalid/after-%1.png").arg(i);
     requireWholeBudget(*service, server, urls);
 
     // Quitting in the middle of it.
