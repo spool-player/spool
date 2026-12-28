@@ -476,7 +476,7 @@ OverlayDialog {
         Layout.fillWidth: true
         visible: text.length > 0
         text: root.editingDestination ? Platform.isWebOS ? qsTr(
-                                                               "Choose a folder on a USB drive, such as /media/usb/Spool. Avoid the TV’s own storage and check free space. Changes apply only to new downloads.") :
+                                                               "Choose a folder on a USB drive, such as /tmp/usb/sda/sda1. Avoid the TV’s own storage and check free space. Changes apply only to new downloads.") :
                                                            qsTr("Folder changes apply only to new downloads. Existing files stay where they are.") :
                                                            !root.downloads.enabled ? qsTr(
                                                                                          "Downloads are off. Enable Allow downloads in Settings → Downloads to save new files. Existing files remain available offline.") :
@@ -556,10 +556,11 @@ OverlayDialog {
 
     TextFieldRow {
         id: folderPath
+        objectName: "downloadFolderPath"
         Layout.fillWidth: true
         visible: root.folderControls && root.destinationExpanded && Platform.isWebOS
         label: qsTr("Download folder path")
-        placeholderText: "/media/usb/Spool"
+        placeholderText: "/tmp/usb/sda/sda1"
         text: root.downloads.destination
         inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
         onAccepted: root.savePath()

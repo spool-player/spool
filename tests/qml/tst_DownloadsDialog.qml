@@ -249,6 +249,11 @@ TestCase {
                              }, more || {})
     }
 
+    function test_tvDriveExample() {
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        compare(findChild(dialog, "downloadFolderPath").placeholderText, "/tmp/usb/sda/sda1")
+    }
+
     function test_statusAndTap_data() {
         return [
                     {
