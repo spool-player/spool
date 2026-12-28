@@ -216,6 +216,22 @@ void deliveryTicks()
     require(!owner, "a delivery callback can destroy the queue owner");
 }
 
+void networkHints()
+{
+    constexpr qint64 day = 86400000;
+    const auto point = [](qint64 age, int ttfb, int rate) {
+        return QVariantMap { { "updated-at-ms", 2 * day - age }, { "ttfb-ms", ttfb },
+            { "ordered-bytes-per-second", rate } };
+    };
+    const auto hint
+        = [](QVariantList samples) { return artworkRoundTripHint({ { "transport-samples", samples } }, 2 * day); };
+    require(
+        hint({ point(day, 800, 10000000), point(0, 600, 1000000) }) < 0, "old or slow samples do not seed downloads");
+    require(hint({ point(0, 800, 10000000), point(0, 400, 8000000) }) == 200,
+        "a fast origin uses half the lowest recent first-byte time");
+    require(hint({ point(0, 20, 10000000) }) < 0, "local sources keep their normal start");
+}
+
 void credentialPolicy()
 {
     const QUrl url(QStringLiteral("https://media.invalid/poster.png?size=200"));
@@ -283,6 +299,7 @@ public:
         require(m_server.listen(QHostAddress::LocalHost), "image server listens");
         connect(&m_server, &QTcpServer::newConnection, this, [this] {
             while (QTcpSocket *socket = m_server.nextPendingConnection()) {
+                ++connections;
                 connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
                 connect(socket, &QTcpSocket::readyRead, socket, [this, socket] { read(socket); });
             }
@@ -312,7 +329,14 @@ public:
                 respond(socket, name);
         }
     }
+    int connections = 0;
+    int peak = 0;
     bool hold = false;
+
+    void padPictures(int bytes)
+    {
+        m_png.append(bytes, '\0');
+    }
 
 private:
     void read(QTcpSocket *socket)
@@ -323,9 +347,10 @@ private:
             name.chop(4);
             request.remove(0, end + 4);
             ++m_gets[name];
-            if (hold)
+            if (hold) {
                 m_held.push_back({ socket, name });
-            else
+                peak = std::max(peak, static_cast<int>(m_held.size()));
+            } else
                 QTimer::singleShot(kLatencyMs, socket, [this, socket, name] { respond(socket, name); });
         }
         socket->setProperty("request", request);
@@ -396,6 +421,39 @@ void settle(ArtworkService& service, const ImageServer& server)
         require(SpoolTests::waitForEvent([&] { return !service.fetching(); }), "artwork fetching settles");
         pump(3 * kLatencyMs);
     }
+}
+
+// Hold responses instead of racing a clock. HTTP/1.1 has to open a socket
+// per simultaneous GET, then reuse the same set for a second screen.
+void parallelPictures()
+{
+    ImageServer server;
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    service.setDownloadLimit(12);
+    for (int page = 0; page < 2; ++page) {
+        server.hold = true;
+        QStringList urls;
+        for (int i = 0; i < 24; ++i)
+            urls << server.url(QString::number(page * 24 + i));
+        const auto responses = request(service, urls);
+        SpoolTests::waitUntil([&] { return server.total() >= page * 24 + 12; }, "twelve simultaneous picture requests");
+        server.release();
+        require(finish(responses).count(QString()) == urls.size(), "both batches of pictures arrive");
+        require(server.peak == 12 && server.connections == 12, "fixed downloads use and reuse twelve connections");
+    }
+}
+
+void largePictures()
+{
+    ImageServer server;
+    server.padPictures(512 * 1024);
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    service.setDownloadLimit(32);
+    QStringList urls;
+    for (int i = 0; i < 36; ++i)
+        urls << server.url(QString::number(i));
+    require(finish(request(service, urls)).count(QString()) == urls.size(),
+        "oversized posters share the byte budget and unblock queued work");
 }
 
 void clearPictures()
@@ -578,7 +636,10 @@ SPOOL_TEST_MAIN("artwork-service")
     renderFairness();
     prefetchWindow();
     deliveryTicks();
+    networkHints();
     credentialPolicy();
+    parallelPictures();
+    largePictures();
     clearPictures();
     pageLoadFetchesOnce(false);
     pageLoadFetchesOnce(true);

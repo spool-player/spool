@@ -11,6 +11,7 @@
 #include <QMutex>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QSize>
 #include <QString>
 #include <QStringList>
@@ -21,6 +22,7 @@
 #include <QVariant>
 
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <memory>
 
@@ -79,6 +81,12 @@ public:
     // Artwork downloads open at once per server: zero adapts to the server's
     // latency and load, a positive number is fixed.
     void setDownloadLimit(int fixed);
+    void setMetered(bool metered);
+    // Called once per origin on the GUI thread, before the first download.
+    void setNetworkProfileLookup(std::function<QVariantMap(const QUrl&)> lookup)
+    {
+        m_networkProfile = std::move(lookup);
+    }
     // What the adaptive limit has settled on, per server, for settings.
     QString downloadStatus() const
     {
@@ -142,10 +150,12 @@ private:
         QSize resultSize;
     };
     void startDecode(ArtworkImageResponse *response, QByteArray bytes, Timing timing);
+    void decodeDelivered();
     void enqueueDelivery(std::function<void()> deliver);
     void drainDeliveries();
     void finishTiming(Timing timing);
     void flushTimingBatch();
+    void seedOrigin(const QUrl& url);
     void invokeWorker(std::function<void(ArtworkFetchWorker *)> call);
     QString movieUrl(const MovieItem& item, const QString& kind, int width) const;
     QString buildUrl(const QString& itemId, const QString& tag, const QString& imageType, int maxWidth,
@@ -169,6 +179,14 @@ private:
     mutable QMutex m_decodeTotalsMutex;
     DecodeTotals m_decodeTotals;
     QThreadPool m_decodePool;
+    // Keep excess work compressed until a decoded picture leaves the queue.
+    struct PendingDecode {
+        QPointer<ArtworkImageResponse> response;
+        QByteArray bytes;
+        Timing timing;
+    };
+    std::deque<PendingDecode> m_waitingDecode;
+    int m_decoding = 0;
     std::unique_ptr<QThreadPool> m_thumbnailPool = std::make_unique<QThreadPool>();
     const std::shared_ptr<std::atomic_bool> m_closing = std::make_shared<std::atomic_bool>(false);
     QThread m_workerThread;
@@ -182,6 +200,8 @@ private:
     ArtworkDeliveryQueue m_pendingDeliveries;
     QTimer m_deliveryTimer;
     int m_nextRequestId = 1;
+    std::function<QVariantMap(const QUrl&)> m_networkProfile;
+    QSet<QString> m_seenOrigins;
     QString m_downloadStatus;
     bool m_fetching = false;
 

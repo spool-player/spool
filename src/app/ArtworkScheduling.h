@@ -5,6 +5,7 @@
 #include <QSet>
 #include <QString>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <deque>
 #include <functional>
@@ -17,6 +18,7 @@ class QObject;
 
 namespace Spool {
 
+double artworkRoundTripHint(const QVariantMap& profile, qint64 now);
 QString artworkOrigin(const QUrl& url);
 QString artworkCacheKey(const QUrl& identity, const QUrl& resolved, const QByteArray& headers);
 // A protected picture that may be kept is known by its address with the

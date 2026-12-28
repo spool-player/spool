@@ -1290,6 +1290,8 @@ int main(int argc, char **argv)
             memoryBudget.artworkByteCacheBytes, cpuTopology.artworkDecodeThreads, &tlsTrust);
     artworkService->setUiWidth(window.width());
     artworkService->setSource(hub.artwork());
+    artworkService->setNetworkProfileLookup(
+        [&providers](const QUrl& origin) { return providers.playbackNetworkProfile({}, origin); });
     Spool::TrickplayService trickplay(hub.artwork(), &tlsTrust);
     Spool::TrickplayService remoteTrickplay(hub.artwork(), &tlsTrust);
 
@@ -1387,7 +1389,8 @@ int main(int argc, char **argv)
         QObject::connect(
             controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateMobileData);
         updateMobileData();
-        Spool::watchNetworkInUse(&downloads, [&downloads, &hub](bool metered) {
+        Spool::watchNetworkInUse(&downloads, [&downloads, &hub, artwork = artworkService.get()](bool metered) {
+            artwork->setMetered(metered);
             hub.setMetered(metered);
             downloads.setMetered(metered);
             downloads.retryWaiting();
