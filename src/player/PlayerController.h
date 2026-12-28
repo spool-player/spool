@@ -497,6 +497,8 @@ public:
     void setLogPlayerStats(bool enabled);
     void setStreamingExplore(bool enabled);
     void setManualStreamingMemory(bool enabled);
+    // The system is short of memory: back to the smallest buffers for a while.
+    void releaseStreamingMemory();
     void setMaxExtraStreamingMemoryMiB(int size);
     void setStreamingReceiveWindowMode(const QString& mode);
     void setStreamingHttpVersion(const QString& mode);
@@ -946,6 +948,7 @@ private:
     bool m_demuxerCacheFailed = false;
     qint64 m_committedDemuxerBytes = 0;
     bool m_demuxerUsageKnown = false;
+    QElapsedTimer m_memoryPressure;
     bool m_demuxerUsagePending = false;
     std::function<PlatformStreamingMemoryState()> m_memoryProbe = platformStreamingMemoryState;
     std::function<int(mpv_handle *, quint64, const char *, qint64)> m_cachePropertyWriter;

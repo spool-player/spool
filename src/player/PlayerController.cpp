@@ -4383,6 +4383,12 @@ void PlayerController::setManualStreamingMemory(bool enabled)
     updateStreamingMemoryGrant();
 }
 
+void PlayerController::releaseStreamingMemory()
+{
+    m_memoryPressure.start();
+    updateStreamingMemoryGrant();
+}
+
 void PlayerController::setMaxExtraStreamingMemoryMiB(int size)
 {
     m_streamingOptions.maxExtraBytes = qBound(0, size, 1024) * 1024LL * 1024;
@@ -6131,14 +6137,16 @@ void PlayerController::applyStreamingMemory(
     const PlatformStreamingMemoryState& memory, const PlatformMemoryPolicy& policy)
 {
     constexpr qint64 mib = 1024LL * 1024;
+    const qint64 total = memory.totalBytes > 0 ? memory.totalBytes : policy.totalBytes;
     const bool constrained = platformMpvOptionProfile() == MpvOptionProfile::Platform::WebOS
-        || (policy.totalBytes > 0 && policy.totalBytes < policy.lowMemoryBytes);
+        || (total > 0 && total < policy.lowMemoryBytes);
     const auto& options = m_sessionActive ? m_sessionStreamingOptions : m_streamingOptions;
-    const qint64 effectiveTotal = policy.totalBytes > 0 ? policy.totalBytes : policy.fallbackBytes;
+    const qint64 effectiveTotal = total > 0 ? total : policy.fallbackBytes;
+    const bool pressed = m_memoryPressure.isValid() && m_memoryPressure.elapsed() < 60'000;
     StreamingCacheInput input {
         .totalMemoryBytes = effectiveTotal,
         .availableMemoryBytes = memory.availableBytes,
-        .availableMemoryKnown = memory.available,
+        .availableMemoryKnown = memory.available && !pressed,
         .constrainedDevice = constrained,
         .autoScaleEnabled = false,
         .configuredForwardBytes = m_forwardCacheSizeMiB > 0 ? qint64(m_forwardCacheSizeMiB) * mib : 0,

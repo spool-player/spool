@@ -2614,6 +2614,7 @@ void AppController::onMemoryPressure(const QString& level)
 
     const bool aggressive = normalized == QStringLiteral("critical");
     qInfo() << "memory pressure:" << normalized << "aggressive=" << aggressive;
+    m_player->releaseStreamingMemory();
     if (m_artwork)
         m_artwork->releaseMemory(aggressive);
     QPixmapCache::clear();

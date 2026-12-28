@@ -1370,6 +1370,21 @@ struct PlayerControllerTestAccess {
         settle();
         require(player.m_extraMemoryAllowanceBytes == 0,
             "a sample that was already on its way cannot replace the newer reading");
+
+        // The same free memory means less on a larger machine. What was free
+        // when asked must not pass for its size.
+        const auto allowanceOf = [&player](qint64 total) {
+            player.m_memoryProbe = [total] { return PlatformStreamingMemoryState { 5 * gib / 2, true, total }; };
+            player.updateStreamingMemoryGrant();
+            return player.m_extraMemoryAllowanceBytes;
+        };
+        require(allowanceOf(4 * gib) == 2 * gib / 3 && allowanceOf(16 * gib) == gib / 6,
+            "the reserve follows physical memory");
+        player.releaseStreamingMemory();
+        require(player.m_extraMemoryAllowanceBytes == 0 && player.m_activeDemuxerTarget.backBytes <= 32 * 1024 * 1024,
+            "a low memory warning returns both packet queues to the floor at once");
+        player.updateStreamingMemoryGrant();
+        require(player.m_extraMemoryAllowanceBytes == 0, "the next sample does not take the memory straight back");
     }
 };
 }

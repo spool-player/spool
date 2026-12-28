@@ -19,11 +19,12 @@ MemoryBudget MemoryBudget::detect()
     budget.artworkByteCacheBytes = static_cast<int>(
         std::clamp(effectiveMem / policy.artworkDivisor, policy.minimumArtworkBytes, policy.maximumArtworkBytes));
 
+    const qint64 physical = streamingMemory.totalBytes > 0 ? streamingMemory.totalBytes : effectiveMem;
     budget.demuxerCache = computeStreamingCacheTarget({
-        .totalMemoryBytes = effectiveMem,
+        .totalMemoryBytes = physical,
         .availableMemoryBytes = streamingMemory.availableBytes,
         .availableMemoryKnown = streamingMemory.available,
-        .constrainedDevice = lowMemory,
+        .constrainedDevice = physical < policy.lowMemoryBytes,
         .autoScaleEnabled = true,
         .configuredForwardBytes = 0,
     });
