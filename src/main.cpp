@@ -1393,12 +1393,19 @@ int main(int argc, char **argv)
     QTimer firstPath;
     firstPath.setSingleShot(true);
     firstPath.start(350);
-    QObject::connect(&firstPath, &QTimer::timeout, &providers, [&providers] { providers.networkChanged(true); });
     if (monitorsDataCost)
         downloads.setMetered(true);
+    std::function<void()> restoreWithPath;
+    QObject::connect(&firstPath, &QTimer::timeout, &providers, [&] {
+        providers.networkChanged(true);
+        if (restoreWithPath)
+            std::exchange(restoreWithPath, {})();
+    });
     Spool::watchNetworkInUse(&firstPath, [&](bool metered, bool connected) {
         firstPath.stop();
         providers.networkChanged(connected);
+        if (restoreWithPath)
+            std::exchange(restoreWithPath, {})();
         if (monitorsDataCost) {
             hub.setMetered(metered);
             downloads.setMetered(metered);
@@ -1597,7 +1604,8 @@ int main(int argc, char **argv)
     // Start provider restoration as soon as the device identity is known,
     // without waiting for the full QML shell to finish loading.
     QObject::connect(controller.get(), &Spool::AppController::deviceIdentityReady, &providers,
-        [&providers, &store, &deviceName, &tlsTrust, &firstPath, loc = localization.get()](const QString& deviceId) {
+        [&providers, &store, &deviceName, &tlsTrust, &firstPath, &restoreWithPath, loc = localization.get()](
+            const QString& deviceId) {
             logLine("startup: restoring saved provider accounts");
             providers.setRuntimeEnvironment(
                 { { QStringLiteral("id"), deviceId }, { QStringLiteral("name"), deviceName },
@@ -1617,7 +1625,7 @@ int main(int argc, char **argv)
                     &providers, providers.restore(), [] { }, [](const std::exception_ptr&) { }, "provider restore");
             };
             if (firstPath.isActive())
-                QTimer::singleShot(firstPath.remainingTime(), &providers, restore);
+                restoreWithPath = restore;
             else
                 restore();
             // The first check waits for the launch to settle, so it never
