@@ -325,20 +325,13 @@ void downloadRules(SourceHub& hub, const QString& directory)
     const QStringList copies = setAside(directory, name);
     require(copies.size() == 1 && read(QDir(directory).filePath(copies.front())) == damaged,
         "a damaged download list is set aside");
-    require(QJsonDocument::fromJson(read(path)).object().value("version").toInt() == 3,
+    require(QJsonDocument::fromJson(read(path)).object().value("version").toInt() == 2,
         "a new download list is written after the damaged one");
 }
 
 void jsonSamples(SourceHub& hub, const QString& directory)
 {
     const QString list = QDir(directory).filePath(u"downloads.json"_s);
-    write(list, sample("downloads-3.json"));
-    {
-        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
-        require(downloads.destination() == QDir(directory).filePath(u"downloads"_s)
-                && downloads.statusFor(u"0123abcd:film"_s).value(u"state"_s) == u"paused"_s,
-            "version 3 resolves paths relative to the current app data folder");
-    }
     write(list, sample("downloads-1.json"));
     {
         DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
@@ -1342,7 +1335,8 @@ void windowsShareLists(const QString& directory)
             save();
             changeDownloadFolder(second, directory);
         }
-        require(QJsonDocument::fromJson(read(list)).object().value("destination") == u"./downloads"_s,
+        require(
+            QJsonDocument::fromJson(read(list)).object().value("destination") == QDir(directory).filePath("downloads"),
             "its own change is saved");
         expect(rows() == QStringList { "kept complete", "done complete", "added complete" }, "the list of downloads");
     }

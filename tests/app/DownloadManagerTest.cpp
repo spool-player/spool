@@ -151,7 +151,7 @@ private:
 };
 }
 
-static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie)
+static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie, Spool::DownloadManager::Storage storage)
 {
     using namespace Spool;
     QTemporaryDir root;
@@ -172,7 +172,7 @@ static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie)
     const QJsonArray jobs { QJsonObject { { "id", id }, { "destination", folder }, { "itemId", movie },
                                 { "title", "Film" }, { "path", finished }, { "state", "complete" } },
         QJsonObject { { "id", partId }, { "destination", folder }, { "itemId", "other" }, { "path", partial },
-            { "temporary", partial + ".part" }, { "state", "paused" } } };
+            { "temporary", partial + ".part" }, { "state", "queued" } } };
     const auto save = [&](const QString& directory, const QJsonArray& rows) {
         write(directory + "/downloads.json",
             QJsonDocument(QJsonObject { { "version", 2 }, { "destination", folder }, { "jobs", rows } }).toJson());
@@ -180,10 +180,16 @@ static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie)
     const auto previousHome = qgetenv("SPOOL_DATA_HOME");
     qputenv("SPOOL_DATA_HOME", first.toUtf8());
     save(first, jobs);
-    const auto storage = DownloadManager::Storage::Private;
     QString offline;
     {
         DownloadManager downloads(&hub, first, nullptr, nullptr, storage);
+        downloads.pause(partId);
+        const auto saved = QJsonDocument::fromJson(readFile(first + "/downloads.json")).object();
+        const auto part = saved.value("jobs").toArray().at(1).toObject();
+        require(saved.value("version") == 2 && saved.value("destination") == folder && part.value("state") == "paused"
+                && part.value("destination") == folder && part.value("path") == partial
+                && part.value("temporary") == partial + ".part",
+            "version 2 keeps the absolute folder, film and part paths");
         offline = downloads.offlineItemId(id);
         require(!offline.isEmpty(), "the finished film has an identity");
         LocalProvider local("spool-downloads", {}, nullptr, downloads.libraryFiles(), first + "/offline-state");
@@ -195,6 +201,11 @@ static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie)
     qputenv("SPOOL_DATA_HOME", second.toUtf8());
     {
         DownloadManager downloads(&hub, second, nullptr, nullptr, storage);
+        if (storage == DownloadManager::Storage::Selectable) {
+            require(downloads.destination() == folder, "a selectable folder stays at its saved absolute path");
+            qputenv("SPOOL_DATA_HOME", previousHome);
+            return;
+        }
         require(downloads.destination() == second + "/downloads" && downloads.offlineItemId(id) == offline,
             "a container move keeps the film and its identity under the new default");
         require(downloads.jobs().last().toMap().value("received").toLongLong() == 4, "a moved part keeps its bytes");
@@ -210,18 +221,6 @@ static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie)
             "an empty list cannot pin the old container");
     }
     qputenv("SPOOL_DATA_HOME", previousHome);
-    if (DownloadManager::mobile())
-        return;
-    const auto third = root.filePath("third");
-    {
-        DownloadManager downloads(&hub, second);
-        downloads.setDestination(QUrl::fromLocalFile(second + "/downloads"));
-        require(!readFile(second + "/downloads.json").contains(second.toUtf8()),
-            "an app-owned destination is saved relative to data");
-    }
-    require(QDir().rename(second, third), "the selectable folder moves with the data");
-    DownloadManager restored(&hub, third);
-    require(restored.destination() == third + "/downloads", "a relative folder follows the data on desktop too");
 }
 
 static void reclaimedDownloads(Spool::SourceHub& hub, const QString& movie)
@@ -239,7 +238,7 @@ static void reclaimedDownloads(Spool::SourceHub& hub, const QString& movie)
         require(out.open(QIODevice::WriteOnly) && out.write(data) == data.size(), "write eviction fixture");
     };
     const QJsonObject row { { "id", id }, { "itemId", movie }, { "path", file }, { "state", "complete" } };
-    write(list, QJsonDocument(QJsonObject { { "version", 3 }, { "jobs", QJsonArray { row } } }).toJson());
+    write(list, QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { row } } }).toJson());
     const auto storage = DownloadManager::Storage::Purgeable;
     {
         DownloadManager downloads(&hub, root.path(), nullptr, nullptr, storage);
@@ -255,7 +254,7 @@ static void reclaimedDownloads(Spool::SourceHub& hub, const QString& movie)
     write(part, "part");
     const auto unrelated = root.filePath("downloads/Film.mp4");
     write(unrelated, "mine");
-    write(list, QJsonDocument(QJsonObject { { "version", 3 }, { "jobs", QJsonArray { row } } }).toJson());
+    write(list, QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { row } } }).toJson());
     {
         DownloadManager listed(&hub, root.path(), nullptr, nullptr, storage);
     }
@@ -550,7 +549,9 @@ export function createSource(config, sourceHost) {
         [&](QObject *context) { pickers.push_back(qobject_cast<ProviderUiContext *>(context)); });
     const QString movie = hub.scoped(account, "movie");
     reclaimedDownloads(hub, movie);
-    movedDownloadFolder(hub, movie);
+    movedDownloadFolder(hub, movie, DownloadManager::Storage::Selectable);
+    movedDownloadFolder(hub, movie, DownloadManager::Storage::Private);
+    movedDownloadFolder(hub, movie, DownloadManager::Storage::Purgeable);
     QString completedId;
     QString completedPath;
     {
