@@ -481,14 +481,23 @@ QByteArray MpvOptionProfile::audioFilter(const QByteArray& chain, bool passthrou
 
 bool MpvOptionProfile::useWebOSSoftwareVideo(const PlaybackSession& session)
 {
+    // LG's decoder takes H.264 up to the High profile, which ends at 8 bits.
+    // A stream of unknown depth and profile still goes to it.
+    const auto tenBit = [](const MediaStreamInfo& stream) {
+        return stream.bitDepth > 8
+            || stream.profile.trimmed().startsWith(QStringLiteral("High 10"), Qt::CaseInsensitive);
+    };
     if (session.playMethod.compare(QStringLiteral("Transcode"), Qt::CaseInsensitive) == 0)
         return false;
 
     static const QStringList softwareCodecs { QStringLiteral("h263"), QStringLiteral("mpeg1video"),
         QStringLiteral("mpeg2video"), QStringLiteral("mpeg4"), QStringLiteral("vc1") };
     for (const MediaStreamInfo& stream : session.mediaStreams) {
-        if (stream.type.compare(QStringLiteral("Video"), Qt::CaseInsensitive) == 0)
-            return softwareCodecs.contains(stream.codec.trimmed(), Qt::CaseInsensitive);
+        if (stream.type.compare(QStringLiteral("Video"), Qt::CaseInsensitive) == 0) {
+            const QString codec = stream.codec.trimmed();
+            return softwareCodecs.contains(codec, Qt::CaseInsensitive)
+                || (codec.compare(QStringLiteral("h264"), Qt::CaseInsensitive) == 0 && tenBit(stream));
+        }
     }
     return false;
 }

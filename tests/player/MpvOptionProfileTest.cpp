@@ -843,6 +843,33 @@ SPOOL_TEST_MAIN("mpv-option-profile")
     softwareSession.mediaStreams = { softwareVideoStream };
     require(!MpvOptionProfile::useWebOSSoftwareVideo(softwareSession),
         "hardware-supported H.264 should remain on the Starfish renderer");
+    struct {
+        const char *codec;
+        const char *profile;
+        int bitDepth;
+        bool software;
+    } const depths[] = {
+        { "h264", "High 10", 10, true },
+        { "H264", "", 10, true },
+        { "h264", "high 10", 0, true },
+        { "h264", "High", 8, false },
+        { "h264", "Constrained Baseline", 0, false },
+        { "h264", "", 0, false },
+        { "hevc", "Main 10", 10, false },
+        { "av1", "Main", 10, false },
+    };
+    for (const auto& depth : depths) {
+        softwareVideoStream.codec = QString::fromLatin1(depth.codec);
+        softwareVideoStream.profile = QString::fromLatin1(depth.profile);
+        softwareVideoStream.bitDepth = depth.bitDepth;
+        softwareSession.mediaStreams = { softwareVideoStream };
+        for (const char *method : { "DirectPlay", "DirectStream", "Transcode" }) {
+            softwareSession.playMethod = QString::fromLatin1(method);
+            const bool converted = softwareSession.playMethod == QStringLiteral("Transcode");
+            require(MpvOptionProfile::useWebOSSoftwareVideo(softwareSession) == (depth.software && !converted),
+                "only 10-bit H.264 that the server did not convert should leave the Starfish renderer");
+        }
+    }
 
     const auto webOSSoftware
         = profileOptions(MpvConfigPolicy {}, MpvOptionProfile::Platform::WebOS, QStringLiteral("starfish-pcm"),
