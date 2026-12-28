@@ -22,6 +22,7 @@
 #include <QJsonObject>
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QSemaphore>
 #include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -31,6 +32,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <algorithm>
+#include <atomic>
 #include <clocale>
 #include <functional>
 #include <iostream>
@@ -1805,22 +1807,22 @@ export function createSource(config, sourceHost) {
                     && manager.statusFor(movie + "queued").value("state") == "queued"
                     && manager.statusFor(movie + "paused").value("state") == "paused";
             };
-            static int listings = 0;
+            static std::atomic<int> listings, turns;
             {
                 DownloadManager detached(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable,
                     [](const QUrl&, const QStringList&) {
-                        ++listings;
+                        ++(QThread::isMainThread() ? turns : listings);
                         return QHash<QString, QUrl>();
                     });
                 require(intact(detached) && detached.statusFor(movie).value("state") == "queued"
                         && saved().value("temporary") == part && saved().value("path") == "Film.mp4",
                     "an unavailable folder preserves unfinished downloads and both names");
-                require(listings == 1, "one folder is listed once for all its downloads");
                 // Its turn comes while the folder is still away.
                 waitUntil([&] { return detached.statusFor(movie).value("state") == "failed"; },
                     "a transfer without its folder fails");
-                require(listings > 1 && saved().value("temporary") == part && saved().value("path") == "Film.mp4",
+                require(turns > 0 && saved().value("temporary") == part && saved().value("path") == "Film.mp4",
                     "a transfer without its folder keeps the part and both names");
+                require(listings == 1, "one folder is listed once for all its downloads");
             }
             require(list.open(QIODevice::WriteOnly)
                     && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()) > 0,
@@ -1828,17 +1830,16 @@ export function createSource(config, sourceHost) {
             list.close();
             {
                 // The folder comes back between the start and the transfer.
-                static bool back = false;
+                static std::atomic<int> looks;
                 DownloadManager late(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable,
                     [](const QUrl&, const QStringList& names) {
                         QHash<QString, QUrl> files;
-                        if (back) {
+                        if (looks++ > 0) {
                             for (const auto& name : names)
                                 files.insert(name, QUrl("content://fixture/tree/usb/document/" + name));
                         }
                         return files;
                     });
-                back = true;
                 waitUntil([&] { return late.statusFor(movie).value("state") == "complete"; },
                     "a published file found before its transfer finishes the download");
                 require(saved().value("temporary").toString().isEmpty(), "the found file is saved");
@@ -1847,8 +1848,14 @@ export function createSource(config, sourceHost) {
                     && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()) > 0,
                 "interrupted publication writes once more");
             list.close();
+            static std::atomic<bool> blocked;
+            static QSemaphore slowFolder;
             DownloadManager restarted(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable,
                 [](const QUrl& folder, const QStringList& names) {
+                    if (QThread::isMainThread())
+                        blocked = true;
+                    else
+                        slowFolder.acquire();
                     require(folder == QUrl("content://fixture/tree/usb"), "publication uses the original tree");
                     QHash<QString, QUrl> files;
                     for (const auto& name : names)
@@ -1856,13 +1863,31 @@ export function createSource(config, sourceHost) {
                             name, name == "Film.mp4" ? QUrl("content://fixture/tree/usb/document/opaque") : QUrl());
                     return files;
                 });
-            require(intact(restarted), "running and queued downloads can resume and paused downloads stay paused");
+            require(!blocked, "a folder of thousands of files does not hold up the start");
+            restarted.retryWaiting();
+            QEventLoop reading;
+            QTimer::singleShot(300, &reading, &QEventLoop::quit);
+            reading.exec();
+            require(intact(restarted) && restarted.statusFor(movie).value("state") == "queued",
+                "nothing starts, or counts as gone, before the folder has been read");
+            const QString film = saved().value("id").toString();
+            restarted.cancel(film);
+            restarted.remove(film);
+            require(
+                restarted.statusFor(movie).value("state") == "queued", "nor does it go: it may be the finished film");
+            slowFolder.release();
+            waitUntil([&] { return restarted.statusFor(movie).value("state") == "complete"; },
+                "the film published before the restart is found");
+            require(restarted.statusFor(movie + "paused").value("state") == "paused", "paused downloads stay paused");
             const auto files = restarted.libraryFiles();
-            require(restarted.statusFor(movie).value("state") == "complete" && files.size() == 1
+            require(files.size() == 1
                     && files.first().toMap().value("path") == "content://fixture/tree/usb/document/opaque"
                     && saved().value("path").toString() == files.first().toMap().value("path").toString()
                     && saved().value("temporary").toString().isEmpty(),
                 "a restart publishes the provider's actual document URI without downloading again");
+            waitUntil([&] { return restarted.statusFor(movie + "queued").value("state") == "failed"; },
+                "the others have their turn");
+            require(!blocked, "and do not read the folder again for it");
         }
         const QString removedItem = hub.scoped(account, "picker-account-removed");
         const qsizetype beforeAccountRemoval = pickers.size();

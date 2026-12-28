@@ -204,7 +204,11 @@ private:
     bool removeJob(const std::shared_ptr<Job>& job, bool listOnly);
     using DocumentFolders = QHash<QString, QList<std::shared_ptr<Job>>>;
     void checkAvailability(const std::shared_ptr<Job>& job, DocumentFolders *folders = nullptr) const;
-    QHash<QString, QUrl> listDocuments(const QString& folder, const QList<std::shared_ptr<Job>>& jobs) const;
+    // Reading a folder of thousands of files takes a while. It is read once for
+    // all of its downloads, on another thread. Until that is done none of them
+    // starts, and none counts as gone.
+    void findDocuments(const DocumentFolders& folders);
+    void documentsFound(const QList<std::shared_ptr<Job>>& jobs, const QHash<QString, QUrl>& files);
     // Saves and announces what the calls above changed, then starts what may.
     void settle();
     bool discardPartial(const std::shared_ptr<Job>& job);
