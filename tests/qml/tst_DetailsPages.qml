@@ -59,6 +59,7 @@ TestCase {
         id: downloads
         property bool supported: true
         property bool enabled: true
+        property bool askDestination: false
         property var jobs: []
         function statusFor(itemId, covered) {
             return jobs.find(job => job.itemId === itemId || covered.includes(job.itemId)) || ({})
@@ -949,6 +950,12 @@ TestCase {
         page.focusActionIndex(actions.indexOf(button))
         page.activate()
         compare(plays, [["download", "01234567:detail-film", "Original"]], "one version starts at once")
+
+        plays = []
+        downloads.askDestination = true
+        page.activate()
+        compare(plays, [["openDownloads", "01234567:detail-film"]], "a phone first asks where downloads go")
+        downloads.askDestination = false
 
         plays = []
         sources.versions = [

@@ -1517,10 +1517,11 @@ FocusScope {
         ItemState.setFavorite(item.movieId, !favoriteState)
     }
 
-    // One version of one title needs no question; anything already under way opens where it
-    // can be paused, played or deleted.
+    // One version of one title needs no question, unless a phone still has to ask where it
+    // goes; anything already under way opens where it can be paused, played or deleted.
     function activateDownload() {
-        if (DownloadStatus.phase(downloadJob) === "" && downloadOptions.length === 1 && !downloadsEpisodes)
+        if (DownloadStatus.phase(downloadJob) === "" && downloadOptions.length === 1 && !downloadsEpisodes &&
+                !Downloads.askDestination)
             Downloads.start(String(item.movieId), downloadOptions[0], DownloadStatus.about(item))
         else if (shell)
             shell.openDownloads(String(item.movieId), downloadAction, false, item)
