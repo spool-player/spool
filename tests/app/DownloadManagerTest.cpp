@@ -593,6 +593,33 @@ export function createSource(config, sourceHost) {
             downloads->remove(idFor(item));
             return body;
         };
+        for (const QByteArray& name : { QByteArray("resume-publish-retry"), QByteArray("resume-publish-restart"),
+                 QByteArray("resume-publish-transient") }) {
+            const QString film = start(name);
+            const QString id = idFor(film);
+            const QString finalPath = manifestRow(id).value("path").toString();
+            const QString part = manifestRow(id).value("temporary").toString();
+            require(QDir().mkdir(finalPath), "block publication while the movie is downloading");
+            const bool transient = name.endsWith("transient");
+            if (transient)
+                waitUntil([&] { return manifestRow(id).value("readyToPublish").toBool(); },
+                    "a finished file is marked before the rename");
+            else
+                waitUntil([&] { return downloads->statusFor(film).value("state") == "failed"; },
+                    "a persistent conflict offers Try again");
+            require(manifestRow(id).value("temporary") == part && QFileInfo(part).isFile() && readFile(part) == media,
+                "a failed rename keeps every byte of the finished part");
+            require(QDir().rmdir(finalPath), "unblock publication");
+            if (name.endsWith("restart")) {
+                downloads.reset();
+                downloads = std::make_unique<DownloadManager>(&hub, ledger);
+            } else if (!transient) {
+                downloads->retry(id);
+            }
+            require(
+                completedBytes(film) == media && !QFileInfo::exists(part) && requests["/" + name + ".mp4"].size() == 1,
+                "Try again and restart publish without contacting the server again");
+        }
         const QByteArray path = "/resume-pause.mp4";
         QString item = start("resume-pause");
         const QString pausedId = idFor(item);

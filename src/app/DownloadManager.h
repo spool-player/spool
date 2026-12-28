@@ -210,6 +210,8 @@ private:
     void consume(const std::shared_ptr<Job>& job);
     void finish(
         const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false, int pausedForSpace = 0);
+    void publish(const std::shared_ptr<Job>& job, int attempt = 0);
+    void reportFinished(const std::shared_ptr<Job>& job, int pausedForSpace);
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     QJsonObject list() const;
     // Saves what this window changed since it last read or saved the list.

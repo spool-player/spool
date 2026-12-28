@@ -26,6 +26,7 @@
 #include <QStorageInfo>
 #include <QTimer>
 #include <QUuid>
+#include <QtCore/private/qfsfileengine_p.h>
 #include <algorithm>
 #include <array>
 #if defined(Q_OS_ANDROID)
@@ -58,6 +59,12 @@ struct DownloadManager::Job {
     QString batch;
     // Its part is from an earlier run, which may have ended after publishing it.
     bool restored = false;
+    // A validated, closed file needs only its final name, even after a restart.
+    bool readyToPublish = false;
+    bool publishing() const
+    {
+        return readyToPublish && state == QStringLiteral("downloading");
+    }
     bool unavailable = false;
     // Unavailable although its folder is there: deleted, not unplugged.
     bool gone = false;
@@ -470,7 +477,7 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::liveJobFor(
 {
     for (const auto& id : m_order) {
         const auto job = m_jobs.value(id);
-        if (job && id != except && isLiveState(job->state)
+        if (job && id != except && (isLiveState(job->state) || job->readyToPublish)
             && jobHolds(job->itemId, job->metadata, itemIds, mediaFileId))
             return job;
     }
@@ -662,7 +669,7 @@ void DownloadManager::announceBatch(const Job& ended)
         if (job->batch != ended.batch)
             continue;
         // A paused one can still arrive; the reason for the pause was said.
-        if (!job->stopped || job->state == QStringLiteral("paused"))
+        if (!job->stopped || job->publishing() || job->state == QStringLiteral("paused"))
             return;
         done += job->state == QStringLiteral("complete");
         failed += job->state == QStringLiteral("failed");
@@ -1425,6 +1432,7 @@ void DownloadManager::discardPartial(const std::shared_ptr<Job>& job)
             QFile::remove(job->temporary);
     }
     job->temporary.clear();
+    job->readyToPublish = false;
     job->received = 0;
     job->etag.clear();
     job->lastModified.clear();
@@ -1457,10 +1465,10 @@ void DownloadManager::finish(
                     job->path = renamed.toString(QUrl::FullyEncoded);
                     job->temporary.clear();
                 }
-            } else if (!QFile::rename(job->temporary, job->path)) {
-                job->error = tr("Could not publish the downloaded file.");
             } else {
-                job->temporary.clear();
+                job->readyToPublish = true;
+                publish(job);
+                return;
             }
         }
     } else {
@@ -1468,6 +1476,47 @@ void DownloadManager::finish(
     }
     if (!keepPartial && !job->temporary.isEmpty())
         discardPartial(job);
+    reportFinished(job, pausedForSpace);
+}
+
+void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt)
+{
+    if (!m_owner || m_jobs.value(job->id) != job)
+        return;
+    if (!attempt) {
+        job->state = QStringLiteral("downloading");
+        job->error.clear();
+        persist();
+    }
+    // QFile::rename can fall back to copying the entire movie. Ask the file
+    // engine for the native, non-overwriting move only. A scanner may still
+    // have the part open immediately after we close it.
+    auto move = Async::background([part = job->temporary, path = job->path, bytes = job->received] {
+        const QFileInfo file(part);
+        return bytes > 0 && file.isFile() && file.size() == bytes && QFSFileEngine(part).rename(path);
+    });
+    const QPointer<DownloadManager> guard(this);
+    Async::deferred(std::move(move)).then([this, guard, job, attempt](bool moved) {
+        if (!guard || !m_owner || m_jobs.value(job->id) != job)
+            return;
+        constexpr std::array delays { 100, 400, 1000 };
+        if (!moved && attempt < int(delays.size())) {
+            QTimer::singleShot(delays[attempt], this, [this, job, attempt] { publish(job, attempt + 1); });
+            return;
+        }
+        if (moved) {
+            job->temporary.clear();
+            job->readyToPublish = false;
+        } else {
+            job->error = tr("Could not publish the downloaded file.");
+        }
+        reportFinished(job, 0);
+    });
+}
+
+void DownloadManager::reportFinished(const std::shared_ptr<Job>& job, int pausedForSpace)
+{
+    const QPointer<DownloadManager> guard(this);
     job->state = job->error.isEmpty() ? QStringLiteral("complete") : QStringLiteral("failed");
     // A finished file stays even when the list cannot be saved: the next save
     // may work, and the viewer has the file either way.
@@ -1533,6 +1582,11 @@ void DownloadManager::resume(const QString& id)
     if (!m_enabled || !job || !job->stopped || elsewhere(*job)
         || (job->state != QStringLiteral("paused") && job->state != QStringLiteral("failed")))
         return;
+    if (job->readyToPublish) {
+        publish(job);
+        notifyChanged();
+        return;
+    }
     job->stopped = false;
     job->state = QStringLiteral("queued");
     job->error.clear();
@@ -1551,8 +1605,8 @@ void DownloadManager::resume(const QString& id)
 }
 bool DownloadManager::cancelJob(const std::shared_ptr<Job>& job)
 {
-    if (!job || job->state == QStringLiteral("complete") || job->state == QStringLiteral("cancelled")
-        || elsewhere(*job))
+    if (!job || job->publishing() || job->state == QStringLiteral("complete")
+        || job->state == QStringLiteral("cancelled") || elsewhere(*job))
         return false;
     const QPointer<DownloadManager> guard(this);
     stop(job);
@@ -1588,7 +1642,7 @@ void DownloadManager::retry(const QString& id)
 }
 bool DownloadManager::removeJob(const std::shared_ptr<Job>& job)
 {
-    if (!job || !job->stopped || elsewhere(*job))
+    if (!job || !job->stopped || job->publishing() || elsewhere(*job))
         return false;
     const bool content = job->path.startsWith(QStringLiteral("content://"));
     // The drive or document may have returned since Downloads was opened, and
@@ -1799,9 +1853,10 @@ QJsonObject DownloadManager::list() const
             { QStringLiteral("etag"), QString::fromLatin1(job->etag) },
             { QStringLiteral("lastModified"), QString::fromLatin1(job->lastModified) },
             { QStringLiteral("path"), job->path }, { QStringLiteral("temporary"), job->temporary },
-            { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("batch"), job->batch },
-            { QStringLiteral("anyNetwork"), job->anyNetwork }, { QStringLiteral("state"), job->state },
-            { QStringLiteral("error"), job->error }, { QStringLiteral("received"), QString::number(job->received) },
+            { QStringLiteral("readyToPublish"), job->readyToPublish }, { QStringLiteral("metadata"), job->metadata },
+            { QStringLiteral("batch"), job->batch }, { QStringLiteral("anyNetwork"), job->anyNetwork },
+            { QStringLiteral("state"), job->state }, { QStringLiteral("error"), job->error },
+            { QStringLiteral("received"), QString::number(job->received) },
             { QStringLiteral("total"), QString::number(job->total) } }));
     }
     return { { QStringLiteral("version"), listVersion }, { QStringLiteral("destination"), m_destination },
@@ -1962,7 +2017,7 @@ void DownloadManager::restore()
             return QString();
         return QDir(m_destination).filePath(name);
     };
-    QList<std::shared_ptr<Job>> complete, published;
+    QList<std::shared_ptr<Job>> complete, published, pending;
     QHash<QString, QList<std::shared_ptr<Job>>> documents; // By folder, to list each one once.
     for (const auto& value : root.value(QStringLiteral("jobs")).toArray()) {
         const auto row = value.toObject();
@@ -1991,7 +2046,9 @@ void DownloadManager::restore()
             continue;
         const bool document = job->temporary.startsWith(QStringLiteral("content://"));
         job->restored = document;
-        if (!job->temporary.isEmpty()) {
+        job->readyToPublish
+            = !document && !job->temporary.isEmpty() && row.value(QStringLiteral("readyToPublish")).toBool();
+        if (!job->temporary.isEmpty() && !job->readyToPublish) {
             QFile partial(job->temporary);
             // File length is authoritative if the process died between checkpoints.
             // An unreadable part (e.g. an unmounted USB folder) keeps its path:
@@ -2008,6 +2065,9 @@ void DownloadManager::restore()
         if (m_owner && !document && !job->temporary.isEmpty() && !QFile::exists(job->temporary)
             && QFileInfo(job->path).isFile()) {
             published.push_back(job);
+        } else if (job->readyToPublish) {
+            if (m_owner)
+                pending.push_back(job);
         } else if (job->state == QStringLiteral("complete")) {
             job->unavailable = !QFile(job->path).open(QIODevice::ReadOnly);
             job->gone = job->unavailable && fileIsGone(job->path, m_storage);
@@ -2045,12 +2105,15 @@ void DownloadManager::restore()
         job->state = QStringLiteral("complete");
         job->error.clear();
         job->temporary.clear();
+        job->readyToPublish = false;
         job->received = job->total = QFileInfo(job->path).size();
     }
     if (!published.isEmpty() || recovered)
         persist();
     updateMarks();
     resolveCanonicalPathsAsync(complete + published);
+    for (const auto& job : pending)
+        publish(job);
 }
 } // namespace Spool
 
