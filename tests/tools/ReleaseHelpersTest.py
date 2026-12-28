@@ -6,12 +6,14 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -48,6 +50,36 @@ class ReleaseHelpersTest(unittest.TestCase):
         result = self.run_command(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd)
         self.assert_ok(result)
         return result.stdout.strip()
+
+    def test_release_notes(self):
+        command = ["bash", ROOT / "tools/release-notes.sh", "v0.1.2"]
+        generated = self.write("generated-notes.md", "Pull requests\n")
+        update = self.root / "update-notes.md"
+        result = self.run_command(command + [generated, update])
+        self.assert_ok(result)
+        self.assertEqual(result.stdout, generated.read_text())
+        self.assertEqual(update.read_text(), result.stdout)
+
+        notes = self.write("docs/release-notes/v0.1.2.md", "# Spool\n\nTo be written\n")
+        self.assertNotEqual(self.run_command(command).returncode, 0)
+        notes.write_text("# Spool\n\n## Playback\n\nBetter subtitles.")
+        self.assert_ok(self.run_command(command))
+        result = self.run_command(command + [generated, update])
+        self.assert_ok(result)
+        self.assertEqual(update.read_text(), notes.read_text())
+        self.assertTrue(result.stdout.startswith(notes.read_text() + "\n\n<details>"))
+        self.assertIn("\n\nPull requests\n", result.stdout)
+        self.assertTrue(result.stdout.rstrip().endswith("</details>"))
+
+    def test_website_push_retries_only_network_errors_once(self):
+        git = runpy.run_path(str(ROOT / "tools/publish-website-metadata.py"))["git"]
+        for error, attempts in [(b"Connection reset by peer", 2), (b"Permission denied", 1),
+                                (b"[rejected] non-fast-forward", 1)]:
+            with self.subTest(error=error), patch("subprocess.run") as run, patch("time.sleep"):
+                run.return_value = subprocess.CompletedProcess([], 1, b"", error)
+                with self.assertRaisesRegex(ValueError, "private output withheld"):
+                    git(self.root, self.env, "push", "origin", "HEAD")
+                self.assertEqual(run.call_count, attempts)
 
     def version_tree(self):
         self.copy("tools/check-version-sync.sh")

@@ -9,6 +9,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -54,19 +55,28 @@ def release_version(manifest: bytes) -> tuple[int, int, int]:
 def git(repository: Path, env: dict, *args: str, data: bytes | None = None) -> bytes:
     # stdout/stderr may contain private paths, code, or remote error details.
     # Never forward them to the public release log, even on failure.
-    try:
-        result = subprocess.run(
-            ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
-            cwd=repository,
-            env=env,
-            input=data,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=180,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        raise ValueError(f"git {args[0]} timed out; private output withheld") from None
+    for attempt in range(2):
+        try:
+            result = subprocess.run(
+                ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
+                cwd=repository,
+                env=env,
+                input=data,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=180,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise ValueError(f"git {args[0]} timed out; private output withheld") from None
+        if not result.returncode or args[0] != "push" or attempt:
+            break
+        if not any(message in result.stderr.lower() for message in (
+            b"connection reset by peer", b"connection timed out", b"network is unreachable",
+            b"temporary failure in name resolution", b"broken pipe",
+        )):
+            break
+        time.sleep(5)
     if result.returncode:
         raise ValueError(f"git {args[0]} failed; private output withheld")
     return result.stdout
