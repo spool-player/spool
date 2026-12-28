@@ -558,6 +558,7 @@ TestCase {
         const options = menu().options
         for (let i = 1; i < options.length; ++i)
             keyClick(Qt.Key_Down)
+        compare(findChild(page, "optionPickerList").currentIndex, options.length - 1, "the keys reach the last entry")
         keyClick(Qt.Key_Return)
     }
 

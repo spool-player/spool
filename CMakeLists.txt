@@ -814,6 +814,7 @@ qt_add_qml_module(spool
         qml/primitives/PullToRefresh.qml
         qml/primitives/ProfileTile.qml
         qml/primitives/ProviderIcon.qml
+        qml/primitives/RowHoverHandler.qml
         qml/primitives/SectionHeader.qml
         qml/primitives/SourceBadge.qml
         qml/primitives/ServerCard.qml
