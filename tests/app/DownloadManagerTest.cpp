@@ -274,6 +274,17 @@ static void reclaimedDownloads(Spool::SourceHub& hub, const QString& movie)
     }
     require(!QFile::exists(file) && !QFile::exists(part) && QFile::exists(unrelated),
         "only orphaned job files in the private cache are removed");
+    write(file, "movie");
+    write(part, "part");
+    write(list, R"({"version":2,"jobs":[)");
+    {
+        DownloadManager damaged(&hub, root.path(), nullptr, nullptr, storage);
+    }
+    require(QFile::exists(file) && QFile::exists(part), "a damaged list keeps both the film and its part");
+    {
+        DownloadManager restarted(&hub, root.path(), nullptr, nullptr, storage);
+    }
+    require(QFile::exists(file) && QFile::exists(part), "the files survive after the damaged list was set aside");
     qputenv("SPOOL_DATA_HOME", previous);
 }
 
