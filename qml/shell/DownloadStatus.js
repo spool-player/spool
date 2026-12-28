@@ -41,7 +41,7 @@ function waiting(job) {
     if (job.elsewhere)
         return qsTr("In your other Spool window")
     if (job.waiting === "drive")
-        return qsTr("Plug in the drive to continue.")
+        return job.error || qsTr("Plug in the drive to continue.")
     if (job.waiting === "signIn")
         return qsTr("Waiting for sign-in")
     if (job.waiting === "account")
@@ -157,7 +157,7 @@ function label(job) {
     case "downloading":
         return percent(job) >= 0 ? qsTr("Downloading, %1%").arg(percent(job)) : qsTr("Downloading")
     case "paused":
-        return qsTr("Download paused")
+        return job.error || qsTr("Download paused")
     case "done":
         return qsTr("Downloaded")
     default:

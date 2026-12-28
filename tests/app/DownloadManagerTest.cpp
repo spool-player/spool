@@ -592,6 +592,38 @@ export function createSource(config, sourceHost) {
                 "a reconnected drive lets the queue continue");
             manager.remove(manager.statusFor(film).value("id").toString());
             require(requests["/resume-usb.mp4"].size() == 1, "a drive returning starts one transfer");
+
+            const auto next = hub.scoped(account, "resume-usb-timeout");
+            manager.start(next, hub.downloadOptions(next).front().toMap());
+            const auto status = [&] { return manager.statusFor(next); };
+            waitUntil([&] { return status().value("received").toLongLong() >= 256; }, "save a USB prefix");
+            const auto id = status().value("id").toString();
+            manager.pause(id);
+            const auto bytes = status().value("received").toLongLong();
+            connected = false;
+            manager.resume(id);
+            require(status().value("waiting") == "drive", "an interrupted movie waits for its drive");
+            // Deliver the minute of drive checks without making the suite sleep.
+            QTimer *poll = nullptr;
+            for (auto *timer : manager.findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly))
+                if (timer->isActive() && timer->interval() == 3000 && !timer->isSingleShot())
+                    poll = timer;
+            require(poll, "a missing USB drive has a bounded poll");
+            for (int i = 0; i < 20; ++i) {
+                require(status().value("state") == "queued", "wait for a minute before pausing");
+                require(QMetaObject::invokeMethod(poll, "timeout"), "check the disconnected drive");
+            }
+            require(status().value("state") == "paused" && !status().value("error").toString().isEmpty()
+                    && status().value("received").toLongLong() == bytes && !poll->isActive(),
+                "a hidden USB drive pauses with an explanation and keeps the part");
+            manager.resume(id);
+            require(status().value("waiting") == "drive", "Resume checks again even after a timeout");
+            connected = true;
+            waitUntil([&] { return status().value("state") == "complete"; }, "the movie resumes after reconnection");
+            require(requests["/resume-usb-timeout.mp4"].last().value("range").toByteArray()
+                    == "bytes=" + QByteArray::number(bytes) + '-',
+                "reconnecting resumes at the saved prefix");
+            manager.remove(id);
         }
     }
     {
@@ -639,7 +671,8 @@ export function createSource(config, sourceHost) {
         };
         for (const QByteArray& name : { QByteArray("resume-publish-retry"), QByteArray("resume-publish-restart"),
                  QByteArray("resume-publish-transient"), QByteArray("resume-publish-lost"),
-                 QByteArray("resume-publish-short"), QByteArray("resume-publish-offline") }) {
+                 QByteArray("resume-publish-short"), QByteArray("resume-publish-offline"),
+                 QByteArray("resume-publish-renamed") }) {
             const QString film = start(name);
             const QString id = idFor(film);
             const QString finalPath = manifestRow(id).value("path").toString();
@@ -659,6 +692,17 @@ export function createSource(config, sourceHost) {
             if (lost) {
                 require(name.endsWith("lost") ? QFile::remove(part) : QFile::resize(part, 8),
                     "a finished part vanishes or loses bytes before Try again");
+            } else if (name.endsWith("renamed")) {
+                // The native rename succeeded just before Spool stopped, leaving the old list.
+                downloads.reset();
+                const auto folder = QFileInfo(part).absolutePath();
+                require(QFile::rename(part, finalPath) && QDir().rename(folder, folder + "-out"),
+                    "disconnect after the rename and before saving the list");
+                downloads = std::make_unique<DownloadManager>(&hub, ledger);
+                waitUntil([&] { return downloads->statusFor(film).value("state") == "failed"; },
+                    "the renamed movie is unavailable at the next start");
+                require(QDir().rename(folder + "-out", folder), "reconnect the drive with the renamed film");
+                downloads->open();
             } else if (name.endsWith("offline")) {
                 const auto folder = QFileInfo(part).absolutePath();
                 require(QDir().rename(folder, folder + "-out"), "disconnect the folder holding a finished part");
@@ -674,6 +718,15 @@ export function createSource(config, sourceHost) {
                 downloads = std::make_unique<DownloadManager>(&hub, ledger);
             } else if (!transient) {
                 downloads->retry(id);
+                if (name.endsWith("renamed")) {
+                    waitUntil(
+                        [&] {
+                            return downloads->statusFor(film).value("state") == "complete"
+                                || requests["/" + name + ".mp4"].size() > 1;
+                        },
+                        "find the renamed film on retry");
+                    require(requests["/" + name + ".mp4"].size() == 1, "retry never downloads a renamed movie twice");
+                }
             }
             require(completedBytes(film) == media && !QFileInfo::exists(part),
                 "publication or replacement delivers the complete film");
@@ -746,9 +799,53 @@ export function createSource(config, sourceHost) {
                     == "bytes=" + QByteArray::number(length) + '-',
             "the resolver reopens a document without truncating its prefix");
 
-        for (const auto& tree : { "pipe", "changed" }) {
-            folder(tree);
-            const QByteArray name = QByteArray("resume-document-") + tree;
+        {
+            folder("card");
+            const auto film = start("resume-document-card");
+            const auto id = idFor(film);
+            const auto list = QDir(ledger).filePath("downloads.json");
+            const auto snapshot = readFile(list);
+            const auto row = manifestRow(id);
+            const QUrl part(row.value("temporary").toString());
+            downloads.reset();
+            const auto offset = readFile(part.toString(QUrl::FullyEncoded)).size();
+            require(
+                offset > row.value("received").toString().toLongLong(), "the card holds more than the last checkpoint");
+            QFile saved(list);
+            require(saved.open(QIODevice::WriteOnly) && saved.write(snapshot) == snapshot.size(),
+                "restore the last checkpoint before the interruption");
+            saved.close();
+            // The file-backed provider hides the document while the card is out.
+            const auto hidden = AndroidDownloadStorage::renameFile(part, "away-" + id);
+            require(!hidden.isEmpty(), "disconnect the card");
+            downloads = std::make_unique<DownloadManager>(&hub, ledger);
+            ended(film);
+            require(stateOf(film) == "failed" && manifestRow(id).value("temporary") == row.value("temporary"),
+                "the missing card keeps the saved document address");
+            require(AndroidDownloadStorage::renameFile(hidden, row.value("path").toString() + ".part") == part,
+                "restore the card at the same document address");
+            downloads->retry(id);
+            ended(film);
+            require(stateOf(film) == "complete" && requests["/resume-document-card.mp4"].size() == 2
+                    && requests["/resume-document-card.mp4"].last().value("range").toByteArray()
+                        == "bytes=" + QByteArray::number(offset) + '-'
+                    && completedBytes(film) == media,
+                "Try again uses the card's actual prefix after an interrupted download");
+        }
+        {
+            folder("changed");
+            const auto film = start("resume-document-short");
+            downloads->pause(idFor(film));
+            const auto saved = downloads->statusFor(film).value("received").toLongLong();
+            downloads->resume(idFor(film));
+            require(completedBytes(film) == media
+                    && requests["/resume-document-short.mp4"].last().value("range").toByteArray()
+                        == "bytes=" + QByteArray::number(saved - 1) + '-',
+                "a card that lost the last byte resumes at its shorter length");
+        }
+        {
+            folder("pipe");
+            const QByteArray name("resume-document-pipe");
             const QString interrupted = start(name);
             downloads->pause(idFor(interrupted));
             downloads->resume(idFor(interrupted));
@@ -756,7 +853,7 @@ export function createSource(config, sourceHost) {
             const auto row = downloads->statusFor(interrupted);
             require(stateOf(interrupted) == "failed" && row.value("received").toLongLong() == 0
                     && row.value("error").toString().contains("restart") && requests["/" + name + ".mp4"].size() == 1,
-                "a pipe or changed length resets the partial download before requesting more bytes");
+                "a pipe resets the partial download before requesting more bytes");
             downloads->retry(idFor(interrupted));
             require(completedBytes(interrupted) == media
                     && requests["/" + name + ".mp4"].last().value("range").toByteArray().isEmpty(),

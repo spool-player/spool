@@ -148,6 +148,16 @@ QVariantList DownloadManager::destinationChoices()
     return choices;
 }
 namespace {
+    QString driveNotice()
+    {
+#ifdef SPOOL_WEBOS
+        return DownloadManager::tr(
+            "Spool can't see a USB drive at this folder. Some TVs don't let apps use USB drives.");
+#else
+        return DownloadManager::tr("Plug in the drive to continue.");
+#endif
+    }
+
     bool usbDriveAway(const QString& path)
     {
 #ifdef SPOOL_WEBOS
@@ -406,9 +416,10 @@ QVariantList DownloadManager::jobs() const
                                        : QString() },
             { QStringLiteral("elsewhere"), elsewhere(*job) },
             { QStringLiteral("error"),
-                job->gone              ? tr("The file is no longer on this device.")
-                    : job->unavailable ? tr("Drive not connected or file unavailable.")
-                                       : job->error },
+                waiting == QStringLiteral("drive") ? driveNotice()
+                    : job->gone                    ? tr("The file is no longer on this device.")
+                    : job->unavailable             ? tr("Drive not connected or file unavailable.")
+                                                   : job->error },
             { QStringLiteral("received"), job->received }, { QStringLiteral("total"), job->total },
             { QStringLiteral("quality"), job->option.value(QStringLiteral("label")) } });
     }
@@ -932,10 +943,35 @@ void DownloadManager::waitForDrive(const QString& folder)
     if (m_missingDrives.contains(folder))
         return;
     m_missingDrives.insert(folder);
-    QTimer::singleShot(3000, this, [this, folder] {
+    // A TV can hide a mounted USB drive from apps indefinitely. Check once
+    // every three seconds for a minute, then let Resume start a fresh wait.
+    auto *timer = new QTimer(this);
+    connect(timer, &QTimer::timeout, this, [this, folder, timer, checks = 20]() mutable {
+        const auto waiting = [this, &folder](const QString& id) {
+            const auto job = m_jobs.value(id);
+            return job && job->destination == folder;
+        };
+        const bool away = std::any_of(m_queue.cbegin(), m_queue.cend(), waiting) && !driveConnected(folder);
+        if (away && --checks > 0)
+            return;
+        timer->stop();
+        timer->deleteLater();
         m_missingDrives.remove(folder);
-        startQueued();
+        if (!away) {
+            startQueued();
+            return;
+        }
+        const QPointer<DownloadManager> guard(this);
+        for (const auto& id : QStringList(m_queue)) {
+            const auto job = m_jobs.value(id);
+            if (job && job->destination == folder && pauseJob(job))
+                job->error = driveNotice();
+            if (!guard)
+                return;
+        }
+        settle();
     });
+    timer->start(3000);
 }
 
 void DownloadManager::startQueued()
@@ -1169,12 +1205,12 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
         return;
     }
-    if (document && (job->file.isSequential() || !job->file.seek(0) || job->file.size() != job->received)) {
+    if (document && (job->file.isSequential() || !job->file.seek(0))) {
         finish(job, tr("This folder couldn’t resume the download. Try again to restart it."));
         return;
     }
-    if (!document)
-        job->received = job->file.size();
+    // A card absent at startup may hold a different prefix from our last checkpoint.
+    job->received = job->file.size();
     // Appending without a usable validator risks mixing different representations.
     if (job->received > 0 && job->etag.isEmpty() && job->lastModified.isEmpty()) {
         if (!job->file.resize(0)) {
@@ -1663,6 +1699,14 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
             }
             if (usbDriveAway(part))
                 return {};
+            // The rename may have succeeded even if its reply or our next
+            // list save was lost. The final name includes this job's UUID.
+            const QFileInfo done(path);
+            if (bytes > 0 && done.isFile() && done.size() == bytes) {
+                if (part != path && QFile::exists(part))
+                    QFile::remove(part);
+                return { path };
+            }
             const QFileInfo file(part);
             if (!file.isFile())
                 return { {}, fileIsGone(part, folder, storage) };
@@ -1676,14 +1720,14 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
             return;
         constexpr std::array delays { 100, 400, 1000 };
         if (result.restart) {
-            // A retry requested by the viewer can go straight to the server.
-            // Startup must not fetch a replacement without that request.
-            job->readyToPublish = false;
-            job->restored = false;
-            job->etag.clear();
-            job->lastModified.clear();
-            discardPartial(job);
+            // An empty folder may be a share that has not mounted yet.
+            // Only the viewer's retry can give up the finished part.
             if (retry) {
+                job->readyToPublish = false;
+                job->restored = false;
+                job->etag.clear();
+                job->lastModified.clear();
+                discardPartial(job);
                 job->state = QStringLiteral("failed");
                 resume(job->id);
                 return;
@@ -1985,7 +2029,7 @@ void DownloadManager::setDestination(const QUrl& folder)
             return;
     }
     if (!driveConnected(path)) {
-        m_problem = tr("Plug in the drive to continue.");
+        m_problem = driveNotice();
     } else if (!QFileInfo(path).isAbsolute() || !QDir().mkpath(path)) {
         m_problem = tr("The download folder is unavailable.");
     } else {
@@ -2259,10 +2303,14 @@ void DownloadManager::restore()
             if (document && (job->unavailable || (m_owner && (!opened || job->received >= job->total))))
                 documents[job->destination].push_back(job);
         }
-        // Spool ended between renaming the finished file and saving that. The
-        // job's ID is in the name, so no other file can be there.
-        if (m_owner && !document && !job->temporary.isEmpty() && !QFile::exists(job->temporary)
-            && !usbDriveAway(job->path) && QFileInfo(job->path).isFile()) {
+        // A restart without the drive may already have left a failed row
+        // without its part name. The final name still contains the job's ID.
+        const QFileInfo done(job->path);
+        const auto expected = job->total > 0 ? job->total : job->received;
+        const bool lostPart = job->temporary.isEmpty() ? job->state == QStringLiteral("failed") && expected > 0
+                                                       : !document && !QFile::exists(job->temporary);
+        if (m_owner && lostPart && done.isAbsolute() && !usbDriveAway(job->path) && done.isFile()
+            && (expected <= 0 || done.size() == expected)) {
             published.push_back(job);
         } else if (job->readyToPublish) {
             if (m_owner)

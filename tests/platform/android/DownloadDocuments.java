@@ -97,6 +97,8 @@ public final class DownloadDocuments extends DocumentsProvider {
 
     @Override public ParcelFileDescriptor openDocument(String id, String mode, CancellationSignal signal)
             throws FileNotFoundException {
+        if (!file(id).exists())
+            throw new FileNotFoundException();
         try {
             if (mode.contains("w") && file(id).length() > 0) {
                 if (id.startsWith("pipe:")) {
@@ -106,7 +108,7 @@ public final class DownloadDocuments extends DocumentsProvider {
                 }
                 if (id.startsWith("changed:")) {
                     try (RandomAccessFile changed = new RandomAccessFile(file(id), "rw")) {
-                        changed.setLength(changed.length() + 1);
+                        changed.setLength(changed.length() - 1);
                     }
                 }
             }

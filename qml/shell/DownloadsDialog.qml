@@ -236,6 +236,8 @@ OverlayDialog {
         case "queued":
             return DownloadStatus.waiting(job) || qsTr("Waiting")
         case "paused":
+            if (job.error)
+                return conciseError(job.error)
             return Number(job.total) > 0 ? qsTr("Paused · %1 of %2").arg(received).arg(Format.bytes(job.total)) : qsTr(
                                                "Paused · %1 received").arg(received)
         case "preparing":
@@ -475,8 +477,7 @@ OverlayDialog {
         objectName: "downloadsSummary"
         Layout.fillWidth: true
         visible: text.length > 0
-        text: root.editingDestination ? Platform.isWebOS ? qsTr(
-                                                               "Choose a folder on a USB drive, such as /tmp/usb/sda/sda1. Avoid the TV’s own storage and check free space. Changes apply only to new downloads.") :
+        text: root.editingDestination ? Platform.isWebOS ? qsTr("USB drives work only if this TV lets apps see them.") :
                                                            qsTr("Folder changes apply only to new downloads. Existing files stay where they are.") :
                                                            !root.downloads.enabled ? qsTr(
                                                                                          "Downloads are off. Enable Allow downloads in Settings → Downloads to save new files. Existing files remain available offline.") :
