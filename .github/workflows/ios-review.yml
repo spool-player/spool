@@ -98,13 +98,11 @@ jobs:
         with:
           path: ${{ env.APPLE_BUILD }}/prefix
           key: ${{ steps.media.outputs.cache-primary-key }}
-      - name: Restore iOS mpv and app builds
+      - name: Restore iOS mpv prefix
         id: ios-build-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
-          path: |
-            ${{ env.APPLE_MPV_PREFIX }}
-            ${{ env.APPLE_BUILD }}/app
+          path: ${{ env.APPLE_MPV_PREFIX }}
           key: ios-app-${{ steps.media.outputs.cache-primary-key }}-${{ steps.apple.outputs.mpv-key }}-${{ steps.apple.outputs.ios-app-key }}
       - name: Build native iOS application
         shell: bash
@@ -122,13 +120,11 @@ jobs:
         with:
           path: build/downloads/fetchcontent
           key: ${{ steps.pinned-sources.outputs.cache-primary-key }}
-      - name: Save iOS build
+      - name: Save iOS mpv prefix
         if: ${{ env.SPOOL_CACHE_WRITE == 'true' && steps.ios-build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
-          path: |
-            ${{ env.APPLE_MPV_PREFIX }}
-            ${{ env.APPLE_BUILD }}/app
+          path: ${{ env.APPLE_MPV_PREFIX }}
           key: ${{ steps.ios-build-cache.outputs.cache-primary-key }}
       - name: Build native host controller for iOS application journeys
         id: ios-test-host

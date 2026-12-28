@@ -336,15 +336,14 @@ jobs:
         with:
           name: spool
           skipPush: true
+      # An overlapping run can save objects newer than this checkout. Cache
+      # compiler results by content and start every incremental build tree empty.
       - name: Restore sanitizer build inputs
         if: ${{ !inputs.release }}
         id: sanitizer-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
-          path: |
-            build/linux-sanitizers/mpv
-            build/linux-sanitizers/mpv-prefix
-            .ccache
+          path: .ccache
           key: linux-sanitizers-${{ runner.arch }}-${{ needs.toolchain.outputs.key_linux_build }}-${{ needs.toolchain.outputs.compiler_week }}
           restore-keys: linux-sanitizers-${{ runner.arch }}-${{ needs.toolchain.outputs.key_linux_build }}-
       - name: Build instrumented production core and unified native tests
@@ -377,10 +376,7 @@ jobs:
         if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.release && steps.sanitizer-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
-          path: |
-            build/linux-sanitizers/mpv
-            build/linux-sanitizers/mpv-prefix
-            .ccache
+          path: .ccache
           key: ${{ steps.sanitizer-cache.outputs.cache-primary-key }}
       - name: Preserve sanitizer selector evidence
         if: always()
@@ -438,11 +434,7 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         id: linux-build-cache
         with:
-          path: |
-            build/linux-release/mpv
-            build/linux-release/mpv-prefix
-            build/linux-release/app
-            .ccache
+          path: .ccache
           key: linux-build-${{ runner.arch }}-${{ needs.toolchain.outputs.key_linux_build }}
 
       # The default dev shell has no Qt on purpose (it is the hermetic Qt-source
@@ -470,11 +462,7 @@ jobs:
         if: ${{ env.SPOOL_CACHE_WRITE == 'true' && !inputs.release && steps.linux-build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
-          path: |
-            build/linux-release/mpv
-            build/linux-release/mpv-prefix
-            build/linux-release/app
-            .ccache
+          path: .ccache
           key: ${{ steps.linux-build-cache.outputs.cache-primary-key }}
 
       - name: Run traditional and real GUI e2e tests
@@ -916,11 +904,7 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         id: macos-build-cache
         with:
-          path: |
-            build/macos/mpv
-            build/macos/mpv-prefix
-            build/macos/app
-            .ccache
+          path: .ccache
           key: macos-build-${{ matrix.arch }}-${{ needs.toolchain.outputs.key_macos_build }}
 
       # Older Nix releases reject the relative path input recorded by newer
@@ -975,11 +959,7 @@ jobs:
         if: ${{ env.SPOOL_CACHE_WRITE == 'true' && !inputs.release && steps.macos-build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
-          path: |
-            build/macos/mpv
-            build/macos/mpv-prefix
-            build/macos/app
-            .ccache
+          path: .ccache
           key: ${{ steps.macos-build-cache.outputs.cache-primary-key }}
 
       - name: Run macOS traditional and real GUI e2e tests
@@ -1211,9 +1191,9 @@ jobs:
             build/webos-sdk
             build/qt6-${{ needs.toolchain.outputs.qt_build_tag }}-host-install
             build/qt6-${{ needs.toolchain.outputs.qt_build_tag }}-target-static-install
-            build/webos-thirdparty-build
-            build/webos-qcoro
-            build/third_party
+            build/webos-thirdparty-build/webos.cross.ini
+            build/third_party/dovi_tool
+            !build/third_party/dovi_tool/dolby_vision/target
           key: webos-deps-${{ runner.arch }}-${{ steps.webos-shell.outputs.key }}-${{ needs.toolchain.outputs.key_webos_deps }}
 
       - name: Restore optional webOS toolchain archive
@@ -1222,15 +1202,12 @@ jobs:
           WEBOS_TOOLCHAIN_ARCHIVE_URL: ${{ env.WEBOS_TOOLCHAIN_OVERRIDE }}
         run: nix develop .#qt-source -c bash tools/webos-native/restore-toolchain.sh
 
-      - name: Restore webOS mpv and app builds
+      - name: Restore webOS compiler cache
         if: env.WEBOS_TOOLCHAIN_OVERRIDE == ''
         id: webos-build
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
-          path: |
-            mpv/build/webos-libmpv
-            build/webos/app
-            .ccache
+          path: .ccache
           key: webos-build-${{ steps.webos-deps.outputs.cache-primary-key }}-${{ needs.toolchain.outputs.key_webos_build }}
 
       - name: Build IPK
@@ -1246,19 +1223,16 @@ jobs:
             build/webos-sdk
             build/qt6-${{ needs.toolchain.outputs.qt_build_tag }}-host-install
             build/qt6-${{ needs.toolchain.outputs.qt_build_tag }}-target-static-install
-            build/webos-thirdparty-build
-            build/webos-qcoro
-            build/third_party
+            build/webos-thirdparty-build/webos.cross.ini
+            build/third_party/dovi_tool
+            !build/third_party/dovi_tool/dolby_vision/target
           key: ${{ steps.webos-deps.outputs.cache-primary-key }}
 
-      - name: Save webOS mpv and app builds
+      - name: Save webOS compiler cache
         if: ${{ env.SPOOL_CACHE_WRITE == 'true' && !inputs.release && env.WEBOS_TOOLCHAIN_OVERRIDE == '' && steps.webos-build.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
-          path: |
-            mpv/build/webos-libmpv
-            build/webos/app
-            .ccache
+          path: .ccache
           key: ${{ steps.webos-build.outputs.cache-primary-key }}
 
       - name: Validate IPK
