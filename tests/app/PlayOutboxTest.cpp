@@ -1543,6 +1543,45 @@ void interruptedStream()
     require(saved() == 40 * kSecond, "a seek replaces the tick");
     reporter->reportProgress(45 * kSecond, true, 1, 100, false, "pause");
     require(saved() == 45 * kSecond, "a pause replaces the seek");
+    reporter->reportProgress(0, false, 1, 100, false, "seek");
+    require(run.waiting().isEmpty(), "going back to the start gives the place up");
+}
+
+// What someone did at the server after Spool was killed stays.
+void interruptedGivesWay()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.away = true;
+    const qint64 played = now() - kMinuteMs;
+    const qint64 start = played - kMinuteMs;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        const auto add = [&](const QString& id, const Server::Item& holds, const PastPlay::Known& told) {
+            server.items[id] = holds;
+            PastPlay play = run.at(id, 30, played);
+            play.known = told;
+            run.outbox().add(play, 1, true);
+        };
+        const auto known = [&](qint64 seconds, qint64 dateMs = 0) {
+            return PastPlay::Known { std::nullopt, seconds * kSecond, dateMs ? dateOf(dateMs) : QString() };
+        };
+        add("cleared", { 0, false, start }, known(20));
+        add("unwatched", { 0 }, known(5, start - kDayMs));
+        // A server keeps no place from the first minutes, and Plex leaves a
+        // film watched while it is watched again.
+        add("opening", { 0, false, start }, known(5));
+        add("again", { 20 * kSecond, true, start }, known(20));
+        // Begun from a place that was only saved here: killed twice in a row.
+        add("twice", { 0, false, start }, { false, 20 * kSecond, dateOf(start) });
+        require(run.waiting().size() == 5, "all five places reached disk");
+    }
+    server.away = false;
+    Run next(directory, server);
+    next.backUntil([&] { return next.waiting().isEmpty(); }, "the interrupted places settle");
+    require(server.writes == QStringList { "position:opening", "position:again", "position:twice" },
+        "a place cleared since stays cleared, and the others are told");
 }
 
 void recoveredStream(bool dated, bool resume)
@@ -1644,6 +1683,7 @@ SPOOL_TEST_MAIN("play-outbox")
     recoveredStream(false, false);
     recoveredStream(true, false);
     recoveredStream(false, true);
+    interruptedGivesWay();
     progressAcrossTransferHandoff();
     removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);

@@ -128,9 +128,15 @@ QString PlayOutbox::lockPath(const QString& itemId) const
 void PlayOutbox::add(PastPlay play, quint64 reportId, bool checkpoint)
 {
     const QString account = m_sources->ownerOf(play.itemId);
-    if (account.isEmpty() || !play.deviceAtMs
-        || (!play.played && !normalizedResumeTicks(play.positionTicks, play.runtimeTicks)))
+    if (account.isEmpty() || !play.deviceAtMs)
         return;
+    if (!play.played && !normalizedResumeTicks(play.positionTicks, play.runtimeTicks)) {
+        // Back at the start: where this play was before no longer counts.
+        if (const auto earlier = entryOf(play.itemId);
+            earlier != m_entries.end() && earlier->checkpoint && play.positionTicks < earlier->play.positionTicks)
+            remove(play.itemId);
+        return;
+    }
     if (checkpoint && m_database && m_playing != play.itemId) {
         auto lock = std::make_shared<FileLock>(lockPath(play.itemId));
         if (lock->take() == FileLock::State::Busy)
@@ -495,7 +501,16 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
     const auto held = stateOf(item);
     const qint64 position = *held.resumeTicks;
     if (entry.checkpoint) {
-        if (item.played || position >= play.positionTicks || isSamePosition(position, play.positionTicks))
+        // Some sources leave an item watched while it is watched again.
+        if ((item.played && position == 0) || position >= play.positionTicks
+            || isSamePosition(position, play.positionTicks))
+            return false;
+        // The source took a place of this play, after which `played` is not
+        // known, or had a date, and has none now: somebody cleared it. A place
+        // in the first minutes a source may drop by itself.
+        if (position == 0
+            && ((!play.known.played && play.known.resumeTicks.value_or(0) > play.runtimeTicks / 10)
+                || (held.datePlayed.isEmpty() && !play.known.datePlayed.isEmpty())))
             return false;
         if (held.datePlayed.isEmpty())
             return true;
