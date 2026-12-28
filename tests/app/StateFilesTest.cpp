@@ -12,6 +12,7 @@
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
 #include "cache/DatabaseManager.h"
+#include "cache/StateCopy.h"
 #include "common/FileLock.h"
 #include "common/StateFile.h"
 #include "diagnostics/Diagnostics.h"
@@ -807,6 +808,148 @@ void queuePlay(PlayOutbox& outbox, const QString& id, const QString& item = "fil
 }
 
 const auto httpVersion = u"playback/streamingHttpVersion"_s;
+
+struct MemoryCopy final : StateCopyStore {
+    QByteArray data;
+    int writes = 0;
+    bool failSave = false;
+    bool failClear = false;
+    QByteArray read() override
+    {
+        return data;
+    }
+    bool write(const QByteArray& bytes) override
+    {
+        ++writes;
+        if (bytes.isEmpty() ? failClear : failSave)
+            return false;
+        data = bytes;
+        return true;
+    }
+};
+
+void purgedState(const QString& directory, const std::shared_ptr<StateCopyStore>& store)
+{
+    const auto cache = QDir(directory).filePath("cache.sqlite");
+    const auto accounts = QString(ProviderAccountsKey);
+    const auto key = u"theme/accent"_s;
+    const auto list = uR"({"format":2,"accounts":[{"id":"%1","module":"fixture.native"}]})"_s.arg(account);
+    const auto play = uR"({"%1":[{"itemId":"waiting","played":true}]})"_s.arg(account);
+    const auto empty = uR"({"format":2,"accounts":[]})"_s;
+    const auto fake = std::dynamic_pointer_cast<MemoryCopy>(store);
+    const auto purge = [&] { require(QDir(directory).removeRecursively(), "the cache is emptied"); };
+    const auto remove = [&](DatabaseManager& db) {
+        auto removal = std::make_shared<AccountRemoval>();
+        removal->ids.append(account);
+        require(db.updateSetting(
+                      accounts, [&](const QString&) { return empty; }, removal)
+                    .result(),
+            "a removal commits even when the copy fails");
+    };
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", (directory + "-credentials").toUtf8());
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        db.saveDeviceId("living-room");
+        db.saveSetting(accounts, list);
+        db.saveSetting(key, "blue");
+        db.saveSetting("settingsSync/audioFilterRecovery", "private");
+        db.saveSetting("playback/localQueue", "private");
+        db.saveSetting(PlayOutboxKey, play);
+        db.flush();
+        require(!store->read().isEmpty(), "a copy is published");
+        if (fake) {
+            const int before = fake->writes;
+            db.saveSetting(accounts, list);
+            db.saveSetting(key, "blue");
+            db.flush();
+            require(fake->writes == before, "unchanged data does not rewrite the copy");
+            db.setPlaybackActive(true);
+            db.saveSetting(key, "red");
+            db.saveSetting(accounts, list.chopped(1) + uR"(,"networkProfiles":{"sample":1}})"_s);
+            require(db.savedNow(key) == "red" && fake->writes == before,
+                "network samples do not flush preferences during playback");
+            db.setPlaybackActive(false);
+            db.flush();
+            require(fake->writes == before + 1, "the deferred preference is copied once after playback");
+            db.saveSetting(key, "blue");
+            db.flush();
+        }
+    }
+    const auto original = store->read();
+    purge();
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(QCoro::waitFor(db.loadDeviceIdAsync()) == "living-room" && db.savedNow(key) == "blue"
+                && db.savedNow(accounts)->contains(account) && db.savedNow(PlayOutboxKey)->contains("waiting"),
+            "device, account scope, local preferences and waiting plays survive a purge");
+        require(
+            db.savedNow("settingsSync/audioFilterRecovery")->isEmpty() && db.savedNow("playback/localQueue")->isEmpty(),
+            "secrets and queues never enter the copy");
+        remove(db);
+        const auto removed = store->read();
+        require(removed != original, "removal reaches the copy before its future resolves");
+    }
+    require(CredentialStore::save(account, "{}"), "simulate a kill before credential cleanup");
+    purge();
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(!db.savedNow(accounts)->contains(account) && !db.savedNow(PlayOutboxKey)->contains("waiting"),
+            "the removed viewer and their unsent play stay gone");
+        ProviderRegistry registry(&db);
+        QCoro::waitFor(registry.restore());
+        SpoolTests::waitUntil([&] { return CredentialStore::load(account).isEmpty(); },
+            "pending cleanup deletes the last credential on the first restored start");
+    }
+    if (!fake)
+        return;
+    for (auto bad : { original.first(original.size() - 1), original + "x", original + QByteArray(256 * 1024, 'x') }) {
+        purge();
+        fake->data = bad;
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(QCoro::waitFor(db.loadDeviceIdAsync()).isEmpty(), "a damaged copy restores no rows");
+    }
+    purge();
+    fake->data = original;
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        db.saveSetting(key, "green");
+        db.flush();
+    }
+    fake->data = original;
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(db.savedNow(key) == "green", "a surviving database beats the older copy");
+        fake->failSave = true;
+        remove(db);
+        require(fake->data.isEmpty(), "a failed removal copy is cleared");
+        fake->failSave = false;
+        db.finishAccountRemoval(account, true, true);
+        db.saveSetting(accounts, list);
+        db.flush();
+        fake->failSave = true;
+        fake->failClear = true;
+        remove(db);
+        require(db.savedNow("state/tvCopy") == "stale", "double failure records the need to retry");
+    }
+    fake->failSave = fake->failClear = false;
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        db.flush();
+        require(db.savedNow("state/tvCopy") != "stale", "the next start replaces a stale copy");
+    }
+    purge();
+    DatabaseManager checked;
+    checked.initialize(cache, store);
+    require(QJsonDocument::fromJson(checked.savedNow(accounts)->toUtf8()) == QJsonDocument::fromJson(empty.toUtf8()),
+        "a purge after retry cannot resurrect the removed account");
+}
 
 enum class OlderList { Removal, Save, Recovery };
 
@@ -2396,6 +2539,13 @@ SPOOL_TEST_MAIN("state-files")
     QCoreApplication::setApplicationName("StateFiles");
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root.path());
+    purgedState(directory("purge"), std::make_shared<MemoryCopy>());
+#ifdef Q_OS_TVOS
+    const auto store = tvStateCopy("SpoolStateTest");
+    require(store->write({}), "clear the isolated test default");
+    purgedState(directory("defaults"), store);
+    require(store->write({}) && store->read().isEmpty(), "remove the isolated test default");
+#endif
     newerViewerSurvives(directory("other-removed"), OlderList::Removal);
     newerViewerSurvives(directory("other-saved"), OlderList::Save);
     newerViewerSurvives(directory("recovered"), OlderList::Recovery);

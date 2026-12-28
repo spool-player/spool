@@ -386,6 +386,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/GroupPlaybackController.h
     src/cache/DatabaseManager.cpp
     src/cache/DatabaseManager.h
+    src/cache/StateCopy.cpp
+    src/cache/StateCopy.h
     src/common/AsyncTask.h
     src/common/ByteSize.cpp
     src/common/ByteSize.h
