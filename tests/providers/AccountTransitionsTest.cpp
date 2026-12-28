@@ -707,6 +707,49 @@ void sharedCrash()
         { "alice: Running > Failed, Hold", "carol: Running > Failed, Hold" }, "a crash two running viewers share");
 }
 
+void temporarilyLockedFolders()
+{
+    Device device("the folder selection survives a locked credential store");
+    const auto add = [&](ProviderRegistry& registry) {
+        ProviderManifest manifest;
+        manifest.id = QStringLiteral("fixture.local");
+        manifest.name = QStringLiteral("Local files");
+        manifest.version = QStringLiteral("1.0.0");
+        manifest.ui = { { "login", "LocalFolders.qml" } };
+        registry.addNativeModule(manifest, [&](const QString& id, const QVariantMap& config, QObject *parent) {
+            return new LocalProvider(
+                id, config.value("folders").toStringList(), parent, {}, device.directory.filePath("state"));
+        });
+    };
+    QString id;
+    {
+        Launch app(device, add);
+        id = app.registry.finishSetup({},
+            { { "module", "fixture.local" }, { "account", "folders" }, { "label", "Local files" },
+                { "configuration", QVariantMap { { "folders", QStringList { device.directory.path() } } } } });
+        waitUntil([&] { return app.registry.accountSaved(id); }, "the folder selection is saved");
+    }
+    const QString saved = CredentialStore::load(id);
+    require(!saved.isEmpty() && CredentialStore::remove(id), "the first read will fail");
+    bool running;
+    {
+        Launch app(device, [&](ProviderRegistry& registry) {
+            add(registry);
+            QObject::connect(&registry, &ProviderRegistry::restoredChanged, &registry,
+                [&] { require(CredentialStore::save(id, saved), "the store unlocks between reading and starting"); });
+        });
+        running = app.registry.sourceRunning(id);
+        app.signIn("alice", "server-1");
+    }
+    require(CredentialStore::load(id) == saved, "startup and later saves never overwrite unreadable folders");
+    require(!running, "an unreadable library does not open empty");
+    Launch recovered(device, add);
+    require(recovered.registry.sourceRunning(id)
+            && recovered.registry.accountList().front().configuration.value("folders").toStringList()
+                == QStringList { device.directory.path() },
+        "the original folders open on the next launch");
+}
+
 // Whoever is told of a start first may give it up. The source must not open.
 void givenUpWhenAnnounced()
 {
@@ -994,6 +1037,7 @@ SPOOL_TEST_MAIN("account-transitions")
     QCoreApplication app(argc, argv);
     SpoolTests::StageWatchdog watchdog("account-transitions");
     stages = &watchdog;
+    temporarilyLockedFolders();
     launchAndSignIn();
     updatedSource();
     interruptedSource();

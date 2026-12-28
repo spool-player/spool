@@ -1100,9 +1100,11 @@ QCoro::Task<std::vector<ProviderAccount>> ProviderRegistry::withConfigurations(s
                 if (configuration.isObject()) {
                     account.configuration = configuration.object().toVariantMap();
                     account.configuration.remove(CredentialVersion);
-                    stored->insert(account.id, secretOf(account.configuration));
                 } else
                     result.unavailable.insert(account.id);
+                // A native source without setup may start without a record.
+                // Its unchanged empty configuration must never become a write.
+                stored->insert(account.id, secretOf(account.configuration));
             }
             return result;
         },
@@ -1111,7 +1113,8 @@ QCoro::Task<std::vector<ProviderAccount>> ProviderRegistry::withConfigurations(s
         co_return {};
     for (const ProviderAccount& account : loaded.accounts) {
         const ProviderModule *source = module(account.module);
-        if (loaded.unavailable.contains(account.id) && !(source && source->native)) {
+        const bool needsRecord = !source || !source->native || source->manifest.needsAccount();
+        if (loaded.unavailable.contains(account.id) && needsRecord) {
             qWarning("providers: %s account has no readable configuration", qPrintable(account.module));
             m_unavailableConfigurations.insert(account.id);
             m_failedAccounts.insert(account.id);
@@ -3024,7 +3027,10 @@ QVariantList ProviderRegistry::accountIssues(const ProviderAccount& account) con
     const ProviderModule *owner = module(account.module);
     if (m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id)) {
         issues.append(ProviderIssue::make(QStringLiteral("sign_in_required"), QStringLiteral("error"),
-            tr("Sign in again to keep watching."), {}, QStringLiteral("signIn")));
+            owner && owner->native
+                ? tr("Spool couldn’t read your library folders. Unlock your credential store and restart Spool.")
+                : tr("Sign in again to keep watching."),
+            {}, QStringLiteral("signIn")));
     } else if (owner && owner->failed) {
         issues.append(ProviderIssue::make(QStringLiteral("provider_stopped"), QStringLiteral("error"),
             tr("%1 stopped responding and was turned off.").arg(owner->manifest.name), {}, QStringLiteral("retry")));
