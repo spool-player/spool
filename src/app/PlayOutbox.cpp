@@ -10,6 +10,7 @@
 #include <QCoroFuture>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -180,6 +181,14 @@ void PlayOutbox::load(const QVariantMap& values)
     if (values.isEmpty())
         return;
     m_loaded = true;
+    // One is left for each title streamed before. A window that takes its lock
+    // at this very moment could lose it, and at worst its play is told early.
+    const QDir state(m_database->stateDirectory());
+    for (const QString& name : state.entryList({ QStringLiteral("playing-*") }, QDir::Files)) {
+        const QString path = state.filePath(name);
+        if (FileLock(path).take() != FileLock::State::Busy)
+            QFile::remove(path);
+    }
     const auto saved = QJsonDocument::fromJson(values.value(PlayOutboxKey).toString().toUtf8()).object();
     std::vector<Entry> entries;
     for (auto account = saved.begin(); account != saved.end(); ++account) {

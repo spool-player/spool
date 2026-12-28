@@ -1616,6 +1616,26 @@ void interruptedRefused()
     require(sent == QStringList { "film", "odd" }, "each is told once");
 }
 
+// Each streamed title has a lock file, which nothing else would ever remove.
+void lockFiles()
+{
+    QTemporaryDir directory;
+    Server server;
+    const auto files = [&] { return QDir(directory.path()).entryList({ "playing-*" }, QDir::Files).size(); };
+    Run first(directory, server);
+    first.waitForSavedSignIn();
+    first.outbox().setHeld(true);
+    for (const QString id : { "m1", "m2", "m3" }) {
+        first.outbox().add(first.at(id, 30, now()), 1, true);
+        if (id != "m3")
+            first.outbox().remove(first.id(id));
+    }
+    require(files() == 3 && first.waiting() == QStringList { "m3" }, "three titles were played, one still is");
+    Run second(directory, server);
+    waitUntil([&] { return files() == 1; }, "the next start keeps only the lock in use");
+    require(first.waiting() == QStringList { "m3" } && server.writes.isEmpty(), "and leaves that play alone");
+}
+
 void recoveredStream(bool dated, bool resume)
 {
     QTemporaryDir directory;
@@ -1717,6 +1737,7 @@ SPOOL_TEST_MAIN("play-outbox")
     recoveredStream(false, true);
     interruptedGivesWay();
     interruptedRefused();
+    lockFiles();
     progressAcrossTransferHandoff();
     removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);
