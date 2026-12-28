@@ -66,6 +66,34 @@ struct DownloadManager::Job {
     qint64 total = -1;
     // Downloads asked for together end with one message.
     QString batch;
+#ifdef SPOOL_WEBOS
+    bool locate(const QStringList& folders)
+    {
+        if (path.isEmpty())
+            return true;
+        const QDir old(destination);
+        // The part has a unique job ID and can have grown since the last checkpoint.
+        QString root;
+        if (!temporary.isEmpty())
+            root = DownloadVolume::locate(old.relativeFilePath(temporary), -1, folders);
+        if (root.isEmpty() && (temporary.isEmpty() || readyToPublish))
+            root = DownloadVolume::locate(old.relativeFilePath(path), received, folders);
+        if (root.isEmpty())
+            return false;
+        if (root != destination) {
+            const auto move = [&](QString& file) {
+                if (!file.isEmpty())
+                    file = QDir(root).filePath(old.relativeFilePath(file));
+            };
+            move(path);
+            move(temporary);
+            for (auto& dir : createdFolders)
+                move(dir);
+            destination = root;
+        }
+        return true;
+    }
+#endif
     // Its part is from an earlier run, which may have ended after publishing it.
     bool restored = false;
     // Its folder is being read, and may turn out to hold the finished file.
@@ -764,6 +792,9 @@ void DownloadManager::open(const QString& itemId, const QVariantMap& about)
     }
     // A removable drive can return after startup. Refresh the offline source
     // when Downloads is opened, without polling or restarting a transfer.
+#ifdef SPOOL_WEBOS
+    const auto mounted = televisionFolders();
+#endif
     QList<std::shared_ptr<Job>> returned;
     DocumentFolders documents;
     for (const auto& job : m_jobs) {
@@ -773,6 +804,18 @@ void DownloadManager::open(const QString& itemId, const QVariantMap& about)
             documents[job->destination].append(job);
             continue;
         }
+#ifdef SPOOL_WEBOS
+        const auto previous = job->destination;
+        if (job->state == QStringLiteral("complete") || job->unavailable) {
+            const bool found = job->locate(mounted);
+            if (!job->unavailable && (!found || previous != job->destination))
+                returned.append(job);
+            if (!found)
+                job->unavailable = true;
+            if (!found)
+                continue;
+        }
+#endif
         if (!job->unavailable)
             continue;
         checkAvailability(job, &documents);
@@ -2337,6 +2380,10 @@ bool DownloadManager::removeJob(const std::shared_ptr<Job>& job, bool listOnly)
         return false;
     // Honour the confirmation even if the drive reconnected while it was open.
     if (!listOnly) {
+#ifdef SPOOL_WEBOS
+        if (!job->locate(televisionFolders()))
+            return false;
+#endif
         if ((job->state == QStringLiteral("complete") && !removeDownloadFile(job->path, job->destination, m_storage))
             || !discardPartial(job)) {
             checkAvailability(job);
@@ -2743,6 +2790,9 @@ void DownloadManager::restore()
     };
     QList<std::shared_ptr<Job>> complete, published, pending;
     DocumentFolders documents;
+#ifdef SPOOL_WEBOS
+    const auto mounted = televisionFolders();
+#endif
     for (const auto& value : root.value(QStringLiteral("jobs")).toArray()) {
         const auto row = value.toObject();
         auto job = std::make_shared<Job>();
@@ -2776,6 +2826,11 @@ void DownloadManager::restore()
         const bool document = job->temporary.startsWith(QStringLiteral("content://"));
         job->restored = document;
         job->readyToPublish = !job->temporary.isEmpty() && row.value(QStringLiteral("readyToPublish")).toBool();
+#ifdef SPOOL_WEBOS
+        if (!job->locate(mounted) && job->state == QStringLiteral("complete")) {
+            job->unavailable = true;
+        }
+#endif
         if (!job->temporary.isEmpty() && !job->readyToPublish) {
             QFile partial(job->temporary);
             // File length is authoritative if the process died between checkpoints.
@@ -2805,7 +2860,8 @@ void DownloadManager::restore()
             if (m_owner)
                 pending.push_back(job);
         } else if (job->state == QStringLiteral("complete")) {
-            checkAvailability(job, &documents);
+            if (!job->unavailable)
+                checkAvailability(job, &documents);
             if (!job->unavailable)
                 complete.push_back(job);
         } else if (job->state == QStringLiteral("preparing") || job->state == QStringLiteral("downloading")

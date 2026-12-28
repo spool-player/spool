@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QByteArray>
-#include <QString>
+#include <QDir>
+#include <QFileInfo>
+#include <QStringList>
 
 namespace Spool {
 
@@ -16,6 +18,19 @@ struct DownloadVolume {
             return false;
         const auto type = fileSystem.toLower();
         return type == "vfat" || type == "fat32" || type == "fat" || type == "msdos" || type == "msdosfs";
+    }
+
+    static QString locate(const QString& relative, qint64 bytes, const QStringList& folders)
+    {
+        if (relative.isEmpty() || !QDir::isRelativePath(relative) || QDir::cleanPath(relative) != relative
+            || relative.startsWith(QStringLiteral("../")))
+            return {};
+        for (const auto& folder : folders) {
+            const QFileInfo file(QDir(folder).filePath(relative));
+            if (file.isFile() && (bytes < 0 || file.size() == bytes))
+                return folder;
+        }
+        return {};
     }
 
     // webOS mounts a partition under /tmp/usb/<disk>/<partition>.
