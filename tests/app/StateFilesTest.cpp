@@ -395,6 +395,23 @@ void jsonSamples(SourceHub& hub, const QString& directory)
             state() == "complete" && read(file) == "complete", "a saved finished part publishes without its account");
     }
 
+    for (const auto& bytes : { QByteArray(), QByteArray("short") }) {
+        write(list, awaitingName);
+        const QDir folder(QDir(qEnvironmentVariable("SPOOL_DATA_HOME")).filePath(u"downloads"_s));
+        const auto row = QJsonDocument::fromJson(awaitingName).object().value("jobs").toArray().first().toObject();
+        const auto file = folder.filePath(QFileInfo(row.value("path").toString()).fileName());
+        if (QFile::exists(file))
+            require(QFile::remove(file), "the finished file has been evicted");
+        if (!bytes.isEmpty())
+            write(file + u".part"_s, bytes);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Purgeable);
+        const auto state = [&] { return downloads.statusFor(u"0123abcd:finished"_s).value("state"); };
+        SpoolTests::waitUntil([&] { return state() == "failed"; }, "a lost finished part can be retried");
+        const auto saved = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
+        require(!saved.value("readyToPublish").toBool() && saved.value("received").toString() == "0",
+            "a missing or short finished part no longer blocks a new transfer");
+    }
+
     const QString path = QDir(directory).filePath(u"watch-history.json"_s);
     write(path, sample("watch-history-1.json"));
     WatchHistoryModel history(path);

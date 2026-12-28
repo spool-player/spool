@@ -195,7 +195,7 @@ QUrl AndroidDownloadStorage::createFile(const QUrl& tree, const QString& name)
 #endif
 }
 
-bool AndroidDownloadStorage::openFile(const QUrl& document, QFile& file)
+bool AndroidDownloadStorage::openFile(const QUrl& document, QFile& file, QIODevice::OpenMode mode)
 {
 #ifdef Q_OS_ANDROID
     const auto uri = androidUri(document);
@@ -203,15 +203,17 @@ bool AndroidDownloadStorage::openFile(const QUrl& document, QFile& file)
     if (!uri.isValid() || !resolver.isValid())
         return false;
     const int fd = QJniObject::callStaticMethod<jint>("com/sachk/spool/SpoolActivity", "openDownload",
-        "(Landroid/content/ContentResolver;Landroid/net/Uri;)I", resolver.object<jobject>(), uri.object<jobject>());
+        "(Landroid/content/ContentResolver;Landroid/net/Uri;Z)I", resolver.object<jobject>(), uri.object<jobject>(),
+        jboolean(mode == QIODevice::ReadOnly));
     if (fd < 0)
         return false;
-    if (file.open(fd, QIODevice::ReadWrite | QIODevice::Unbuffered, QFileDevice::AutoCloseHandle))
+    if (file.open(fd, mode | QIODevice::Unbuffered, QFileDevice::AutoCloseHandle))
         return true;
     ::close(fd);
 #else
     Q_UNUSED(document)
     Q_UNUSED(file)
+    Q_UNUSED(mode)
 #endif
     return false;
 }

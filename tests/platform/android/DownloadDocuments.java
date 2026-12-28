@@ -21,6 +21,7 @@ import java.io.RandomAccessFile;
 // Private to the test APK. Each tree exercises a different storage provider.
 public final class DownloadDocuments extends DocumentsProvider {
     private int renameFailures;
+    private int evictedFailures;
 
     @Override public boolean onCreate() { return true; }
 
@@ -83,6 +84,7 @@ public final class DownloadDocuments extends DocumentsProvider {
     @Override public String renameDocument(String id, String name) throws FileNotFoundException {
         String renamed = id.substring(0, id.indexOf(':') + 1) + name;
         if (id.startsWith("fixed:") || (id.startsWith("locked:") && renameFailures++ < 4)
+                || (id.startsWith("evicted:") && evictedFailures++ < 4)
                 || !file(id).renameTo(file(renamed)))
             throw new FileNotFoundException();
         return renamed;

@@ -1070,7 +1070,7 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
     const bool document = job->temporary.startsWith(QStringLiteral("content://"));
     if (!document)
         job->file.setFileName(job->temporary);
-    if (!(document ? AndroidDownloadStorage::openFile(QUrl(job->temporary), job->file)
+    if (!(document ? AndroidDownloadStorage::openFile(QUrl(job->temporary), job->file, QIODevice::ReadWrite)
                    : job->file.open(QIODevice::ReadWrite))) {
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
         return;
@@ -1521,7 +1521,7 @@ void DownloadManager::finish(
     reportFinished(job, pausedForSpace);
 }
 
-void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt)
+void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool retry)
 {
     if (!m_owner || m_jobs.value(job->id) != job)
         return;
@@ -1533,35 +1533,66 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt)
     // QFile::rename can fall back to copying the entire movie. Ask the file
     // engine for the native, non-overwriting move only. A scanner may still
     // have the part open immediately after we close it.
-    auto move
-        = Async::background([part = job->temporary, path = job->path, bytes = job->received, folder = job->destination,
-                                lookup = m_findDocuments, check = job->restored || attempt > 0] {
-              if (part.startsWith(QStringLiteral("content://"))) {
-                  // A provider may have renamed it and lost the answer, or returned a new URI.
-                  QUrl finalUrl;
-                  if (check)
-                      finalUrl = lookup(QUrl(folder), { path }).value(path);
-                  if (finalUrl.isEmpty())
-                      finalUrl = AndroidDownloadStorage::renameFile(QUrl(part), path);
-                  return finalUrl.toString(QUrl::FullyEncoded);
-              }
-              const QFileInfo file(part);
-              return bytes > 0 && file.isFile() && file.size() == bytes && QFSFileEngine(part).rename(path) ? path
-                                                                                                            : QString();
-          });
+    struct Result {
+        QString published;
+        bool restart = false;
+    };
+    auto move = Async::background(
+        [part = job->temporary, path = job->path, bytes = job->received, folder = job->destination, storage = m_storage,
+            lookup = m_findDocuments, check = job->restored || retry || attempt > 0]() -> Result {
+            if (part.startsWith(QStringLiteral("content://"))) {
+                // A provider may have renamed it and lost the answer, or returned a new URI.
+                if (check) {
+                    const auto files = lookup(QUrl(folder), { path });
+                    if (!files.value(path).isEmpty())
+                        return { files.value(path).toString(QUrl::FullyEncoded) };
+                    if (!files.contains(path))
+                        return {};
+                }
+                // A document's metadata can omit its length. Check the actual
+                // descriptor, as on resume, before trusting the finished marker.
+                QFile file;
+                if (!AndroidDownloadStorage::openFile(QUrl(part), file, QIODevice::ReadOnly))
+                    return { {}, fileIsGone(part, folder, storage) };
+                if (!file.isSequential() && file.size() != bytes)
+                    return { {}, true };
+                file.close();
+                return { AndroidDownloadStorage::renameFile(QUrl(part), path).toString(QUrl::FullyEncoded) };
+            }
+            const QFileInfo file(part);
+            if (!file.isFile())
+                return { {}, fileIsGone(part, folder, storage) };
+            if (file.size() != bytes || bytes <= 0)
+                return { {}, true };
+            return { QFSFileEngine(part).rename(path) ? path : QString() };
+        });
     const QPointer<DownloadManager> guard(this);
-    Async::deferred(std::move(move)).then([this, guard, job, attempt](const QString& published) {
+    Async::deferred(std::move(move)).then([this, guard, job, attempt, retry](const Result& result) {
         if (!guard || !m_owner || m_jobs.value(job->id) != job)
             return;
         constexpr std::array delays { 100, 400, 1000 };
-        if (published.isEmpty() && attempt < int(delays.size())) {
-            QTimer::singleShot(delays[attempt], this, [this, job, attempt] { publish(job, attempt + 1); });
-            return;
-        }
-        if (!published.isEmpty()) {
-            job->path = published;
+        if (result.restart) {
+            // A retry requested by the viewer can go straight to the server.
+            // Startup must not fetch a replacement without that request.
+            job->readyToPublish = false;
+            job->restored = false;
+            job->etag.clear();
+            job->lastModified.clear();
+            discardPartial(job);
+            if (retry) {
+                job->state = QStringLiteral("failed");
+                resume(job->id);
+                return;
+            }
+            job->error = tr("The downloaded file is missing or incomplete. Try again to download it.");
+        } else if (!result.published.isEmpty()) {
+            job->path = result.published;
             job->temporary.clear();
             job->readyToPublish = false;
+        } else if (attempt < int(delays.size())) {
+            QTimer::singleShot(
+                delays[attempt], this, [this, job, attempt, retry] { publish(job, attempt + 1, retry); });
+            return;
         } else {
             job->error = tr("Could not publish the downloaded file.");
         }
@@ -1641,7 +1672,7 @@ void DownloadManager::resume(const QString& id)
         return;
     job->unavailable = false;
     if (job->readyToPublish) {
-        publish(job);
+        publish(job, 0, true);
         notifyChanged();
         return;
     }

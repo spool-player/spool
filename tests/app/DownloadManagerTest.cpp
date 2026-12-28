@@ -595,7 +595,8 @@ export function createSource(config, sourceHost) {
             return body;
         };
         for (const QByteArray& name : { QByteArray("resume-publish-retry"), QByteArray("resume-publish-restart"),
-                 QByteArray("resume-publish-transient") }) {
+                 QByteArray("resume-publish-transient"), QByteArray("resume-publish-lost"),
+                 QByteArray("resume-publish-short"), QByteArray("resume-publish-offline") }) {
             const QString film = start(name);
             const QString id = idFor(film);
             const QString finalPath = manifestRow(id).value("path").toString();
@@ -611,15 +612,31 @@ export function createSource(config, sourceHost) {
             require(manifestRow(id).value("temporary") == part && QFileInfo(part).isFile() && readFile(part) == media,
                 "a failed rename keeps every byte of the finished part");
             require(QDir().rmdir(finalPath), "unblock publication");
+            const bool lost = name.endsWith("lost") || name.endsWith("short");
+            if (lost) {
+                require(name.endsWith("lost") ? QFile::remove(part) : QFile::resize(part, 8),
+                    "a finished part vanishes or loses bytes before Try again");
+            } else if (name.endsWith("offline")) {
+                const auto folder = QFileInfo(part).absolutePath();
+                require(QDir().rename(folder, folder + "-out"), "disconnect the folder holding a finished part");
+                downloads->retry(id);
+                waitUntil([&] { return downloads->statusFor(film).value("state") == "failed"; },
+                    "the disconnected folder offers another retry");
+                require(manifestRow(id).value("readyToPublish").toBool() && requests["/" + name + ".mp4"].size() == 1,
+                    "a disconnection keeps the marker without another transfer");
+                require(QDir().rename(folder + "-out", folder), "reattach the folder");
+            }
             if (name.endsWith("restart")) {
                 downloads.reset();
                 downloads = std::make_unique<DownloadManager>(&hub, ledger);
             } else if (!transient) {
                 downloads->retry(id);
             }
-            require(
-                completedBytes(film) == media && !QFileInfo::exists(part) && requests["/" + name + ".mp4"].size() == 1,
-                "Try again and restart publish without contacting the server again");
+            require(completedBytes(film) == media && !QFileInfo::exists(part),
+                "publication or replacement delivers the complete film");
+            const auto transfers = requests["/" + name + ".mp4"];
+            require(transfers.size() == (lost ? 2 : 1) && transfers.last().value("range").toByteArray().isEmpty(),
+                "only confirmed loss triggers a new transfer from zero");
         }
 #ifdef Q_OS_ANDROID
         const auto folder = [&](const QString& tree) {
@@ -664,6 +681,17 @@ export function createSource(config, sourceHost) {
         downloads = std::make_unique<DownloadManager>(&hub, ledger);
         require(completedBytes(locked) == media && requests["/resume-locked.mp4"].size() == 1,
             "a restart publishes an Android document with no second transfer");
+
+        folder("evicted");
+        const auto evicted = beginDocument("resume-evicted");
+        ended(evicted);
+        const auto evictedId = idFor(evicted);
+        const auto part = manifestRow(evictedId).value("temporary").toString();
+        require(stateOf(evicted) == "failed" && AndroidDownloadStorage::removeFile(QUrl(part)),
+            "a finished Android part disappears before Try again");
+        downloads->retry(evictedId);
+        require(completedBytes(evicted) == media && requests["/resume-evicted.mp4"].size() == 2,
+            "Try again downloads a confirmed missing document from the beginning");
 
         folder("resume");
         const QString document = start("resume-document");

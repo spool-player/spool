@@ -21,7 +21,7 @@ public:
 
     static bool isTree(const QUrl& url);
     static QUrl createFile(const QUrl& tree, const QString& name);
-    static bool openFile(const QUrl& document, QFile& file);
+    static bool openFile(const QUrl& document, QFile& file, QIODevice::OpenMode mode);
     static bool canRename(const QUrl& document);
     // The returned URI can differ from the original. Close the file before renaming.
     static QUrl renameFile(const QUrl& document, const QString& name);
