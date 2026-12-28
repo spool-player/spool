@@ -43,6 +43,8 @@ public:
     // An interrupted stream is resumed only when it got further than where it
     // started, so a source that keeps ending early cannot restart forever.
     static bool shouldResumeInterrupted(double startSeconds, double positionSeconds);
+    static bool shouldReloadAudio(
+        const QString& driver, const QByteArray& configuredDrivers, const QByteArray& device, bool muted);
     static bool isRetryableCodecFailure(const QString& playMethod, bool failedBeforeLoad, int mpvError);
     static bool shouldStartCodecFallback(bool retryableCodecFailure, bool alreadyAttempted, bool syncPlayActive);
     static MovieItem retryItem(const MovieItem& item, qint64 positionTicks);
