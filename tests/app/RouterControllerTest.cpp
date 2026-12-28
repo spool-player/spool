@@ -339,6 +339,19 @@ SPOOL_TEST_MAIN("router-controller")
     require(broughtBack.recoveryPending(), "and the shell is still to open it");
     broughtBack.reset(QStringLiteral("accounts"));
     require(!broughtBack.recoveryPending(), "a page chosen meanwhile ends the wait for the old one");
+    const auto navigate = [](auto action) {
+        Spool::RouterController previous(QStringLiteral("home"));
+        previous.beginSession(false);
+        previous.push("itemDetails", { { "itemId", "missing" } });
+        Spool::RouterController waiting;
+        waiting.beginSession(true);
+        require(waiting.recoveryPending(), "waiting for a missing source");
+        action(waiting);
+        require(!waiting.recoveryPending(), "navigation cancels the pending return to Home");
+    };
+    navigate([](auto& router) { router.push("settings"); });
+    navigate([](auto& router) { router.replace("search"); });
+    navigate([](auto& router) { router.pop(); });
     viewerChanges();
 
     return 0;

@@ -169,13 +169,17 @@ QVariantMap RouterController::frame(const QString& route, const QVariantMap& arg
 void RouterController::setFrame(const QString& route, const QVariantMap& args, const QString& previousRoute)
 {
     const bool routeChanged = route != m_route || args != m_args || previousRoute != m_previousRoute;
-    if (!routeChanged)
+    if (!routeChanged) {
+        finishRecovery();
         return;
+    }
     m_previousRoute = previousRoute;
     m_route = route.isEmpty() ? QStringLiteral("home") : route;
     m_args = args;
     emit this->routeChanged();
     persistSnapshot();
+    // Navigation takes precedence over waiting for the previous page.
+    finishRecovery();
 }
 
 void RouterController::followAccounts(ProviderRegistry *registry)
@@ -219,8 +223,6 @@ void RouterController::reset(const QString& route, const QVariantMap& args)
     if (historyChanged)
         emit stackChanged();
     persistSnapshot();
-    // Whoever opens a page meanwhile wants that one.
-    finishRecovery();
 }
 
 void RouterController::push(const QString& route, const QVariantMap& args)
