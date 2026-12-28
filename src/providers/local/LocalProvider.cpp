@@ -6,6 +6,7 @@
 #include "../../common/StateFile.h"
 #include "../../common/StorageSpace.h"
 #include "../../common/VariantUtils.h"
+#include "../../platform/PlatformPaths.h"
 #include <QCoroFuture>
 #include <QCryptographicHash>
 #include <QDir>
@@ -239,7 +240,7 @@ LocalProvider::LocalProvider(
     if (m_stateRoot.isEmpty()) {
         const QString key
             = QString::fromLatin1(QCryptographicHash::hash(m_accountId.toUtf8(), QCryptographicHash::Sha256).toHex());
-        m_stateRoot = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+        m_stateRoot = QDir(appStorageLocation(QStandardPaths::AppLocalDataLocation))
                           .filePath(QStringLiteral("local-state/") + key);
     }
     m_libraryName = downloads ? QStringLiteral("Downloads")

@@ -110,15 +110,14 @@ QString DownloadManager::defaultDestination()
         return QDir(configured).filePath(QStringLiteral("downloads"));
     // Mobile application storage requires neither a shared-storage permission
     // nor an expiring document-provider grant. iOS AppData is backup-excluded.
-#if defined(SPOOL_WEBOS) || defined(Q_OS_TVOS)
-    // On tvOS the app's writable data root is under Caches.
+#ifdef SPOOL_WEBOS
     QString root = persistentDataRoot();
 #else
     const auto location = mobile() ? QStandardPaths::AppDataLocation : QStandardPaths::MoviesLocation;
-    QString root = QStandardPaths::writableLocation(location);
+    QString root = appStorageLocation(location);
 #endif
     if (root.isEmpty())
-        root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        root = appStorageLocation(QStandardPaths::AppDataLocation);
     return QDir(root).filePath(mobile() ? QStringLiteral("downloads") : QStringLiteral("Spool"));
 }
 QVariantList DownloadManager::destinationChoices()

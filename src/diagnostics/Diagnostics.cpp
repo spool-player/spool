@@ -1,6 +1,7 @@
 #include "Diagnostics.h"
 
 #include "../media/MediaTypes.h"
+#include "../platform/PlatformPaths.h"
 
 #include <QAbstractEventDispatcher>
 #include <QCoreApplication>
@@ -424,7 +425,7 @@ void initialize(const QString& appId, const QString& rootPath)
             return;
         s.appId = appId;
         s.root = rootPath.isEmpty()
-            ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/diagnostics")
+            ? appStorageLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/diagnostics")
             : rootPath;
         if (s.root.isEmpty())
             s.root = QStringLiteral("/tmp/%1-diagnostics").arg(appId);
@@ -456,10 +457,10 @@ QString saveSupportReport()
 #ifdef Q_OS_ANDROID
     QString directory = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
 #else
-    QString directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    QString directory = appStorageLocation(QStandardPaths::DocumentsLocation);
 #endif
     if (directory.isEmpty())
-        directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        directory = appStorageLocation(QStandardPaths::AppDataLocation);
     if (directory.isEmpty() || !QDir().mkpath(directory))
         return {};
     const QString path = QDir(directory).filePath(QStringLiteral("Spool-Diagnostics-%1.json")

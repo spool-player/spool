@@ -383,8 +383,13 @@ void setIdentity()
     QCoreApplication::setOrganizationName(QStringLiteral("spool"));
     QCoreApplication::setApplicationName(QStringLiteral("Spool"));
 #else
+#ifdef Q_OS_TVOS
+    // Only the cache can have files to move on tvOS.
+    const QStandardPaths::StandardLocation locations[] = { QStandardPaths::CacheLocation };
+#else
     const QStandardPaths::StandardLocation locations[] = { QStandardPaths::AppDataLocation,
         QStandardPaths::AppLocalDataLocation, QStandardPaths::CacheLocation, QStandardPaths::AppConfigLocation };
+#endif
     QCoreApplication::setOrganizationName(QStringLiteral("spool-jellyfin"));
     QCoreApplication::setApplicationName(QStringLiteral("Spool for Jellyfin"));
     QStringList previous;
@@ -1086,10 +1091,8 @@ int main(int argc, char **argv)
 #endif
     const auto& capabilities = Spool::platformCapabilities();
 
-    const QString diagnosticsRoot = qEnvironmentVariableIsSet("SPOOL_DIAGNOSTICS_DIR")
-        ? QString::fromLocal8Bit(qgetenv("SPOOL_DIAGNOSTICS_DIR"))
-        : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/diagnostics");
-    Spool::Diagnostics::initialize(QString::fromLatin1(kAppId), diagnosticsRoot);
+    Spool::Diagnostics::initialize(
+        QString::fromLatin1(kAppId), QString::fromLocal8Bit(qgetenv("SPOOL_DIAGNOSTICS_DIR")));
     Spool::Diagnostics::EventLoopWatchdog eventLoopWatchdog(&app);
 
     const QStringList arguments = app.arguments();
@@ -1339,7 +1342,7 @@ int main(int argc, char **argv)
         });
     Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
         *controller->watchHistory(), Spool::persistentDataRoot(),
-        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+        Spool::appStorageLocation(QStandardPaths::AppLocalDataLocation));
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);

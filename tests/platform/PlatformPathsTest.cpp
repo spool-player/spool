@@ -73,6 +73,17 @@ SPOOL_TEST_MAIN("platform-paths")
     require(Spool::bundledFontsPath(appRoot) == QDir(appRoot).filePath(QStringLiteral("fonts")),
         "desktop bundled fonts must resolve to the appRoot/fonts directory");
 #endif
+    for (const auto location :
+        { QStandardPaths::AppLocalDataLocation, QStandardPaths::AppDataLocation, QStandardPaths::DocumentsLocation }) {
+#ifdef Q_OS_TVOS
+        const auto expected
+            = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath(QStringLiteral("data"));
+#else
+        const auto expected = QStandardPaths::writableLocation(location);
+#endif
+        require(Spool::appStorageLocation(location) == expected,
+            "trust bundles, diagnostics and reports must use the platform's writable location");
+    }
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE) && !defined(SPOOL_WEBOS) && !defined(Q_OS_WIN)
     // Desktop Qt appends the app's names to CacheLocation and honours
     // XDG_CACHE_HOME itself. The cache root is that directory either way, so

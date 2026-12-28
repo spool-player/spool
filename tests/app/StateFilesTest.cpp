@@ -14,6 +14,7 @@
 #include "cache/DatabaseManager.h"
 #include "common/FileLock.h"
 #include "common/StateFile.h"
+#include "diagnostics/Diagnostics.h"
 #include "media/MediaTypes.h"
 #include "models/WatchHistoryModel.h"
 #include "platform/CredentialStore.h"
@@ -2442,8 +2443,12 @@ SPOOL_TEST_MAIN("state-files")
     qunsetenv("SPOOL_DATA_HOME");
     const auto destination = DownloadManager(&hub, directory("tv-downloads")).destination();
     qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
-    require(destination.startsWith(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + u'/'),
-        "the default download folder is inside the writable tvOS cache");
+    const auto data = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath(u"data"_s);
+    require(destination == QDir(data).filePath(u"downloads"_s), "downloads use the writable tvOS data root");
+    const auto report = Diagnostics::saveSupportReport();
+    require(QFileInfo(report).absolutePath() == data && QFileInfo(report).size() > 0,
+        "diagnostics export writes a report under the writable tvOS data root");
+    QFile::remove(report);
 #endif
     downloadRules(hub, directory(u"downloads-rules"_s));
     jsonSamples(hub, directory(u"samples"_s));

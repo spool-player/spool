@@ -963,7 +963,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     preparation->logLevel = m_mpvLogLevel;
     preparation->retiringCore = m_retiringMpv;
     preparation->retiringLimit = m_retiringLimit;
-    preparation->trustBundleDirectory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    preparation->trustBundleDirectory = appStorageLocation(QStandardPaths::AppLocalDataLocation);
     if (m_tlsTrust)
         preparation->rememberedCertificatePems = m_tlsTrust->rememberedCertificatePems();
     preparation->configPolicy = m_mpvConfigPolicy;

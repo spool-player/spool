@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QStandardPaths>
 #include <QString>
 #include <QStringList>
 
@@ -13,6 +14,9 @@ QString startupCacheRoot(const QString& appRootPath);
 // directory whatever start-up does to the environment afterwards.
 QString pinStartupCacheRoot(const QString& appRootPath);
 QString persistentDataRoot();
+// tvOS only allows files under Caches or tmp. Elsewhere preserve the caller's
+// choice, including the distinction between local and roaming data on Windows.
+QString appStorageLocation(QStandardPaths::StandardLocation location);
 QStringList appLogDirectories(const QString& appRootPath);
 QString appLogFileName();
 
