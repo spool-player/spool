@@ -41,9 +41,24 @@ template <typename Predicate> bool waitForCondition(Predicate predicate, int tim
     return waitForEvent(predicate, timeoutMs);
 }
 
+// A result seen once counts, even if the program has gone on by the time its
+// events are done, or shows it only inside a nested event loop.
 template <typename Predicate> void waitUntil(Predicate predicate, const char *message)
 {
-    require(waitForCondition(predicate), message);
+    bool seen = false;
+    bool checking = false; // The predicate can itself wait for an answer.
+    const auto check = [&] {
+        if (!seen && !checking) {
+            checking = true;
+            seen = predicate();
+            checking = false;
+        }
+        return seen;
+    };
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, check);
+    poll.start(2);
+    require(waitForEvent(check), message);
 }
 
 inline void turn(int milliseconds)

@@ -36,6 +36,13 @@ SPOOL_TEST_MAIN("provider-qml-cache")
     QTimer::singleShot(0, &app, [&] { queued = true; });
     require(SpoolTests::waitForEvent([&] { return queued; }), "a queued event wakes the waiter");
     require(!SpoolTests::waitForEvent([] { return false; }, 0), "an unmet predicate terminates at its deadline");
+    bool passing = false;
+    QTimer::singleShot(0, &app, [&] {
+        passing = true;
+        SpoolTests::turn(50); // An event loop inside this one, as while a page waits for an answer.
+        passing = false;
+    });
+    SpoolTests::waitUntil([&] { return passing; }, "a state that has passed again still counts");
     QTemporaryDir directory;
     QTemporaryDir installedDirectory;
     require(directory.isValid() && installedDirectory.isValid(), "fixture directories created");
