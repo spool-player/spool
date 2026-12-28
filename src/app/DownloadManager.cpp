@@ -16,6 +16,7 @@
 #include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
@@ -1851,6 +1852,20 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
     job->reply = reply;
     reply->setReadBufferSize(64 * 1024);
     Http::watchDownloadStall(reply, 60000);
+    // Downloads may be throttled by the server or storage. They can prove
+    // the link is faster than a probe, never that it is slower.
+    connect(reply, &QNetworkReply::downloadProgress, this,
+        [this, job, reply, timer = QElapsedTimer(), start = qint64(0)](qint64 bytes, qint64) mutable {
+            if (!timer.isValid()) {
+                timer.start();
+                start = bytes;
+            } else if (m_sources && reply && job->reply == reply && timer.elapsed() >= 3000
+                && bytes - start >= 512 * 1024) {
+                m_sources->noteDownloadSpeed(job->itemId, reply->url(), (bytes - start) * 8000 / timer.elapsed());
+                timer.restart();
+                start = bytes;
+            }
+        });
     connect(reply, &QNetworkReply::readyRead, this, [this, job, reply, discarded = qint64(0)]() mutable {
         const int status = Http::status(reply);
         if (status == 200 || status == 206)

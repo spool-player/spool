@@ -165,10 +165,13 @@ export function createSource(configuration) {
         require(started == 0, "explicit refresh cannot compete with active playback");
         hub.setPlaybackActive(false);
         hub.refreshSpeedTests();
+        require(!SpoolTests::waitForEvent([&] { return started > 0; }, 500),
+            "even an explicit refresh waits for unmetered data");
+        hub.setMetered(false);
         waitUntil(settled, "idle explicit probes complete serially and commit their results");
         require(active == 0, "all probes settle");
-        require(started == 3, "Measure again tests every account on metered data");
-        require(hub.speedTestDescription().contains("Measured limit"), "a measured limit is still shown");
+        require(started == 3, "Measure again tests every account when unmetered");
+        require(hub.speedTestDescription().contains("Connection speed"), "a measured limit is still shown");
         hub.setPlaybackActive(true);
         const auto resolve = [&](const QString& account) {
             MovieItem item;
@@ -216,6 +219,13 @@ export function createSource(configuration) {
                 && probePrior.value("ordered-bytes-per-second").toDouble() == 20'000'000,
             "probe priors carry unknown protocol/range identity and explicit provenance");
         const QUrl melbourneOrigin = hub.playback()->mediaOrigin();
+        const QString movie = hub.scoped(melbourne, "movie");
+        hub.noteDownloadSpeed(movie, QUrl(QStringLiteral("https://unrelated.invalid/film")), 300'000'000);
+        require(!hub.speedTestDescription().contains("At least"), "unrelated downloads teach nothing about a server");
+        hub.noteDownloadSpeed(movie, melbourneOrigin, 300'000'000);
+        require(hub.speedTestDescription().contains("At least 300 Mbps")
+                && hub.playback()->playbackNetworkProfile() == initial,
+            "a download establishes a lower bound without inventing transport measurements");
         auto measured = feedback(1, 20'000'000, 2);
         auto privatePoint = transportSample(20'000'000, 2);
         privatePoint["unexpected-private-field"] = "must-not-persist";
@@ -301,9 +311,9 @@ export function createSource(configuration) {
         }
         resolve(nj);
         const QUrl njOrigin = hub.playback()->mediaOrigin();
-        const auto probe = [&](double singleRate) {
+        const auto probe = [&](double singleRate, bool partial = false) {
             return registry.recordSpeedTest(nj,
-                { { "origin", njOrigin.toString() },
+                { { "origin", njOrigin.toString() }, { "lower-bound", partial },
                     { "concurrency-samples",
                         QVariantList { QVariantMap { { "requests", 1 }, { "capacity-bytes-per-second", singleRate },
                                            { "ttfb-ms", 5.0 } },
@@ -313,6 +323,9 @@ export function createSource(configuration) {
                                 { "ttfb-ms", 5.0 } } } } });
         };
         require(probe(40'000'000), "negative-scaling probe records");
+        require(probe(1'000'000, true), "a timed-out probe is a lower bound");
+        require(registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 320'000'000,
+            "a partial result cannot lower a known sustained speed or apply a quality discount to its display");
         hub.playback()->updatePlaybackNetworkProfile(njOrigin, feedback(3, 8'000'000, 4));
         require(hub.playback()->playbackNetworkProfile().value("last-selected-requests").toInt() == 4,
             "profile reports the actual count even when a probe demonstrated a faster count");
@@ -372,7 +385,7 @@ export function createSource(configuration) {
         hub.setPlaybackActive(true);
         waitUntil([&] { return hub.sources().size() == 3; }, "accounts restore after process lifetime");
         hub.setMetered(true);
-        require(hub.speedTestDescription().contains("Measured limit"), "metered startup keeps saved limits");
+        require(hub.speedTestDescription().contains("Connection speed"), "metered startup keeps saved limits");
         int automatic = 0;
         QObject::connect(&hub, &SourceHub::accountEvent, &hub, [&](const QString& account, const QString& type) {
             if (type == "probeStarted") {
@@ -447,7 +460,7 @@ export function createSource(configuration) {
             auto samples = profile.value("transport-samples").toArray();
             for (qsizetype index = 0; index < samples.size(); ++index) {
                 auto sample = samples[index].toObject();
-                sample.insert("updated-at-ms", QDateTime::currentMSecsSinceEpoch() - 31LL * 24 * 60 * 60 * 1000);
+                sample.insert("updated-at-ms", QDateTime::currentMSecsSinceEpoch() - 2LL * 24 * 60 * 60 * 1000);
                 samples[index] = sample;
             }
             profile.insert("transport-samples", samples);

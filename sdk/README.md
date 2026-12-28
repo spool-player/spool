@@ -189,15 +189,17 @@ For servers without a generated test endpoint, pass
 static media file at least 4 MiB long. Spool supplies bounded `Range` headers,
 requires HTTP 206 and an exact `Content-Range` with a valid total size, and
 rejects servers that ignore ranges. URL placeholders are optional in this mode.
-Each parallel round divides the first 4 MiB into disjoint ranges; cache-control
+Each parallel round uses disjoint ranges within the first 4 MiB. Cache-control
 requests bypass HTTP caches. The measurement includes media-server storage
 and transport overhead, without starting playback or a transcoding session.
 Providers cannot supply their own `Range` or compression headers.
 
 The worker warms 512 KiB and always measures one, two and four connections.
-Generated endpoints use power-of-two 4/8/16/32 MiB batches; Range endpoints use 4 MiB.
-Each point repeats until 400 ms or 64 MiB, capped at 2.5 seconds within the shared
-15-second operation deadline. Rates use actual bytes and elapsed wall time.
+Generated endpoints use power-of-two 4/8/16/32 MiB batches; Range endpoints use 256 KiB to 4 MiB.
+Each point targets 400–800 ms, capped at 64 MiB and 2.5 seconds within the shared
+15-second operation deadline. Sustained rates exclude connection setup and
+the first burst when there is enough data. A timed-out curve returns a
+`lower-bound` flag and zero bitrate so it cannot trigger conversion.
 The result includes `{bitrate, parallelRequests}` plus the measured concurrency
 curve. `bitrate` reserves 25% headroom from peak capacity; the lane count is the
 minimum within 15% of that peak, or sufficient for 1.75× known media demand.
@@ -210,9 +212,9 @@ starting count in `parallelRequests` (one before measurement, integer 1–16).
 Fresh actual playback evidence overrides probe evidence at matching concurrency.
 The native player reselects for the current media demand and user request cap.
 Use the measured ceiling only when the viewer has not chosen a session or settings
-limit. Spool shows it under Quality → Auto and in Streaming settings.
+limit. Spool shows the measured speed under Quality → Auto and in Streaming settings.
 Foreground playback cancels in-flight probes; pending probes and explicit
-refreshes wait for idle.
+refreshes wait for idle on an unmetered connection.
 
 
 ## Quality policy

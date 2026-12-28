@@ -28,6 +28,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QNetworkInformation>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QTimer>
@@ -66,7 +67,7 @@ namespace {
             "ProviderRegistry", "Spool couldn’t save this sign-in to the system credential store.");
     }
 
-    constexpr qint64 kNetworkMaxAge = 30LL * 24 * 60 * 60 * 1000;
+    constexpr qint64 kNetworkMaxAge = 24LL * 60 * 60 * 1000;
 
     // Provider-supplied text shown on one line (account label or detail):
     // control and format characters go, except joiners (U+200C, U+200D) that
@@ -206,10 +207,17 @@ namespace {
         }
     }
 
+    int networkMedium()
+    {
+        const auto *network = QNetworkInformation::instance();
+        return network ? int(network->transportMedium()) : 0;
+    }
+
     NetworkPoints networkPoints(const QVariantMap& saved, qint64 now)
     {
         NetworkPoints points;
-        if (!networkInteger(saved.value(QStringLiteral("format")), 2, 2))
+        if (!networkInteger(saved.value(QStringLiteral("format")), 2, 2)
+            || saved.value(QStringLiteral("medium")).toInt() != networkMedium())
             return points;
         for (const QVariant& value : saved.value(QStringLiteral("transport-samples")).toList()) {
             const QVariantMap point = networkSample(value, now);
@@ -2199,7 +2207,7 @@ QVariantMap ProviderRegistry::playbackNetworkProfile(const QString& accountId, c
         = !points.isEmpty() && freshNetworkSample(saved.value(QStringLiteral("updated-at-ms")).toLongLong(), now);
     return { { QStringLiteral("format"), 2 },
         { QStringLiteral("last-selected-requests"), recent && networkInteger(selected, 1, 16) ? selected.toInt() : 1 },
-        { QStringLiteral("measured-bitrate"), qint64(best * 8 * 0.75) },
+        { QStringLiteral("measured-bitrate"), qint64(best * 8) },
         { QStringLiteral("transport-samples"), networkSamples(points) } };
 }
 
@@ -2239,6 +2247,7 @@ QUrl ProviderRegistry::lastPlaybackOrigin(const QString& accountId) const
 
 void ProviderRegistry::storeNetworkProfile(const QString& key, QVariantMap profile)
 {
+    profile.insert(QStringLiteral("medium"), networkMedium());
     m_networkProfiles.insert(key, std::move(profile));
     while (m_networkProfiles.size() > 64) {
         auto oldest = m_networkProfiles.begin();
@@ -2368,6 +2377,10 @@ bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantM
                 { QStringLiteral("ttfb-ms"), ttfb }, { QStringLiteral("updated-at-ms"), now },
                 { QStringLiteral("source"), 1 }, { QStringLiteral("samples"), 1 } });
     }
+    // A timed-out probe only establishes a lower bound. Never replace a
+    // completed curve or turn that minimum into a ceiling for a conversion.
+    if (result.value(QStringLiteral("lower-bound")).toBool())
+        return true;
     QVariantMap saved = m_networkProfiles.value(key).toMap();
     NetworkPoints points = networkPoints(saved, now);
     bool playback = false;

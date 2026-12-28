@@ -47,6 +47,8 @@ private:
         double ttfbMs = 0.0;
         double durationS = 0.0;
         qint64 receivedBytes = 0;
+        qint64 sustainedBytes = 0;
+        double sustainedSeconds = 0;
     };
 
     void round(int lanes, qint64 totalBytes, bool forceHttp1 = false);
@@ -76,6 +78,10 @@ private:
     int m_round = -1;
     int m_transfer = 0;
     qint64 m_chunkBytes = 4 * 1024 * 1024;
+    qint64 m_firstByteNs = -1;
+    qint64 m_baselineNs = 0;
+    qint64 m_baselineBytes = 0;
+    bool m_lowerBound = false;
     bool m_done = false;
     bool m_range = false;
     bool m_forceHttp1 = false;

@@ -434,6 +434,29 @@ SPOOL_TEST_MAIN("script-runtime")
                         + "\r\nContent-Length: " + QByteArray::number(bytes) + "\r\n";
                     if (target.path() == QStringLiteral("/range-h3"))
                         headers += "Alt-Svc: h3=\":443\"; ma=86400\r\n";
+                    if (target.path().startsWith(QStringLiteral("/range-link"))) {
+                        // One shared link with a 200 ms round trip and an optional per-connection cap.
+                        const int link = target.path().endsWith("slow") ? 2 : 80;
+                        const int lane = target.path().endsWith("limited") ? 10 : link;
+                        QTimer::singleShot(200, socket, [socket, headers, bytes, link, lane, &speedActive] {
+                            socket->write(headers + "Connection: close\r\n\r\n");
+                            auto *tick = new QTimer(socket);
+                            tick->setTimerType(Qt::PreciseTimer);
+                            QObject::connect(tick, &QTimer::timeout, socket,
+                                [socket, tick, link, lane, &speedActive, left = bytes]() mutable {
+                                    const int share = std::min(lane * 2500, link * 2500 / std::max(1, speedActive));
+                                    const int chunk = std::min(left, share);
+                                    socket->write(QByteArray(chunk, 'm'));
+                                    left -= chunk;
+                                    if (!left) {
+                                        tick->stop();
+                                        socket->disconnectFromHost();
+                                    }
+                                });
+                            tick->start(20);
+                        });
+                        return;
+                    }
                     socket->write(headers + "Connection: close\r\n\r\n");
                     socket->write(QByteArray(bytes, 'm'));
                     socket->disconnectFromHost();
@@ -751,6 +774,24 @@ SPOOL_TEST_MAIN("script-runtime")
     require(speedSizes.front() == 512 * 1024 && probeBytes <= 512 * 1024 + curve.size() * 64 * 1024 * 1024,
         "warmup and adaptive complete-curve measurements have a bounded total byte budget");
     require(speedMaximum >= 4 && speedGuiTurns >= 5, "lane requests overlap without blocking GUI events");
+    const auto simulate = [&](const QString& path) {
+        const auto result = awaitCall("paced range probe",
+            runtime->call("a", "speedTest", { { "url", origin + "/range-link" + path }, { "range", true } }));
+        waitForSpeedAbort();
+        double best = 0;
+        const auto samples = result.value("concurrency-samples").toList();
+        for (const auto& point : samples)
+            best = std::max(best, point.toMap().value("capacity-bytes-per-second").toDouble() * 8e-6);
+        return best;
+    };
+    const double shared = simulate("shared");
+    const double limited = simulate("limited");
+    const double slow = simulate("slow");
+    std::fprintf(stderr, "Paced links Mbps shared=%.2f limited=%.2f slow=%.2f\n", shared, limited, slow);
+    require(shared > 65 && shared < 100, "a long round trip does not lower sustained capacity");
+    require(limited > 30 && limited < 90, "additional connections escape a per-connection cap");
+    require(slow > 1.6 && slow < 2.5, "a genuinely slow connection is still measured");
+
     // Check Alt-Svc on the existing immediate range fixture. The artificial
     // pacing used to measure parallelism only adds deadline risk to this check.
     const auto ranged = awaitCall("ranged speed probe with Alt-Svc",

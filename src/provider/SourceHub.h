@@ -214,6 +214,7 @@ public:
     void setPlaybackActive(bool active);
     void setMetered(bool metered);
     void refreshSpeedTests();
+    void noteDownloadSpeed(const QString& itemId, const QUrl& url, qint64 bitsPerSecond);
     QString speedTestDescription() const;
     // Automation-safe numeric observations only; never account names or origins.
     QVariantMap speedTestStatus() const;
@@ -393,7 +394,7 @@ private:
         bool browse = true;
         enum class SpeedState { Pending, Running, Complete, Failed };
         SpeedState speedState = SpeedState::Pending;
-        bool speedTestRequested = false;
+        qint64 minimumBitrate = 0;
         qint64 measuredBitrate = 0;
         struct RemotePreview {
             QString urlTemplate;

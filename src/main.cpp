@@ -94,6 +94,7 @@
 #include <QMessageLogContext>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
+#include <QNetworkInformation>
 #include <QPointer>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -1410,14 +1411,17 @@ int main(int argc, char **argv)
         providers.networkChanged(connected);
         if (restoreWithPath)
             std::exchange(restoreWithPath, {})();
+        hub.setMetered(metered);
         if (monitorsDataCost) {
             artworkService->setMetered(metered);
-            hub.setMetered(metered);
             downloads.setMetered(metered);
             if (!providers.offline())
                 downloads.retryWaiting();
         }
     });
+    if (auto *network = QNetworkInformation::instance())
+        QObject::connect(
+            network, &QNetworkInformation::transportMediumChanged, &hub, &Spool::SourceHub::refreshSpeedTests);
     const auto updateTrickplayDecoding = [&hub, &trickplay, &remoteTrickplay, settings = controller->settings()] {
         const bool accurate = settings->value(QStringLiteral("playback/accurateTrickplay")).toBool();
         const bool enabled = settings->value(QStringLiteral("playback/seekPreviews")).toBool();
