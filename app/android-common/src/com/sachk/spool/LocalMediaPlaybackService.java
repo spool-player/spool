@@ -73,8 +73,10 @@ public final class LocalMediaPlaybackService extends Service {
                 else if (!television && change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
                     nativeControl(9, token);
             });
+            // A call can block a new request. Honour Play, still watch for
+            // unplugged headphones and let the next Play request focus again.
             if (!videoFocus.acquire())
-                nativeControl(7, token);
+                videoFocus.watchRoute();
         });
     }
 
