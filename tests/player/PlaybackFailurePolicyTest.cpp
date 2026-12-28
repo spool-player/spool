@@ -184,6 +184,14 @@ SPOOL_TEST_MAIN("playback-failure-policy")
         require(stall.update(60'000, true, 3000.0, end, 0), "60 s of silence fire");
     }
 
+    // A lower cache end alone is no evidence of new data.
+    {
+        Stall stall;
+        for (int s = 0; s < 60; ++s)
+            require(!stall.update(s * 1000LL, true, 3000.0, s < 59 ? 3050.0 : 2950.0, 0), "still waiting");
+        require(stall.update(60'000, true, 3000.0, 2950.0, 0), "a falling end cannot buy another minute");
+    }
+
     // Never: bytes that make no cache end yet, such as those of a seek without
     // an index or of a second sound track.
     {
