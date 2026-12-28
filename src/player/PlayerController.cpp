@@ -2933,14 +2933,18 @@ void PlayerController::pauseForInterruption()
         m_interruptedPause.emplace(m_playGeneration, m_pauseCommandSerial);
 }
 
-bool PlayerController::takeInterruptionResume(bool permitted, bool foreground)
+bool PlayerController::pausedForInterruption() const
 {
-    const auto interrupted = std::exchange(m_interruptedPause, std::nullopt);
     // Even another Pause while already paused (Siri or route loss) replaces
     // the interruption's request. A new play or a stop replaces the session.
-    return interrupted && permitted && sessionActive()
-        && *interrupted == std::pair { m_playGeneration, m_pauseCommandSerial }
-    && (foreground || mediaKind() == QStringLiteral("audio"));
+    return sessionActive() && m_interruptedPause == std::pair { m_playGeneration, m_pauseCommandSerial };
+}
+
+bool PlayerController::takeInterruptionResume(bool permitted, bool foreground)
+{
+    const bool resume = permitted && pausedForInterruption() && (foreground || mediaKind() == QStringLiteral("audio"));
+    m_interruptedPause.reset();
+    return resume;
 }
 
 void PlayerController::setPaused(bool paused)
