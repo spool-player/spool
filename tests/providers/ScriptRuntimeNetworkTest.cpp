@@ -1,10 +1,12 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "provider/LanProbe.h"
+#include "provider/ScriptBridge.h"
 #include "provider/ScriptRuntime.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QHash>
@@ -50,6 +52,8 @@ void plexSessions()
     const QString unapprovedOrigin = origin(unapproved);
     bool denyGuestSwitch = false, expireGuest = false, removeFirst = false, hangFirst = false;
     int linkPolls = 0, guestSwitches = 0, deniedOriginRequests = 0;
+    bool fifthOnly = false;
+    quint16 provenPort = 0;
     QSet<quint16> probedPorts;
     QObject::connect(&unapproved, &QTcpServer::newConnection, &unapproved, [&] {
         ++deniedOriginRequests;
@@ -91,8 +95,12 @@ void plexSessions()
                             onProbe();
                         if (hangFirst && socket->localPort() == first.serverPort())
                             return;
+                        if (fifthOnly && probedPorts.size() == 5)
+                            provenPort = socket->localPort();
+                        const auto machine
+                            = fifthOnly && socket->localPort() != provenPort ? QStringLiteral("unrelated") : identity;
                         body = QJsonDocument(
-                            QJsonObject { { "MediaContainer", QJsonObject { { "machineIdentifier", identity } } } })
+                            QJsonObject { { "MediaContainer", QJsonObject { { "machineIdentifier", machine } } } })
                                    .toJson(QJsonDocument::Compact);
                     } else if (path == "/api/v2/pins/7") {
                         ++linkPolls;
@@ -204,17 +212,30 @@ void plexSessions()
     require(chosen.value("servers").toList().size() == 2
             && !chosen.value("servers").toList().front().toMap().contains("token"),
         "actual member resource chooser exposes no resource credential");
-    rejects(plex.call("link", "connect", { { "serverId", "machine" } }), "server_unreachable");
+    // With no approved address, older bundles report an unreachable server.
+    // Newer ones distinguish an origin refusal from a failed network probe.
+    try {
+        call("link", "connect", { { "serverId", "machine" } });
+        require(false, "connecting without an approved origin must fail");
+    } catch (const std::exception& error) {
+        const QByteArray code(error.what());
+        require(code == "server_unreachable" || code == "origin_denied", "unapproved PMS cannot be reached");
+    }
     require(probedPorts.isEmpty() && !credentials.contains("link"),
         "fresh Home sign-in starts cloud-only and cannot send member credentials to unapproved PMS origins");
     QCoro::waitFor(plex.grantOrigins("link",
         { QUrl(firstOrigin), QUrl(backupOrigin), QUrl(origin(alternate1)), QUrl(origin(alternate2)),
             QUrl(origin(alternate3)) }));
+    // A successful early reply may legitimately end the race. Only the
+    // fifth address proves the requested identity on this first connection.
+    fifthOnly = true;
     const auto firstAccount = call("link", "connect", { { "serverId", "machine" } });
+    fifthOnly = false;
     require(firstAccount.value("account") == "2@machine" && !firstAccount.contains("configuration")
             && credentials.value("link").value("token") == "fixture-member-pms",
         "native credential event, not UI completion, retains the member resource credential");
-    require(probedPorts.size() == 5 && deniedOriginRequests == 0,
+    require(probedPorts.size() == 5 && deniedOriginRequests == 0
+            && credentials.value("link").value("server").toUrl().port() == provenPort,
         "bounded provider workers probe every approved candidate beyond the native four-request budget without "
         "expanding grants");
     const QVariantMap savedFirst = credentials.value("link");
@@ -262,6 +283,7 @@ void plexSessions()
         "loss of member access fails closed even while owner/server credentials are retained");
     removeFirst = false;
     QVariantMap recover = savedFirst;
+    recover["server"] = firstOrigin;
     recover["connections"]
         = QVariantList { QVariantMap { { "uri", firstOrigin } }, QVariantMap { { "uri", backupOrigin } } };
     add("stable", recover);
@@ -321,6 +343,8 @@ SPOOL_TEST_MAIN("script-runtime-network")
     require(server.listen(QHostAddress::LocalHost), "loopback server starts");
     const QString origin = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
     int requests = 0;
+    int gatewayReads = 0;
+    int staleReads = 0;
     constexpr qsizetype probeConcurrency = 4;
     QList<QTcpSocket *> dripSockets;
     QList<QTimer *> dripTimers;
@@ -340,6 +364,24 @@ SPOOL_TEST_MAIN("script-runtime-network")
                 ++requests;
                 require(!request.contains("Cookie:") && !request.contains("Authorization:"),
                     "probe never sends credentials or cached cookies");
+                if (request.startsWith("GET /warm ")) {
+                    socket->setProperty("request", QByteArray());
+                    socket->setProperty("answered", false);
+                    socket->setProperty("warm", true);
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                    return;
+                }
+                if (request.startsWith("GET /idle ")) {
+                    ++staleReads;
+                    if (socket->property("warm").toBool()) {
+                        socket->abort();
+                        return;
+                    }
+                }
+                if (request.startsWith("GET /lost ")) {
+                    socket->abort();
+                    return;
+                }
                 const bool drip = request.startsWith("GET /drip ");
                 if (drip || request.startsWith("GET /hold ")) {
                     socket->setProperty("drip", true);
@@ -368,6 +410,8 @@ SPOOL_TEST_MAIN("script-runtime-network")
                 QByteArray extra
                     = "ETag: fixture-etag\r\nX-Plex-Client-Identifier: companion\r\nSet-Cookie: secret=1\r\n";
                 QByteArray status = "200 OK";
+                if (request.startsWith("GET /gateway ") || (request.startsWith("GET /once ") && ++gatewayReads == 1))
+                    status = "504 Gateway Timeout";
                 if (request.startsWith("GET /oversized "))
                     body = QByteArray(4097, 'x');
                 if (request.startsWith("GET /redirect ")) {
@@ -434,6 +478,38 @@ SPOOL_TEST_MAIN("script-runtime-network")
     const auto headers = QCoro::waitFor(http("draft", "/", metadata)).value("headers").toMap();
     require(headers == QVariantMap { { "etag", "fixture-etag" }, { "x-plex-client-identifier", "companion" } },
         "only requested present headers are returned with lowercase names");
+    for (const QString& operation : QStringList {
+             "played", "report", "progress", "downloadRelease", "remoteCommand", "collectionMove", "sourceHttp" }) {
+        const auto write = [&](const QString& path) {
+            QVariantMap options;
+            if (operation == "sourceHttp" || operation == "collectionMove")
+                options.insert("retry", false);
+            return runtime.call("draft", operation, { { "url", origin + path }, { "options", options } });
+        };
+        const int before = requests;
+        require(QCoro::waitFor(write("/gateway")).value("status").toInt() == 504 && requests == before + 1,
+            "a quick 504 never replays a write made with GET");
+        rejects(write("/lost"), "network_error");
+        require(requests == before + 2, "even Qt cannot repeat a GET write after losing the answer");
+    }
+    const auto container = QCoro::waitFor(runtime.call("draft", "collectionMove", { { "url", origin + "/once" } }));
+    require(container.value("status").toInt() == 200 && gatewayReads == 2,
+        "a collection permission read can recover before the edit");
+    for (const bool single : { false, true }) {
+        const auto read = [&](const QString& path) {
+            return runtime.call("draft", single ? "items" : "resolve", { { "url", origin + path } },
+                single ? QString(SingleTryScope) : QString());
+        };
+        gatewayReads = 0;
+        const auto status = QCoro::waitFor(read("/once")).value("status").toInt();
+        QCoro::waitFor(read("/warm"));
+        staleReads = 0;
+        const int idleStatus = QCoro::waitFor(read("/idle")).value("status").toInt();
+        require(status == (single ? 504 : 200) && gatewayReads == (single ? 1 : 2),
+            "only ordinary reads retry a quick 504");
+        require(idleStatus == 200 && staleReads == 2,
+            "reads recover a closed keep-alive connection even in single-try scope");
+    }
     const int beforeInvalid = requests;
     rejects(http("baseline", "/", metadata), "unsupported_capability");
     rejects(http("draft", "/", { { "responseHeaders", QVariantList { "Set-Cookie" } } }), "header_denied");
@@ -582,8 +658,19 @@ SPOOL_TEST_MAIN("script-runtime-network")
     // Cancellation only needs incomplete replies, not ongoing writes.
     probe["path"] = "/hold";
     onDripBatch = [&] { runtime.cancelScope("draft", "lan"); };
-    rejects(runtime.call("draft", "probe", probe, "lan"), "action_cancelled");
+    rejects(runtime.call("draft", "cancelBatch", probe, "lan"), "action_cancelled");
     requireDrained("scope cancellation closes every incomplete LAN reply");
+    QStringList settled;
+    QDeadlineTimer deadline(2000);
+    do {
+        settled = QCoro::waitFor(runtime.call("draft", "state")).value("settled").toStringList();
+    } while (settled.size() < 5 && !deadline.hasExpired());
+#if defined(SPOOL_APPLE_MOBILE)
+    require(settled.removeOne("discovery_unavailable"), "UDP discovery is unavailable on Apple mobile");
+    settled.append("action_cancelled");
+#endif
+    require(settled.count("action_cancelled") == 3 && settled.count("shared") == 1 && settled.count("retired") == 1,
+        "scope rejection reaches discovery, probe and delay, keeps source work and refuses new work");
     onDripBatch = [&] { runtime.cancelLanDiscovery("draft"); };
     rejects(runtime.call("draft", "probe", probe), "action_cancelled");
     requireDrained("discovery cancellation closes every incomplete LAN reply");

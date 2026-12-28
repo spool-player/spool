@@ -64,6 +64,7 @@ ColumnLayout {
         id: body
         objectName: "sourceCard:" + root.source.key
         readonly property string focusKey: "card:" + root.source.key
+        readonly property string holdKey: InputKeys.actionKey(null, "more", enabled, focusKey)
         function activationKey() {
             return InputKeys.actionKey(SourceActions.settingsAccount(root.source), [root.primary.action,
                                                                                     root.primary.issue?.action,
@@ -94,18 +95,23 @@ ColumnLayout {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             property string pressedKey
-            onPressed: pressedKey = body.activationKey()
+            property string pressedHoldKey
+            onPressed: {
+                pressedKey = body.activationKey()
+                pressedHoldKey = body.holdKey
+            }
             onClicked: mouse => {
-                if (pressedKey !== body.activationKey())
+                const more = mouse.button === Qt.RightButton
+                if (more ? pressedHoldKey !== body.holdKey : pressedKey !== body.activationKey())
                     return
                 InputKeys.focus(body)
-                if (mouse.button === Qt.RightButton)
+                if (more)
                     root.moreRequested(moreButton)
                 else
                     root.primaryRequested()
             }
             onPressAndHold: {
-                if (pressedKey !== body.activationKey())
+                if (pressedHoldKey !== body.holdKey)
                     return
                 InputKeys.focus(body)
                 root.moreRequested(moreButton)
@@ -193,23 +199,10 @@ ColumnLayout {
                     }
                 }
 
-                ActionButton {
+                PrimaryButton {
                     visible: !root.compact
-                    objectName: visible ? "primaryButton:" + root.source.key : ""
                     Layout.alignment: Qt.AlignVCenter
                     Layout.preferredWidth: Metrics.scaled(184)
-                    // The card is the focus stop; the button says what it does.
-                    focusPolicy: Qt.NoFocus
-                    kind: root.primary.action === "manage" ? "secondary" : "primary"
-                    text: root.primary.label
-                    function activationKey() {
-                        return body.activationKey()
-                    }
-                    Accessible.ignored: true
-                    onClicked: {
-                        InputKeys.focus(body)
-                        root.primaryRequested()
-                    }
                 }
 
                 IconButton {
@@ -225,19 +218,26 @@ ColumnLayout {
                 }
             }
 
-            ActionButton {
+            PrimaryButton {
                 visible: root.compact
-                objectName: visible ? "primaryButton:" + root.source.key : ""
                 Layout.leftMargin: Metrics.scaled(54)
-                focusPolicy: Qt.NoFocus
-                kind: root.primary.action === "manage" ? "secondary" : "primary"
-                text: root.primary.label
-                Accessible.ignored: true
-                onClicked: {
-                    InputKeys.focus(body)
-                    root.primaryRequested()
-                }
             }
+        }
+    }
+
+    // The card is the focus stop; the button says what it does.
+    component PrimaryButton: ActionButton {
+        objectName: visible ? "primaryButton:" + root.source.key : ""
+        focusPolicy: Qt.NoFocus
+        kind: root.primary.action === "manage" ? "secondary" : "primary"
+        text: root.primary.label
+        function activationKey() {
+            return body.activationKey()
+        }
+        Accessible.ignored: true
+        onClicked: {
+            InputKeys.focus(body)
+            root.primaryRequested()
         }
     }
 

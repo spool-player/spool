@@ -516,7 +516,7 @@ signals:
     void playbackCheckpoint(const QString& itemId, qint64 positionTicks, qint64 durationTicks, bool watched);
     void playbackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd, quint64 reportId,
         bool autoAdvanceAllowed);
-    void watchedPersistenceRequested(const QString& itemId, quint64 reportId);
+    void watchedPersistenceRequested(const QString& itemId, quint64 reportId, qint64 deviceAtMs);
     void playbackStopSettled(quint64 reportId);
     void playbackStopAccepted(quint64 reportId);
     // The source ended this play, which has stopped by now: a ProviderIssue.
@@ -931,6 +931,7 @@ private:
     StreamingCacheScaler m_demuxerCacheScaler;
     StreamingCacheTarget m_activeDemuxerTarget { 64LL * 1024 * 1024, 32LL * 1024 * 1024 };
     QTimer m_streamingMemoryTimer;
+    std::optional<StreamingCacheTarget> m_loggedDemuxerTarget;
     std::optional<StreamingCacheTarget> m_appliedDemuxerTarget;
     StreamingCacheTarget m_pendingDemuxerTarget;
     quint64 m_demuxerCacheSerial = 0;
@@ -959,6 +960,7 @@ private:
     // Whether the film has shown its picture, or was started anew to get it back.
     enum class Picture { None, Shown, Retried, Failed };
     Picture m_picture = Picture::None;
+    std::weak_ptr<MpvCore> m_withoutRenderer;
     PlaybackTrackState m_tracks;
     std::vector<MpvOption> m_savedSubtitleLayout;
     int m_subtitleLayoutReads = 0;

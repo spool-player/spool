@@ -53,7 +53,7 @@ signals:
     // Emitted after this session and older same-item sessions drain, including
     // final stop attempts. A late report cannot then undo the newest played
     // mutation or restore its cleared resume position.
-    void watchedPersistenceRequested(const QString& itemId, quint64 reportId);
+    void watchedPersistenceRequested(const QString& itemId, quint64 reportId, qint64 deviceAtMs);
     // A stop report reached the source, or gave up; for a live session the
     // source has closed its stream by then.
     void stopSettled(quint64 reportId);
@@ -63,10 +63,11 @@ signals:
     // it has the stop. `known`: what it held for the item, by its own word or
     // because it was told here. `ended`: what the stop would have made of
     // that, or nothing.
-    void stopLost(const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended);
+    void stopLost(
+        const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended, qint64 deviceAtMs);
     // Where a play is by now: every 30 s, when something happens, and as it
     // ends. `reportId`: its stop, which its source has yet to take.
-    void reached(const Spool::PastPlay& play, quint64 reportId);
+    void reached(const Spool::PastPlay& play, quint64 reportId, qint64 stopDeviceAtMs);
     void started(const QString& itemId);
     // The source says the running session is over, and why.
     void endedBySource(const QVariantMap& issue);

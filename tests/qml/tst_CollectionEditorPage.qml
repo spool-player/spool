@@ -54,6 +54,10 @@ TestCase {
         }
         property var removed: []
         property int pageRequests: 0
+        property int refreshes: 0
+        function refresh() {
+            ++refreshes
+        }
         signal entriesUpdated(bool reset)
         signal changed
 
@@ -120,6 +124,7 @@ TestCase {
         editor.removed = []
         editor.moves = []
         editor.pageRequests = 0
+        editor.refreshes = 0
         router.route = "collectionEditor"
         router.pops = 0
         page = createTemporaryObject(pageComponent, testCase)
@@ -179,6 +184,20 @@ TestCase {
         editor.selectEntry("1")
         mouseRelease(remove)
         compare(editor.removed, [])
+    }
+
+    function test_pressedRefreshBelongsToTheCollection() {
+        const refresh = Utils.find(page, item => item.label === "Refresh")
+        verify(waitForPolish(refresh.Window.window))
+        mousePress(refresh)
+        page.routeKey(Qt.Key_Down, "press", false)
+        mouseRelease(refresh)
+        compare(editor.selectedEntryId, "1")
+        compare(editor.refreshes, 1)
+        mousePress(refresh)
+        editor.containerId = "other"
+        mouseRelease(refresh)
+        compare(editor.refreshes, 1)
     }
 
     function test_remoteMove() {

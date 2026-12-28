@@ -53,9 +53,11 @@ public:
     bool add(const QList<QUrl>& urls);
     // Hands over everything waiting, once.
     Q_INVOKABLE QVariantList take();
+    void discard();
 
 signals:
     void arrived();
+    void taken();
 
 protected:
     // QFileOpenEvent: Finder, the Dock, and iOS "Open in", one file per event.

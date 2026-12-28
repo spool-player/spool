@@ -37,7 +37,7 @@ QList<QHostAddress> localLanProbeTargets();
 
 class LanProbe final : public QObject {
 public:
-    using Completion = std::function<void(QString, QVariantMap)>;
+    using Completion = std::function<void(LanProbe *, QString, QVariantMap)>;
     LanProbe(std::shared_ptr<LanProbeSession> session, Completion completion, QObject *parent);
     ~LanProbe() override;
     void start(const QVariantMap& options);

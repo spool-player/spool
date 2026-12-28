@@ -215,6 +215,21 @@ SPOOL_TEST_MAIN("script-runtime")
     using SpoolTests::awaitCall;
     QCoreApplication app(argc, argv);
     checkTlsReadyBeforeScripts();
+    {
+        Spool::ScriptRuntime runtime(SpoolTests::fixturePath("tests/providers/fixtures/network.mjs"), {});
+        QCoro::waitFor(runtime.addSource("poller", {}, {}));
+        auto poll = runtime.call("poller", "poll", {}, "loop");
+        const auto count = [&] { return QCoro::waitFor(runtime.call("poller", "pollCount")).value("polls").toInt(); };
+        require(count() == 1, "the poll is waiting on a timer");
+        runtime.cancelScope("poller", "loop");
+        require(failure(std::move(poll)) == "action_cancelled", "the polling operation is cancelled");
+        // Each round trip gives a rejected promise another turn, including
+        // after the operation's deferred deletion.
+        int calls = 0;
+        for (int turn = 0; turn < 16; ++turn)
+            calls = count();
+        require(calls >= 2 && calls <= 6, "retry on rejection cannot spin on a retired operation");
+    }
     checkRetiredOperation();
     checkResolveFailuresSettle();
     IdleWorker idle;

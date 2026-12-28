@@ -686,15 +686,22 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     // Measure spare headroom before playback as well: the startup sample can
     // confirm an idle observation before any fixed socket profile connects.
     m_idleStreamingMemoryTimer.setInterval(5000);
-    connect(&m_idleStreamingMemoryTimer, &QTimer::timeout, this, [this] {
-        if (!m_sessionActive)
-            sampleStreamingMemory();
-    });
-    m_idleStreamingMemoryTimer.start();
-    QTimer::singleShot(0, this, [this] {
-        if (!m_sessionActive)
-            sampleStreamingMemory();
-    });
+    if (m_window) {
+        const auto updateIdleSampling = [this] {
+            if (m_sessionActive || QGuiApplication::applicationState() != Qt::ApplicationActive
+                || !m_window->isVisible() || m_window->visibility() == QWindow::Minimized) {
+                m_idleStreamingMemoryTimer.stop();
+            } else if (!m_idleStreamingMemoryTimer.isActive()) {
+                m_idleStreamingMemoryTimer.start();
+                sampleStreamingMemory();
+            }
+        };
+        connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, updateIdleSampling);
+        connect(m_window, &QWindow::visibilityChanged, this, updateIdleSampling);
+        connect(this, &PlayerController::sessionActiveChanged, this, updateIdleSampling);
+        connect(&m_idleStreamingMemoryTimer, &QTimer::timeout, this, &PlayerController::sampleStreamingMemory);
+        updateIdleSampling();
+    }
     connect(&m_backgroundTeardownTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive)
             return;
@@ -1995,7 +2002,15 @@ void PlayerController::judgePicture(const QByteArray& answer)
 
 void PlayerController::rendererLost(const std::shared_ptr<MpvCore>& core)
 {
-    if (core != m_mpvLifecycle.core() || m_mediaKind != QStringLiteral("video"))
+    if (core != m_mpvLifecycle.core())
+        return;
+    if (m_localPlaylist && m_mediaKind == QStringLiteral("audio")) {
+        // releaseVideo disabled a wanted track on this core. Music can
+        // continue without a renderer until the list reaches a film.
+        m_withoutRenderer = core;
+        return;
+    }
+    if (m_mediaKind != QStringLiteral("video"))
         return;
     // Losing another renderer says nothing about whether the film can play.
     if (m_picture == Picture::Retried)
@@ -2078,13 +2093,9 @@ void PlayerController::playSession(
     const bool audio = localFiles.isEmpty() ? !needsVideoSurface : namesAudio(session.title);
     const QString nextMediaKind = audio ? QStringLiteral("audio") : QStringLiteral("video");
     const bool embeddedVideo = needsVideoSurface && platformUsesEmbeddedVideo(session, m_directVideoOutput);
-    // A link's title comes from its address, which stays out of the log.
-    const bool link = !localFiles.isEmpty() && localFiles.first().url.scheme().startsWith(QLatin1String("http"));
-    const QString loggedTitle = link ? QStringLiteral("a link") : session.title;
     Diagnostics::Task task(QStringLiteral("player_play"),
-        { { QStringLiteral("itemId"), session.itemId }, { QStringLiteral("title"), loggedTitle },
-            { QStringLiteral("mediaKind"), nextMediaKind } });
-    qInfo() << "player: play requested" << loggedTitle << "method=" << session.playMethod
+        { { QStringLiteral("itemId"), session.itemId }, { QStringLiteral("mediaKind"), nextMediaKind } });
+    qInfo() << "player: play requested itemId=" << session.itemId << "method=" << session.playMethod
             << "mediaKind=" << nextMediaKind << "startTimeTicks=" << session.startTimeTicks
             << "startPaused=" << startPaused;
 
@@ -2212,6 +2223,7 @@ void PlayerController::playSession(
     m_sessionStreamingOptions = m_streamingOptions;
     m_jointExtraGrantBytes = 0;
     m_streamingMemoryTimer.stop();
+    m_loggedDemuxerTarget.reset();
     updateStreamingMemoryGrant();
     m_streamingMemoryTimer.start();
     m_streamingPerformanceSampler.reset();
@@ -2747,6 +2759,19 @@ void PlayerController::setMediaKind(const QString& kind)
     // Only video can strain the renderer.
     if (kind == QLatin1String("audio"))
         resetRenderStrain();
+    else if (const auto core = m_withoutRenderer.lock(); core && core == m_mpvLifecycle.core()) {
+        m_withoutRenderer.reset();
+        auto *item = MpvVideoItem::instance();
+        if (!item)
+            return losePicture();
+        item->setMpvHandle(core);
+        item->whenRenderContextReady(this, 5000, [this, generation = m_mpvEventGeneration](bool ready) {
+            if (generation != m_mpvEventGeneration || !m_sessionActive)
+                return;
+            if (!ready || !setAsyncMpvProperty(m_mpvLifecycle.handle(), "vid", "auto"))
+                losePicture();
+        });
+    }
     refreshLocalPlaylist();
     emit playbackStateChanged();
 }
@@ -5556,8 +5581,8 @@ void PlayerController::handleMpvEvent(
                     setMediaKind(tracks.hasVideo ? QStringLiteral("video") : QStringLiteral("audio"));
                 if (!m_initialTrackSelectionPending)
                     updateReportedStreamSelection(true);
-                qInfo() << "player: subtitle tracks" << tracks.subtitleLabels << "selected"
-                        << tracks.selectedSubtitleIndex << "audio tracks" << tracks.audioLabels << "selected"
+                qInfo() << "player: subtitle tracks" << tracks.subtitleLabels.size() << "selected"
+                        << tracks.selectedSubtitleIndex << "audio tracks" << tracks.audioLabels.size() << "selected"
                         << tracks.selectedAudioIndex;
                 emit tracksChanged();
             });
@@ -5932,12 +5957,17 @@ void PlayerController::dismissActiveSegment()
 
 void PlayerController::applyDemuxerCacheTarget(const StreamingCacheTarget& target, bool applyLive)
 {
-    const bool changed = target != m_activeDemuxerTarget;
     m_activeDemuxerTarget = target;
-    if (changed)
+    const auto changedByQuarter = [](qint64 previous, qint64 current) {
+        return current != previous && 4 * std::abs(current - previous) >= previous;
+    };
+    if (!m_loggedDemuxerTarget || changedByQuarter(m_loggedDemuxerTarget->forwardBytes, target.forwardBytes)
+        || changedByQuarter(m_loggedDemuxerTarget->backBytes, target.backBytes)) {
+        m_loggedDemuxerTarget = target;
         qInfo("player: demuxer cache target forward=%lldMiB back=%lldMiB",
             static_cast<long long>(target.forwardBytes / (1024LL * 1024)),
             static_cast<long long>(target.backBytes / (1024LL * 1024)));
+    }
 
     if (!applyLive || m_activeUserMpvConfig || m_demuxerCacheReplies > 0 || m_appliedDemuxerTarget == target)
         return;

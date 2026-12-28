@@ -12,6 +12,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -491,10 +492,12 @@ SPOOL_TEST_MAIN("multi-episode-providers")
         }
         return QString();
     };
-    require(moduleVersion(QStringLiteral("spool.jellyfin")) == QStringLiteral("0.2.22")
-            && moduleVersion(QStringLiteral("spool.emby")) == QStringLiteral("0.1.14")
-            && moduleVersion(QStringLiteral("spool.plex")) == QStringLiteral("0.2.4"),
-        "bundled Jellyfin, Emby and Plex providers expose their bumped versions");
+    for (const QString& id : QStringList { "spool.jellyfin", "spool.emby", "spool.plex" }) {
+        QFile manifest(QStringLiteral(":/providers/%1/manifest.json").arg(id));
+        require(manifest.open(QIODevice::ReadOnly), "open bundled provider manifest");
+        const auto version = QJsonDocument::fromJson(manifest.readAll()).object().value("version").toString();
+        require(!version.isEmpty() && moduleVersion(id) == version, "registry exposes the bundled provider version");
+    }
     SourceHub hub(&registry);
     // Suppress idle 64 MB loopback bitrate probes during multi-episode tests.
     hub.setPlaybackActive(true);

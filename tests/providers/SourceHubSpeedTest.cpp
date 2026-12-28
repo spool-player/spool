@@ -136,27 +136,39 @@ export function createSource(configuration) {
                     resolvedPreferences.insert(account, payload);
                 }
             });
+        // The probe event is queued before its result reaches the registry.
+        const auto settled = [&] {
+            const auto accounts = hub.speedTestStatus().value("accounts").toList();
+            return finished == 3 && accounts.size() == 3
+                && std::none_of(accounts.cbegin(), accounts.cend(),
+                    [](const QVariant& value) {
+                        const auto account = value.toMap();
+                        return account.value("pending").toBool() || account.value("running").toBool();
+                    })
+                && registry.playbackNetworkProfile(melbourne).value("measured-bitrate").toLongLong() > 0
+                && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() > 0;
+        };
+        hub.setMetered(true);
+        hub.setPlaybackActive(false);
+        require(!SpoolTests::waitForEvent([&] { return started > 0; }, 5600),
+            "a metered connection spends no data on automatic tests, even without a prior measurement");
+        require(hub.speedTestDescription().contains("save data"), "Settings explains the skipped measurement");
+        hub.setMetered(false);
+        hub.setMetered(false);
+        waitUntil(settled, "a free connection makes up the pending tests");
+        require(started == 3, "network notifications do not duplicate probes");
+        hub.setMetered(true);
+        started = finished = 0;
+        hub.setPlaybackActive(true);
         hub.refreshSpeedTests();
         QCoreApplication::processEvents();
         require(started == 0, "explicit refresh cannot compete with active playback");
         hub.setPlaybackActive(false);
         hub.refreshSpeedTests();
-        // The probe event is queued before its result reaches the registry.
-        // Playback cancels an in-progress probe, so wait for both remote profiles.
-        waitUntil(
-            [&] {
-                const auto accounts = hub.speedTestStatus().value("accounts").toList();
-                return finished == 3 && accounts.size() == 3
-                    && std::none_of(accounts.cbegin(), accounts.cend(),
-                        [](const QVariant& value) {
-                            const auto account = value.toMap();
-                            return account.value("pending").toBool() || account.value("running").toBool();
-                        })
-                    && registry.playbackNetworkProfile(melbourne).value("measured-bitrate").toLongLong() > 0
-                    && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() > 0;
-            },
-            "idle explicit probes complete serially and commit their results");
+        waitUntil(settled, "idle explicit probes complete serially and commit their results");
         require(active == 0, "all probes settle");
+        require(started == 3, "Measure again tests every account on metered data");
+        require(hub.speedTestDescription().contains("Measured limit"), "a measured limit is still shown");
         hub.setPlaybackActive(true);
         const auto resolve = [&](const QString& account) {
             MovieItem item;
@@ -359,6 +371,22 @@ export function createSource(configuration) {
         QCoro::waitFor(registry.restore());
         hub.setPlaybackActive(true);
         waitUntil([&] { return hub.sources().size() == 3; }, "accounts restore after process lifetime");
+        hub.setMetered(true);
+        require(hub.speedTestDescription().contains("Measured limit"), "metered startup keeps saved limits");
+        int automatic = 0;
+        QObject::connect(&hub, &SourceHub::accountEvent, &hub, [&](const QString& account, const QString& type) {
+            if (type == "probeStarted") {
+                require(account == local, "restored servers need no new measurement");
+                ++automatic;
+            }
+        });
+        hub.setPlaybackActive(false);
+        hub.setMetered(false);
+        waitUntil([&] { return automatic == 1; }, "only the account without a saved limit gets a test");
+        hub.setMetered(true);
+        require(hub.speedTestDescription().contains("save data"),
+            "switching to metered data stops an automatic test already in progress");
+        hub.setPlaybackActive(true);
         MovieItem item;
         item.id = hub.scoped(melbourne, "movie");
         item.itemType = QStringLiteral("Audio");

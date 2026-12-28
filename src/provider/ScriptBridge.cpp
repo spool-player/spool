@@ -414,10 +414,10 @@ bool ScriptAccess::allows(const QUrl& url) const
     });
 }
 
-ScriptRequests::ScriptRequests(ScriptAccess *access, QObject *parent, bool tryAgain)
+ScriptRequests::ScriptRequests(ScriptAccess *access, QObject *parent, Replay replay)
     : QObject(parent)
     , m_access(access)
-    , m_tryAgain(tryAgain)
+    , m_replay(replay)
 {
 }
 
@@ -436,6 +436,7 @@ struct ScriptRequests::HttpCall {
     QDeadlineTimer deadline { 10000 };
     int attempts = 0;
     bool replayable = false;
+    qint64 headersAtMs = 0;
 };
 
 namespace {
@@ -452,6 +453,13 @@ namespace {
         bool isSequential() const override
         {
             return true;
+        }
+        // Qt discards a size-zero device for GET and DELETE, removing
+        // the reset veto. Report a sequential stream of unknown size. The
+        // request itself carries the exact Content-Length, including zero.
+        qint64 size() const override
+        {
+            return -1;
         }
         bool reset() override
         {
@@ -482,17 +490,32 @@ namespace {
     };
 }
 
-void ScriptRequests::release()
+void ScriptRequests::release(const char *code)
 {
+    // A destructor may already be tearing down the engine.
+    if (code) {
+        const QJSValue reason(QString::fromLatin1(code));
+        for (auto& reject : m_replies)
+            reject.call({ reason });
+        for (auto& reject : m_httpRetries)
+            reject.call({ reason });
+        for (auto& reject : m_pending)
+            reject.call({ reason });
+        for (const auto& call : m_queuedHttp)
+            call->reject.call({ reason });
+    }
     m_speedTest = nullptr;
-    for (QNetworkReply *reply : std::exchange(m_replies, {})) {
+    for (QNetworkReply *reply : m_replies.keys()) {
         disconnect(reply, nullptr, this, nullptr);
         reply->abort();
         reply->deleteLater();
     }
-    qDeleteAll(std::exchange(m_httpRetries, {}));
+    m_replies.clear();
+    qDeleteAll(m_httpRetries.keys());
+    m_httpRetries.clear();
     m_queuedHttp.clear();
-    qDeleteAll(std::exchange(m_pending, {}));
+    qDeleteAll(m_pending.keys());
+    m_pending.clear();
 }
 
 void ScriptRequests::http(const QString& address, const QVariantMap& options, QJSValue resolve, QJSValue reject)
@@ -542,7 +565,8 @@ void ScriptRequests::http(const QString& address, const QVariantMap& options, QJ
             return rejectWith(engine, reject, "header_denied");
         request.setRawHeader(name, value);
     }
-    const bool replayable = body.isEmpty() && (method == "GET" || method == "HEAD");
+    const bool replayable = m_replay != Replay::Never && options.value(QStringLiteral("retry"), true).toBool()
+        && body.isEmpty() && (method == "GET" || method == "HEAD");
     // Past the cap a request waits its turn rather than failing; its own
     // deadline starts when it is sent.
     m_queuedHttp.push_back(std::make_shared<HttpCall>(HttpCall { std::move(request), method, body,
@@ -582,13 +606,18 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
     }
     reply->setReadBufferSize(256 * 1024);
     Http::abortAfter(reply, remaining);
+    // Pair Date with the arrival of this attempt's headers. The body may
+    // take seconds, and a failed attempt must not set the server clock.
+    call->headersAtMs = 0;
+    connect(reply, &QNetworkReply::metaDataChanged, reply,
+        [call] { call->headersAtMs = QDateTime::currentMSecsSinceEpoch(); });
     // Server think time before the headers is bounded by the call deadline
     // alone; only a body that stalls after them is worth a quick replay.
     if (call->replayable && remaining > 5000)
         connect(
             reply, &QNetworkReply::metaDataChanged, reply, [reply] { Http::watchDownloadStall(reply, 5000); },
             Qt::SingleShotConnection);
-    m_replies.insert(reply);
+    m_replies.insert(reply, call->reject);
     auto buffer = std::make_shared<QByteArray>();
     const auto take = [reply, buffer]() {
         if (reply->isOpen() && buffer->size() <= kMaxResponseBytes)
@@ -614,11 +643,12 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
             emit overflowed();
             return rejectWith(engine, call->reject, "response_limit");
         }
-        const auto delay = call->replayable && m_tryAgain ? Http::retryDelay(reply, call->attempts) : std::nullopt;
+        const auto delay
+            = call->replayable && m_replay == Replay::Reads ? Http::retryDelay(reply, call->attempts) : std::nullopt;
         if (delay && call->deadline.remainingTime() > *delay) {
             ++call->attempts;
             auto *timer = new QTimer(this);
-            m_httpRetries.insert(timer);
+            m_httpRetries.insert(timer, call->reject);
             timer->setSingleShot(true);
             connect(timer, &QTimer::timeout, this, [this, timer, call] {
                 m_httpRetries.remove(timer);
@@ -644,11 +674,15 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
             return rejectWith(engine, call->reject, "network_error");
         }
         // A cache on the way repeats the date of an older answer.
-        const auto date = reply->headers().dateTimeValue("date");
-        if (date && m_access->serverClock && !reply->hasRawHeader("age"))
-            *m_access->serverClock = date->toMSecsSinceEpoch() - QDateTime::currentMSecsSinceEpoch();
         QJSValue response = engine->newObject();
         response.setProperty(QStringLiteral("status"), status);
+        if (call->headersAtMs > 0 && call->headersAtMs <= 9'007'199'254'740'991LL) {
+            response.setProperty(QStringLiteral("receivedAt"), static_cast<double>(call->headersAtMs));
+            if (m_access->serverClock && reply->hasRawHeader("date") && !reply->hasRawHeader("age")) {
+                if (const auto date = reply->headers().dateTimeValue("date"))
+                    *m_access->serverClock = date->toMSecsSinceEpoch() - call->headersAtMs;
+            }
+        }
         response.setProperty(QStringLiteral("body"), QString::fromUtf8(*buffer));
         QByteArray location = reply->rawHeader("Location");
         if (!location.isEmpty() && status >= 300 && status < 400) {
@@ -701,7 +735,7 @@ void ScriptRequests::speedTest(const QVariantMap& options, QJSValue resolve, QJS
         },
         this);
     m_speedTest = test;
-    m_pending.insert(test);
+    m_pending.insert(test, reject);
     test->start(options);
 }
 
@@ -711,7 +745,7 @@ void ScriptRequests::delay(int milliseconds, QJSValue resolve, QJSValue reject)
         return rejectWith(m_access->engine, reject, "timer_limit");
     auto *timer = new QTimer(this);
     timer->setSingleShot(true);
-    m_pending.insert(timer);
+    m_pending.insert(timer, reject);
     connect(timer, &QTimer::timeout, this, [this, timer, resolve]() mutable {
         m_pending.remove(timer);
         timer->deleteLater();
@@ -738,7 +772,7 @@ void ScriptRequests::discover(int port, const QString& message, int timeoutMs, Q
         socket->deleteLater();
         return rejectWith(m_access->engine, reject, "discovery_unavailable");
     }
-    m_pending.insert(socket);
+    m_pending.insert(socket, reject);
     // Every interface's own broadcast address, since the limited broadcast
     // does not leave the default route on some platforms.
     QSet<QHostAddress> targets { QHostAddress::Broadcast };
@@ -783,7 +817,8 @@ void ScriptRequests::probeLocalHttp(const QVariantMap& options, QJSValue resolve
         return rejectWith(m_access->engine, reject, "discovery_busy");
     auto *probe = new LanProbe(
         m_access->lanSession,
-        [this, resolve, reject](QString error, QVariantMap result) mutable {
+        [this, resolve, reject](LanProbe *probe, QString error, QVariantMap result) mutable {
+            m_pending.remove(probe);
             QJSEngine *engine = m_access->engine;
             if (!error.isEmpty()) {
                 reject.call({ engine->toScriptValue(error) });
@@ -804,20 +839,31 @@ void ScriptRequests::probeLocalHttp(const QVariantMap& options, QJSValue resolve
             resolve.call({ page });
         },
         this);
-    m_pending.insert(probe);
-    connect(probe, &QObject::destroyed, this, [this, probe] { m_pending.remove(probe); });
+    m_pending.insert(probe, reject);
     // Completion can be synchronous (invalid input or an empty snapshot).
     probe->start(options);
 }
 
-ScriptOperation::ScriptOperation(ScriptAccess *access, std::shared_ptr<ScriptResultSink> sink, QString scope,
-    QObject *parent, bool activationOperation)
+namespace {
+    // A provider can implement a write with GET. The operation owns its
+    // retry policy even then, as do the reporter and outbox above it.
+    ScriptRequests::Replay replayPolicy(const QString& method, const QString& scope)
+    {
+        static const QSet<QString> writes { "played", "progress", "report", "downloadRelease", "remoteCommand" };
+        if (writes.contains(method))
+            return ScriptRequests::Replay::Never;
+        return scope == SingleTryScope ? ScriptRequests::Replay::SingleTry : ScriptRequests::Replay::Reads;
+    }
+}
+
+ScriptOperation::ScriptOperation(
+    ScriptAccess *access, std::shared_ptr<ScriptResultSink> sink, QString scope, QObject *parent, const QString& method)
     : QObject(parent)
     , m_access(access)
     , m_sink(std::move(sink))
     , m_scope(std::move(scope))
-    , m_requests(access, this, m_scope != SingleTryScope)
-    , m_activationOperation(activationOperation)
+    , m_requests(access, this, replayPolicy(method, m_scope))
+    , m_activationOperation(method == QStringLiteral("activate"))
 {
     m_deadline.setSingleShot(true);
     connect(&m_deadline, &QTimer::timeout, this, [this] { cancel("operation_timeout"); });
@@ -837,7 +883,10 @@ void ScriptOperation::cancel(const char *code)
         return;
     m_settled = true;
     m_sink->reject(code);
-    release();
+    if (QByteArrayView(code) == "source_removed" || QByteArrayView(code) == "script_interrupted")
+        release(nullptr);
+    else
+        release(QByteArrayView(code) == "operation_timeout" ? code : "action_cancelled");
 }
 
 void ScriptOperation::resolve(const QJSValue& result)
@@ -934,10 +983,12 @@ void ScriptOperation::probeLocalHttp(const QVariantMap& options, QJSValue resolv
         m_requests.probeLocalHttp(options, std::move(resolve), std::move(reject));
 }
 
-void ScriptOperation::release()
+void ScriptOperation::release(const char *reason)
 {
     m_deadline.stop();
-    m_requests.release();
+    if (reason)
+        emit ended(QString::fromLatin1(reason));
+    m_requests.release(reason);
     deleteLater();
 }
 

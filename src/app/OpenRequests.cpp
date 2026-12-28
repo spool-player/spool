@@ -121,7 +121,15 @@ QVariantList OpenRequests::take()
     QVariantList urls;
     for (const QUrl& url : std::exchange(m_waiting, {}))
         urls.append(url);
+    if (!urls.isEmpty())
+        emit taken();
     return urls;
+}
+
+void OpenRequests::discard()
+{
+    m_settle.stop();
+    m_waiting.clear();
 }
 
 bool OpenRequests::eventFilter(QObject *watched, QEvent *event)

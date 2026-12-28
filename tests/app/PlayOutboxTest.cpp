@@ -25,6 +25,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrlQuery>
 
 #include <clocale>
@@ -86,6 +87,7 @@ public:
     std::function<QJsonArray(const QJsonArray&)> pastPlays;
     QString batchError;
     QStringList writes; // "played:m1", "position:m1", "stop:m1"
+    QHash<QString, QList<QString>> dates;
     bool away = false;
     qint64 clockMs = 0; // ahead of this device
     QHash<QString, int> refuses; // status by what is asked
@@ -143,6 +145,7 @@ private:
             // The reports of a play that goes on are not listed.
             if (what != "start" && what != "progress")
                 writes.append(what + ':' + id);
+            dates[what + ':' + id].append(query.queryItemValue("at"));
             if (status == 200 && what != "start") {
                 Item& item = items[id];
                 item.position = query.queryItemValue(QStringLiteral("ticks")).toLongLong();
@@ -161,6 +164,15 @@ private:
             = QLocale::c()
                   .toString(QDateTime::currentDateTimeUtc().addMSecs(clockMs), "ddd, dd MMM yyyy hh:mm:ss 'GMT'")
                   .toLatin1();
+        if (what == "item" && id == "slow-clock") {
+            socket->write("HTTP/1.1 200 OK\r\nDate: " + date
+                + "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n");
+            QTimer::singleShot(2500, socket, [socket, body] {
+                socket->write(body);
+                socket->disconnectFromHost();
+            });
+            return;
+        }
         socket->write("HTTP/1.1 " + QByteArray::number(status) + " Answer\r\nDate: " + date
             + "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
         socket->disconnectFromHost();
@@ -207,9 +219,10 @@ export function createSource(config) {
         },
         details(args, host) { return ask(host, 'item', {id: args.itemId}).then(item => ({item})); },
         report(args, host) {
-            return ask(host, args.event, {id: args.itemId, ticks: args.positionTicks}).then(() => ({}));
+            return ask(host, args.event, {id: args.itemId, ticks: args.positionTicks, at: args.deviceAt}).then(() => ({}));
         },
-        played(args, host) { return ask(host, 'played', {id: args.itemId, value: args.value}); },
+        played(args, host) { return ask(host, 'played', {id: args.itemId, value: args.value,
+            at: 'deviceAt' in args ? args.deviceAt : 'manual'}); },
         progress(args, host) { return ask(host, 'position', {id: args.itemId, ticks: args.positionTicks}); },
         resume() { return {items: [], exhausted: true}; },
         nextUp() { return {items: [], exhausted: true}; },
@@ -775,16 +788,22 @@ void silentAccount()
     QTemporaryDir directory;
     Server server;
     int timeouts = 0;
+    qint64 ms = 0;
     server.pastPlays = [&](const QJsonArray& plays) {
-        if (plays.first().toObject()["itemId"] == "other") {
+        const auto first = plays.first().toObject()["itemId"].toString();
+        if (first == "other" || first.toInt() >= 50) {
             server.batchError.clear();
-            return QJsonArray { "applied" };
+            QJsonArray results;
+            for (qsizetype i = 0; i < plays.size(); ++i)
+                results.append("applied");
+            return results;
         }
         ++timeouts;
         server.batchError = "operation_timeout";
         return QJsonArray {};
     };
     Run run(directory, server);
+    PlayOutboxTestAccess::clock(run.outbox(), ms);
     const QString second = run.signIn(server, "b");
     run.registry->useAccount(second);
     waitUntil([&] { return run.hub->source(second) && run.hub->accountEnabled(second); }, "both accounts start");
@@ -796,6 +815,13 @@ void silentAccount()
     waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "both accounts have had their turn");
     require(timeouts == 1 && run.waiting().size() == 200 && !run.waiting().contains("other"),
         "the other account's play goes after one timeout, even with 200 plays ahead");
+    for (int i = 200; i < 210; ++i)
+        run.outbox().add(run.at(QString::number(i), 30, start + i));
+    ms += 11000;
+    run.outbox().send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "the next turn finishes");
+    require(timeouts == 2 && run.waiting().size() == 50 && run.waiting().contains("0") && run.waiting().contains("49"),
+        "a timeout in the first batch leaves a turn for a later batch on that account");
 }
 
 void serverRetry(bool recovers)
@@ -972,6 +998,8 @@ void newerStays()
     run.outbox().add(run.at("twice", 40, played, true));
     run.outbox().add(run.at("twice", 20, played + kMinuteMs));
     run.backUntil([&] { return run.waiting().isEmpty(); }, "all of them are settled");
+    require(server.dates["played:watched"] == QList<QString> { QString::number(played) },
+        "a queued automatic mark keeps the original play date");
     require(server.writes == QStringList { "position:older", "played:watched", "position:twice" },
         "oldest first, and nothing for the film watched further elsewhere");
     require(server.items["newer"].position == 50 * kSecond && server.items["older"].position == 30 * kSecond
@@ -983,6 +1011,17 @@ void newerStays()
 // This device's clock is a day ahead or behind: the server's Date says so.
 void wrongClocks()
 {
+    {
+        QTemporaryDir directory;
+        Server server;
+        Run run(directory, server);
+        const auto played = now() - kMinuteMs;
+        server.items["slow-clock"] = { 5 * kSecond, false, played - 1000 };
+        run.outbox().add(run.at("slow-clock", 30, played));
+        run.backUntil([&] { return run.waiting().isEmpty(); }, "the offline play settles");
+        require(server.writes == QStringList { "position:slow-clock" },
+            "a delayed body does not make an older server position win");
+    }
     for (const qint64 server_ahead : { -kDayMs, kDayMs }) {
         QTemporaryDir directory;
         Server server;
@@ -1401,6 +1440,7 @@ void marksByHand()
     waitUntil([&] { return run.waiting().isEmpty(); }, "a mark that lands is newer than a play that waits");
     run.outbox().setHeld(false);
     SpoolTests::waitForEvent([] { return false; }, 100);
+    require(server.dates["played:m1"].last() == "manual", "a mark made by hand has no date");
     require(server.items["m1"].played && server.writes == QStringList { "played:m1" }, "which is not told any more");
 }
 
@@ -1466,6 +1506,13 @@ void quitting(QGuiApplication& application)
     server.refuses = {};
     Run run(directory, server);
     waitUntil([&] { return run.waiting().isEmpty(); }, "the next start settles it");
+    for (const QString film : { "m4", "m5" }) {
+        const auto stops = server.dates.value("stop:" + film);
+        const auto marks = server.dates.value("played:" + film);
+        require(!stops.isEmpty() && stops.first().toLongLong() > 0 && marks.size() >= 2
+                && std::ranges::all_of(marks, [&](const auto& date) { return date == stops.first(); }),
+            "automatic marks keep the stop date through delay, refusal and restart");
+    }
     require(server.items["m4"].played && server.items["m5"].played, "and the server holds both as watched");
 }
 

@@ -87,6 +87,15 @@ use with file and line.
 | Timers | `host.delay`: 0–60 s on the source host, 0–10 s in an operation, 16 pending |
 | Results | 50,000 values, depth 20, arrays of 10,000, 4 MiB of text; ticks as decimal strings |
 
+Since Spool 0.13, cancelling an operation rejects each pending host call once
+with the string `action_cancelled`. Its deadline rejects them with
+`operation_timeout`. Requests on the source host live on.
+
+Spool 0.13 sends writes such as marks, reports and collection edits once per
+request, even over GET. Spool can still retry a report or an offline play.
+For a write on the source host or in a custom operation, pass `{retry: false}`
+to `host.http`. Older hosts ignore the option.
+
 This is a reviewed, in-process profile, not a sandbox: install providers you trust.
 
 ### Error codes
@@ -427,6 +436,13 @@ device's, which may be wrong by hours: use it for the time between two reports, 
 correct it by the server's `Date` before comparing it with a server time. Never
 store a time later than the server's now.
 
+Since Spool 0.13, an automatic `played` mark carries the stop's `deviceAt`
+through retries. Marks by hand and unmarks omit it. To compare clocks, pair
+`response.headers.date` with `response.receivedAt`, sampled when the final
+response headers arrived, even after a retry. Both device times are positive
+safe integers in UTC milliseconds since the epoch. Older hosts and responses
+without a sample omit the field.
+
 ## Account health
 
 Tell Spool how an account is doing with `host.emit('status', {issues})` (see
@@ -535,6 +551,10 @@ of thousands of titles never has to be walked from the top. Optional
 `browseIndex` answers how a `SortName` listing divides by first character; with
 it the letter rail is exact, without it Spool estimates and corrects itself as
 rows arrive.
+
+Since Spool 0.13 a short opening page continues by cursor. Spool fills later
+blocks by cursor before treating them as loaded. Omit `seekable` if filtering
+breaks the link between a title and its offset.
 
 `Item.playable: false` marks a result this source can describe but not play,
 such as a catalogue entry with no stream source behind it. Leave it out, or send

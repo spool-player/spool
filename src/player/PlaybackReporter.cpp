@@ -241,8 +241,9 @@ void PlaybackReporter::sayReached(const ReportPtr& report)
         return;
     emit reached({ session.itemId, report->movedAtMs, report->movedToTicks,
                      session.runtimeTicks > 0 ? session.runtimeTicks : session.report.runtimeTicks, report->watched,
-                     { report->known.played, report->known.resumeTicks, session.datePlayed, report->stopTold } },
-        report->kept && !report->active ? report->id : 0);
+                     { report->known.played, report->known.resumeTicks, session.datePlayed, report->stopTold,
+                         report->stopTold ? QDateTime::currentMSecsSinceEpoch() : 0 } },
+        report->kept && !report->active ? report->id : 0, report->active ? 0 : session.report.deviceAtMs);
 }
 
 void PlaybackReporter::loseStop(const ReportPtr& report)
@@ -257,7 +258,7 @@ void PlaybackReporter::loseStop(const ReportPtr& report)
             ended.resumeTicks = normalizedResumeTicks(report->stopPositionTicks, session.runtimeTicks);
     }
     if (std::exchange(report->watched, false) || report->kept)
-        emit stopLost(session.itemId, report->id, report->known, ended);
+        emit stopLost(session.itemId, report->id, report->known, ended, session.report.deviceAtMs);
     finishStop(report);
 }
 
@@ -270,7 +271,7 @@ void PlaybackReporter::finishStop(const ReportPtr& report)
         m_stopTails.remove(report->session.itemId);
     if (report->watched) {
         sayReached(report);
-        emit watchedPersistenceRequested(report->session.itemId, report->id);
+        emit watchedPersistenceRequested(report->session.itemId, report->id, report->session.report.deviceAtMs);
     }
     emit stopSettled(report->id);
     for (const auto& write : std::exchange(report->waiting, {}))

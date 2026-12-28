@@ -1663,17 +1663,22 @@ void cleanupIsRepeated(const QString& directory)
     connection.database.saveSetting(marker, "1");
     const auto credential = QDir(directory).filePath(
         "credentials/" + QCryptographicHash::hash(gone.toUtf8(), QCryptographicHash::Sha256).toHex());
-    require(QDir().mkpath(credential + "/in-the-way"), "the sign-in cannot be deleted");
+    require(QDir().mkpath(credential + "/in-the-way"), "a folder stands in the way of a credential file");
+    // A store such as Keychain can delete the sign-in despite the folder.
+    const bool blocked = !CredentialStore::remove(gone);
     {
         Window start(directory);
         // Credentials are deleted and saved in turn, so this comes after.
         const auto added = start.addFolder("third");
         SpoolTests::waitUntil([&] { return !CredentialStore::load(added).isEmpty(); }, "a later sign-in is stored");
         QCoreApplication::processEvents();
-        require(!QDir(progress(gone)).exists() && !start.saved(marker).isEmpty(),
-            "a sign-in that could not be deleted keeps the removal open");
+        require(!QDir(progress(gone)).exists(), "the progress folder is gone");
+        SpoolTests::waitUntil([&] { return start.saved(marker).isEmpty() != blocked; },
+            "only a sign-in that could not be deleted keeps the removal open");
     }
     require(QDir(credential).removeRecursively() && CredentialStore::save(gone, "{}"), "the sign-in can be deleted");
+    if (!blocked)
+        connection.database.saveSetting(marker, "1");
     Window start(directory);
     SpoolTests::waitUntil([&] { return start.saved(marker).isEmpty(); }, "a later start finishes it");
     require(CredentialStore::load(gone).isEmpty(), "and the sign-in is gone");
@@ -1688,8 +1693,10 @@ void refusedSignIns(const QString& directory)
         return QDir(directory).filePath(
             "credentials/" + QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex());
     };
-    const auto refuse = [&](const QString& id) {
-        require(QFile::remove(pathOf(id)) && QDir().mkpath(pathOf(id) + "/in-the-way"), "the store refuses a sign-in");
+    const auto obstruct = [&](const QString& id) {
+        const auto path = pathOf(id);
+        require((!QFile::exists(path) || QFile::remove(path)) && QDir().mkpath(path + "/in-the-way"),
+            "a folder stands in the way of a credential file");
     };
     const auto allow = [&](const QString& id, const QString& secret) {
         require(QDir(pathOf(id)).removeRecursively() && CredentialStore::save(id, secret), "it can be reached again");
@@ -1705,18 +1712,25 @@ void refusedSignIns(const QString& directory)
         return id;
     };
     const auto gone = add("first"), kept = add("second");
-    refuse(gone);
+    obstruct(gone);
+    const bool blockedRemoval = !CredentialStore::remove(gone);
+    if (!blockedRemoval)
+        allow(gone, "{}");
     window->remove(gone);
     const auto later = add("third"); // Stored in turn, so this comes after.
-    allow(gone, "{}");
-    const auto timers = window->registry.findChildren<QTimer *>(Qt::FindDirectChildrenOnly);
-    require(std::ranges::any_of(timers, &QTimer::isActive), "a removed sign-in that is still there is not forgotten");
-    for (auto *timer : timers)
-        QMetaObject::invokeMethod(timer, "timeout");
+    if (blockedRemoval) {
+        allow(gone, "{}");
+        const auto timers = window->registry.findChildren<QTimer *>(Qt::FindDirectChildrenOnly);
+        require(
+            std::ranges::any_of(timers, &QTimer::isActive), "a removed sign-in that is still there is not forgotten");
+        for (auto *timer : timers)
+            QMetaObject::invokeMethod(timer, "timeout");
+    }
     SpoolTests::waitUntil([&] { return CredentialStore::load(gone).isEmpty(); }, "it goes without a new start");
 
     const auto before = CredentialStore::load(kept);
-    refuse(kept);
+    obstruct(kept);
+    const bool blockedSave = !CredentialStore::save(kept, before);
     renew(*window, kept, "renewed");
     renew(*window, later, "renewed");
     // No event is handled here, so this window has not heard of the failure.
@@ -1725,7 +1739,8 @@ void refusedSignIns(const QString& directory)
     const auto lock = QDir(directory).filePath("credentials.lock");
     require(CredentialStore::load(later).contains("renewed") && FileLock(lock).take(10000) == FileLock::State::Mine,
         "the store has answered");
-    allow(kept, before);
+    if (blockedSave)
+        allow(kept, before);
     window.reset();
     require(CredentialStore::load(kept).contains("renewed"), "a renewed sign-in is saved as Spool closes");
 

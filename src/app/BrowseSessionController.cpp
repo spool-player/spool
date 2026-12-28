@@ -247,6 +247,7 @@ void BrowseSessionController::resetPaging(const QString& cacheKey)
     m_pageSize = 0;
     m_nextCursor.reset();
     m_seenCursors.clear();
+    m_emptyPages = 0;
     resetSparseState();
     emit pagingChanged();
 }
@@ -304,7 +305,8 @@ void BrowseSessionController::beginSparseListing(const PagedMovieItems& page)
     m_blockSize = std::max(1, page.limit > 0 ? page.limit : static_cast<int>(page.items.size()));
     m_items.beginSparse(page.totalRecordCount);
     m_items.setRows(page.startIndex, page.items);
-    m_loadedBlocks[page.startIndex - page.startIndex % m_blockSize] = ++m_useClock;
+    if (!page.items.empty())
+        m_loadedBlocks[page.startIndex - page.startIndex % m_blockSize] = ++m_useClock;
     m_index.reset(page.totalRecordCount, sortDescending());
     observeRows(page.startIndex, page.items);
     qInfo() << "browse page: sparse listing" << "rows=" << page.totalRecordCount << "block=" << m_blockSize;
@@ -319,8 +321,11 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
     applyTimer.start();
     if (!append && missingFirstPage(page))
         throw std::runtime_error("invalid_pagination");
+    if (!append || !page.items.empty())
+        m_emptyPages = 0;
     if (!page.exhausted
-        && (!page.nextCursor || page.nextCursor->isEmpty() || (append && m_seenCursors.contains(*page.nextCursor)))) {
+        && (!page.nextCursor || page.nextCursor->isEmpty() || (append && m_seenCursors.contains(*page.nextCursor))
+            || (page.items.empty() && ++m_emptyPages > 8))) {
         m_loadingMore = false;
         m_hasMore = false;
         emit pagingChanged();
@@ -335,13 +340,18 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
 
     observeFilterFacets(page.items);
 
-    const bool sparseListing = !append && page.seekable && page.startIndex == 0 && supportsSparse(m_descriptor.kind)
+    // A filtered or capped opening page has only proved its cursor. A
+    // claimed total alone cannot put the missing titles at known offsets.
+    const bool sparseListing = !append && page.seekable && !page.exhausted && page.startIndex == 0
+        && supportsSparse(m_descriptor.kind) && !page.items.empty() && int(page.items.size()) >= page.limit
         && page.totalRecordCount > static_cast<int>(page.items.size());
     if (sparseListing) {
         // A refresh of the same listing keeps the rows already loaded, until
         // stale ones on screen have their replacements.
-        if (m_items.isSparse() && m_items.rowCount() == page.totalRecordCount && m_cacheKey == cacheKey) {
+        if (m_items.isSparse() && m_items.rowCount() == page.totalRecordCount && m_cacheKey == cacheKey
+            && m_blockSize == page.limit) {
             m_items.setRows(0, page.items);
+            m_loadedBlocks[0] = ++m_useClock;
             m_staleBlocks.erase(0);
             observeRows(0, page.items);
         } else {
@@ -360,6 +370,9 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
         scheduleMissing();
         return;
     }
+
+    if (!append && m_items.isSparse())
+        resetSparseState();
 
     // A file split into several items is one row, across a page boundary
     // too. Offsets and totals still count provider items.
@@ -413,18 +426,64 @@ void BrowseSessionController::applyBlock(int start, const PagedMovieItems& page,
 {
     m_pendingBlocks.erase(std::remove(m_pendingBlocks.begin(), m_pendingBlocks.end(), start), m_pendingBlocks.end());
     m_abandonedBlocks.erase(start);
-    m_blockFailures.erase(start);
     if (!m_items.isSparse() || cacheKey != m_cacheKey)
         return;
+    const bool removedTail = page.items.empty() && page.exhausted && page.totalRecordCount >= 0
+        && page.totalRecordCount <= start && page.totalRecordCount < m_items.rowCount();
+    if (removedTail && page.totalRecordCount == 0) {
+        setPage({}, cacheKey, false);
+        return;
+    }
+    if (page.items.empty() && !removedTail) {
+        blockFailed(start);
+        return;
+    }
+    m_blockFailures.erase(start);
+    const int total = page.totalRecordCount > 0 ? page.totalRecordCount : m_items.rowCount();
+    const int expected = std::min(m_blockSize, total - start);
+    // A complete last block need not advertise any further jumps.
+    const bool tail = page.exhausted && total == m_items.rowCount() && int(page.items.size()) == total - start;
+    if (!removedTail && !tail && (!page.seekable || expected <= 0 || int(page.items.size()) < expected)) {
+        // Offsets no longer describe this listing. Keep a contiguous
+        // prefix only. Beyond a gap the opening cursor is the last one
+        // we can trust, even if a far-away block arrived first.
+        auto prefix = m_items.loadedRange(0, start - 1);
+        PagedMovieItems dense;
+        dense.limit = m_blockSize;
+        dense.totalRecordCount = total;
+        if (int(prefix.size()) == start) {
+            dense.items = std::move(prefix);
+            dense.items.insert(dense.items.end(), page.items.begin(), page.items.end());
+            dense.nextCursor = page.nextCursor;
+            dense.exhausted = page.exhausted;
+        } else {
+            // A size change may have restarted the listing at a later block.
+            // Keep the visible rows while the opening page is fetched again.
+            if (!m_items.isLoaded(0)) {
+                emit refreshRequested();
+                return;
+            }
+            dense.items = m_items.loadedRange(0, m_blockSize - 1);
+            dense.nextCursor = m_nextCursor;
+            dense.exhausted = !m_nextCursor;
+        }
+        setPage(dense, cacheKey, false);
+        return;
+    }
     observeFilterFacets(page.items);
     if (page.totalRecordCount > 0 && page.totalRecordCount != m_items.rowCount()) {
         // The library changed underneath; start the listing over from here.
         qInfo() << "browse page: sparse listing changed size" << m_items.rowCount() << "->" << page.totalRecordCount;
         PagedMovieItems restart = page;
         restart.startIndex = start;
+        const int first = std::min(m_viewFirst, total - 1);
+        const int last = std::min(m_viewLast, total - 1);
         beginSparseListing(restart);
+        m_viewFirst = first;
+        m_viewLast = last;
         m_totalCount = page.totalRecordCount;
         m_nextStartIndex = page.totalRecordCount;
+        scheduleMissing();
         emit pagingChanged();
         return;
     }
@@ -504,7 +563,7 @@ void BrowseSessionController::indexFailed(const QString& cacheKey)
 
 void BrowseSessionController::setExactIndex(const std::vector<BrowseIndexEntry>& entries, const QString& cacheKey)
 {
-    if (cacheKey != m_cacheKey || !alphabetical())
+    if (cacheKey != m_cacheKey || !alphabetical() || !m_items.isSparse())
         return;
     if (!entries.empty()) {
         m_index.setExact(entries);

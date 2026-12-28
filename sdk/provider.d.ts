@@ -40,12 +40,17 @@ export interface HttpOptions {
     method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     headers?: Record<string, string>;
     body?: string;
+    /** Since Spool 0.13, false forbids transport replay, including on the source host.
+     *  True cannot enable retries for a write. */
+    retry?: boolean;
     /** httpMetadata: at most 16 response header names; never Set-Cookie. */
     responseHeaders?: string[];
 }
 /** Redirects are not followed: `status` is 3xx and `location` is set. */
 export interface HttpResponse {
     status: number; body: string; location?: string;
+    /** Since Spool 0.13, device UTC epoch milliseconds when the final headers arrived, if known. */
+    receivedAt?: number;
     /** Requested lowercase names only, bounded to 64 KiB; absent unless requested. */
     headers?: Record<string, string>;
 }
@@ -115,7 +120,8 @@ export interface SourceHost extends ProviderHost {
 }
 
 /**
- * Given to each operation; its requests are cancelled with it. Sockets are
+ * Since Spool 0.13 pending calls reject with the string action_cancelled on
+ * cancellation or operation_timeout at the operation deadline. Sockets are
  * source-level services only: operations cannot open them.
  */
 export interface OperationHost extends ProviderHost {
@@ -159,7 +165,8 @@ export type CreateSource = (configuration: Record<string, Value>, host: SourceHo
 export type Operation<A, R> = (args: A, host: OperationHost) => R | Promise<R>;
 
 export interface Page { items: Item[]; cursor: string | null; total?: number | null; exhausted: boolean;
-    /** `browse` only: this listing is positional. Spool may then ask for any row with `offset`, and `total` is exact. */
+    /** `browse` only. Set when every title has a stable `offset` and `total` is exact.
+     *  Since Spool 0.13 short pages continue by cursor. */
     seekable?: boolean }
 export interface PageArgs { cursor?: string; limit: number;
     /** Row to start at, sent instead of `cursor` only to a listing whose first page said `seekable: true`. */
@@ -601,8 +608,10 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
         { ended?: AccountIssue | false | null; userState?: UserState }>;
 
     favorite?: Operation<{ itemId: string; value: boolean }, {}>;
-    /** Marking unplayed also clears the resume position on the server. */
-    played?: Operation<{ itemId: string; value: boolean }, {}>;
+    /** Marking unplayed also clears the resume position on the server.
+     *  Since Spool 0.13 an automatic mark carries the stop's deviceAt in UTC epoch milliseconds.
+     *  Manual marks and unmarks omit it. */
+    played?: Operation<{ itemId: string; value: boolean; deviceAt?: number }, {}>;
     /**
      * Saves the resume position. `"0"` clears it on the server, taking the item out of the server's
      * continue-watching list, and must leave its played state unchanged. Spool's Clear progress and

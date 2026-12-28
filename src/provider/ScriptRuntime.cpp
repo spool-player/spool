@@ -265,6 +265,16 @@ namespace {
                 return module.createSource(configuration, sourceHost(bridge, device, capabilities));
             },
             call: function(source, method, args, operation, bridge, device, capabilities) {
+                // A retained host can outlive its QObject. Let a caller handle the
+                // rejection, but stop a poll that retries on every rejection.
+                let ended;
+                let lateCalls = 0;
+                operation.ended.connect(function(reason) { ended = reason; });
+                function request(start) {
+                    if (!ended) return promised(start);
+                    if (++lateCalls <= 4) return Promise.reject(ended);
+                    return new Promise(function() {});
+                }
                 const host = Object.freeze({
                     device: device,
                     capabilities: capabilities,
@@ -274,34 +284,38 @@ namespace {
                             bridge.log(level, typeof message === 'function' ? message() : message, fields);
                     },
                     http: function(url, options) {
-                        return promised(function(ok, no) { operation.http(String(url), options || {}, ok, no); });
+                        return request(function(ok, no) { operation.http(String(url), options || {}, ok, no); });
                     },
                     speedTest: function(options) {
-                        if (!options || typeof options.url !== 'string')
-                            return Promise.reject(new Error('request_denied'));
-                        return promised(function(ok, no) { operation.speedTest(options, ok, no); });
+                        return request(function(ok, no) {
+                            if (!options || typeof options.url !== 'string')
+                                return no(new Error('request_denied'));
+                            operation.speedTest(options, ok, no);
+                        });
                     },
                     delay: function(ms) {
-                        if (!Number.isInteger(ms) || ms < 0 || ms > 10000)
-                            return Promise.reject(new Error('timer_limit'));
-                        return promised(function(ok, no) { operation.delay(ms, ok, no); });
+                        return request(function(ok, no) {
+                            if (!Number.isInteger(ms) || ms < 0 || ms > 10000)
+                                return no(new Error('timer_limit'));
+                            operation.delay(ms, ok, no);
+                        });
                     },
                     discover: function(options) {
                         options = options || {};
-                        return promised(function(ok, no) {
+                        return request(function(ok, no) {
                             operation.discover(options.port | 0, String(options.message || ''),
                                 options.timeout === undefined ? 1500 : options.timeout | 0, ok, no);
                         });
                     },
                     probeLocalHttp: function(options) {
-                        return promised(function(ok, no) { operation.probeLocalHttp(options || {}, ok, no); });
+                        return request(function(ok, no) { operation.probeLocalHttp(options || {}, ok, no); });
                     },
                     emit: function(type, payload) { bridge.emitEvent(String(type), payload); }
                 });
                 try {
                     Promise.resolve(source[method](args, host)).then(
-                        function(value) { operation.resolve(value); },
-                        function(error) { operation.reject(error); });
+                        function(value) { if (!ended) operation.resolve(value); },
+                        function(error) { if (!ended) operation.reject(error); });
                 } catch (error) { operation.reject(error); }
             }
         };
@@ -633,8 +647,7 @@ private:
         } catch (const std::exception& error) {
             return sink->reject(error.what());
         }
-        auto *running = new ScriptOperation(
-            source.host->access(), sink, operation.scope, this, method == QStringLiteral("activate"));
+        auto *running = new ScriptOperation(source.host->access(), sink, operation.scope, this, method);
         source.operations.insert(running);
         ++m_activeOperations;
         connect(running, &QObject::destroyed, this,

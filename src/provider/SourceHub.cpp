@@ -759,6 +759,7 @@ void SourceHub::addSource(Provider *provider)
             auto entry = m_entries.find(prefixOf(accountId));
             if (entry != m_entries.end()) {
                 entry->speedState = Entry::SpeedState::Pending;
+                entry->speedTestRequested = false;
                 entry->measuredBitrate = 0;
             }
             pushPlaybackContext();
@@ -1599,12 +1600,27 @@ void SourceHub::setPlaybackActive(bool active)
     emit streamingQualityChanged();
 }
 
+void SourceHub::setMetered(bool metered)
+{
+    if (std::exchange(m_metered, metered) == metered)
+        return;
+    if (metered && !m_speedTestAccount.isEmpty() && !m_entries.value(prefixOf(m_speedTestAccount)).speedTestRequested)
+        cancelSpeedTest();
+    if (!metered && !m_playbackActive && m_speedTestAccount.isEmpty())
+        m_speedTestTimer.start(0);
+    emit streamingQualityChanged();
+}
+
 void SourceHub::refreshSpeedTests()
 {
     cancelSpeedTest();
-    for (Entry& entry : m_entries)
+    for (Provider *provider : sources()) {
+        if (!provider->capabilities().testFlag(Provider::SpeedTest))
+            continue;
+        Entry& entry = m_entries[prefixOf(provider->id())];
         entry.speedState = Entry::SpeedState::Pending;
-    m_explicitSpeedTest = true;
+        entry.speedTestRequested = true;
+    }
     m_speedTestTimer.start(0);
     emit streamingQualityChanged();
 }
@@ -1618,7 +1634,7 @@ void SourceHub::startNextSpeedTest()
             continue;
         const QString account = provider->id();
         Entry& entry = m_entries[prefixOf(account)];
-        if (entry.speedState != Entry::SpeedState::Pending)
+        if (entry.speedState != Entry::SpeedState::Pending || (m_metered && !entry.speedTestRequested))
             continue;
         entry.speedState = Entry::SpeedState::Running;
         m_speedTestAccount = account;
@@ -1630,6 +1646,7 @@ void SourceHub::startNextSpeedTest()
             m_speedTestAccount.clear();
             auto entry = m_entries.find(prefixOf(account));
             if (entry != m_entries.end()) {
+                entry->speedTestRequested = false;
                 const bool valid = m_registry->recordSpeedTest(account, result);
                 const auto profile = m_registry->playbackNetworkProfile(account);
                 entry->speedState = valid ? Entry::SpeedState::Complete : Entry::SpeedState::Failed;
@@ -1646,7 +1663,6 @@ void SourceHub::startNextSpeedTest()
             finish, [finish](const std::exception_ptr&) { finish({}); }, "provider speed test");
         return;
     }
-    m_explicitSpeedTest = false;
 }
 
 QString SourceHub::speedDescription(const Entry& entry) const
@@ -1656,6 +1672,8 @@ QString SourceHub::speedDescription(const Entry& entry) const
         detail = tr("Measured limit: %1").arg(formatBitrate(entry.measuredBitrate));
     if (entry.speedState == Entry::SpeedState::Running)
         return detail.isEmpty() ? tr("Measuring connection speed…") : tr("%1 · Measuring…").arg(detail);
+    if (entry.speedState == Entry::SpeedState::Pending && m_metered && !entry.speedTestRequested)
+        return tr("Spool skips automatic tests on this network to save data.");
     if (entry.speedState == Entry::SpeedState::Pending && m_playbackActive)
         return detail.isEmpty() ? tr("Speed test deferred until playback stops") : detail;
     if (entry.speedState == Entry::SpeedState::Pending)
@@ -2592,10 +2610,10 @@ QCoro::Task<void> SourceHub::setItemFavorite(QString itemId, bool favorite)
         co_await provider->itemState()->setItemFavorite(rawId(itemId), favorite);
 }
 
-QCoro::Task<void> SourceHub::setItemPlayed(QString itemId, bool played)
+QCoro::Task<void> SourceHub::setItemPlayed(QString itemId, bool played, qint64 deviceAtMs)
 {
     if (Provider *provider = owner(itemId); provider && provider->itemState())
-        co_await provider->itemState()->setItemPlayed(rawId(itemId), played);
+        co_await provider->itemState()->setItemPlayed(rawId(itemId), played, deviceAtMs);
 }
 
 QCoro::Task<void> SourceHub::setItemPlaybackPosition(QString itemId, qint64 positionTicks)

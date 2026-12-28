@@ -850,9 +850,35 @@ QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(BrowseDescriptor 
         if (scope.isEmpty())
             scope = browseJumpScope(startIndex);
     }
-    ProviderMediaPage page = co_await listPage(operation, std::move(args), limit, std::move(cursor), std::move(scope));
-    if (!page.exhausted && (!page.cursor || page.cursor->isEmpty()))
-        throw std::runtime_error("invalid_pagination");
+    const bool jump = args.contains(QStringLiteral("offset"));
+    const QPointer<PortableProvider> guard(this);
+    ProviderMediaPage page = co_await listPage(operation, args, limit, std::move(cursor), scope);
+    // A jump addresses one fixed window. Follow the provider's cursor
+    // inside it, keeping the jump's cancellation scope and never asking
+    // past the next block. A filtered page can withdraw positional access.
+    // An empty page offers the grid no row to scroll to for more. Walk
+    // these here too, before any local filter gets the result.
+    if (jump || page.items.empty() || page.seekable) {
+        args.remove(QStringLiteral("offset"));
+        QSet<QString> seen;
+        int empty = 0;
+        while (!page.exhausted && int(page.items.size()) < limit && (jump || page.seekable || page.items.empty())) {
+            if (!guard)
+                throw std::runtime_error("source_unavailable");
+            if (!page.cursor || page.cursor->isEmpty() || seen.contains(*page.cursor))
+                throw std::runtime_error("invalid_pagination");
+            seen.insert(*page.cursor);
+            auto next = co_await listPage(operation, args, limit - int(page.items.size()), page.cursor, scope);
+            empty = next.items.empty() ? empty + 1 : 0;
+            if (empty > 8)
+                throw std::runtime_error("invalid_pagination");
+            page.seekable = page.seekable && next.seekable && page.total == next.total;
+            page.items.insert(page.items.end(), std::make_move_iterator(next.items.begin()),
+                std::make_move_iterator(next.items.end()));
+            page.cursor = std::move(next.cursor);
+            page.exhausted = next.exhausted;
+        }
+    }
     const int count = static_cast<int>(page.items.size());
     const int total = page.total ? static_cast<int>(*page.total) : startIndex + count + (page.exhausted ? 0 : 1);
     PagedMovieItems result { std::move(page.items), total, startIndex, limit, std::move(page.cursor), page.exhausted };
@@ -936,15 +962,12 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchLatestItems(QString p
     auto items = co_await list(
         QStringLiteral("latest"), { { QStringLiteral("parentId"), parentId } }, limit, {}, &unsupported);
     // A Home-only library is only ever seen as this row, so a source without
-    // `latest` fills it from the first page of the library's own listing, in
-    // the source's order.
+    // `latest` fills it from the library's own listing in the source's order.
     if (!unsupported || limit <= 0 || !guard || !m_homeOnlyLibraries.contains(parentId))
         co_return items;
-    ProviderMediaPage page = co_await listPage(QStringLiteral("browse"),
-        { { QStringLiteral("parentId"), parentId },
-            { QStringLiteral("collectionType"), m_homeOnlyLibraries.value(parentId) } },
-        std::min(limit, 100), std::nullopt);
-    co_return std::move(page.items);
+    const QVariantMap args { { QStringLiteral("parentId"), parentId },
+        { QStringLiteral("collectionType"), m_homeOnlyLibraries.value(parentId) } };
+    co_return co_await list(QStringLiteral("browse"), args, limit);
 }
 
 QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSimilarItems(QString itemId, int limit, QString scope)
@@ -1091,10 +1114,12 @@ QCoro::Task<void> PortableProvider::setItemFavorite(QString itemId, bool favorit
         QStringLiteral("favorite"), { { QStringLiteral("itemId"), itemId }, { QStringLiteral("value"), favorite } });
 }
 
-QCoro::Task<void> PortableProvider::setItemPlayed(QString itemId, bool played)
+QCoro::Task<void> PortableProvider::setItemPlayed(QString itemId, bool played, qint64 deviceAtMs)
 {
-    co_await call(
-        QStringLiteral("played"), { { QStringLiteral("itemId"), itemId }, { QStringLiteral("value"), played } });
+    QVariantMap args { { QStringLiteral("itemId"), itemId }, { QStringLiteral("value"), played } };
+    if (played && deviceAtMs > 0 && deviceAtMs <= 9'007'199'254'740'991LL)
+        args.insert(QStringLiteral("deviceAt"), static_cast<double>(deviceAtMs));
+    co_await call(QStringLiteral("played"), args);
 }
 
 QCoro::Task<void> PortableProvider::setItemPlaybackPosition(QString itemId, qint64 positionTicks)

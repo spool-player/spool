@@ -3,7 +3,7 @@
 #include <QDebug>
 
 #ifdef Q_OS_ANDROID
-#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QJniObject>
 #include <QPointer>
 #include <QtCore/qnativeinterface.h>
@@ -22,9 +22,16 @@ void watchNetworkInUse(QObject *context, std::function<void(bool metered)> chang
 {
     watcher = context;
     networkChanged = std::move(changed);
-    const QJniObject activity = QNativeInterface::QAndroidApplication::context();
-    networkChanged(QJniObject::callStaticMethod<jboolean>(
-        "com/sachk/spool/NetworkInUse", "watch", "(Landroid/content/Context;)Z", activity.object<jobject>()));
+    const auto watch = [] {
+        const QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        networkChanged(QJniObject::callStaticMethod<jboolean>(
+            "com/sachk/spool/NetworkInUse", "watch", "(Landroid/content/Context;)Z", activity.object<jobject>()));
+    };
+    QObject::connect(qGuiApp, &QGuiApplication::applicationStateChanged, context, [watch](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive)
+            watch();
+    });
+    watch();
 }
 #else
 void watchNetworkInUse(QObject *context, std::function<void(bool metered)> changed)

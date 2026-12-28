@@ -1021,7 +1021,7 @@ QCoro::Task<void> LocalProvider::setItemFavorite(QString itemId, bool favorite)
     co_return;
 }
 
-QCoro::Task<void> LocalProvider::setItemPlayed(QString itemId, bool played)
+QCoro::Task<void> LocalProvider::setItemPlayed(QString itemId, bool played, qint64)
 {
     if (Record *entry = record(itemId)) {
         entry->item.played = played;

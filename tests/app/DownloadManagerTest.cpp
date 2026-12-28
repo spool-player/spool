@@ -954,6 +954,7 @@ export function createSource(config, sourceHost) {
     }
     {
         using Medium = QNetworkInformation::TransportMedium;
+        require(mayCostData(Medium::WiFi, true, true), "metered Wi-Fi also waits for permission");
         require(mayCostData(Medium::Unknown, false, true), "a phone takes a network without a name for mobile data");
         require(!mayCostData(Medium::Unknown, false, false) && mayCostData(Medium::Unknown, true, false),
             "anything else goes by its price");

@@ -13,6 +13,7 @@
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformCapabilities.h"
 #include "platform/PlatformPaths.h"
+#include "platform/android/AndroidVideoPause.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
 #include "player/PlayQueueController.h"
@@ -962,6 +963,61 @@ struct PlayerControllerTestAccess {
         SpoolTests::require(handle && mpv_get_property(handle, "demuxer-max-bytes", MPV_FORMAT_INT64, &bytes) >= 0,
             "the active core reports its forward cache limit");
         return bytes;
+    }
+
+    static void runIdleMemoryContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        using WindowSystem = QWindowSystemInterface;
+        require(!player.m_idleStreamingMemoryTimer.isActive(), "a hidden window has no idle memory timer");
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+        require(!player.m_memorySamplePending, "activation alone cannot sample a hidden window");
+        window.show();
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+        require(player.m_idleStreamingMemoryTimer.isActive() && player.m_memorySamplePending,
+            "a visible active window samples immediately and starts the idle timer");
+        SpoolTests::waitUntil([&] { return !player.m_memorySamplePending; }, "the first idle sample returns");
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationInactive);
+        require(!player.m_idleStreamingMemoryTimer.isActive(), "the idle timer stops in the background");
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+        require(player.m_idleStreamingMemoryTimer.isActive() && player.m_memorySamplePending,
+            "returning to the foreground takes a sample without waiting five seconds");
+        window.hide();
+        require(!player.m_idleStreamingMemoryTimer.isActive(), "hiding the window stops idle samples");
+    }
+
+    static void runCacheLogContract(NativeAppWindow& window, const QString& film)
+    {
+        using SpoolTests::require;
+        constexpr qint64 mib = 1024LL * 1024;
+        PlayerController player(&window, nullptr, nullptr, {});
+        static std::atomic_int reports;
+        reports = 0;
+        const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& message) {
+            if (message.startsWith(QLatin1String("player: demuxer cache target")))
+                ++reports;
+        });
+        player.applyDemuxerCacheTarget({ 100 * mib, 40 * mib }, false);
+        player.applyDemuxerCacheTarget({ 101 * mib, 40 * mib }, false);
+        player.applyDemuxerCacheTarget({ 124 * mib, 49 * mib }, false);
+        require(reports == 1 && player.m_activeDemuxerTarget.forwardBytes == 124 * mib,
+            "small changes update the cache without filling the log");
+        player.applyDemuxerCacheTarget({ 125 * mib, 40 * mib }, false);
+        require(reports == 2, "a quarter increase since the last report is logged");
+        player.applyDemuxerCacheTarget({ 125 * mib, 30 * mib }, false);
+        require(reports == 3, "a quarter decrease in the back cache is logged");
+        player.m_memoryProbe = [] { return PlatformStreamingMemoryState {}; };
+        player.updateStreamingMemoryGrant();
+        const int before = reports;
+        PlaybackSession session;
+        session.url = QUrl::fromLocalFile(film).toString();
+        session.itemId = QStringLiteral("cache-log");
+        session.itemType = QStringLiteral("Audio");
+        player.play(session);
+        qInstallMessageHandler(previous);
+        require(reports == before + 1, "playback logs its cache target once even when unchanged");
+        player.stop();
     }
 
     static void runCacheContract(NativeAppWindow& window)
@@ -3243,6 +3299,11 @@ void looseFilesPlayAsWhatTheyHold(const QString& directory, NativeAppWindow& win
         "54IVfKOLgQAAAAAAAbZfAjccU7trl7+E0Vo0b7uPs4EAt4r3gQHxggG88IEJ");
     PlayerController player(&window, nullptr, nullptr, {});
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    using WindowSystem = QWindowSystemInterface;
+    const auto restore = qScopeGuard(
+        [] { WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive); });
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+    watchAndroidVideo(player);
     player.playLocalFiles({ copy(QStringLiteral("named-song.wav"), song), copy(QStringLiteral("a-film.mkv"), film),
         copy(QStringLiteral("song-without-a-suffix"), song) });
     require(player.mediaKind() == QLatin1String("audio"), "a file with an audio file's name opens as music");
@@ -3260,8 +3321,18 @@ void looseFilesPlayAsWhatTheyHold(const QString& directory, NativeAppWindow& win
             message);
     };
     waitUntil([&] { return player.fileLoaded(); }, "the first loose file loads");
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationHidden);
+    require(!player.pauseRequested(), "a song continues behind the lock screen");
     plays(1, "video", "a film after a song plays as video");
+    require(player.pauseRequested(), "the film after the song waits behind the lock screen");
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+    player.setPaused(false);
     plays(2, "audio", "a song plays as music whatever it is called");
+    player.stop();
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationSuspended);
+    player.playLocalFiles({ QUrl::fromLocalFile(directory + QStringLiteral("/a-film.mkv")) });
+    require(player.pauseRequested(), "a new film also starts paused while hidden");
+    waitUntil([&] { return player.fileLoaded() && player.paused(); }, "the film stays paused when loaded");
     player.stop();
     player.teardownMpv();
 }
@@ -3514,8 +3585,19 @@ void linkTitlesHoldNoCredentials(const QString& directory, NativeAppWindow& wind
     waitUntil([&] { return player.fileLoaded() || !player.errorText().isEmpty(); }, "an unnamed link plays");
     player.stop();
     player.teardownMpv();
+    const auto local = audioSession(directory, QStringLiteral("family-recording"), 20);
+    player.playLocalFiles({ QUrl(local.url) });
+    waitUntil([&] { return player.fileLoaded() || !player.errorText().isEmpty(); }, "the local song opens");
+    require(player.fileLoaded(), qPrintable(player.errorText()));
+    player.stop();
+    player.teardownMpv();
     qInstallMessageHandler(forward);
     const std::lock_guard lock(logMutex);
+    const auto openings = logged.filter(QStringLiteral("player: play requested"));
+    require(!openings.isEmpty() && openings.last().contains(QStringLiteral("mediaKind="))
+            && openings.last().contains(QStringLiteral("method="))
+            && !Spool::sanitizedLogMessage(openings.last(), false).contains(QStringLiteral("family-recording")),
+        "the opening log line keeps a local filename private");
     require(!logged.isEmpty() && logged.filter(QStringLiteral("private-")).isEmpty(),
         "the log holds no part of a link that may be a credential");
 }
@@ -5225,6 +5307,10 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runPreconnectContract(window);
     PlayerControllerTestAccess::runUnconfirmedStartContract(
         window, QUrl(audioSession(directory.path(), QStringLiteral("unconfirmed-start"), 20).url).toLocalFile());
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    PlayerControllerTestAccess::runIdleMemoryContract(window);
+#endif
+    PlayerControllerTestAccess::runCacheLogContract(window, silence);
     PlayerControllerTestAccess::runCacheContract(window);
     PlayerControllerTestAccess::runMemorySampleContract(window);
     PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(window, directory.path());

@@ -26,6 +26,8 @@ Item {
     property bool selectionShown: highlighted && Metrics.keyboardFocusActive
     property bool actionable: true
     property bool pointerActivationEnabled: true
+    // A hold can still open the same menu when a tap would do something new.
+    property var holdKey
     property int labelElide: Text.ElideRight
     // Rows are sized for a remote by default. A pointer opens the same menu as
     // a dropdown beside its button, where that scale reads as oversized and
@@ -365,7 +367,15 @@ Item {
         onActivated: root.activated()
         longPressThreshold: Metrics.longPressSeconds
         // A finger that stopped a coasting list holds nothing yet.
-        onLongPressed: if (!scrolling && sameActivation())
-                           root.held()
+        property var pressedHoldKey
+        onPressedChanged: if (pressed)
+                              pressedHoldKey = root.holdKey
+        onLongPressed: {
+            // The delegate can move away while the finger stays still.
+            if (scrolling || !root.contains(root.mapFromItem(null, point.scenePosition)))
+                return
+            if (pressedHoldKey === undefined ? sameActivation() : pressedHoldKey === root.holdKey)
+                root.held()
+        }
     }
 }

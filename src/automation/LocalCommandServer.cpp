@@ -182,6 +182,13 @@ LocalCommandServer::LocalCommandServer(AppController *app, RouterController *rou
     , m_sources(sources)
     , m_openRequests(openRequests)
 {
+    const auto shutdown = [this] {
+        stop();
+        if (m_openRequests)
+            m_openRequests->discard();
+    };
+    connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, shutdown);
+    connect(window, &NativeAppWindow::closeRequested, this, shutdown);
     m_inputClock.start();
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
     m_server.setMaxPendingConnections(8);
@@ -837,8 +844,12 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
         const QByteArray activationToken = args.value(QStringLiteral("activationToken")).toString().toUtf8();
         if (!activationToken.isEmpty())
             qputenv("XDG_ACTIVATION_TOKEN", activationToken);
+        // A close during the collection interval drops the socket instead.
+        // The sender can then open the files once the old window is gone.
+        connect(
+            m_openRequests, &OpenRequests::taken, socket, [done] { done({ { QStringLiteral("accepted"), true } }); },
+            Qt::SingleShotConnection);
         m_window->bringToFront();
-        done({ { QStringLiteral("accepted"), true } });
         return;
     }
     if (!m_app->initialized()) {

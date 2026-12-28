@@ -21,6 +21,12 @@ export function createSource(config) {
         source[operation] = function(args) {
             calls.push({operation, args});
             const rule = rules[operation] || {};
+            if (rule.windows) {
+                const key = args.cursor || 'first';
+                if (args.cursor && args.offset !== undefined) throw new Error('offset_with_cursor');
+                if (!rule.windows[key]) throw new Error('invalid_cursor');
+                return rule.windows[key];
+            }
             if (rule.nonFiniteGain) return {url: 'https://fixture.invalid/file', loudness: {trackGainDb: Infinity}};
             if (rule.error) throw new Error(rule.error);
             if (rule.reject) return Promise.reject(rule.reject);

@@ -40,7 +40,8 @@ SPOOL_TEST_MAIN("open-hand-off")
 
     OpenRequests requests;
     QList<QVariantList> received;
-    QObject::connect(&requests, &OpenRequests::arrived, &app, [&] { received.append(requests.take()); });
+    const auto intake
+        = QObject::connect(&requests, &OpenRequests::arrived, &app, [&] { received.append(requests.take()); });
     NativeAppWindow window(QStringLiteral("spool.open.unit"));
     LocalCommandServer server(nullptr, nullptr, &window, nullptr, nullptr, &requests);
 
@@ -117,7 +118,19 @@ SPOOL_TEST_MAIN("open-hand-off")
 
     require(launch(film, otherData.path(), 0ms) == HandOff::OpenHere && settle(3),
         "a launch with another data directory is another app");
-    server.stop();
+    // Close just before the shell can take the incoming files. A nested
+    // event loop during playback teardown can still serve a second socket.
+    QObject::disconnect(intake);
+    bool closing = false;
+    QObject::connect(&window, &NativeAppWindow::closeRequested, &app, [&] {
+        closing = true;
+        require(!registry.exists(running.value(QStringLiteral("instance")).toString() + QStringLiteral(".json")),
+            "the command server is unpublished before shutdown can process events");
+    });
+    QObject::connect(&requests, &OpenRequests::arrived, &app, [&] { emit window.closeRequested(); });
+    const auto interrupted = launch(film, data.path(), 0ms);
+    require(interrupted != HandOff::Delivered && closing && requests.take().isEmpty(),
+        "a launch gets no success until the shell has taken its files");
     first.reset();
     require(launch(film, data.path(), 0ms) == HandOff::OpenHere, "a closed app does not receive files");
 

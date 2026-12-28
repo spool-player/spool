@@ -63,8 +63,10 @@ PlayOutbox::PlayOutbox(
     m_retry.start(kRetryMs);
     connect(&m_retry, &QTimer::timeout, this, &PlayOutbox::send);
     connect(sources, &SourceHub::sourceAvailable, this, [this](const QString& account) {
-        if (const auto pause = m_pauses.find(account); pause != m_pauses.end())
-            *pause = { 0, std::min(pause->until, m_now() + kRetryAfterFailureMs) };
+        if (const auto pause = m_pauses.find(account); pause != m_pauses.end()) {
+            pause->ms = 0;
+            pause->until = std::min(pause->until, m_now() + kRetryAfterFailureMs);
+        }
         send();
     });
     connect(sources, &SourceHub::catalogueRead, this, [this](const QString& account) {
@@ -153,7 +155,7 @@ void PlayOutbox::load(const QVariantMap& values)
                 row.value(QStringLiteral("runtimeTicks")).toInteger(), row.value(QStringLiteral("played")).toBool(),
                 { known[0].isBool() ? std::optional(known[0].toBool()) : std::nullopt,
                     known[1].isDouble() ? std::optional(known[1].toInteger()) : std::nullopt, known[2].toString(),
-                    known[3].toBool() } };
+                    known[3].toBool(), known[4].toInteger() } };
             if (play.itemId.isEmpty())
                 continue;
             m_saved.push_back({ account.key(), play });
@@ -220,7 +222,7 @@ void PlayOutbox::save()
                             { QStringLiteral("known"),
                                 QJsonArray { play.known.played ? QJsonValue(*play.known.played) : QJsonValue(),
                                     play.known.resumeTicks ? QJsonValue(*play.known.resumeTicks) : QJsonValue(),
-                                    play.known.datePlayed, play.known.stopped } } });
+                                    play.known.datePlayed, play.known.stopped, play.known.stopAcceptedAtMs } } });
                 accounts.insert(entry.account, rows);
                 if (rows.isEmpty())
                     accounts.remove(entry.account);
@@ -335,11 +337,15 @@ QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vecto
         if (entry.account == account)
             plays.push_back(entry.play);
     std::ranges::stable_sort(plays, {}, &PastPlay::deviceAtMs);
+    // Give the plays behind a timeout the first turn, without filling a
+    // short last batch from the one that timed out.
+    const auto start = std::ranges::find(plays, m_pauses.value(account).resumeAt, &PastPlay::itemId);
+    const auto wrap = std::rotate(plays.begin(), start, plays.end());
     bool told = false, later = false;
     for (auto next = plays.begin(); guard && !later && next != plays.end();) {
         QVariantList rows;
         std::vector<PastPlay> batch;
-        while (next != plays.end() && batch.size() < 50) {
+        while (next != plays.end() && batch.size() < 50 && (next != wrap || batch.empty())) {
             const auto& play = *next++;
             if (!mayTell(play))
                 continue;
@@ -366,6 +372,9 @@ QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vecto
         try {
             reply = co_await m_sources->call(account, QStringLiteral("pastPlays"), args);
         } catch (const std::exception& error) {
+            if (guard
+                && UserErrorFormatter::classify(QString::fromUtf8(error.what())) == UserErrorFormatter::Family::Timeout)
+                m_pauses[account].resumeAt = next != plays.end() ? next->itemId : QString();
             if (offline(error))
                 throw;
             continue; // Keep this batch. The next may still succeed.
@@ -436,7 +445,12 @@ bool PlayOutbox::leadsOver(const PastPlay& play, const MovieItem& item) const
     if (!held.datePlayed.isEmpty() && held.datePlayed != known.datePlayed) {
         const auto at = QDateTime::fromString(held.datePlayed, Qt::ISODateWithMs);
         // The server's clock is known by the whole second, rounded down.
-        const qint64 played = play.deviceAtMs + m_sources->serverClockOffset(m_sources->ownerOf(play.itemId)) + 1000;
+        // A slow stop can itself have cleared the position after deviceAt.
+        // Only that cleared position gets the acknowledgement window.
+        const auto date = play.played && known.stopped && position == 0
+            ? std::max(play.deviceAtMs, known.stopAcceptedAtMs)
+            : play.deviceAtMs;
+        const qint64 played = date + m_sources->serverClockOffset(m_sources->ownerOf(play.itemId)) + 1000;
         return timeKnown(play) && at.isValid() && at.toMSecsSinceEpoch() < played;
     }
     if (!known.resumeTicks)

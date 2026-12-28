@@ -126,20 +126,27 @@ OverlayDialog {
     }
 
     // What a tap on a title does: the one thing its state asks for.
-    function activateJob(job) {
+    function jobAction(job) {
         const phase = DownloadStatus.phase(job)
         if (job.elsewhere)
-            return
+            return ""
         if (job.waiting === "signIn")
-            act("signIn", job)
-        else if (phase === "paused")
-            root.downloads.resume(job.id)
-        else if (phase === "failed" || job.state === "cancelled")
-            root.downloads.retry(job.id)
-        else if (phase === "done" && !job.missing)
-            play(job)
-        else if (rowMenus)
+            return "signIn"
+        if (phase === "paused")
+            return "resume"
+        if (phase === "failed" || job.state === "cancelled")
+            return "retry"
+        if (phase === "done" && !job.missing)
+            return "play"
+        return rowMenus ? "menu" : ""
+    }
+
+    function activateJob(job) {
+        const action = jobAction(job)
+        if (action === "menu")
             menuJobId = job.id
+        else if (action)
+            act(action, job)
     }
 
     // One of DownloadStatus.offers.
@@ -621,12 +628,13 @@ OverlayDialog {
             required property bool headed
             required property var record
             readonly property var modelData: record
+            readonly property bool activatesOnRelease: job
+            holdKey: job ? InputKeys.actionKey(null, "menu", true, modelData.id) : undefined
             function activationKey() {
                 if (!job)
                     return InputKeys.actionKey(modelData, [modelData.mode, modelData.path, modelData.label], actionable,
                                                root.itemId)
-                return InputKeys.actionKey(modelData, [DownloadStatus.phase(modelData), modelData.waiting,
-                                                       modelData.missing], !modelData.elsewhere, modelData.id)
+                return InputKeys.actionKey(null, root.jobAction(modelData), true, modelData.id)
             }
             readonly property bool active: !modelData.elsewhere && (modelData.state === "preparing" || modelData.state
                                                                     === "downloading")
@@ -680,7 +688,7 @@ OverlayDialog {
             IconButton {
                 id: rowMenuButton
                 function activationKey() {
-                    return downloadRow.activationKey()
+                    return downloadRow.holdKey
                 }
                 Accessible.ignored: !visible
                 objectName: "downloadRowMenuButton"

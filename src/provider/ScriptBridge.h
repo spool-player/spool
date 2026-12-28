@@ -112,7 +112,7 @@ struct ScriptAccess {
 
 class SpeedTest;
 
-// The scope of an operation whose failed requests are not tried again.
+// Skip delayed retries while keeping normal connection recovery for reads.
 inline constexpr QLatin1StringView SingleTryScope("single-try");
 
 // Native requests a JS caller owns: HTTP, timers and LAN discovery, all
@@ -120,13 +120,14 @@ inline constexpr QLatin1StringView SingleTryScope("single-try");
 class ScriptRequests final : public QObject {
     Q_OBJECT
 public:
-    ScriptRequests(ScriptAccess *access, QObject *parent, bool tryAgain = true);
+    enum class Replay { Reads, SingleTry, Never };
+    ScriptRequests(ScriptAccess *access, QObject *parent, Replay replay = Replay::Reads);
     ~ScriptRequests() override;
     void http(const QString& address, const QVariantMap& options, QJSValue resolve, QJSValue reject);
     void speedTest(const QVariantMap& options, QJSValue resolve, QJSValue reject);
     void delay(int milliseconds, QJSValue resolve, QJSValue reject);
     void discover(int port, const QString& message, int timeoutMs, QJSValue resolve, QJSValue reject);
-    void release();
+    void release(const char *code = nullptr);
     const char *networkCause() const
     {
         return m_networkCause;
@@ -142,14 +143,14 @@ private:
     void sendHttp(const std::shared_ptr<HttpCall>& call);
     void startQueuedHttp();
     ScriptAccess *m_access;
-    const bool m_tryAgain;
+    const Replay m_replay;
     const char *m_networkCause = nullptr;
-    QSet<QNetworkReply *> m_replies;
-    QSet<QTimer *> m_httpRetries;
+    QHash<QNetworkReply *, QJSValue> m_replies;
+    QHash<QTimer *, QJSValue> m_httpRetries;
     // Requests past the concurrency cap wait here, in order, and are dropped
     // with everything else on release.
     std::deque<std::shared_ptr<HttpCall>> m_queuedHttp;
-    QSet<QObject *> m_pending;
+    QHash<QObject *, QJSValue> m_pending;
     SpeedTest *m_speedTest = nullptr;
 };
 
@@ -158,7 +159,7 @@ class ScriptOperation final : public QObject {
     Q_OBJECT
 public:
     ScriptOperation(ScriptAccess *access, std::shared_ptr<ScriptResultSink> sink, QString scope, QObject *parent,
-        bool activationOperation = false);
+        const QString& method = {});
     ~ScriptOperation() override;
     const QString& scope() const
     {
@@ -173,8 +174,11 @@ public:
     Q_INVOKABLE void discover(int port, const QString& message, int timeoutMs, QJSValue resolve, QJSValue reject);
     Q_INVOKABLE void probeLocalHttp(const QVariantMap& options, QJSValue resolve, QJSValue reject);
 
+signals:
+    void ended(const QString& reason);
+
 private:
-    void release();
+    void release(const char *reason = "action_cancelled");
     ScriptAccess *m_access;
     std::shared_ptr<ScriptResultSink> m_sink;
     QString m_scope;
