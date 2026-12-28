@@ -1516,6 +1516,39 @@ void quitting(QGuiApplication& application)
     require(server.items["m4"].played && server.items["m5"].played, "and the server holds both as watched");
 }
 
+// A phone may end Spool in the background without another word.
+void endedInBackground(QGuiApplication& application)
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForSavedSignIn();
+    const auto leave = [&](const QString& film) {
+        server.items[film] = { 10 * kSecond };
+        server.refuses = { { "progress", 503 } };
+        run.watchSome(run.id(film));
+        // A jump counts once the film plays on from it.
+        waitUntil([&] { return run.player->sampledPositionSeconds().value_or(0) >= 31; }, "it plays on");
+        run.player->setPaused(true);
+        emit application.applicationStateChanged(Qt::ApplicationSuspended);
+        waitUntil([&] { return run.waiting() == QStringList { film }; }, "a place nobody has heard of is kept");
+        require(run.player->sessionActive(), "without a stop");
+    };
+    leave("m1");
+    server.refuses = {};
+    waitUntil([&] { return run.waiting().isEmpty(); }, "the server hears of it after all");
+    require(server.items["m1"].position >= 30 * kSecond && server.writes.isEmpty(), "from its own report");
+    run.player->stop();
+    waitUntil([&] { return server.writes == QStringList { "stop:m1" }; }, "the film is closed");
+    server.writes.clear();
+    leave("m2");
+    // The next start finds only what was saved: the first never says that it stopped.
+    Run next(directory, server);
+    waitUntil([&] { return next.waiting().isEmpty(); }, "the next start tells the server");
+    require(server.items["m2"].position >= 30 * kSecond && server.writes == QStringList { "position:m2" },
+        "where the film was left");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("play-outbox")
@@ -1556,6 +1589,7 @@ SPOOL_TEST_MAIN("play-outbox")
     twoWindows();
     marksByHand();
     quitting(application);
+    endedInBackground(application);
     plane();
     opensOffline();
     season();

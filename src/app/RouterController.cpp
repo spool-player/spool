@@ -15,7 +15,6 @@ namespace Spool {
 
 namespace {
 
-    constexpr auto kCleanShutdownKey = "uiSession/cleanShutdown";
     constexpr auto kRestoreNextLaunchKey = "uiSession/restoreNextLaunch";
     constexpr auto kRestoreReasonKey = "uiSession/restoreReason";
     constexpr auto kSnapshotKey = "uiSession/snapshot";
@@ -123,23 +122,20 @@ bool RouterController::recoveryPending() const
     return m_recoveryPending;
 }
 
-void RouterController::beginSession(bool allowRecovery)
+void RouterController::beginSession(bool broughtBack)
 {
     if (m_sessionStarted)
         return;
     m_sessionStarted = true;
 
-    QSettings settings;
-    const bool previousClean = settings.value(QLatin1String(kCleanShutdownKey), true).toBool();
-    const bool explicitRestore = settings.value(QLatin1String(kRestoreNextLaunchKey), false).toBool();
-    if (allowRecovery && (!previousClean || explicitRestore)) {
-        m_recoveryPending = restoreSnapshot();
-        if (m_recoveryPending)
-            emit recoveryPendingChanged();
+    m_recoveryPending = broughtBack && restoreSnapshot();
+    if (m_recoveryPending) {
+        emit recoveryPendingChanged();
+        return;
     }
-
-    settings.setValue(QLatin1String(kCleanShutdownKey), false);
-    settings.sync();
+    // What an earlier run left is not what this one is on.
+    QSettings().remove(QLatin1String(kSnapshotKey));
+    persistSnapshot();
 }
 
 void RouterController::requestRecoveryOnNextLaunch(const QString& reason)
@@ -158,7 +154,6 @@ void RouterController::markCleanShutdown()
         return;
     persistSnapshot();
     QSettings settings;
-    settings.setValue(QLatin1String(kCleanShutdownKey), true);
     if (!m_recoveryRequested) {
         settings.setValue(QLatin1String(kRestoreNextLaunchKey), false);
         settings.remove(QLatin1String(kRestoreReasonKey));
@@ -224,6 +219,8 @@ void RouterController::reset(const QString& route, const QVariantMap& args)
     if (historyChanged)
         emit stackChanged();
     persistSnapshot();
+    // Whoever opens a page meanwhile wants that one.
+    finishRecovery();
 }
 
 void RouterController::push(const QString& route, const QVariantMap& args)

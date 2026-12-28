@@ -721,61 +721,45 @@ KeyRouter {
         return "home"
     }
 
+    // The page an earlier run was ended on. Nothing is shown before its source
+    // is there, so it opens the way any page does.
     function restoreRecoveredRoute() {
-        if (!Router.recoveryPending || !root.signedIn)
-            return false
-        const args = root.routeArgs
-        if (root.route === "libraryGrid") {
-            const libraryId = String(args.libraryId || "")
-            if (libraryId.length <= 0) {
-                Router.reset("home")
-            } else if (!App.openLibraryById(libraryId)) {
-                if (Libraries.catalogCount > 0)
-                    Router.reset("home")
-                else
-                    return false
-            }
-        } else if (root.route === "itemDetails") {
-            const itemId = String(args.itemId || "")
-            if (itemId.length <= 0) {
-                Router.reset("home")
-            } else {
-                Content.prepareLinkedItem(itemId, String(args.title || qsTr("Selected item")), String(args.itemType
-                                                                                                      || "Video"),
-                                          String(args.seriesId || ""), String(args.title || ""), String(args.seasonId
-                                                                                                        || ""))
-
-                const restored = Object.assign({}, args)
-                restored.model = Content.linkedItems
-                Router.replace("itemDetails", restored)
-            }
-        } else if (root.route === "personDetails") {
-            const personId = String(args.personId || "")
-            if (personId.length <= 0)
-                Router.reset("home")
-        }
+        if (!Router.recoveryPending || !App.initialized || !Providers.restored || Providers.startupChoicePending)
+            return
+        const itemId = String(root.routeArgs.itemId || root.routeArgs.personId || "")
+        if (itemId.length > 0 && Sources.accountOf(itemId).length === 0)
+            return
+        if (root.route === "libraryGrid" && (Libraries.catalogCount === 0 || !App.returnToBrowse(root.routeArgs)))
+            return
         Router.finishRecovery()
-        return true
+    }
+
+    // A page that does not come back soon gives way to Home.
+    Timer {
+        interval: 4000
+        running: Router.recoveryPending && App.initialized
+        onTriggered: Router.reset("home")
+    }
+
+    Connections {
+        target: Sources
+        function onSourceAvailable() {
+            root.restoreRecoveredRoute()
+        }
     }
 
     function applyInitializedRoute() {
         if (!Providers.restored)
             return
         // A recovered page must never bypass a server's startup viewer choice.
-        if (Providers.startupChoicePending) {
-            Router.finishRecovery()
+        if (Providers.startupChoicePending)
             Router.reset("accounts", {
                              "startup": true
                          })
-            return
-        }
-        if (Router.recoveryPending) {
-            if (root.restoreRecoveredRoute())
-                return
-            if (root.signedIn)
-                return
-        }
-        Router.reset(root.defaultRoute())
+        else if (Router.recoveryPending && root.signedIn)
+            root.restoreRecoveredRoute()
+        else
+            Router.reset(root.defaultRoute())
     }
 
     // Every platform states its own text rendering rather than inheriting a
@@ -821,8 +805,7 @@ KeyRouter {
     Connections {
         target: Libraries
         function onCatalogCountChanged() {
-            if (Router.recoveryPending && root.route === "libraryGrid")
-                root.restoreRecoveredRoute()
+            root.restoreRecoveredRoute()
         }
     }
 
@@ -935,9 +918,14 @@ KeyRouter {
         InputKeys.focus(routeStack)
     }
 
+    // A grid's route says what it shows from the start.
+    function argsFor(nextRoute, args) {
+        return Object.assign({}, args, nextRoute === "libraryGrid" ? App.browsePlace() : null)
+    }
+
     function pushRoute(nextRoute, args) {
         rememberGrid()
-        Router.push(nextRoute, args || ({}))
+        Router.push(nextRoute, argsFor(nextRoute, args))
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
     }
@@ -1034,7 +1022,7 @@ KeyRouter {
     }
 
     function replaceRoute(nextRoute, args) {
-        Router.replace(nextRoute, args || ({}))
+        Router.replace(nextRoute, argsFor(nextRoute, args))
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
     }
@@ -1661,7 +1649,7 @@ KeyRouter {
                 height: Math.max(0, parent.height - (root.navBarAtSide ? 0 : navBar.height) - miniPlayer.height)
                 route: root.route
                 shell: root
-                startupReady: App.initialized
+                startupReady: App.initialized && !Router.recoveryPending
                 focus: !root.playerHoldsScreen
                 onActiveFocusChanged: if (activeFocus)
                                           root.navigationTarget = routeStack

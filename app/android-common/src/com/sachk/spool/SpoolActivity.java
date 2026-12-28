@@ -110,8 +110,18 @@ public class SpoolActivity extends QtActivity {
         return "";
     }
 
+    private static volatile boolean broughtBack;
+
+    // Android ended the app in the background, and the viewer comes back to
+    // it. One that was swiped away or that failed starts anew instead.
+    public static boolean broughtBack()
+    {
+        return broughtBack;
+    }
+
     @Override public void onCreate(Bundle savedInstanceState)
     {
+        broughtBack = savedInstanceState != null;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // Registered before the base class starts anything, so the platform
             // never gets as far as playing its own exit.

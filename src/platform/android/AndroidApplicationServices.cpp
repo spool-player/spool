@@ -4,6 +4,7 @@
 #include "AndroidVideoPause.h"
 
 #include "app/OpenRequests.h"
+#include "app/RouterController.h"
 #include "platform/AudioRouteLookup.h"
 #include "player/PlayerController.h"
 
@@ -78,9 +79,12 @@ struct PlatformApplicationServices::PlatformData {
 };
 
 PlatformApplicationServices::PlatformApplicationServices(
-    QGuiApplication&, NativeAppWindow&, ApplicationHooks& hooks, RouterController&)
+    QGuiApplication&, NativeAppWindow&, ApplicationHooks& hooks, RouterController& router)
     : m_platform(std::make_unique<PlatformData>(hooks))
 {
+    // Before the shell asks which page is first.
+    if (QJniObject::callStaticMethod<jboolean>("com/sachk/spool/SpoolActivity", "broughtBack", "()Z"))
+        router.beginSession(true);
 }
 
 PlatformApplicationServices::~PlatformApplicationServices()

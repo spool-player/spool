@@ -318,6 +318,27 @@ SPOOL_TEST_MAIN("router-controller")
     });
     require(replaced.value(QStringLiteral("route")) == QStringLiteral("search"),
         "a crash right after a replace restores the new route");
+    // Android may also close the app in an orderly way and bring it back.
+    const QVariantMap closed = restoredAfterCrash([](Spool::RouterController& router) {
+        router.push(QStringLiteral("itemDetails"), { { QStringLiteral("itemId"), QStringLiteral("m1") } });
+        router.markCleanShutdown();
+    });
+    require(closed.value(QStringLiteral("route")) == QStringLiteral("itemDetails"),
+        "an app the system closed comes back to its page");
+    // A run that opened nothing leaves its own page, not the last one of the
+    // run before.
+    restoredAfterCrash(
+        [](Spool::RouterController& router) { router.push("itemDetails", { { "itemId", "opened-days-ago" } }); });
+    {
+        Spool::RouterController started(QStringLiteral("home"));
+        started.beginSession(false);
+    }
+    Spool::RouterController broughtBack(QStringLiteral("home"));
+    broughtBack.beginSession(true);
+    require(broughtBack.route() == QStringLiteral("home"), "a run that stayed on Home comes back to Home");
+    require(broughtBack.recoveryPending(), "and the shell is still to open it");
+    broughtBack.reset(QStringLiteral("accounts"));
+    require(!broughtBack.recoveryPending(), "a page chosen meanwhile ends the wait for the old one");
     viewerChanges();
 
     return 0;
