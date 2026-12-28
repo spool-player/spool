@@ -1939,6 +1939,11 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
         if (apply)
             applySubtitlePreferencesToPlayer();
         break;
+    case SettingTarget::SubtitleReleaseBitmapMemory:
+        m_subtitlePreferences.releaseBitmapMemory = value.toBool();
+        if (apply)
+            applySubtitlePreferencesToPlayer();
+        break;
     case SettingTarget::SubtitleBitmapShadowEnabled:
         m_subtitlePreferences.bitmapShadowEnabled = value.toBool();
         if (apply)

@@ -114,6 +114,15 @@ void subtitleTextStyleOptions()
             && mpv_set_option_string(handle, "terminal", "no") >= 0 && mpv_set_option_string(handle, "vo", "null") >= 0
             && mpv_set_option_string(handle, "ao", "null") >= 0,
         "subtitle options need an isolated headless mpv handle");
+    const bool releaseSupported = mpv_set_option_string(handle, "sub-sdf-release", "no") >= 0;
+    require((indexOf(options, "sub-sdf-release") >= 0) == releaseSupported,
+        "only send bitmap release to players that support it");
+    if (releaseSupported) {
+        prefs.releaseBitmapMemory = true;
+        require(valueFor(options, "sub-sdf-release") == "no"
+                && valueFor(MpvOptionProfile::subtitleOptions(prefs, true), "sub-sdf-release") == "yes",
+            "bitmap release should follow the setting");
+    }
     const char *styledOptions[] { "sub-font", "sub-bold", "sub-italic", "sub-outline-size", "sub-outline-color",
         "sub-border-style", "sub-back-color", "sub-ass-override", "sub-shadow-offset", "sub-margin-y", "sub-pos",
         "sub-scale" };

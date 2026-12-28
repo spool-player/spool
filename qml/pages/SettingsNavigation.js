@@ -236,7 +236,7 @@ var subtitleAdvancedSections = [
         "subtitles/dropShadow", "subtitles/outlineColor", "subtitles/outlineSizePercent", "subtitles/textBackground",
         "subtitles/backgroundColor", "subtitles/backgroundOpacityPercent", "subtitles/textMargin"] },
     { "title": qsTr("Image subtitles"), "keys": ["subtitles/recolorImageSubtitles", "subtitles/bitmapSharpnessPercent",
-        "subtitles/bitmapShadowEnabled"] },
+        "subtitles/bitmapShadowEnabled", "subtitles/releaseBitmapMemory"] },
     { "title": qsTr("Image subtitle shadow"), "keys": ["subtitles/bitmapShadowCoreSize", "subtitles/bitmapShadowCoreGrow",
         "subtitles/bitmapShadowCoreOpacityPercent", "subtitles/bitmapShadowSpreadEnabled",
         "subtitles/bitmapShadowSpreadSize", "subtitles/bitmapShadowSpreadGrow", "subtitles/bitmapShadowSpreadX",

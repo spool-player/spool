@@ -449,6 +449,7 @@ struct SubtitlePreferences {
     bool alwaysOverridePositionAndSize = false;
     int bitmapSharpnessPercent = 45;
     bool recolorImageSubtitles = false;
+    bool releaseBitmapMemory = false;
     bool bitmapShadowEnabled = true;
     int bitmapShadowCoreSize = 1;
     int bitmapShadowCoreGrow = 1;

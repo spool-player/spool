@@ -995,6 +995,21 @@ std::vector<MpvOption> MpvOptionProfile::subtitleLayout(
     return options;
 }
 
+bool MpvOptionProfile::supportsBitmapRelease()
+{
+    // Settings can open before the first player exists. Probe once without
+    // initializing playback or reading the user's mpv configuration.
+    static const bool supported = [] {
+        mpv_handle *handle = mpv_create();
+        if (!handle)
+            return false;
+        const int result = mpv_set_option_string(handle, "sub-sdf-release", "no");
+        mpv_terminate_destroy(handle);
+        return result >= 0;
+    }();
+    return supported;
+}
+
 std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const SubtitlePreferences& prefs, bool subtitlesEnabled, bool hdrPlayback, bool dual, SubtitleViewport viewport)
 {
@@ -1059,6 +1074,8 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         { "sub-image-color-mode", "replace" },
         { "sub-image-outline-color", recolorImages ? QByteArrayLiteral("#FF000000") : disabledColor },
     };
+    if (supportsBitmapRelease())
+        options.push_back({ "sub-sdf-release", mpvBool(prefs.releaseBitmapMemory) });
     const auto layout = subtitleLayout(prefs, hdrPlayback, viewport);
     options.insert(options.end(), layout.begin(), layout.end());
     return options;

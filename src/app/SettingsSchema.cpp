@@ -1,5 +1,7 @@
 #include "SettingsSchema.h"
+#include "../platform/PlatformSystemProbes.h"
 #include "../player/AudioFilters.h"
+#include "../player/MpvOptionProfile.h"
 
 #include "../media/MediaTypes.h"
 #include "../platform/PlatformCapabilities.h"
@@ -395,28 +397,28 @@ namespace {
     const QStringList& deviceSyncKeys()
     {
         static const QStringList keys { QStringLiteral("artwork/format"), QStringLiteral("artwork/webpQuality"),
-            QStringLiteral("artwork/downloads"), QStringLiteral("playback/maxStreamingHeight"),
-            QStringLiteral("playback/manualStreamingBitrate"), QStringLiteral("playback/maxStreamingBitrateMbps"),
-            QStringLiteral("playback/unlimitedLocalBitrate"), QStringLiteral("artwork/jpegQuality"),
-            QStringLiteral("settings/audioDelayMs"), QStringLiteral("playback/showVolumeSlider"),
-            QStringLiteral("playback/controlFadeDelaySeconds"), QStringLiteral("playback/seekPreviews"),
-            QStringLiteral("playback/accurateTrickplay"), QStringLiteral("playback/trickplayPreviewScalePercent"),
-            QStringLiteral("playback/videoOutput"), QStringLiteral("playback/softwareRenderer"),
-            QStringLiteral("playback/hardwareDecoding"), QStringLiteral("playback/renderQuality"),
-            QStringLiteral("playback/autoAdjustQuality"), QStringLiteral("playback/graphicsApi"),
-            QStringLiteral("playback/hdrOutput"), QStringLiteral("playback/hdrPeakNits"),
-            QStringLiteral("settings/audioOutputMode"), QStringLiteral("playback/alsaBufferMs"),
-            QStringLiteral("playback/forwardCacheSizeMiB"), QStringLiteral("playback/threadedStreaming"),
-            QStringLiteral("playback/maxStreamingThreads"), QStringLiteral("playback/forceStreamingThreads"),
-            QStringLiteral("subtitles/hdrBrightnessPercent"), QStringLiteral("input/redButton"),
-            QStringLiteral("input/greenButton"), QStringLiteral("input/yellowButton"),
-            QStringLiteral("input/blueButton"), QStringLiteral("updates/automatic"),
-            QStringLiteral("providers/updates"), QStringLiteral("shell/diagnostics"),
-            QStringLiteral("settings/toneMappingVisualization"), QStringLiteral("shell/latencyGuard"),
-            QStringLiteral("shell/latencyOverlay"), QStringLiteral("theme/antialiasedText"),
-            QStringLiteral("theme/renderMode"), QStringLiteral("playback/streamingExplore"),
-            QStringLiteral("playback/streamingMemoryLoan"), QStringLiteral("playback/streamingHttpVersion"),
-            QStringLiteral("playback/streamingReceiveWindowMode"),
+            QStringLiteral("subtitles/releaseBitmapMemory"), QStringLiteral("artwork/downloads"),
+            QStringLiteral("playback/maxStreamingHeight"), QStringLiteral("playback/manualStreamingBitrate"),
+            QStringLiteral("playback/maxStreamingBitrateMbps"), QStringLiteral("playback/unlimitedLocalBitrate"),
+            QStringLiteral("artwork/jpegQuality"), QStringLiteral("settings/audioDelayMs"),
+            QStringLiteral("playback/showVolumeSlider"), QStringLiteral("playback/controlFadeDelaySeconds"),
+            QStringLiteral("playback/seekPreviews"), QStringLiteral("playback/accurateTrickplay"),
+            QStringLiteral("playback/trickplayPreviewScalePercent"), QStringLiteral("playback/videoOutput"),
+            QStringLiteral("playback/softwareRenderer"), QStringLiteral("playback/hardwareDecoding"),
+            QStringLiteral("playback/renderQuality"), QStringLiteral("playback/autoAdjustQuality"),
+            QStringLiteral("playback/graphicsApi"), QStringLiteral("playback/hdrOutput"),
+            QStringLiteral("playback/hdrPeakNits"), QStringLiteral("settings/audioOutputMode"),
+            QStringLiteral("playback/alsaBufferMs"), QStringLiteral("playback/forwardCacheSizeMiB"),
+            QStringLiteral("playback/threadedStreaming"), QStringLiteral("playback/maxStreamingThreads"),
+            QStringLiteral("playback/forceStreamingThreads"), QStringLiteral("subtitles/hdrBrightnessPercent"),
+            QStringLiteral("input/redButton"), QStringLiteral("input/greenButton"),
+            QStringLiteral("input/yellowButton"), QStringLiteral("input/blueButton"),
+            QStringLiteral("updates/automatic"), QStringLiteral("providers/updates"),
+            QStringLiteral("shell/diagnostics"), QStringLiteral("settings/toneMappingVisualization"),
+            QStringLiteral("shell/latencyGuard"), QStringLiteral("shell/latencyOverlay"),
+            QStringLiteral("theme/antialiasedText"), QStringLiteral("theme/renderMode"),
+            QStringLiteral("playback/streamingExplore"), QStringLiteral("playback/streamingMemoryLoan"),
+            QStringLiteral("playback/streamingHttpVersion"), QStringLiteral("playback/streamingReceiveWindowMode"),
             QStringLiteral("playback/maxExtraStreamingMemoryMiB"),
             // Tied to this device's receiver and storage, but kept with it in sync.
             QStringLiteral("playback/audioPassthrough"), QStringLiteral("downloads/enabled"),
@@ -459,6 +461,8 @@ const QVector<SettingSpec>& settingSpecs()
     constexpr bool systemMediaControlsDefault = true;
 #endif
     static const QVector<SettingSpec> specs = [&] {
+        const auto memory = platformMemoryPolicy();
+        const auto total = memory.totalBytes > 0 ? memory.totalBytes : memory.fallbackBytes;
         QVector<SettingSpec> rows {
 
             sliderSpec("appearance/uiScalePercent", "Appearance", "Interface scale", "", "100", 50, 180, 5, "%",
@@ -769,6 +773,10 @@ const QVector<SettingSpec>& settingSpecs()
                 .advanced(),
             sliderSpec("subtitles/bitmapSharpnessPercent", "Subtitle Appearance", "Sharpness",
                 "0% smoother · 100% sharper", "45", 0, 100, 5, "%", SettingTarget::SubtitleBitmapSharpness)
+                .advanced(),
+            toggleSpec("subtitles/releaseBitmapMemory", "Subtitle Appearance", "Free memory after each subtitle",
+                "Image subtitles may take longer to redraw when stepping back", total < memory.lowMemoryBytes,
+                SettingTarget::SubtitleReleaseBitmapMemory)
                 .advanced(),
             toggleSpec("subtitles/bitmapShadowEnabled", "Subtitle Appearance", "Image shadow",
                 "Add a two-layer contrast shadow to image subtitles", true, SettingTarget::SubtitleBitmapShadowEnabled)
@@ -1207,6 +1215,8 @@ QVariantList settingSchemaModel()
     QVariantList model;
     model.reserve(settingSpecs().size());
     for (const SettingSpec& spec : settingSpecs()) {
+        if (spec.target == SettingTarget::SubtitleReleaseBitmapMemory && !MpvOptionProfile::supportsBitmapRelease())
+            continue;
         QVariantMap row { { QStringLiteral("key"), QLatin1String(spec.key) },
             { QStringLiteral("source"), spec.persisted ? QStringLiteral("settings") : QStringLiteral("page") },
             { QStringLiteral("group"), QLatin1String(spec.group) },
