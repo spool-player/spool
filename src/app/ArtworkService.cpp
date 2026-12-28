@@ -477,38 +477,42 @@ private:
         Http::verifyRedirects(
             reply, headers.isEmpty() && !url.hasQuery() ? Http::Redirects::Public : Http::Redirects::SameOrigin);
         Http::abortAfter(reply, 30000);
-        // Reserve a poster per open reply. Larger bodies may exceed the
-        // budget one at a time, so even a single 32 MiB original can load
-        // on a constrained device without granting every socket that much.
+        // Reserve a socket buffer per reply. Charge larger pictures as we
+        // read them, leaving the next buffer in Qt until there is room.
         m_reserved += kPosterBytes;
         reply->setReadBufferSize(kPosterBytes);
         connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
-            if (reply == m_largeReply) {
-                readLarge();
-            } else if (reply->bytesAvailable() >= kPosterBytes && !m_large.contains(reply)) {
-                m_large.append(reply);
-                resumeLarge();
-            }
+            if (reply->bytesAvailable() >= kPosterBytes && !m_blocked.contains(reply))
+                readChunk(reply);
         });
         return reply;
     }
 
-    void readLarge()
+    void readChunk(QNetworkReply *reply)
     {
-        if (m_largeBody.size() + m_largeReply->bytesAvailable() > kMaxArtworkBytes)
-            m_largeReply->abort();
-        else
-            m_largeBody.append(m_largeReply->readAll());
+        const qint64 available = reply->bytesAvailable();
+        auto& body = m_bodies[reply];
+        if (body.size() + available > kMaxArtworkBytes) {
+            reply->abort();
+            return;
+        }
+        // A full budget of partially read pictures must still make progress.
+        // Only one may grow past the budget, up to the single-picture limit.
+        if (m_reserved > m_budget && reply != m_overflow) {
+            m_blocked.append(reply);
+            return;
+        }
+        const QByteArray chunk = reply->readAll();
+        m_reserved += chunk.size();
+        if (m_reserved > m_budget)
+            m_overflow = reply;
+        body.append(chunk);
     }
 
     void resumeLarge()
     {
-        if (m_largeReply || m_reserved > m_budget || m_large.isEmpty())
-            return;
-        // Reading from the full buffer resumes the HTTP backend. Merely
-        // raising its buffer limit leaves the socket waiting for a read.
-        m_largeReply = m_large.takeFirst();
-        readLarge();
+        while (!m_blocked.isEmpty() && m_reserved <= m_budget)
+            readChunk(m_blocked.takeFirst());
     }
 
     void start(QHash<QString, Fetch>::iterator fetch, const QUrl& url, const QByteArray& headers, bool prefetch)
@@ -569,13 +573,11 @@ private:
 
     void finishFetch(const QString& key, QNetworkReply *reply)
     {
-        m_reserved -= kPosterBytes;
-        QByteArray body;
-        if (reply == m_largeReply) {
-            m_largeReply = nullptr;
-            body.swap(m_largeBody);
-        }
-        m_large.removeAll(reply);
+        QByteArray body = m_bodies.take(reply);
+        m_reserved -= kPosterBytes + body.size();
+        if (reply == m_overflow)
+            m_overflow = nullptr;
+        m_blocked.removeAll(reply);
         const auto found = m_fetches.find(key);
         if (found == m_fetches.end() || found->reply != reply) {
             resumeLarge();
@@ -728,9 +730,9 @@ private:
     QHash<QString, Origin> m_origins;
     const qint64 m_budget;
     qint64 m_reserved = 0;
-    QList<QNetworkReply *> m_large;
-    QNetworkReply *m_largeReply = nullptr;
-    QByteArray m_largeBody;
+    QHash<QNetworkReply *, QByteArray> m_bodies;
+    QList<QNetworkReply *> m_blocked;
+    QNetworkReply *m_overflow = nullptr;
     QHash<int, qint64> m_decoding;
     bool m_metered = false;
     int m_fixedLimit = 0;

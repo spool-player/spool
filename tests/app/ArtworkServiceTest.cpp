@@ -329,6 +329,16 @@ public:
                 respond(socket, name);
         }
     }
+    void finishStalled()
+    {
+        require(m_stalled && !m_tail.isEmpty(), "the stalled reply remains open");
+        m_stalled->write(m_tail);
+        m_tail.clear();
+    }
+    bool stalled() const
+    {
+        return !m_tail.isEmpty();
+    }
     int connections = 0;
     int peak = 0;
     bool hold = false;
@@ -363,10 +373,17 @@ private:
             + "\r\nContent-Type: image/png\r\nContent-Length: " + QByteArray::number(m_png.size()) + "\r\n"
             + (m_cacheable ? "Cache-Control: public, max-age=31536000\r\n" : "Cache-Control: no-store\r\n") + "\r\n"
             + m_png;
-        socket->write(response);
+        if (name == QLatin1String("stalled")) {
+            m_stalled = socket;
+            m_tail = response.right(128 * 1024);
+            socket->write(response.first(response.size() - m_tail.size()));
+        } else
+            socket->write(response);
         socket->flush();
     }
 
+    QPointer<QTcpSocket> m_stalled;
+    QByteArray m_tail;
     QTcpServer m_server;
     QByteArray m_png;
     bool m_cacheable;
@@ -441,6 +458,22 @@ void parallelPictures()
         require(finish(responses).count(QString()) == urls.size(), "both batches of pictures arrive");
         require(server.peak == 12 && server.connections == 12, "fixed downloads use and reuse twelve connections");
     }
+}
+
+void stalledPicture()
+{
+    ImageServer server;
+    server.padPictures(400 * 1024);
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    service.setDownloadLimit(4);
+    const auto slow = request(service, { server.url("stalled") });
+    SpoolTests::waitUntil([&] { return server.stalled(); }, "the first picture has sent over 128 KiB");
+    const auto others = request(service, { server.url("a"), server.url("b"), server.url("c") });
+    require(SpoolTests::waitForEvent([&] { return *others.finished == 3 || *slow.finished; }, 10000) && !*slow.finished,
+        "one stalled large picture cannot block three others within budget");
+    require(finish(others).count(QString()) == 3, "all three large pictures decode");
+    server.finishStalled();
+    require(finish(slow).first().isEmpty(), "the first large picture can still finish");
 }
 
 void largePictures()
@@ -639,6 +672,7 @@ SPOOL_TEST_MAIN("artwork-service")
     networkHints();
     credentialPolicy();
     parallelPictures();
+    stalledPicture();
     largePictures();
     clearPictures();
     pageLoadFetchesOnce(false);
