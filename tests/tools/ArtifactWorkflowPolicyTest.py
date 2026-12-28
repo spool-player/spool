@@ -190,11 +190,12 @@ class QueueCoverage(unittest.TestCase):
     def test_platform_selection(self):
         apple = {"ios", "tvos", "macos-dmg"}
         packages = {"linux-packages", "windows-x64", "webos-ipk", "android-apks", "android-universal-apk"}
-        other = packages | {"linux-sanitizers"}
+        other = packages | {"linux-sanitizers", "android-device-tests"}
         all_jobs = apple | other
         names = {"github.event_name": "event", "inputs.cache_only": "warm", "inputs.release": "release",
                  "needs.toolchain.outputs.queue_passed": "passed",
-                 "needs.toolchain.outputs.nightly_passed": "nightly"}
+                 "needs.toolchain.outputs.nightly_passed": "nightly", "needs.android-apks.result": "built",
+                 "needs.android-apks.outputs.test_build": "made"}
         for platform in ("linux", "windows", "android", "webos", "ios", "tvos", "macos"):
             names[f"inputs.build_{platform}"] = str(platform in {"ios", "tvos", "macos"})
         for job in all_jobs:
@@ -206,10 +207,12 @@ class QueueCoverage(unittest.TestCase):
                     ("push", dict(release=True), all_jobs),
                     ("schedule", {}, apple | {"linux-sanitizers"}),
                     ("schedule", dict(nightly="true"), {"linux-sanitizers"}),
-                    ("schedule", dict(warm=True), all_jobs - {"linux-sanitizers", "android-universal-apk"}),
+                    ("schedule", dict(warm=True), all_jobs - {"linux-sanitizers", "android-device-tests",
+                                                            "android-universal-apk"}),
                     ("workflow_dispatch", {}, apple)):
                 with self.subTest(job=job, event=event, options=options):
-                    values = dict(event=event, warm=False, release=False, passed="", nightly="")
+                    values = dict(event=event, warm=False, release=False, passed="", nightly="", built="success",
+                                  made="42", cancelled=lambda: False)
                     self.assertEqual(evaluate(condition, names, **dict(values, **options)), job in expected)
 
     def test_only_a_successful_daily_run_of_this_commit_suppresses_the_next(self):
@@ -291,17 +294,18 @@ class AppleRunnerShare(unittest.TestCase):
 class CompilerCache(unittest.TestCase):
     def test_weekly_archives_only_saved_by_master_and_never_restored_for_release(self):
         text = (WORKFLOWS / "build-artifacts.yml").read_text()
-        for label, step in (("Windows compiler cache", "sccache"), ("sanitizer build inputs", "sanitizer-cache")):
+        for label, step in (("Windows compiler cache", "sccache"), ("sanitizer build inputs", "sanitizer-cache"),
+                            ("Android compiler cache", "android-ccache")):
             restore, save = [text.split(f"- name: {action} {label}\n")[1].split("\n      - ", 1)[0]
                              for action in ("Restore", "Save")]
-            self.assertIn("if: ${{ !inputs.release }}", restore)
+            self.assertRegex(restore, r"if: \$\{\{ !inputs\.release (&& .* )?\}\}")
             self.assertIn("needs.toolchain.outputs.compiler_week", restore)
             self.assertNotIn("github.sha", restore)
             self.assertIn(f"steps.{step}.outputs.cache-primary-key", save)
             condition = re.search(r"if: \$\{\{ (.*?) \}\}", save).group(1)
             names = {"github.ref": "ref", "github.event_name": "event", "inputs.release": "release",
-                     "inputs.cache_only": "warm", f"steps.{step}.outputs.cache-hit": "hit"}
-            base = dict(event="push", ref="refs/heads/master", warm=False, release=False, hit="false")
+                     "inputs.cache_only": "warm", f"steps.{step}.outputs.cache-hit": "hit", "matrix.abi": "abi"}
+            base = dict(event="push", ref="refs/heads/master", warm=False, release=False, hit="false", abi="x86_64")
             for change, expected in (({}, True), (dict(event="schedule"), step == "sanitizer-cache"),
                                      (dict(event="pull_request"), False), (dict(event="merge_group"), False),
                                      (dict(event="workflow_dispatch"), step == "sanitizer-cache"),
@@ -309,6 +313,173 @@ class CompilerCache(unittest.TestCase):
                                      (dict(ref="refs/heads/topic"), False), (dict(hit="true"), False)):
                 with self.subTest(step=step, change=change):
                     self.assertEqual(evaluate(condition, names, **dict(base, **change)), expected)
+
+    def test_the_android_cache_names_its_compiler_and_a_build_around_it_fails(self):
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        restore = text.split("- name: Restore Android compiler cache\n", 1)[1].split("\n      - ", 1)[0]
+        prefix = re.search(r"^          restore-keys: (.*)$", restore, re.MULTILINE).group(1)
+        self.assertIn(f"          key: {prefix}${{{{ needs.toolchain.outputs.compiler_week }}}}\n", restore + "\n")
+        # ccache cannot tell two compilers from the Nix store apart by itself.
+        for part in ("matrix.abi", "steps.cache-inputs.outputs.toolchain", "needs.toolchain.outputs.key_android_qt"):
+            self.assertIn(part, prefix)
+        check = text.split("- name: Check the compiler cache was used\n", 1)[1].split("\n\n", 1)[0]
+        program = re.search(r"awk '(.*)'", check).group(1)
+        for stats, used in (("cache_miss\t476\ndirect_cache_hit\t0\n", True), ("direct_cache_hit\t3\n", True),
+                            ("cache_miss\t0\ndirect_cache_hit\t0\nfiles_in_cache\t9\n", False), ("", False)):
+            if os.name != "nt":
+                with self.subTest(stats=stats):
+                    result = subprocess.run(["awk", program], input=stats, text=True)
+                    self.assertEqual(result.returncode == 0, used)
+
+
+class AndroidLanes(unittest.TestCase):
+    def test_both_lanes_test_the_one_build(self):
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        build = text.split("\n  android-apks:\n", 1)[1].split("\n  android-device-tests:\n", 1)[0]
+        lanes = text.split("\n  android-device-tests:\n", 1)[1].split("\n  android-universal-apk:\n", 1)[0]
+        self.assertNotIn("build-apks.sh", lanes)
+        self.assertNotIn("emulator-launch-test.sh", build)
+        self.assertIn("device: [phone, TV]\n", lanes)
+        self.assertIn("fail-fast: false\n", lanes)
+        form = re.search(r"SPOOL_ANDROID_FORM_FACTOR: \$\{\{ (.*) \}\}", lanes).group(1)
+        self.assertEqual([evaluate(form, {"matrix.device": "device"}, device=device) for device in ("phone", "TV")],
+                         ["phone", "tv"])
+        # Every file the lanes read from the build is in one of the two uploads.
+        uploads = {}
+        for body in re.findall(r"uses: actions/upload-artifact@.*\n((?:        .*\n|\n)+)", build):
+            fields = dict(re.findall(r"^          (name|retention-days): (.*)$", body, re.MULTILINE))
+            paths = re.search(r"^          path: (?:\|\n((?:            .*\n)+)|(.*)\n)", body, re.MULTILINE)
+            uploads[fields["name"].replace("${{ matrix.abi }}", "x86_64")] = (
+                (paths.group(1) or paths.group(2)).replace("${{ matrix.abi }}", "x86_64").split(),
+                fields["retention-days"])
+        fetched = re.findall(r"uses: actions/download-artifact@.*\n        with:\n          name: (\S+)", lanes)
+        self.assertEqual(fetched, ["internal-android-x86_64-test-build", "spool-android-apks-x86_64"])
+        script = (ROOT / "tools/android/emulator-launch-test.sh").read_text()
+        needed = set(re.findall(r"\$ROOT/(dist/android/\S+\.apk)", script))
+        self.assertEqual(len(needed), 4)
+        driver = (ROOT / "tools/run-tests.py").read_text()
+        for name in ("CTestTestfile.cmake", "spool-device-tests.json"):
+            self.assertIn(f'(build / "{name}").is_file()', driver)
+            needed.add(f"build/android/app-x86_64/{name}")
+        self.assertEqual({path for name in fetched for path in uploads[name][0]}, needed)
+        # A lane that is re-run alone needs both, and nothing debuggable is offered as a release file.
+        kept = [evaluate(re.sub(r"^\$\{\{ | \}\}$", "", uploads[name][1]), {"inputs.release": "release"},
+                         release=False) for name in fetched]
+        self.assertEqual(kept, [7, 7])
+        self.assertEqual(uploads["spool-android-apks-x86_64"][0], ["dist/android/spool-x86_64.apk"])
+
+    def test_the_lanes_wait_for_the_x86_64_build_alone(self):
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        build = text.split("\n  android-apks:\n", 1)[1].split("\n  android-device-tests:\n", 1)[0]
+        lanes = text.split("\n  android-device-tests:\n", 1)[1]
+        self.assertIn("    outputs:\n", build)
+        self.assertIn("test_build: ${{ steps.test-build.outputs.artifact-id }}\n", build)
+        self.assertIn("name: Hand the test build to the device lanes\n        id: test-build\n", build)
+        condition = re.search(r"^    if: \$\{\{ (.*) \}\}$", lanes, re.MULTILINE).group(1)
+        names = {"needs.android-apks.result": "built", "needs.android-apks.outputs.test_build": "made",
+                 "inputs.cache_only": "warm", "needs.toolchain.outputs.queue_passed": "passed",
+                 "github.event_name": "event", "inputs.build_android": "android"}
+        # A failed ARM leg leaves the test build. A finished build never skips the lanes, on a tag either.
+        for built, made, stopped, expected in (("success", "42", False, True), ("failure", "42", False, True),
+                                               ("success", "", False, True), ("failure", "", False, False),
+                                               ("skipped", "", False, False), ("success", "42", True, False)):
+            for event in ("pull_request", "merge_group", "push"):
+                with self.subTest(built=built, made=made, stopped=stopped, event=event):
+                    self.assertEqual(evaluate(condition, names, cancelled=lambda: stopped, built=built, made=made,
+                                              warm=False, passed="", event=event, android=True), expected)
+
+    def test_a_failed_lane_fails_its_job_except_on_a_release_tag(self):
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        lanes = text.split("\n  android-device-tests:\n", 1)[1].split("\n  android-universal-apk:\n", 1)[0]
+        self.assertNotRegex(lanes, r"(?m)^    continue-on-error:")
+        tolerated = re.findall(r"^        continue-on-error: \$\{\{ (.*) \}\}$", lanes, re.MULTILINE)
+        self.assertEqual(lanes.count("continue-on-error:"), len(tolerated))
+        self.assertEqual(len(tolerated), 2)
+        names = {"inputs.release": "release", "github.ref_type": "reftype"}
+        for expression in tolerated:
+            for release, reftype, warns in ((True, "tag", True), (False, "tag", False), (True, "branch", False),
+                                            (False, "branch", False)):
+                self.assertEqual(evaluate(expression, names, true=True, release=release, reftype=reftype), warns)
+        # A master push may skip its tests only after both lanes passed in the queue.
+        required = runpy.run_path(str(ROOT / "tools/ci/queue-coverage.py"))["REQUIRED"]
+        for device in ("phone", "TV"):
+            self.assertEqual(required[f"Android {device} tests"], {"Run Android traditional and real GPU GUI e2e tests"})
+
+    @unittest.skipIf(os.name == "nt", "runs bash scripts")
+    def test_no_debuggable_apk_carries_the_release_certificate(self):
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        build = text.split("\n  android-apks:\n", 1)[1].split("\n  android-device-tests:\n", 1)[0]
+        step = build.index("- name: Check who signed each APK\n        if: ${{ !inputs.cache_only }}\n")
+        self.assertLess(step, build.index("uses: actions/upload-artifact@"))
+        self.assertIn("tools/android/check-signers.sh", build[step:])
+        real = "0c9deff0513eed6d43521df31ad6d2d8e928c029b146d902f4bcc25a883c1fb8"
+        other = "1" * 64
+        with tempfile.TemporaryDirectory() as directory:
+            tools, dist = Path(directory, "build-tools/1"), Path(directory, "dist")
+            tools.mkdir(parents=True)
+            dist.mkdir()
+            # Each fake APK holds its certificate, whether it is debuggable, and
+            # who else signed it: a second signer or the source stamp.
+            (tools / "apksigner").write_text(
+                '#!/bin/sh\nread -r cert debug more who <"$3"\n[ "$cert" = none ] && exit 1\n'
+                'echo "Signer #1 certificate SHA-256 digest: $cert"\necho "Signer #1 certificate SHA-1 digest: x"\n'
+                '[ -z "$who" ] || echo "$who certificate SHA-256 digest: $more"\n')
+            (tools / "aapt").write_text(
+                '#!/bin/sh\nread -r cert debug rest <"$3"\necho "package: name"\n'
+                '[ "$debug" = yes ] && echo application-debuggable\nexit 0\n')
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+
+            def accepted(app, tests, release):
+                (dist / "spool-x86_64.apk").write_text(f"{app}\n")
+                (dist / "spool-e2e-app-x86_64.apk").write_text(f"{tests}\n")
+                return subprocess.run([str(ROOT / "tools/android/check-signers.sh"), "1", str(dist),
+                                       *([str(dist / "spool-x86_64.apk")] if release else [])],
+                                      env=dict(os.environ, ANDROID_HOME=directory), capture_output=True).returncode == 0
+            for app, tests, release, expected in (
+                    (f"{real} no", f"{other} yes", True, True), (f"{other} no", f"{other} yes", False, True),
+                    (f"{real} no", f"{real} yes", True, False), (f"{real} yes", f"{other} yes", True, False),
+                    (f"{other} no", f"{other} yes", True, False), (f"{real} no", f"{real} yes", False, False),
+                    # The published APK: signer 1 and nobody else.
+                    (f"{other} no {real} Signer #2", f"{other} yes", True, False),
+                    (f"{other} no {real} Source Stamp Signer", f"{other} yes", True, False),
+                    (f"{real} no {other} Signer #2", f"{other} yes", True, False),
+                    (f"{real}0 no", f"{other} yes", True, False),
+                    # A debuggable APK: the release certificate nowhere at all.
+                    (f"{real} no", f"{other} yes {real} Signer #2", True, False),
+                    (f"{real} no", f"{other} yes {real} Source Stamp Signer", True, False),
+                    ("none no", f"{other} yes", False, False), (f"{other} no", "none yes", False, False)):
+                with self.subTest(app=app, tests=tests, release=release):
+                    self.assertEqual(accepted(app, tests, release), expected)
+
+    @unittest.skipIf(os.name == "nt", "runs bash scripts")
+    def test_the_test_build_forgets_the_release_key(self):
+        script = (ROOT / "tools/android/build-apks.sh").read_text()
+        # The build itself, with each command replaced by a note of the key in use.
+        order = script[script.index("\nprepare_keystore\n"):script.index("\nprintf 'Android APK:")]
+        with tempfile.TemporaryDirectory() as directory:
+            key = Path(directory, "release.p12")
+            key.write_text("key")
+            Path(directory, "build/android").mkdir(parents=True)
+            Path(directory, "build/android/debug.keystore").write_text("debug")
+            result = subprocess.run(["bash", "-euc", f"""
+                source {ROOT}/tools/android/signing.sh
+                build_qcoro() {{ :; }}; stage_universal_inputs() {{ :; }}
+                build_app() {{
+                  echo "$1 $QT_ANDROID_KEYSTORE_PATH $QT_ANDROID_KEYSTORE_ALIAS" \\
+                    "$QT_ANDROID_KEYSTORE_STORE_PASS $QT_ANDROID_KEYSTORE_KEY_PASS $(env | grep -c SpoolTestKey)" || :
+                }}
+                QCORO_FROM_STORE=0 ANDROID_BUILD_TESTS=ON
+                {order}"""], capture_output=True, text=True, check=True,
+                # Not the caller's environment: a runner has secrets of its own.
+                env=dict(PATH=os.environ["PATH"], HOME=directory, ROOT=directory,
+                         SPOOL_ANDROID_KEYSTORE_PATH=str(key), SPOOL_ANDROID_KEYSTORE_ALIAS="SpoolTestKey-alias",
+                         SPOOL_ANDROID_KEYSTORE_STORE_PASS="SpoolTestKey-store",
+                         SPOOL_ANDROID_KEYSTORE_KEY_PASS="SpoolTestKey-key"))
+        release, tests = result.stdout.splitlines()
+        self.assertRegex(release, rf"^OFF {re.escape(str(key))} SpoolTestKey-alias SpoolTestKey-store SpoolTestKey-key ")
+        self.assertEqual(tests, f"ON {directory}/build/android/debug.keystore spooldebug spooldebug spooldebug 0")
+        self.assertNotIn("SpoolTestKey", result.stderr)
 
 
 class GradleDependencyCache(unittest.TestCase):
@@ -400,6 +571,7 @@ class InfrastructureRetry(unittest.TestCase):
             "tvos": ["tvos / tvOS (appletvos arm64)", "tvos / tvOS (appletvsimulator arm64)"],
             "webos-ipk": ["webOS IPK"],
             "android-apks": ["Android armeabi-v7a APK", "Android arm64-v8a APK", "Android x86_64 APK"],
+            "android-device-tests": ["Android phone tests", "Android TV tests"],
             "android-universal-apk": ["Android universal APK"],
             "windows-x64": ["Windows x64 portable and installer"],
         }
@@ -562,8 +734,9 @@ class MergeQueue(unittest.TestCase):
                 skipped = {"macos-dmg": "skipped", "ios": "skipped", "tvos": "skipped"}
                 self.assertTrue(gate(require_all, lint="success", **skipped))
                 self.assertEqual(gate(require_all, **skipped, **{"linux-packages": "skipped"}), not require_all)
+                self.assertEqual(gate(require_all, **{"android-device-tests": "skipped"}), not require_all)
                 for result in ("failure", "cancelled"):
-                    for job in (*skipped, "linux-packages"):
+                    for job in (*skipped, "linux-packages", "android-device-tests"):
                         self.assertFalse(gate(require_all, **dict(skipped, **{job: result})))
 
 

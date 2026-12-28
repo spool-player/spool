@@ -211,7 +211,8 @@ PY
   verify_apk_minimum_sdk "$apk"
   mkdir -p "$ROOT/dist/android"
   if [[ "$developer" == ON ]]; then
-    # Same production app and ID, packaged by Qt's standard developer mode.
+    # Same production app and ID, packaged by Qt's standard developer mode and
+    # signed with a throwaway key.
     # Never replace the signed non-debuggable release/universal inputs.
     cp -f "$apk" "$ROOT/dist/android/spool-e2e-app-${ABI}.apk"
     for target in spool-tests spool-e2e-tests; do
@@ -271,6 +272,8 @@ fi
 build_app OFF
 stage_universal_inputs
 if [[ "$ANDROID_BUILD_TESTS" == ON ]]; then
+  # These are debuggable: the release key must not touch them.
+  use_debug_key
   build_app ON
 fi
 printf 'Android APK:\n  %s\n' "$ROOT/dist/android/spool-${ABI}.apk"

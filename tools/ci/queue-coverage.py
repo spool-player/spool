@@ -13,10 +13,8 @@ REQUIRED = {
         "Exercise actual bounded decoder and provider-package consumer",
         "Prove foreign-owner admission at the actual server boundary",
     },
-    "Android x86_64 APK": {
-        "Run Android phone traditional and real GPU GUI e2e tests",
-        "Run Android TV traditional and real GPU GUI e2e tests",
-    },
+    "Android phone tests": {"Run Android traditional and real GPU GUI e2e tests"},
+    "Android TV tests": {"Run Android traditional and real GPU GUI e2e tests"},
     "Windows x64 portable and installer": {"Run Windows traditional and real OpenGL GUI e2e tests"},
 }
 

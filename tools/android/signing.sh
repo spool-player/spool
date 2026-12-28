@@ -61,6 +61,14 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 
   printf 'no signing key configured (%s); signing with a debug key, which will not install over an existing build\n' \
     "$SPOOL_ANDROID_SIGNING_CREDENTIALS" >&2
+  use_debug_key
+}
+
+# Sign everything from here on with a key generated in this checkout, whatever
+# release key is configured.
+use_debug_key() {
+  unset SPOOL_ANDROID_KEYSTORE_PATH SPOOL_ANDROID_KEYSTORE_ALIAS \
+    SPOOL_ANDROID_KEYSTORE_STORE_PASS SPOOL_ANDROID_KEYSTORE_KEY_PASS
   local keystore="$SPOOL_SIGNING_ROOT/build/android/debug.keystore"
   if [[ ! -f "$keystore" ]]; then
     mkdir -p "$(dirname "$keystore")"
