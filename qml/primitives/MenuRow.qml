@@ -353,13 +353,12 @@ Item {
         }
     }
 
-    HoverHandler {
+    RowHoverHandler {
         id: hover
         // Qt hovers whatever a finger lands on, which would leave the row
         // selected after the finger has scrolled away.
         enabled: root.actionable && !root.section && Metrics.keyboardFocusActive
-        onHoveredChanged: if (hovered)
-                              root.hovered()
+        onPointed: root.hovered()
     }
     TouchTapHandler {
         id: tap
