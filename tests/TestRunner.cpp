@@ -674,9 +674,17 @@ int supervise(QCoreApplication& app)
         const int index = arguments.indexOf(name);
         return index >= 0 && index + 1 < arguments.size() ? arguments[index + 1] : fallback;
     };
+    // Traditional selectors spend much of their time waiting for playback,
+    // timers and I/O. Twelve children keep four cores busy without a long tail.
+    int defaultWorkers = 4;
+#if defined(SPOOL_TEST_RUNNER) && (defined(Q_OS_LINUX) || defined(Q_OS_WIN))
+    if (QThread::idealThreadCount() >= 4)
+        defaultWorkers = 12;
+#endif
     bool validWorkers = false;
-    const int workers
-        = option(QStringLiteral("--workers"), qEnvironmentVariable("SPOOL_TEST_WORKERS", "4")).toInt(&validWorkers);
+    const int workers = option(
+        QStringLiteral("--workers"), qEnvironmentVariable("SPOOL_TEST_WORKERS", QString::number(defaultWorkers)))
+                            .toInt(&validWorkers);
     bool validTimeout = false;
     const int timeout = option(QStringLiteral("--timeout-ms"), QStringLiteral("180000")).toInt(&validTimeout);
     if (!validWorkers || workers < 1 || workers > 32 || !validTimeout || timeout < 1) {
