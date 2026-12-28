@@ -61,6 +61,7 @@ TestCase {
     QtObject {
         id: sources
         property bool canDownload: false
+        property bool browserDownload: false
         property bool canEdit: false
         property int requestId: 0
         property int cancellations: 0
@@ -79,6 +80,9 @@ TestCase {
                                          id: "original"
                                      }
                                  ] : []
+        }
+        function canDownloadInBrowser(item) {
+            return browserDownload
         }
         function collectionEditingAvailable(container) {
             return canEdit
@@ -167,6 +171,7 @@ TestCase {
         ThemeModule.Metrics.keyboardFocusActive = true
         ThemeModule.Theme.reducedMotion = true
         sources.canDownload = false
+        sources.browserDownload = false
         sources.canEdit = false
         sources.cancellations = 0
         downloads.supported = false
@@ -719,6 +724,39 @@ TestCase {
         open()
         settle()
         compare(Boolean(option("download")), data.shown)
+    }
+
+    function test_browserDownloadNeedsSupportAndAFile_data() {
+        return [
+                    {
+                        tag: "supported film",
+                        type: "Movie",
+                        offered: true,
+                        shown: true
+                    },
+                    {
+                        tag: "unsupported film",
+                        type: "Movie",
+                        offered: false,
+                        shown: false
+                    },
+                    {
+                        tag: "series",
+                        type: "Series",
+                        offered: true,
+                        shown: false
+                    }
+                ]
+    }
+    function test_browserDownloadNeedsSupportAndAFile(data) {
+        sources.browserDownload = data.offered
+        open({
+                 movieId: "fixture",
+                 itemType: data.type,
+                 title: "Fixture"
+             })
+        settle()
+        compare(Boolean(option("browserDownload")), data.shown)
     }
 
     function test_seasonAndSeriesDownload_data() {
