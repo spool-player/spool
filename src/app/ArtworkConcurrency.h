@@ -9,6 +9,7 @@ namespace Spool {
 // estimates the fraction of open requests the server is serving concurrently.
 // Aim just above that number, growing only if requests filled the limit.
 // Back off when scrolling cancels work that has already taken two trips.
+// When the server refuses, halve it for good.
 class ArtworkConcurrency final {
 public:
     static constexpr int kMinimum = 2;
@@ -33,6 +34,9 @@ public:
     void record(double durationMs, int inFlight, double setupMs = 0, double firstByteMs = -1);
 
     void cancelled(double elapsedMs);
+    // A fetch was one too many with `inFlight` open. Half of that is the most
+    // at once from now on.
+    void refused(int inFlight);
 
     double roundTripMs() const
     {
@@ -51,6 +55,7 @@ public:
 
 private:
     int m_fixed = 0;
+    int m_ceiling = kMaximum;
     double m_limit = kDefault;
     double m_roundTripMs = -1;
     double m_recentMs = -1;

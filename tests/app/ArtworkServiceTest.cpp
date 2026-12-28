@@ -605,6 +605,20 @@ void hangingServer()
     finish(waiting);
 }
 
+// A distant server that takes ten downloads at once is asked for 32 at first.
+void refusingServer()
+{
+    ImageServer server;
+    server.standInForAll(300);
+    server.most = 10;
+    ArtworkService service(QString(), 0, 24 * 1024 * 1024, 1, nullptr);
+    QStringList urls;
+    for (int i = 0; i < 48; ++i)
+        urls << QStringLiteral("http://strict.invalid/%1.png").arg(i);
+    require(finish(request(service, urls)).count(QString()) == urls.size(),
+        "pictures refused for being too many at once are asked for again");
+}
+
 void clearPictures()
 {
     QTemporaryDir directory;
@@ -793,6 +807,7 @@ SPOOL_TEST_MAIN("artwork-service")
     encodedPictures("chunked");
     encodedPictures("deflate");
     hangingServer();
+    refusingServer();
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     clearPictures();
     pageLoadFetchesOnce(false);

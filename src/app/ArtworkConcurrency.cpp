@@ -36,7 +36,7 @@ int ArtworkConcurrency::limit() const
 {
     if (!automatic())
         return m_fixed;
-    return std::clamp(static_cast<int>(std::lround(m_limit)), kMinimum, kMaximum);
+    return std::clamp(static_cast<int>(std::lround(m_limit)), kMinimum, m_ceiling);
 }
 
 double ArtworkConcurrency::fastestMs() const
@@ -62,6 +62,11 @@ void ArtworkConcurrency::cancelled(double elapsedMs)
     // Don't immediately replace a whole screen of these on the next scroll.
     if (m_roundTripMs > 0 && elapsedMs > 2 * m_roundTripMs && m_limit > kDefault)
         m_limit = std::max<double>(kDefault, m_limit - 1);
+}
+
+void ArtworkConcurrency::refused(int inFlight)
+{
+    m_ceiling = std::clamp(inFlight / 2, kMinimum, m_ceiling);
 }
 
 void ArtworkConcurrency::record(double durationMs, int inFlight, double setupMs, double firstByteMs)
@@ -98,7 +103,7 @@ void ArtworkConcurrency::record(double durationMs, int inFlight, double setupMs,
     if (target > m_limit && inFlight < limit())
         target = m_limit;
     m_limit = std::clamp(
-        m_limit + (target - m_limit) * kStep, static_cast<double>(kMinimum), static_cast<double>(kMaximum));
+        m_limit + (target - m_limit) * kStep, static_cast<double>(kMinimum), static_cast<double>(m_ceiling));
 }
 
 } // namespace Spool

@@ -297,12 +297,14 @@ private:
     // One image on its way, or queued to be, and every render waiting for it.
     struct Fetch {
         QUrl url;
+        QByteArray headers;
         QNetworkReply *reply = nullptr;
         QList<Waiter> waiters;
         // The render queue entry, while queued.
         int queueId = 0;
         // Its entry in the origin's peakOpen, while it holds a download slot.
         int token = 0;
+        int refusals = 0;
         qint64 startedNs = 0;
         qint64 sentNs = 0;
         qint64 headersNs = 0;
@@ -361,6 +363,20 @@ private:
         auto& control = origin.control;
         if (!control.automatic() || control.roundTripMs() < 80 || m_metered)
             return false;
+        pause(origin, 125);
+        if (!fetch.sentNs)
+            return false;
+        const double elapsed = (monotonicNs() - fetch.sentNs) / 1e6;
+        const bool overdue = elapsed > 2 * control.roundTripMs();
+        if (overdue)
+            control.cancelled(elapsed);
+        return !overdue && fetch.reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() <= kPosterBytes;
+    }
+
+    // Starts nothing more at this server for a moment. A held key can retire
+    // rows as fast as a pause expires, so one that runs is never postponed.
+    void pause(Origin& origin, int milliseconds)
+    {
         if (!origin.resume) {
             origin.resume = new QTimer(this);
             origin.resume->setSingleShot(true);
@@ -369,17 +385,31 @@ private:
                 drainPrefetch();
             });
         }
-        // A held key can retire rows as fast as the pause expires. Never
-        // postpone the first deadline or pause for work still in the queue.
         if (!origin.resume->isActive())
-            origin.resume->start(125);
-        if (!fetch.sentNs)
+            origin.resume->start(milliseconds);
+    }
+
+    // The server takes fewer at once than it was asked for. Ask for less, and
+    // again for what the screen still waits for.
+    bool askAgain(const QString& key, Fetch& fetch, QNetworkReply *reply, int sharedWith)
+    {
+        const int status = Http::status(reply);
+        if ((status != 429 && status != 503) || !sharedWith)
             return false;
-        const double elapsed = (monotonicNs() - fetch.sentNs) / 1e6;
-        const bool overdue = elapsed > 2 * control.roundTripMs();
-        if (overdue)
-            control.cancelled(elapsed);
-        return !overdue && fetch.reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() <= kPosterBytes;
+        Origin& origin = originFor(artworkOrigin(fetch.url));
+        origin.control.refused(sharedWith);
+        noteLimit(origin);
+        const auto delay = Http::retryDelay(reply, fetch.refusals);
+        if (!delay || fetch.waiters.isEmpty())
+            return false;
+        pause(origin, *delay);
+        Fetch again;
+        again.queueId = fetch.waiters.front().requestId;
+        again.waiters = std::move(fetch.waiters);
+        again.refusals = fetch.refusals + 1;
+        m_renderQueue.enqueue({ again.queueId, fetch.url, monotonicNs(), key, fetch.headers });
+        m_fetches.insert(key, std::move(again));
+        return true;
     }
 
     void noteLimit(Origin& origin)
@@ -502,6 +532,7 @@ private:
     {
         const QString key = fetch.key();
         fetch->url = url;
+        fetch->headers = headers;
         fetch->prefetch = prefetch;
         fetch->startedNs = monotonicNs();
         QNetworkReply *reply = get(url, headers);
@@ -579,6 +610,11 @@ private:
         }
         if (fetch.prefetch)
             m_prefetchQueue.complete(fetch.url);
+        if (askAgain(key, fetch, reply, sharedWith)) {
+            reply->deleteLater();
+            drainRender();
+            return;
+        }
         for (const Waiter& waiter : std::as_const(fetch.waiters))
             m_waiting.remove(waiter.requestId);
         finishReply(reply, [&](QByteArray bytes, QString error) {
