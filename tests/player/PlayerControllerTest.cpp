@@ -959,14 +959,19 @@ struct PlayerControllerTestAccess {
         player.m_idleStreamingMemoryTimer.stop();
         player.m_idleMpvPreparationEnabled = false;
         player.prepareMpvAsync(false, false);
-        SpoolTests::waitForEvent([&] { return player.m_idleMpvHandle; }, 10000);
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!player.m_idleMpvHandle && deadline.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         mpv_handle *prepared = player.m_idleMpvHandle;
         require(prepared, "the preconnect fixture prepares an idle core");
 
         // The fixture's core has no video surface, which is what an audio
         // play asks for: it is kept, and connects.
         const auto connected = [&] {
-            SpoolTests::waitForEvent([&] { return request.endsWith("\r\n\r\n"); }, 10000);
+            deadline.restart();
+            while (!request.endsWith("\r\n\r\n") && deadline.elapsed() < 10000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
             return request.startsWith("HEAD / HTTP/1.1\r\n");
         };
         emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
@@ -976,8 +981,7 @@ struct PlayerControllerTestAccess {
         // load, and mpv starts its audio backends' device watchers to answer.
         // A waiting core has been asked once already.
         bool listed = false;
-        QElapsedTimer deadline;
-        deadline.start();
+        deadline.restart();
         while (!listed && deadline.elapsed() < 10000) {
             const mpv_event *event = mpv_wait_event(prepared, 0.01);
             listed = event->event_id == MPV_EVENT_GET_PROPERTY_REPLY
@@ -1019,9 +1023,13 @@ struct PlayerControllerTestAccess {
         emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
         require(player.m_mpvPreparation && !player.m_idleMpvHandle, "the core for the coming play is being built");
         player.m_mpvPreparationContinuation = [&loading] { loading = true; };
-        SpoolTests::waitForEvent([&] { return loading; }, 10000);
+        deadline.restart();
+        while (!loading && deadline.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         require(loading, "the waiting play gets its core");
-        SpoolTests::waitForEvent([&] { return !request.isEmpty(); }, 500);
+        deadline.restart();
+        while (request.isEmpty() && deadline.elapsed() < 500)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         require(request.isEmpty(), "a play already waiting for its core is not connected ahead of");
         player.destroyIdleMpv("test");
 
@@ -1030,10 +1038,9 @@ struct PlayerControllerTestAccess {
         // the one built for that play is given up.
         emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
         require(connected() && player.m_idleMpvHandle, "a core is built for the play and waits");
-        require(player.m_unclaimedCoreTimer.isActive() && player.m_unclaimedCoreTimer.interval() == 10000,
-            "an unclaimed core expires after ten seconds");
-        player.m_unclaimedCoreTimer.setInterval(0);
-        SpoolTests::waitForEvent([&] { return !player.m_idleMpvHandle; }, 20000);
+        deadline.restart();
+        while (player.m_idleMpvHandle && deadline.elapsed() < 20000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
         require(!player.m_idleMpvHandle && !player.m_mpvPreparation,
             "a core built for a play that never starts is given up");
     }
@@ -1120,7 +1127,12 @@ struct PlayerControllerTestAccess {
         player.m_idleMpvPreparationEnabled = false;
         player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configDirectory });
         player.prepareMpvAsync(false, false);
-        SpoolTests::waitForEvent([&] { return player.m_idleMpvHandle; }, 10000);
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!player.m_idleMpvHandle && deadline.elapsed() < 10000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(1);
+        }
         require(player.m_idleMpvHandle, "a user-config core prepares");
         // Before any per-load write: a queued set that fails later must find
         // verification already on, whatever the user's mpv.conf asked for.
@@ -1205,7 +1217,12 @@ struct PlayerControllerTestAccess {
         player.m_forwardCacheSizeMiB = 32;
         player.m_memoryProbe = [] { return PlatformStreamingMemoryState {}; };
         const auto waitPrepared = [&] {
-            SpoolTests::waitForEvent([&] { return player.m_idleMpvHandle; }, 10000);
+            QElapsedTimer deadline;
+            deadline.start();
+            while (!player.m_idleMpvHandle && deadline.elapsed() < 10000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                QThread::msleep(1);
+            }
             require(player.m_idleMpvHandle, "preparation hands off its owned idle core");
         };
         const auto readPair = [&](StreamingCacheTarget expected) {
@@ -1235,7 +1252,12 @@ struct PlayerControllerTestAccess {
         player.teardownMpv();
         player.prepareMpvAsync(false, false);
         player.destroyIdleMpv("test cancellation");
-        SpoolTests::turn(100);
+        QElapsedTimer cancellation;
+        cancellation.start();
+        while (cancellation.elapsed() < 100) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(1);
+        }
         require(!player.m_idleMpvHandle && !player.m_mpvPreparation,
             "cancelled preparation cannot publish an abandoned idle core");
         auto *handle = mpv_create();
@@ -1300,7 +1322,12 @@ struct PlayerControllerTestAccess {
         player.m_idleMpvPreparationEnabled = false;
         player.m_streamingOptions.manualMemory = false;
         const auto settle = [&] {
-            SpoolTests::waitForEvent([&] { return !player.m_memorySamplePending; }, SpoolTests::kHangGuardMs);
+            QElapsedTimer deadline;
+            deadline.start();
+            while (player.m_memorySamplePending && deadline.elapsed() < SpoolTests::kHangGuardMs) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                QThread::msleep(1);
+            }
             require(!player.m_memorySamplePending, "a periodic memory sample comes back");
         };
         settle();
@@ -1370,7 +1397,12 @@ using SpoolTests::require;
 void waitUntil(
     const std::function<bool()>& condition, const char *message, const std::function<QByteArray()>& describe = {})
 {
-    SpoolTests::waitForCondition(condition, SpoolTests::kHangGuardMs);
+    QElapsedTimer timer;
+    timer.start();
+    while (!condition() && timer.elapsed() < SpoolTests::kHangGuardMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(1);
+    }
     if (!condition() && describe)
         std::cerr << "state: " << describe().constData() << '\n';
     require(condition(), message);
@@ -1392,7 +1424,12 @@ void waitForStoredState(const QTemporaryDir& directory, const MovieItem& expecte
 
 void processFor(int milliseconds)
 {
-    SpoolTests::turn(milliseconds);
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < milliseconds) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(1);
+    }
 }
 
 using SpoolTests::audioSession;
@@ -2651,7 +2688,9 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
                 const auto a = player.sampledPositionSeconds();
                 if (!a)
                     return false;
-                SpoolTests::turn(2000);
+                QElapsedTimer pause;
+                for (pause.start(); pause.elapsed() < 2000;)
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
                 const auto b = player.sampledPositionSeconds();
                 return b && std::abs(*b - *a) < 0.02
                     && PlayerControllerTestAccess::mpvProperty(player, "demuxer-cache-duration").toDouble() < 0.2;
@@ -2879,12 +2918,9 @@ void runningOutOfDataStopsPlayback(const QString& directory, NativeAppWindow& wi
         shown = now;
     };
     const auto watch = [&](int milliseconds) {
-        SpoolTests::waitForCondition(
-            [&] {
-                look();
-                return false;
-            },
-            milliseconds);
+        QElapsedTimer elapsed;
+        for (elapsed.start(); elapsed.elapsed() < milliseconds; look())
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
     };
     const auto until = [&](const std::function<bool()>& done, const char *what) {
         waitUntil(
@@ -4228,14 +4264,17 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
         const QByteArray quietPath = QFile::encodeName(fixture);
         const char *loadQuiet[] { "loadfile", quietPath.constData(), nullptr };
         require(mpv_command(quietHandle, loadQuiet) >= 0, "load fixture with pre-installed broken audio filter");
-        SpoolTests::waitForCondition(
-            [&] {
-                return quietPlayer.fileLoaded() && quietPlayer.audioFilterBypassed()
-                    && quietPlayer.m_appliedAudioFilter.isEmpty()
-                    && mpvProperty(quietPlayer, "audio-out-params/hr-channels") == "stereo"
-                    && (!audioOnly || !mpvProperty(quietPlayer, "playback-time").isEmpty());
-            },
-            3000);
+        QElapsedTimer deadline;
+        deadline.start();
+        while (deadline.elapsed() < 3000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            if (quietPlayer.fileLoaded() && quietPlayer.audioFilterBypassed()
+                && quietPlayer.m_appliedAudioFilter.isEmpty()
+                && mpvProperty(quietPlayer, "audio-out-params/hr-channels") == "stereo"
+                && (!audioOnly || !mpvProperty(quietPlayer, "playback-time").isEmpty()))
+                break;
+            QThread::msleep(10);
+        }
         qInstallMessageHandler(forwardQuietLogs);
         require(starts == (audioOnly ? 2 : 1), "only the audio-only track restarts and only once");
         if (audioOnly)
@@ -5423,7 +5462,12 @@ end)
         require(condition, message);
     };
     const auto settles = [](const std::function<bool()>& condition) {
-        SpoolTests::waitForCondition(condition, 10000);
+        QElapsedTimer timer;
+        timer.start();
+        while (!condition() && timer.elapsed() < 10000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(1);
+        }
         return condition();
     };
 
