@@ -561,7 +561,7 @@ OverlayDialog {
 
     Note {
         Layout.fillWidth: true
-        visible: root.downloads.mobile && !root.downloads.canChooseFolder
+        visible: root.downloads.mobile && !root.downloads.canChooseFolder && !Platform.isTV
         text: qsTr("Stored in Spool on this device.")
         wrapMode: Text.WordWrap
     }

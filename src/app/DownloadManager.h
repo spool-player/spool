@@ -26,7 +26,7 @@ class DownloadManager final : public QObject {
     Q_PROPERTY(QString destination READ destination NOTIFY changed)
     Q_PROPERTY(bool askDestination READ askDestination NOTIFY changed)
     Q_PROPERTY(QString folderLabel READ folderLabel NOTIFY changed)
-    Q_PROPERTY(bool supported READ supported CONSTANT)
+    Q_PROPERTY(bool supported READ available NOTIFY drivesChanged)
     Q_PROPERTY(bool enabled READ enabled NOTIFY enabledChanged)
     Q_PROPERTY(bool mobile READ mobile CONSTANT)
     Q_PROPERTY(bool canChooseFolder READ canChooseFolder CONSTANT)
@@ -66,6 +66,10 @@ public:
     }
     QVariantList libraryFiles() const;
     static bool supported();
+    bool available() const
+    {
+        return !m_television || !m_destination.isEmpty();
+    }
     bool askDestination() const;
     QString folderLabel() const;
     Q_INVOKABLE void answerDestination(bool useFolder);
@@ -83,7 +87,7 @@ public:
     static bool mobile();
     bool canChooseFolder() const
     {
-        return m_storage == Storage::Selectable || m_storage == Storage::Private;
+        return !m_television && m_storage != Storage::Purgeable;
     }
     static QVariantList destinationChoices();
     bool opened() const
@@ -154,6 +158,7 @@ public:
     Q_INVOKABLE void clearFinished(const QStringList& listOnly = {});
 signals:
     void destinationChosen();
+    void drivesChanged();
     void changed();
     void enabledChanged();
     void openedChanged();
@@ -263,6 +268,7 @@ private:
     // The last save has to wait for another window.
     bool m_busy = false;
     QString m_destination;
+    bool m_television = false;
     bool m_answered = false;
     bool m_firstPicker = false;
     QString m_problem;

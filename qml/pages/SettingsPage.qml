@@ -246,6 +246,12 @@ FocusScope {
 
     readonly property bool downloadsAvailable: Downloads.supported && (Downloads.enabled || Downloads.jobs.length > 0)
     onDownloadsAvailableChanged: refreshSettingsFilter(false)
+    Connections {
+        target: Downloads
+        function onDrivesChanged() {
+            root.refreshSettingsFilter(false)
+        }
+    }
 
     function rowAvailable(row) {
         if (row.resetKey)
@@ -253,6 +259,8 @@ FocusScope {
         if (row.key === "providers/updates" && !Store.storeAvailable)
             return false
         if (row.key === "action/connectionSpeed" && !ProviderCapabilities.speedTest)
+            return false
+        if (row.key === "downloads/enabled" && !Downloads.supported)
             return false
         if (row.key === "action/downloads")
             return downloadsAvailable

@@ -14,6 +14,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
@@ -28,6 +29,7 @@ import android.view.VelocityTracker;
 import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import java.io.File;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.ArrayList;
@@ -207,6 +209,22 @@ public class SpoolActivity extends QtActivity {
         final ProviderInfo provider = getPackageManager().resolveContentProvider(owner, 0);
         return provider != null && provider.exported && provider.readPermission == null
             && (provider.pathPermissions == null || provider.pathPermissions.length == 0);
+    }
+
+    public static String removableDownloads(Context context)
+    {
+        ArrayList<String> paths = new ArrayList<>();
+        for (File folder : context.getExternalFilesDirs(null)) {
+            try {
+                if (folder != null && Environment.isExternalStorageRemovable(folder)
+                        && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(folder))
+                        && folder.canWrite())
+                    paths.add(new File(folder, "downloads").getAbsolutePath());
+            } catch (IllegalArgumentException | SecurityException unavailable) {
+                // The volume disappeared between enumeration and inspection.
+            }
+        }
+        return android.text.TextUtils.join("\n", paths);
     }
 
     private static String downloadParent(Uri tree)

@@ -132,9 +132,31 @@ void DownloadManager::answerDestination(bool useFolder)
     emit destinationChosen();
 }
 
+namespace {
+    QStringList televisionFolders()
+    {
+        QStringList paths;
+#if defined(SPOOL_WEBOS)
+        const auto drives = QStorageInfo::mountedVolumes();
+        for (const auto& drive : drives) {
+            const auto root = drive.rootPath();
+            if (drive.isReady() && !drive.isReadOnly() && DownloadVolume::usbMounted(root, root)
+                && QFileInfo(root).isWritable())
+                paths.append(QDir(root).filePath(QStringLiteral("Spool")));
+        }
+#elif defined(Q_OS_ANDROID)
+        const auto context = QNativeInterface::QAndroidApplication::context();
+        const auto folders = QJniObject::callStaticObjectMethod("com/sachk/spool/SpoolActivity", "removableDownloads",
+            "(Landroid/content/Context;)Ljava/lang/String;", context.object<jobject>());
+        paths = folders.toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+#endif
+        return paths;
+    }
+}
+
 bool DownloadManager::supported()
 {
-    return true;
+    return !platformCapabilities().isTV || !televisionFolders().isEmpty();
 }
 bool DownloadManager::mobile()
 {
@@ -156,6 +178,8 @@ DownloadManager::Storage DownloadManager::platformStorage()
 }
 QString DownloadManager::defaultDestination()
 {
+    if (platformCapabilities().isTV)
+        return televisionFolders().value(0);
     const QString configured = qEnvironmentVariable("SPOOL_DATA_HOME");
     if (!configured.isEmpty())
         return QDir(configured).filePath(QStringLiteral("downloads"));
@@ -174,6 +198,8 @@ QString DownloadManager::defaultDestination()
 QVariantList DownloadManager::destinationChoices()
 {
     QVariantList choices;
+    if (platformCapabilities().isTV)
+        return choices;
 #if defined(Q_OS_ANDROID)
     choices.push_back(QVariantMap { { QStringLiteral("label"), tr("Internal app storage") },
         { QStringLiteral("url"), QUrl::fromLocalFile(defaultDestination()) } });
@@ -217,6 +243,14 @@ namespace {
 
 bool DownloadManager::driveConnected(const QString& folder) const
 {
+    if (m_television) {
+#ifdef SPOOL_WEBOS
+        // Existing jobs may point at a subfolder chosen on the USB drive.
+        return folder.startsWith(QStringLiteral("/tmp/usb/")) && !usbDriveAway(folder);
+#else
+        return televisionFolders().contains(folder);
+#endif
+    }
     return m_volume ? m_volume(folder).connected : !usbDriveAway(folder);
 }
 
@@ -239,7 +273,22 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     m_progressTimer->setSingleShot(true);
     m_progressTimer->setInterval(progressIntervalMs);
     connect(m_progressTimer, &QTimer::timeout, this, &DownloadManager::notifyChanged);
+    m_television = platformCapabilities().isTV;
     m_destination = defaultDestination();
+#if defined(SPOOL_WEBOS) || defined(Q_OS_ANDROID)
+    if (m_television) {
+        auto *drives = new QTimer(this);
+        connect(drives, &QTimer::timeout, this, [this] {
+            const auto folders = televisionFolders();
+            if (folders.contains(m_destination) || (folders.isEmpty() && m_destination.isEmpty()))
+                return;
+            m_destination = folders.value(0);
+            emit drivesChanged();
+            notifyChanged();
+        });
+        drives->start(3000);
+    }
+#endif
     QDir().mkpath(m_dataRoot);
     m_tryAgain = new QTimer(this);
     m_tryAgain->setSingleShot(true);
@@ -553,7 +602,7 @@ void DownloadManager::documentsFound(const QList<std::shared_ptr<Job>>& jobs, co
 
 qint64 DownloadManager::freeBytes() const
 {
-    if (AndroidDownloadStorage::isTree(QUrl(m_destination)) || usbDriveAway(m_destination))
+    if (m_destination.isEmpty() || AndroidDownloadStorage::isTree(QUrl(m_destination)) || usbDriveAway(m_destination))
         return -1;
     const qint64 available = StorageSpace::availableBytes(m_destination);
     return available < 0 ? -1 : std::max<qint64>(0, available - StorageSpace::LowThresholdBytes);
@@ -796,7 +845,7 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::addJob(
 }
 void DownloadManager::start(const QString& itemId, const QVariantMap& option, const QVariantMap& about)
 {
-    if (!supported() || itemId.isEmpty() || refuseStart())
+    if (!available() || !supported() || itemId.isEmpty() || refuseStart())
         return;
     const QPointer<DownloadManager> guard(this);
     const QVariantMap known = itemId == m_selectionItemId ? m_selectionAbout : about;
@@ -837,7 +886,7 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option, co
 }
 void DownloadManager::startEpisodes(const QVariantMap& option)
 {
-    if (!supported() || refuseStart() || !m_sources
+    if (!available() || !supported() || refuseStart() || !m_sources
         || !m_sources->downloadOptions(m_selectionItemId).contains(QVariant(option)))
         return;
     const QString batch = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -2308,6 +2357,8 @@ void DownloadManager::resetDestination()
 }
 void DownloadManager::chooseFolder()
 {
+    if (!canChooseFolder())
+        return;
 #if defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
     const QString directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
     if (directory.isEmpty() || !QDir().mkpath(directory)) {
@@ -2504,7 +2555,7 @@ void DownloadManager::restore()
     const QString savedDestination = root.value(QStringLiteral("destination")).toString();
     m_answered
         = root.value(QStringLiteral("answered")).toBool() || !root.value(QStringLiteral("jobs")).toArray().isEmpty();
-    if (m_storage == Storage::Selectable && !savedDestination.isEmpty()
+    if (!m_television && m_storage == Storage::Selectable && !savedDestination.isEmpty()
         && (QFileInfo(savedDestination).isAbsolute() || AndroidDownloadStorage::isTree(QUrl(savedDestination))))
         m_destination = savedDestination;
     // The sandbox can move between launches. Each job keeps its own choice.
@@ -2517,8 +2568,13 @@ void DownloadManager::restore()
 #endif
         return defaultDestination();
     };
-    if (m_storage != Storage::Selectable)
+    if (m_storage != Storage::Selectable && !m_television)
         m_destination = relocated(savedDestination);
+    if (m_television && m_storage == Storage::Purgeable) {
+        // tvOS has no download destination. Leave its saved inventory alone.
+        m_saved = list();
+        return;
+    }
     const auto filePath = [this, &relocated](const QString& path, const QString& original) {
         if (m_storage == Storage::Selectable)
             return path;
