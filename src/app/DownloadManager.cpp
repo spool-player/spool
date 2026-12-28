@@ -410,7 +410,7 @@ namespace {
         return name;
     }
 
-    QStringList downloadName(const MovieItem& item, const DownloadRequest& request)
+    QStringList downloadName(const MovieItem& item, const DownloadRequest& request, int seriesYear)
     {
         const auto number = [](int n) { return QString::number(n).rightJustified(2, QLatin1Char('0')); };
         QStringList folders;
@@ -418,7 +418,8 @@ namespace {
         if (item.itemType == QStringLiteral("Episode")) {
             const QString series = component(item.seriesName, 40);
             const QString season = number(item.seasonNumber);
-            folders = { QStringLiteral("Shows"), series, QStringLiteral("Season ") + season };
+            const QString show = seriesYear > 0 ? series + QStringLiteral(" (%1)").arg(seriesYear) : series;
+            folders = { QStringLiteral("Shows"), show, QStringLiteral("Season ") + season };
             QString code = QLatin1Char('S') + season + QLatin1Char('E') + number(item.episodeNumber);
             if (item.episodeNumberEnd > item.episodeNumber)
                 code += QStringLiteral("-E") + number(item.episodeNumberEnd);
@@ -518,7 +519,7 @@ void DownloadManager::findDocuments(const DocumentFolders& folders)
         for (const auto& job : folder.value()) {
             job->looking = true;
             keys.append(job->path);
-            if (job->unavailable && !job->temporary.isEmpty())
+            if ((job->unavailable || !job->tree.isEmpty()) && !job->temporary.isEmpty())
                 keys.append(job->temporary);
         }
         // The timer owns this generation's answer. A provider can ignore cancellation,
@@ -1311,6 +1312,24 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         finish(job, tr("Account unavailable. Sign in and try again."), true);
         co_return;
     }
+    // The episode year can be decades later than the show's premiere.
+    if (job->temporary.isEmpty() && item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty()
+        && !m_seriesYears.contains(item.seriesId)) {
+        int year = 0;
+        try {
+            const auto show = co_await sources->fetchItemDetails(item.seriesId, job->id);
+            year = show.year;
+        } catch (const std::exception&) {
+            // A missing series record need not block the episode.
+        }
+        if (!guard || job->stopped || job->generation != generation)
+            co_return;
+        if (!sources) {
+            finish(job, tr("Account unavailable. Sign in and try again."), true);
+            co_return;
+        }
+        m_seriesYears.insert(item.seriesId, year);
+    }
     const QString destination = job->destination;
     DownloadRequest request { job->itemId,
         job->option.value(QStringLiteral("mode")).toString() == QStringLiteral("transcoded"),
@@ -1352,7 +1371,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         transfer(job, std::move(plan));
         co_return;
     }
-    auto names = downloadName(item, request);
+    auto names = downloadName(item, request, m_seriesYears.value(item.seriesId));
     const QString stem = names.takeLast();
     const bool android = AndroidDownloadStorage::isTree(QUrl(destination));
     if (android && job->tree.isEmpty())
@@ -1362,7 +1381,15 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         job->plan = std::move(plan);
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."));
     };
-    if (!driveConnected(destination) || (!android && !QDir().mkpath(folder))) {
+    if (!driveConnected(destination)) {
+        job->plan = std::move(plan);
+        waitForDrive(destination);
+        requeue(job);
+        if (guard)
+            settle();
+        co_return;
+    }
+    if (!android && !QDir().mkpath(folder)) {
         failed();
         co_return;
     }
@@ -1413,7 +1440,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             }
             taken |= !files.value(filename).isEmpty() || !files.value(part).isEmpty();
         } else {
-            const QFileInfo finalFile(path), partial(QDir(folder).filePath(part));
+            const QFileInfo finalFile(path), partial(QDir(folder).filePath(job->id + QStringLiteral(".part")));
             taken |= finalFile.exists() || finalFile.isSymLink() || partial.exists() || partial.isSymLink();
         }
         if (!taken)
@@ -1440,7 +1467,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         job->path = filename;
     } else {
         job->path = QDir(folder).filePath(filename);
-        job->temporary = job->path + QStringLiteral(".part");
+        job->temporary = QDir(folder).filePath(job->id + QStringLiteral(".part"));
     }
     transfer(job, std::move(plan));
 }
@@ -1975,11 +2002,14 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
             lookup = m_findDocuments, check = job->restored || retry || attempt > 0]() -> Result {
             if (part.startsWith(QStringLiteral("content://"))) {
                 // A provider may have renamed it and lost the answer, or returned a new URI.
-                if (check) {
+                if (check || !lookup) {
                     const auto files = lookup ? lookup(QUrl(folder), { path })
-                                              : AndroidDownloadStorage::findFiles(QUrl(folder), { path });
-                    if (!files.value(path).isEmpty())
+                                              : AndroidDownloadStorage::findFiles(QUrl(folder), { path, part });
+                    if (!files.value(path).isEmpty()) {
+                        if (!files.value(part).isEmpty() && files.value(part) != files.value(path))
+                            return {};
                         return { files.value(path).toString(QUrl::FullyEncoded) };
+                    }
                     if (!files.contains(path))
                         return {};
                 }
@@ -2528,6 +2558,8 @@ DownloadManager::Publication DownloadManager::recoverDocument(Job& job, const QH
         return Publication::Unreadable;
     if (document->isEmpty())
         return Publication::Missing;
+    if (!job.tree.isEmpty() && !files.value(job.temporary).isEmpty() && files.value(job.temporary) != *document)
+        return Publication::Unreadable;
     job.path = document->toString(QUrl::FullyEncoded);
     job.temporary.clear();
     job.unavailable = false;

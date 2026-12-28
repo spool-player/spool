@@ -281,6 +281,7 @@ private:
     VolumeLookup m_volume;
     int m_lookupTimeoutMs;
     QSet<QString> m_missingDrives;
+    QHash<QString, int> m_seriesYears;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;
     QStringList m_queue;

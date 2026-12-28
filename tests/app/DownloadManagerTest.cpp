@@ -1423,7 +1423,7 @@ export function createSource(config, sourceHost) {
         downloads.pause(last().value("id").toString());
         downloads.retry(failed);
         waitUntil([&] { return downloads.jobs().size() == 1; }, "the old row gives way to the new one");
-        require(downloadFiles(destination, { "*resume-fold*.part" }).isEmpty(), "and leaves no file behind");
+        require(downloadFiles(destination, { failed + ".part" }).isEmpty(), "and leaves no file behind");
         downloads.cancelAll();
     }
     {
