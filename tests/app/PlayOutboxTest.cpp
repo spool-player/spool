@@ -1545,7 +1545,7 @@ void interruptedStream()
     require(saved() == 45 * kSecond, "a pause replaces the seek");
 }
 
-void recoveredStream(bool dated)
+void recoveredStream(bool dated, bool resume)
 {
     QTemporaryDir directory;
     Server server;
@@ -1570,6 +1570,19 @@ void recoveredStream(bool dated)
     server.items["later"] = { 10 * kSecond, false, now() + kMinuteMs };
     server.items["behind"] = { 10 * kSecond };
     Run next(directory, server);
+    if (resume) {
+        next.outbox().setHeld(true);
+        server.away = false;
+        const auto items = QCoro::waitFor(next.hub->fetchItemsByIds({ next.id("behind") }));
+        require(items.size() == 1 && items.front().resumeTicks == 30 * kSecond, "resume before delivery");
+        const auto details
+            = [&](const QString& id) { return QCoro::waitFor(next.hub->fetchItemDetails(next.id(id), {})); };
+        require(details("behind").resumeTicks == 30 * kSecond, "the details page offers the same position");
+        require(details("ahead").resumeTicks == 40 * kSecond && details("later").resumeTicks == 10 * kSecond
+                && details("watched").played && !details("watched").resumeTicks,
+            "a local checkpoint never hides a further, later or watched position");
+        return;
+    }
     server.away = false;
     next.backUntil([&] { return next.waiting().isEmpty(); }, "the interrupted places settle");
     require(dated ? batches == 1 && server.writes.isEmpty() : server.writes == QStringList { "position:behind" },
@@ -1628,8 +1641,9 @@ SPOOL_TEST_MAIN("play-outbox")
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
     interruptedStream();
-    recoveredStream(false);
-    recoveredStream(true);
+    recoveredStream(false, false);
+    recoveredStream(true, false);
+    recoveredStream(false, true);
     progressAcrossTransferHandoff();
     removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);

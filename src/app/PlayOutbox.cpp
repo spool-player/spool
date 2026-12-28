@@ -61,6 +61,18 @@ PlayOutbox::PlayOutbox(
     , m_sources(sources)
     , m_itemState(itemState)
 {
+    // Only recovered checkpoints. Current plays and edits already reach every
+    // copy through the ledger. The outbox itself reads the unmodified source.
+    sources->itemStates()->setPendingResume([box = QPointer(this)](MovieItem& item) {
+        if (!box || box->m_entries.empty())
+            return false;
+        const auto entry = box->entryOf(item.id);
+        if (entry == box->m_entries.end() || !entry->checkpoint || entry->reportId
+            || box->m_sources->ownerOf(item.id) != entry->account || !box->leadsOver(*entry, item))
+            return false;
+        item.resumeTicks = entry->play.positionTicks;
+        return true;
+    });
     m_retry.start(kRetryMs);
     connect(&m_retry, &QTimer::timeout, this, &PlayOutbox::send);
     connect(sources, &SourceHub::sourceAvailable, this, [this](const QString& account) {
