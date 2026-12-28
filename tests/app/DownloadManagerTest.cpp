@@ -639,7 +639,8 @@ export function createSource(config, sourceHost) {
         };
         for (const QByteArray& name : { QByteArray("resume-publish-retry"), QByteArray("resume-publish-restart"),
                  QByteArray("resume-publish-transient"), QByteArray("resume-publish-lost"),
-                 QByteArray("resume-publish-short"), QByteArray("resume-publish-offline") }) {
+                 QByteArray("resume-publish-short"), QByteArray("resume-publish-offline"),
+                 QByteArray("resume-publish-renamed") }) {
             const QString film = start(name);
             const QString id = idFor(film);
             const QString finalPath = manifestRow(id).value("path").toString();
@@ -659,6 +660,17 @@ export function createSource(config, sourceHost) {
             if (lost) {
                 require(name.endsWith("lost") ? QFile::remove(part) : QFile::resize(part, 8),
                     "a finished part vanishes or loses bytes before Try again");
+            } else if (name.endsWith("renamed")) {
+                // The native rename succeeded just before Spool stopped, leaving the old list.
+                downloads.reset();
+                const auto folder = QFileInfo(part).absolutePath();
+                require(QFile::rename(part, finalPath) && QDir().rename(folder, folder + "-out"),
+                    "disconnect after the rename and before saving the list");
+                downloads = std::make_unique<DownloadManager>(&hub, ledger);
+                waitUntil([&] { return downloads->statusFor(film).value("state") == "failed"; },
+                    "the renamed movie is unavailable at the next start");
+                require(QDir().rename(folder + "-out", folder), "reconnect the drive with the renamed film");
+                downloads->open();
             } else if (name.endsWith("offline")) {
                 const auto folder = QFileInfo(part).absolutePath();
                 require(QDir().rename(folder, folder + "-out"), "disconnect the folder holding a finished part");
@@ -674,6 +686,15 @@ export function createSource(config, sourceHost) {
                 downloads = std::make_unique<DownloadManager>(&hub, ledger);
             } else if (!transient) {
                 downloads->retry(id);
+                if (name.endsWith("renamed")) {
+                    waitUntil(
+                        [&] {
+                            return downloads->statusFor(film).value("state") == "complete"
+                                || requests["/" + name + ".mp4"].size() > 1;
+                        },
+                        "find the renamed film on retry");
+                    require(requests["/" + name + ".mp4"].size() == 1, "retry never downloads a renamed movie twice");
+                }
             }
             require(completedBytes(film) == media && !QFileInfo::exists(part),
                 "publication or replacement delivers the complete film");

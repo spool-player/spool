@@ -1663,6 +1663,14 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
             }
             if (usbDriveAway(part))
                 return {};
+            // The rename may have succeeded even if its reply or our next
+            // list save was lost. The final name includes this job's UUID.
+            const QFileInfo done(path);
+            if (bytes > 0 && done.isFile() && done.size() == bytes) {
+                if (part != path && QFile::exists(part))
+                    QFile::remove(part);
+                return { path };
+            }
             const QFileInfo file(part);
             if (!file.isFile())
                 return { {}, fileIsGone(part, folder, storage) };
@@ -2259,10 +2267,14 @@ void DownloadManager::restore()
             if (document && (job->unavailable || (m_owner && (!opened || job->received >= job->total))))
                 documents[job->destination].push_back(job);
         }
-        // Spool ended between renaming the finished file and saving that. The
-        // job's ID is in the name, so no other file can be there.
-        if (m_owner && !document && !job->temporary.isEmpty() && !QFile::exists(job->temporary)
-            && !usbDriveAway(job->path) && QFileInfo(job->path).isFile()) {
+        // A restart without the drive may already have left a failed row
+        // without its part name. The final name still contains the job's ID.
+        const QFileInfo done(job->path);
+        const auto expected = job->total > 0 ? job->total : job->received;
+        const bool lostPart = job->temporary.isEmpty() ? job->state == QStringLiteral("failed") && expected > 0
+                                                       : !document && !QFile::exists(job->temporary);
+        if (m_owner && lostPart && done.isAbsolute() && !usbDriveAway(job->path) && done.isFile()
+            && (expected <= 0 || done.size() == expected)) {
             published.push_back(job);
         } else if (job->readyToPublish) {
             if (m_owner)

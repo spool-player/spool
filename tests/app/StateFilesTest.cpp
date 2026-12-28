@@ -395,6 +395,18 @@ void jsonSamples(SourceHub& hub, const QString& directory)
             state() == "complete" && read(file) == "complete", "a saved finished part publishes without its account");
     }
 
+    {
+        // A failed row can have lost its part name while the drive was away.
+        auto row = QJsonDocument::fromJson(awaitingName).object().value("jobs").toArray().first().toObject();
+        row.remove("readyToPublish");
+        row.insert("temporary", "");
+        write(list, QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { row } } }).toJson());
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Private);
+        require(downloads.statusFor(u"0123abcd:finished"_s).value("state") == "complete"
+                && downloads.libraryFiles().size() == 1,
+            "a failed row without a part finds the finished file when the drive returns");
+    }
+
     for (const auto& bytes : { QByteArray(), QByteArray("short") }) {
         write(list, awaitingName);
         const QDir folder(QDir(qEnvironmentVariable("SPOOL_DATA_HOME")).filePath(u"downloads"_s));
