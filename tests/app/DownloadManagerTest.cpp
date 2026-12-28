@@ -582,12 +582,20 @@ SPOOL_TEST_MAIN("download-manager")
     package.manifest = *ProviderManifest::parse(package.files["manifest.json"]);
     package.files["logic/provider.mjs"] = R"JS(
 export function createSource(config, sourceHost) {
+    let seriesAttempts = 0;
     return {
         describe: function() {
             if (config.offline) throw new Error('network_error');
             return {capabilities: {downloads:true, downloadTranscode:true}};
         },
         details: function(args) {
+            if (args.itemId === 'late-series') {
+                if (++seriesAttempts === 1) throw new Error('network_error');
+                return {item:{id:'late-series',type:'Series',title:'Late Show',year:2008}};
+            }
+            if (args.itemId.startsWith('late-episode-'))
+                return {item:{id:args.itemId,title:'Story',type:'Episode',seriesId:'late-series',seriesName:'Late Show',
+                    season:1,episode:Number(args.itemId.slice(-1))}};
             if (args.itemId === 'split')
                 return {item:{id:'split',type:'Series',title:'Split Show',posterTag:config.origin+'/picture-cover',backdropTag:config.origin+'/picture-wide'}};
             if (args.itemId === 'multi-ep-3')
@@ -673,6 +681,23 @@ export function createSource(config, sourceHost) {
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Selectable);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Private);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Purgeable);
+    {
+        DownloadManager episodes(&hub, root.filePath("late-episodes"));
+        for (const auto& raw : { "late-episode-1", "late-episode-2" }) {
+            const auto episode = hub.scoped(account, raw);
+            episodes.start(episode, hub.downloadOptions(episode).front().toMap());
+            waitUntil([&] { return episodes.statusFor(episode).value("state") == "complete"; }, "episode completes");
+        }
+        int year = 0;
+        for (const auto& file : episodes.libraryFiles()) {
+            require(file.toMap().value("path").toString().contains("/Shows/Late Show/Season 01/"),
+                "a later premiere year keeps the folder used by the first episode");
+            year = std::max(year, file.toMap().value("metadata").toMap().value("seriesYear").toInt());
+        }
+        require(year == 2008, "the next episode tries the series lookup again");
+        for (const auto& row : episodes.jobs())
+            episodes.remove(row.toMap().value("id").toString());
+    }
     titledDownloads(hub, account, root);
     queueRequests.clear();
     {

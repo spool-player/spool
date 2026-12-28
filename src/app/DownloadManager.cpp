@@ -1464,7 +1464,10 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     const QString mediaFileId
         = item.mediaFileId.isEmpty() ? job->metadata.value(QStringLiteral("mediaFileId")).toString() : item.mediaFileId;
     const auto pictureId = job->pictureId();
+    const auto previousYear = job->metadata.value(QStringLiteral("folderYear"));
     job->metadata = metadataOf(item);
+    if (previousYear.isValid())
+        job->metadata.insert(QStringLiteral("folderYear"), previousYear);
     job->metadata.insert(QStringLiteral("pictureId"), pictureId);
     const auto group = !item.seriesId.isEmpty() ? QStringLiteral("seriesId") : QStringLiteral("albumId");
     if (!job->metadata.value(group).toString().isEmpty()) {
@@ -1525,7 +1528,8 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             finish(job, tr("Account unavailable. Sign in and try again."), true);
             co_return;
         }
-        m_shows.insert(item.seriesId, show);
+        if (!show.id.isEmpty())
+            m_shows.insert(item.seriesId, show);
     }
     const auto show = m_shows.value(item.seriesId);
     job->metadata.insert(QStringLiteral("seriesYear"), show.year);
@@ -1572,7 +1576,20 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         transfer(job, std::move(plan));
         co_return;
     }
-    auto names = downloadName(item, request, show.year);
+    int folderYear = show.year;
+    if (!item.seriesId.isEmpty()) {
+        for (const auto& other : m_jobs) {
+            if (other->metadata.value(QStringLiteral("seriesId")) == item.seriesId
+                && other->metadata.contains(QStringLiteral("folderYear"))
+                && (other->tree.isEmpty() ? other->destination : other->tree)
+                    == (job->tree.isEmpty() ? destination : job->tree)) {
+                folderYear = other->metadata.value(QStringLiteral("folderYear")).toInt();
+                break;
+            }
+        }
+        job->metadata.insert(QStringLiteral("folderYear"), folderYear);
+    }
+    auto names = downloadName(item, request, folderYear);
     const QString stem = names.takeLast();
     const bool android = AndroidDownloadStorage::isTree(QUrl(destination));
     if (android && job->tree.isEmpty())
