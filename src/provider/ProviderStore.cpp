@@ -105,9 +105,11 @@ namespace {
         const QString name = displayName(url);
         const QFileInfo info(url.toLocalFile());
         if (url.isLocalFile() && !info.exists())
-            return QStringLiteral("There is no file at “%1”.").arg(QDir::toNativeSeparators(url.toLocalFile()));
+            return QCoreApplication::translate("ProviderStore", "There is no file at “%1”.")
+                .arg(QDir::toNativeSeparators(url.toLocalFile()));
         if (info.isDir())
-            return QStringLiteral("“%1” is a folder. Choose the files inside it.").arg(name);
+            return QCoreApplication::translate("ProviderStore", "“%1” is a folder. Choose the files inside it.")
+                .arg(name);
         return name.isEmpty() ? QCoreApplication::translate("ProviderStore", "That file can’t be read.")
                               : QCoreApplication::translate("ProviderStore", "“%1” can’t be read.").arg(name);
     }
@@ -204,45 +206,64 @@ namespace {
 
     QString capabilitySentence(const QString& capability)
     {
-        static const QHash<QString, QString> sentences {
-            { QStringLiteral("search"), QStringLiteral("Can now search your libraries") },
-            { QStringLiteral("searchItemTypes"), QStringLiteral("Can now search by kind of title") },
-            { QStringLiteral("userState"),
-                QCoreApplication::translate("Spool::ProviderStore", "Can now mark things watched or favourite") },
-            { QStringLiteral("reporting"), QStringLiteral("Can now tell the server what you watch") },
-            { QStringLiteral("segments"), QStringLiteral("Can now offer to skip intros and credits") },
-            { QStringLiteral("groupPlayback"), QStringLiteral("Can now watch together with other people") },
-            { QStringLiteral("remoteControl"), QStringLiteral("Can now be controlled from other devices") },
-            { QStringLiteral("streamQuality"), QStringLiteral("Can now change streaming quality") },
-            { QStringLiteral("trickplay"), QStringLiteral("Can now show previews while you seek") },
-            { QStringLiteral("speedTest"), QStringLiteral("Can now test your connection speed") },
-            { QStringLiteral("downloads"), QStringLiteral("Can now download videos to this device") },
-            { QStringLiteral("downloadTranscode"), QStringLiteral("Can now download smaller copies of videos") },
-            { QStringLiteral("discovery"), QStringLiteral("Can now look for servers on your local network") },
-            { QStringLiteral("artworkOwners"), QStringLiteral("Can now load artwork for other accounts") },
-            { QStringLiteral("suggestions"), QStringLiteral("Can now suggest what to watch") },
-            { QStringLiteral("playbackPreferences"), QStringLiteral("Can now read and change your playback settings") },
-            { QStringLiteral("settingsStorage"), QStringLiteral("Can now keep its own settings on this device") },
-            { QStringLiteral("itemActions"),
-                QCoreApplication::translate("ProviderStore", "Can now add actions to item menus") },
-            { QStringLiteral("collectionEditing"), QStringLiteral("Can now change your collections and playlists") },
-            { QStringLiteral("playbackQueueReporting"), QStringLiteral("Can now tell the server what is queued") },
-            { QStringLiteral("remoteTargets"), QStringLiteral("Can now control playback on other devices") },
-            { QStringLiteral("httpMetadata"), QStringLiteral("Can now read more of what servers send back") },
-            { QStringLiteral("originGrants"), QStringLiteral("Can now ask to connect to more addresses") },
-            { QStringLiteral("lanProbe"), QStringLiteral("Can now search your local network") },
-            { QStringLiteral("accountActivation"), QStringLiteral("Can now sign in with a code on another device") },
-            { QStringLiteral("liveTv"), QStringLiteral("Can now show live TV") },
+        if (capability == QLatin1String("userState"))
+            return QCoreApplication::translate("Spool::ProviderStore", "Can now mark things watched or favourite");
+        static const QHash<QString, const char *> sentences {
+            { QStringLiteral("search"), QT_TRANSLATE_NOOP("ProviderStore", "Can now search your libraries") },
+            { QStringLiteral("searchItemTypes"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now search by kind of title") },
+            { QStringLiteral("reporting"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now tell the server what you watch") },
+            { QStringLiteral("segments"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now offer to skip intros and credits") },
+            { QStringLiteral("groupPlayback"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now watch together with other people") },
+            { QStringLiteral("remoteControl"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now be controlled from other devices") },
+            { QStringLiteral("streamQuality"), QT_TRANSLATE_NOOP("ProviderStore", "Can now change streaming quality") },
+            { QStringLiteral("trickplay"), QT_TRANSLATE_NOOP("ProviderStore", "Can now show previews while you seek") },
+            { QStringLiteral("speedTest"), QT_TRANSLATE_NOOP("ProviderStore", "Can now test your connection speed") },
+            { QStringLiteral("downloads"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now download videos to this device") },
+            { QStringLiteral("downloadTranscode"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now download smaller copies of videos") },
+            { QStringLiteral("discovery"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now look for servers on your local network") },
+            { QStringLiteral("artworkOwners"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now load artwork for other accounts") },
+            { QStringLiteral("suggestions"), QT_TRANSLATE_NOOP("ProviderStore", "Can now suggest what to watch") },
+            { QStringLiteral("playbackPreferences"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now read and change your playback settings") },
+            { QStringLiteral("settingsStorage"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now keep its own settings on this device") },
+            { QStringLiteral("itemActions"), QT_TRANSLATE_NOOP("ProviderStore", "Can now add actions to item menus") },
+            { QStringLiteral("collectionEditing"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now change your collections and playlists") },
+            { QStringLiteral("playbackQueueReporting"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now tell the server what is queued") },
+            { QStringLiteral("remoteTargets"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now control playback on other devices") },
+            { QStringLiteral("httpMetadata"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now read more of what servers send back") },
+            { QStringLiteral("originGrants"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now ask to connect to more addresses") },
+            { QStringLiteral("lanProbe"), QT_TRANSLATE_NOOP("ProviderStore", "Can now search your local network") },
+            { QStringLiteral("accountActivation"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now sign in with a code on another device") },
+            { QStringLiteral("liveTv"), QT_TRANSLATE_NOOP("ProviderStore", "Can now show live TV") },
         };
-        return sentences.value(capability, QStringLiteral("Can now use %1").arg(capability));
+        if (const char *source = sentences.value(capability, nullptr))
+            return QCoreApplication::translate("ProviderStore", source);
+        return QCoreApplication::translate("ProviderStore", "Can now use %1").arg(capability);
     }
 
     QString originSentence(const QString& origin)
     {
         if (origin == QStringLiteral("*"))
-            return QStringLiteral("Can now connect to any address");
+            return QCoreApplication::translate("ProviderStore", "Can now connect to any address");
         const QUrl url(origin);
-        return QStringLiteral("Can now connect to %1").arg(url.host().isEmpty() ? origin : url.host());
+        return QCoreApplication::translate("ProviderStore", "Can now connect to %1")
+            .arg(url.host().isEmpty() ? origin : url.host());
     }
 
     // Who answers at an https address. A port other than the usual one may be
@@ -1064,7 +1085,7 @@ void ProviderStore::uninstall(const QString& id)
 void ProviderStore::addFromUrl(const QString& input)
 {
     if (!linksAllowed()) {
-        reportProblem(QStringLiteral("This version of Spool only installs providers from its store"));
+        reportProblem(tr("This version of Spool only installs providers from its store"));
         return;
     }
     const QUrl feed = feedUrlFor(input);
@@ -1096,9 +1117,8 @@ void ProviderStore::addFromUrl(const QString& input)
             self->setBusy(QStringLiteral("url"), {});
             if (!guard)
                 co_return;
-            self->reportProblem(QByteArray(error.what()) == "not_found"
-                    ? QStringLiteral("No spool-provider.json was found there")
-                    : tr("That link isn’t a Spool provider"));
+            self->reportProblem(QByteArray(error.what()) == "not_found" ? tr("No spool-provider.json was found there")
+                                                                        : tr("That link isn’t a Spool provider"));
         }
     };
     Async::runScoped(this, add(this, feed), [] { }, [](const std::exception_ptr&) { }, "provider add");
@@ -1155,9 +1175,8 @@ QString ProviderStore::classifyFiles(const QVariantList& urls)
     const QString requestId = QUuid::createUuid().toString(QUuid::Id128);
     releaseFiles();
     if (urls.isEmpty() || urls.size() > 256) {
-        QTimer::singleShot(0, this, [this, requestId] {
-            emit filesClassified(requestId, {}, {}, QStringLiteral("Open up to 256 files at a time."));
-        });
+        QTimer::singleShot(0, this,
+            [this, requestId] { emit filesClassified(requestId, {}, {}, tr("Open up to 256 files at a time.")); });
         return requestId;
     }
     const auto wanted = std::make_shared<std::atomic_bool>(true);
@@ -1176,7 +1195,7 @@ QString ProviderStore::classifyFiles(const QVariantList& urls)
                     break;
                 const QUrl url = value.toUrl();
                 if (!url.isValid() || url.isEmpty()) {
-                    result.error = QStringLiteral("That address cannot be opened here.");
+                    result.error = QCoreApplication::translate("ProviderStore", "That address cannot be opened here.");
                     break;
                 }
                 if (!deviceFile(url)) {
@@ -1267,11 +1286,11 @@ QString ProviderStore::inspectFile(const QUrl& url)
     const QString requestId = QUuid::createUuid().toString(QUuid::Id128);
     QString error;
     if (!linksAllowed())
-        error = QStringLiteral("This version of Spool only installs providers from its store");
+        error = tr("This version of Spool only installs providers from its store");
     else if (m_inspecting || m_fileInstalling)
         error = tr("A provider file is already being processed. Wait a moment and try again.");
     else if (!deviceFile(url) && (!providerLink(url) || !Http::validUrl(url) || url.scheme() != QLatin1String("https")))
-        error = QStringLiteral("Choose a provider package file or its https link");
+        error = tr("Choose a provider package file or its https link");
     if (!error.isEmpty()) {
         QTimer::singleShot(0, this, [this, requestId, error] { failInspection(requestId, error); });
         return requestId;
@@ -1306,7 +1325,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         if (generation == m_inspectionGeneration)
             failInspection(requestId, tr("Can’t install this provider because its update settings couldn’t be read."));
         else
-            emit fileInspectionFinished(requestId, {}, QStringLiteral("Provider inspection cancelled"));
+            emit fileInspectionFinished(requestId, {}, tr("Provider inspection cancelled"));
         co_return;
     }
     const quint64 revision = m_registryRevision;
@@ -1357,7 +1376,8 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
             read(downloaded);
             if (result.package && !expected.isEmpty() && result.digest != expected) {
                 result.package.reset();
-                result.error = QStringLiteral("The download does not match its published hash");
+                result.error
+                    = QCoreApplication::translate("ProviderStore", "The download does not match its published hash");
             }
             return result;
         }
@@ -1381,7 +1401,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
             return result;
         }
         if (archive.isEmpty() || archive.size() > ProviderPackage::maxArchiveBytes) {
-            result.error = QStringLiteral("Provider package is empty or exceeds 16 MiB");
+            result.error = QCoreApplication::translate("ProviderStore", "Provider package is empty or exceeds 16 MiB");
             return result;
         }
         read(archive);
@@ -1392,34 +1412,32 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
     m_inspecting = false;
     setBusy(QStringLiteral("file"), {});
     if (generation != m_inspectionGeneration) {
-        emit fileInspectionFinished(requestId, {}, QStringLiteral("Provider inspection cancelled"));
+        emit fileInspectionFinished(requestId, {}, tr("Provider inspection cancelled"));
         co_return;
     }
     if (revision != m_registryRevision) {
-        failInspection(
-            requestId, QStringLiteral("Installed providers changed. Inspect the file again before approving it."));
+        failInspection(requestId, tr("Installed providers changed. Inspect the file again before approving it."));
         co_return;
     }
     if (!result.package) {
-        failInspection(requestId, QStringLiteral("Invalid provider package: %1").arg(result.error));
+        failInspection(requestId, tr("Invalid provider package: %1").arg(result.error));
         co_return;
     }
     const auto& manifest = result.package->manifest;
     if (!permitsFileReplacement(manifest.id)) {
         failInspection(requestId,
-            QStringLiteral("An unverified local file cannot replace this installed provider. "
-                           "Use its existing store or URL update source."));
+            tr("An unverified local file cannot replace this installed provider. "
+               "Use its existing store or URL update source."));
         co_return;
     }
     if (m_busy.contains(manifest.id)) {
-        failInspection(requestId,
-            QStringLiteral("That provider is already being changed. Inspect the file again when it finishes."));
+        failInspection(
+            requestId, tr("That provider is already being changed. Inspect the file again when it finishes."));
         co_return;
     }
     const ProviderModule *old = m_registry->module(manifest.id);
     if (old && ProviderPackage::compareVersions(manifest.version, old->manifest.version) <= 0) {
-        failInspection(
-            requestId, QStringLiteral("A local-file update must have a newer version than the installed provider."));
+        failInspection(requestId, tr("A local-file update must have a newer version than the installed provider."));
         co_return;
     }
     const QStringList oldCapabilities = m_registry->grantedCapabilities(manifest.id);
@@ -1452,13 +1470,13 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         { QStringLiteral("removedOrigins"), difference(oldOrigins, manifest.origins) },
         { QStringLiteral("changes"), accessChanges(old ? &old->manifest : nullptr, manifest) },
         { QStringLiteral("warning"),
-            old ? QStringLiteral("This update is unverified and requires renewed trust. "
-                                 "Its code can access saved account credentials and active accounts may restart. "
-                                 "Your update channel and any dismissed version will stay the same. "
-                                 "The claimed publisher and file hash do not authenticate the publisher.")
-                : QStringLiteral("This file is unverified. Installing trusts its JavaScript and QML code "
-                                 "with credentials supplied to its accounts. The claimed publisher and file hash "
-                                 "do not authenticate the publisher.") } };
+            old ? tr("This update is unverified and requires renewed trust. "
+                     "Its code can access saved account credentials and active accounts may restart. "
+                     "Your update channel and any dismissed version will stay the same. "
+                     "The claimed publisher and file hash do not authenticate the publisher.")
+                : tr("This file is unverified. Installing trusts its JavaScript and QML code "
+                     "with credentials supplied to its accounts. The claimed publisher and file hash "
+                     "do not authenticate the publisher.") } };
     inspection->package = std::move(*result.package);
     m_inspection = std::move(inspection);
     const QVariantMap preview = m_inspection->preview;
@@ -1468,7 +1486,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
 void ProviderStore::installInspected(const QString& token)
 {
     if (!linksAllowed() || !m_inspection || token.isEmpty() || token != m_inspection->token) {
-        const QString error = QStringLiteral("Provider approval expired. Inspect the file again.");
+        const QString error = tr("Provider approval expired. Inspect the file again.");
         emit fileInstallationFinished(token, {}, error);
         reportProblem(error);
         return;
@@ -1477,8 +1495,7 @@ void ProviderStore::installInspected(const QString& token)
     if (m_inspection->registryRevision != m_registryRevision || !permitsFileReplacement(id)
         || m_inspection->origin != m_origins.value(id) || m_busy.contains(id)) {
         cancelInspection();
-        const QString error
-            = QStringLiteral("Installed providers changed. Inspect the file again before approving it.");
+        const QString error = tr("Installed providers changed. Inspect the file again before approving it.");
         emit fileInstallationFinished(token, id, error);
         reportProblem(error);
         return;
@@ -1757,9 +1774,8 @@ QCoro::Task<void> ProviderStore::installEntry(
         qWarning("providers: installing %s failed: %s", qPrintable(id), qPrintable(failureCode(error)));
         if (QByteArray(error.what()) == "install_cancelled")
             reportProblem(revision
-                    ? QStringLiteral("%1 changed before the update could be installed").arg(name)
-                    : QStringLiteral(
-                          "This provider can’t be installed from that source. Use its existing update source."),
+                    ? tr("%1 changed before the update could be installed").arg(name)
+                    : tr("This provider can’t be installed from that source. Use its existing update source."),
                 background);
         else
             reportProblem(QByteArray(error.what()) == "package_mismatch"

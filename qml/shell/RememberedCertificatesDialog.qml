@@ -80,7 +80,7 @@ FocusScope {
 
             AppText {
                 Layout.fillWidth: true
-                text: "These fingerprints are trusted only for the exact server and port shown."
+                text: qsTr("These fingerprints are trusted only for the exact server and port shown.")
                 color: Theme.textSecondary
                 wrapMode: Text.Wrap
             }
@@ -138,7 +138,7 @@ FocusScope {
                 AppText {
                     anchors.centerIn: parent
                     visible: certificates.count === 0
-                    text: "No certificates are remembered."
+                    text: qsTr("No certificates are remembered.")
                     color: Theme.textSecondary
                 }
 
@@ -155,7 +155,7 @@ FocusScope {
                 }
                 ActionButton {
                     id: closeButton
-                    text: "Close"
+                    text: qsTr("Close")
                     onClicked: root.dismissed()
                 }
                 ActionButton {

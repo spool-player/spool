@@ -60,7 +60,7 @@ class SettingsController final : public QObject {
     Q_PROPERTY(QStringList systemSubtitleFonts READ systemSubtitleFonts CONSTANT)
     Q_PROPERTY(QString subtitleAppearancePreset READ subtitleAppearancePreset NOTIFY subtitleSettingsChanged)
     Q_PROPERTY(QVariantMap subtitlePreview READ subtitlePreview NOTIFY subtitlePreviewChanged)
-    Q_PROPERTY(QVariantList settingsSchema READ settingsSchema CONSTANT)
+    Q_PROPERTY(QVariantList settingsSchema READ settingsSchema NOTIFY settingsSchemaChanged)
     Q_PROPERTY(QVariantMap values READ values NOTIFY settingsValuesChanged)
     Q_PROPERTY(QVariantMap serverOverrides READ serverOverrides NOTIFY serverOverridesChanged)
     Q_PROPERTY(
@@ -72,6 +72,7 @@ public:
     // settings load. Whoever can actually install an update connects to it;
     // this class deliberately knows nothing about platform updaters.
     Q_SIGNAL void automaticUpdatesChanged(bool enabled);
+    Q_SIGNAL void settingsSchemaChanged();
 
     // Drops the picture-quality setting one rung and reports the name it
     // landed on, or an empty string if it was already at the bottom or the

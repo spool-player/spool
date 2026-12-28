@@ -8,11 +8,11 @@ import "../primitives"
 OverlayDialog {
     id: root
 
-    property string title: "Save diagnostics report?"
+    property string title: qsTr("Save diagnostics report?")
     property string intro: ""
     property string report: ""
-    property string confirmText: "Save"
-    property string cancelText: "Cancel"
+    property string confirmText: qsTr("Save")
+    property string cancelText: qsTr("Cancel")
 
     signal accepted
 

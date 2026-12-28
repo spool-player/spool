@@ -542,7 +542,8 @@ FocusScope {
 
         anchors.top: parent.top
         height: root.headerHeight
-        title: root.moveMode ? Metrics.coarsePointer ? "Move" : "Move · Left/Right · OK or Back to finish" : root.title
+        title: root.moveMode ? Metrics.coarsePointer ? qsTr("Move") : qsTr("Move · Left/Right · OK or Back to finish") :
+                                                       root.title
         badgeIcon: root.headerBadge ? root.headerBadge.iconUrl : ""
         badgeText: root.headerBadge ? String(root.headerBadge.text || "") : ""
     }
@@ -610,7 +611,7 @@ FocusScope {
             width: root.headerHeight
             height: width
             iconName: "chevron_left"
-            accessibleName: "Move selected library left"
+            accessibleName: qsTr("Move selected library left")
             focusOnClick: false
             Accessible.role: Accessible.Button
             Accessible.name: accessibleName
@@ -625,7 +626,7 @@ FocusScope {
             width: root.headerHeight
             height: width
             iconName: "chevron_right"
-            accessibleName: "Move selected library right"
+            accessibleName: qsTr("Move selected library right")
             focusOnClick: false
             enabled: root.currentIndex < root.count - 1
             Accessible.role: Accessible.Button
@@ -639,7 +640,7 @@ FocusScope {
         ActionButton {
             width: implicitWidth
             height: root.headerHeight
-            text: "Done"
+            text: qsTr("Done")
             iconName: "check"
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Done moving %1").arg(root.title)

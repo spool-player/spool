@@ -33,7 +33,7 @@ Surface {
             elide: Text.ElideMiddle
         }
         ActionButton {
-            text: "Change"
+            text: qsTr("Change")
             kind: "secondary"
             onClicked: root.changeRequested()
         }

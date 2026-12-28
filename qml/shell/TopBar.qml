@@ -424,17 +424,17 @@ FocusScope {
                     icon: "home"
                 },
                 {
-                    label: "Search",
+                    label: qsTr("Search"),
                     route: "search",
                     icon: "search"
                 },
                 {
-                    label: "Accounts",
+                    label: qsTr("Accounts"),
                     route: "accounts",
                     icon: "switch_account"
                 },
                 {
-                    label: "Settings",
+                    label: qsTr("Settings"),
                     route: "settings",
                     icon: "settings"
                 }
@@ -502,7 +502,7 @@ FocusScope {
                 width: root.buttonSize
                 height: Math.min(parent.height, root.buttonSize)
                 iconName: "cast"
-                accessibleName: "Playback devices"
+                accessibleName: qsTr("Playback devices")
                 railStyle: true
                 selected: root.remoteMenuOpen || RemoteTargets.selectedTargetId.length > 0
                 onClicked: root.remoteMenuOpen ? root.closeRemoteMenu(true) : root.openRemoteMenu()
@@ -518,7 +518,7 @@ FocusScope {
                 width: root.buttonSize
                 height: Math.min(parent.height, root.buttonSize)
                 iconName: "groups"
-                accessibleName: "Watch together"
+                accessibleName: qsTr("Watch together")
                 railStyle: true
                 // The glyph's figures sit inside a wide, short box, so at the
                 // rail's ratio it read smaller than its neighbours.

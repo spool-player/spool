@@ -321,7 +321,7 @@ TestCase {
         open()
         const tile = control("personTile:a1b")
         const label = findChild(tile, "profileError")
-        compare(tile.detail, "Can't connect")
+        compare(tile.detail, "Can’t connect")
         verify(label.visible)
         compare(label.text, reason)
         verify(tile.Accessible.description.includes(reason))
@@ -335,7 +335,7 @@ TestCase {
                                        running: false
                                    })
         fixture.providers.accounts = current
-        tryVerify(() => control("personTile:a1").detail === "Can't connect")
+        tryVerify(() => control("personTile:a1").detail === "Can’t connect")
         verify(control("sourceCard:set-a1").Accessible.description.includes(reason))
         verify(!findChild(control("personTile:a1"), "profileError").visible)
     }
@@ -395,7 +395,7 @@ TestCase {
                             running: false,
                             connectionState: "failed"
                         },
-                        status: "Can't connect",
+                        status: "Can’t connect",
                         label: "Try again"
                     },
                     {

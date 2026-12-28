@@ -205,7 +205,7 @@ void LiveTvController::loadLineup()
             }
             const QString formatted = UserErrorFormatter::format(detail);
             const QString message
-                = formatted.isEmpty() ? QStringLiteral("Spool could not complete this action. Try again.") : formatted;
+                = formatted.isEmpty() ? tr("Spool could not complete this action. Try again.") : formatted;
             if (m_channels.count() == 0)
                 setLoadError(message);
             else

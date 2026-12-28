@@ -1213,12 +1213,13 @@ int main(int argc, char **argv)
     if (providerSources != Spool::ProviderSources::Bundled)
         providers.setInstallDirectory(QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("providers")));
     providers.loadModules();
+    auto localization = std::make_unique<Spool::LocalizationManager>();
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     {
         Spool::ProviderManifest folder;
         folder.id = QStringLiteral("spool.local");
-        folder.name = QStringLiteral("This computer");
-        folder.summary = QStringLiteral("Combine selected video and music folders into a library");
+        folder.name = QCoreApplication::translate("Main", "This computer");
+        folder.summary = QCoreApplication::translate("Main", "Combine selected video and music folders into a library");
         folder.publisher = QStringLiteral("Spool");
         folder.version = QString::fromLatin1(kAppVersion);
         folder.capabilities = { QStringLiteral("search"), QStringLiteral("userState"), QStringLiteral("reporting") };
@@ -1539,7 +1540,6 @@ int main(int argc, char **argv)
     QObject::connect(window.engine(), &QQmlEngine::warnings, &logQmlWarnings);
     QObject::connect(&window, &QQuickView::statusChanged,
         [](QQuickView::Status status) { logLine("view status changed: %d", static_cast<int>(status)); });
-    auto localization = std::make_unique<Spool::LocalizationManager>();
     localization->attachToEngine(window.engine());
     controller->settings()->attachLocalization(localization.get());
     // Start provider restoration as soon as the device identity is known,

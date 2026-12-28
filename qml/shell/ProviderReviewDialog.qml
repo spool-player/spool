@@ -15,7 +15,7 @@ ConfirmationDialog {
         const base = qsTr("This update can do more than the version you have:\n%1").arg(list)
         return notes.length > 0 ? base + "\n\n" + qsTr("What’s new: %1").arg(notes) : base
     }
-    confirmText: "Update"
-    cancelText: "Cancel"
+    confirmText: qsTr("Update")
+    cancelText: qsTr("Cancel")
     focusConfirm: false
 }

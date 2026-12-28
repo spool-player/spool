@@ -2,6 +2,7 @@
 
 #include "provider/ProviderIssue.h"
 
+#include <QCoreApplication>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -91,7 +92,7 @@ PlaybackReply decodePlaybackReply(const QVariantMap& reply)
         decoded.ended = ProviderIssue::decodeIssue(ended);
         if (!decoded.ended)
             decoded.ended = ProviderIssue::make(QStringLiteral("playback_ended"), QStringLiteral("error"),
-                QStringLiteral("The server ended this playback."));
+                QCoreApplication::translate("PlaybackReply", "The server ended this playback."));
     }
     return decoded;
 }

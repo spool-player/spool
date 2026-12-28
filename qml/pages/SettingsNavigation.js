@@ -177,19 +177,19 @@ function valueRoute(mode, action, editsValue) {
 }
 
 var categories = [
-    { "id": "appearance", "title": qsTr("Appearance") },
-    { "id": "playback", "title": qsTr("Playback") },
-    { "id": "subtitles", "title": qsTr("Subtitles") },
-    { "id": "streaming", "title": qsTr("Streaming") },
-    { "id": "sources", "title": qsTr("Accounts") },
-    { "id": "downloads", "title": qsTr("Downloads") },
-    { "id": "diagnostics", "title": qsTr("Diagnostics & about") }
+    { "id": "appearance", "title": QT_TR_NOOP("Appearance") },
+    { "id": "playback", "title": QT_TR_NOOP("Playback") },
+    { "id": "subtitles", "title": QT_TR_NOOP("Subtitles") },
+    { "id": "streaming", "title": QT_TR_NOOP("Streaming") },
+    { "id": "sources", "title": QT_TR_NOOP("Accounts") },
+    { "id": "downloads", "title": QT_TR_NOOP("Downloads") },
+    { "id": "diagnostics", "title": QT_TR_NOOP("Diagnostics & about") }
 ]
 
 function categoryTitle(id) {
     for (let index = 0; index < categories.length; ++index)
         if (categories[index].id === id)
-            return categories[index].title
+            return qsTr(categories[index].title)
     return qsTr("Settings")
 }
 

@@ -216,7 +216,7 @@ KeyRouter {
         exitsAtRoot: root.backExitsAtRoot
         onHomeRequested: root.goHome()
         onPopRequested: fallback => root.popRoute(fallback)
-        onExitHinted: toast.show("Press back again to exit", toast.briefDurationMs)
+        onExitHinted: toast.show(qsTr("Press back again to exit"), toast.briefDurationMs)
     }
     readonly property bool diagnosticsVisible: Boolean(Settings.values["shell/diagnostics"])
     property bool mediaInfoVisible: false
@@ -591,7 +591,7 @@ KeyRouter {
             root.pushRoute("itemDetails", {
                                "itemId": itemId,
                                "itemType": itemType || "Video",
-                               "title": title || "Selected item",
+                               "title": title || qsTr("Selected item"),
                                "returnRoute": root.route
                            })
         }
@@ -721,7 +721,8 @@ KeyRouter {
             if (itemId.length <= 0) {
                 Router.reset("home")
             } else {
-                Content.prepareLinkedItem(itemId, String(args.title || "Selected item"), String(args.itemType || "Video"),
+                Content.prepareLinkedItem(itemId, String(args.title || qsTr("Selected item")), String(args.itemType
+                                                                                                      || "Video"),
                                           String(args.seriesId || ""), String(args.title || ""), String(args.seasonId
                                                                                                         || ""))
 
@@ -1091,7 +1092,7 @@ KeyRouter {
             if (context)
                 openProviderScreen(context)
             else
-                App.showErrorToast("This account's settings aren't available until it's open.")
+                App.showErrorToast(qsTr("This account’s settings aren’t available until it’s open."))
         } else if (action === "signIn") {
             const account = (Providers.accounts || []).find(entry => entry.id === accountId)
             const context = account ? Providers.beginSetup(account.moduleId, accountId, "reconnect") : null
@@ -1309,7 +1310,7 @@ KeyRouter {
         function onAnnounced(message) {
             // The open list says it itself.
             if (!Downloads.opened)
-                toast.showAction(message, "View", root.viewDownloads, toast.actionDurationMs, true)
+                toast.showAction(message, qsTr("View"), root.viewDownloads, toast.actionDurationMs, true)
         }
         function onOpenedChanged() {
             if (Downloads.opened) {
@@ -1835,7 +1836,7 @@ KeyRouter {
                 ActionButton {
                     id: switchServerButton
                     Layout.alignment: Qt.AlignHCenter
-                    text: "Accounts"
+                    text: qsTr("Accounts")
                     kind: "secondary"
                     onClicked: {
                         startupSplash.dismissed = true
@@ -1910,9 +1911,10 @@ KeyRouter {
             z: 60
             active: root.remoteGroupConfirmationPending
             sourceComponent: ConfirmationDialog {
-                title: "Leave Watch together?"
-                message: "Controlling another device takes you out of your group. Selecting the device does not transfer or start playback."
-                confirmText: "Leave and select device"
+                title: qsTr("Leave Watch together?")
+                message: qsTr(
+                             "Controlling another device takes you out of your group. Selecting the device does not transfer or start playback.")
+                confirmText: qsTr("Leave and select device")
                 onAccepted: {
                     RemoteTargets.confirmLeaveGroup(true)
                     root.focusContent()
@@ -2178,7 +2180,7 @@ KeyRouter {
                 title: {
                     const kind = root.networkConsent.kind
                     if (kind === "lan")
-                        return "Search local network?"
+                        return qsTr("Search local network?")
                     if (kind === "domain")
                         return qsTr("Allow %1 and its servers?").arg(String(root.networkConsent.domain || ""))
                     return qsTr("Allow provider connection?")
@@ -2200,7 +2202,7 @@ KeyRouter {
                                                      "%1 wants permission to connect to this exact origin:\n\n%2\n\nAllow only if you trust this destination.").arg(
                                                      owner).arg(String(consent.origin || ""))
                 }
-                confirmText: root.networkConsent.kind === "lan" ? "Search" : "Allow"
+                confirmText: root.networkConsent.kind === "lan" ? qsTr("Search") : qsTr("Allow")
                 onAccepted: root.resolveNetworkConsent(true)
                 onDismissed: root.resolveNetworkConsent(false)
             }
@@ -2211,9 +2213,9 @@ KeyRouter {
             z: 300
             active: root.startupFailurePending
             sourceComponent: ConfirmationDialog {
-                title: "Unable to start Spool"
+                title: qsTr("Unable to start Spool")
                 message: App.startupError
-                confirmText: "Quit"
+                confirmText: qsTr("Quit")
                 cancelText: ""
                 focusConfirm: true
                 onAccepted: App.quitWithFailure()

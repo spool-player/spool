@@ -2,6 +2,7 @@
 #include "../common/MetaJson.h"
 #include "../platform/PlatformSettingsPolicy.h"
 
+#include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
 #include <QHash>
@@ -369,14 +370,14 @@ QString BrowseDescriptor::cacheKey(const QVariantMap& query) const
 QString exceptionMessage(const std::exception_ptr& exception)
 {
     if (!exception)
-        return QStringLiteral("Unknown error");
+        return QCoreApplication::translate("MediaTypes", "Unknown error");
 
     try {
         std::rethrow_exception(exception);
     } catch (const std::exception& error) {
         return QString::fromUtf8(error.what());
     } catch (...) {
-        return QStringLiteral("Unknown error");
+        return QCoreApplication::translate("MediaTypes", "Unknown error");
     }
 }
 
@@ -608,7 +609,8 @@ bool MovieItem::isLookupOnly() const
 
 QString MovieItem::playActionLabel() const
 {
-    return normalizedResumeTicks(resumeTicks, runtimeTicks) > 0 ? QStringLiteral("Resume") : QStringLiteral("Play");
+    return normalizedResumeTicks(resumeTicks, runtimeTicks) > 0 ? QCoreApplication::translate("MediaTypes", "Resume")
+                                                                : QCoreApplication::translate("MediaTypes", "Play");
 }
 
 QString MovieItem::subtitle() const
@@ -939,9 +941,11 @@ QString itemSubtitle(const MovieItem& item)
                 .arg(item.episodeNumber, 2, 10, QLatin1Char('0'));
         }
         if (isMultiEpisode(item))
-            return QStringLiteral("Episodes %1\u2013%2").arg(item.episodeNumber).arg(item.episodeNumberEnd);
-        return item.episodeNumber > 0 ? QStringLiteral("Episode %1").arg(item.episodeNumber)
-                                      : QStringLiteral("Episode");
+            return QCoreApplication::translate("MediaTypes", "Episodes %1\u2013%2")
+                .arg(item.episodeNumber)
+                .arg(item.episodeNumberEnd);
+        return item.episodeNumber > 0 ? QCoreApplication::translate("MediaTypes", "Episode %1").arg(item.episodeNumber)
+                                      : QCoreApplication::translate("MediaTypes", "Episode");
     }
     // A channel says what is on it; a programme says where.
     if (item.itemType == QStringLiteral("TvChannel"))

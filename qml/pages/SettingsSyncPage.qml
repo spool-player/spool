@@ -48,7 +48,9 @@ FocusScope {
                 continue
             const device = spec.syncPolicy === "device" || spec.key === "subtitles/font" && String(
                       settingsController.values[spec.key]).startsWith("system:")
-            const name = device ? qsTr("Device-specific") : spec.group === "Appearance" ? qsTr("Interface") : spec.group
+            const name = device ? qsTr("Device-specific") : spec.group === "Appearance" ? qsTr("Interface") : (
+                                                                                              spec.groupLabel
+                                                                                              || spec.group)
             let group = groups.find(candidate => candidate.title === name)
             if (!group) {
                 group = {
