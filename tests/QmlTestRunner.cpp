@@ -524,12 +524,11 @@ public slots:
             m_platform->insert("splashCoreAspect", 1);
             m_platform->insert("splashImageUrl", QUrl());
         }
+        // Quick Test creates its own view instead of Spool's NativeAppWindow.
+        QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
         if (qEnvironmentVariableIsSet("SPOOL_ACCESSIBILITY_TEST")
-            || qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
-            // Exercise the full tab order independently of the host keyboard setting.
-            QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
+            || qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION"))
             m_accessibility = std::make_unique<QmlAccessibilityProbe>();
-        }
         qApp->installEventFilter(this);
         const QDir fonts(SpoolTests::fixturePath("qml/fonts"));
         for (const auto& file : fonts.entryList({ "*.ttf", "*.otf" }, QDir::Files))
@@ -544,8 +543,6 @@ public slots:
         if (!qEnvironmentVariableIsSet("SPOOL_ROUTE_STACK_TEST"))
             qmlRegisterSingletonInstance("Spool", 1, 0, "InputLatency", m_latency);
         if (qEnvironmentVariableIsSet("SPOOL_WATCH_HISTORY_TEST")) {
-            // Exercise the full native tab order even on hosts that only tab through text fields by default.
-            QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
             auto *history = new WatchHistoryFixture(m_settings.filePath(QStringLiteral("watch-history.json")), this);
             qmlRegisterSingletonInstance("Spool", 1, 0, "App", history);
             auto *window = QQmlPropertyMap::create(this);

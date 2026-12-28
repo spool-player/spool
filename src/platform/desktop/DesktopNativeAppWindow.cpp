@@ -40,6 +40,9 @@ NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
     QGuiApplication::styleHints()->setMousePressAndHoldInterval(500);
 #endif
 #ifdef Q_OS_MACOS
+    // Spool also uses the tab chain for Up and Down. Cocoa's default
+    // text-and-lists chain would leave buttons out of both routes.
+    QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
     setFlags(flags() | Qt::ExpandedClientAreaHint | Qt::NoTitleBarBackgroundHint);
 #endif
 
