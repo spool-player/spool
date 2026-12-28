@@ -558,6 +558,10 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         { "log-file", logPath },
         { "demuxer-lavf-analyzeduration", "1" },
         { "demuxer-lavf-probesize", "1048576" },
+        // Without cue durations Matroska otherwise looks back just one second.
+        // mpv skips this read entirely when no embedded subtitle is selected.
+        { "demuxer-mkv-subtitle-preroll", "yes" },
+        { "demuxer-mkv-subtitle-preroll-secs", "10" },
         { "cache", "yes" },
         // A film that runs out of data stops, picture and sound together, until
         // there is enough to go on. Not on webOS: its sound clock runs on
