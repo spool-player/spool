@@ -15,17 +15,17 @@ namespace Spool {
 namespace {
     // Both belong to the GUI thread.
     QPointer<QObject> watcher;
-    std::function<void(bool)> networkChanged;
+    NetworkChanged networkChanged;
 }
 
-void watchNetworkInUse(QObject *context, std::function<void(bool metered)> changed)
+void watchNetworkInUse(QObject *context, NetworkChanged changed)
 {
     watcher = context;
     networkChanged = std::move(changed);
     const auto watch = [] {
         const QJniObject activity = QNativeInterface::QAndroidApplication::context();
-        networkChanged(QJniObject::callStaticMethod<jboolean>(
-            "com/sachk/spool/NetworkInUse", "watch", "(Landroid/content/Context;)Z", activity.object<jobject>()));
+        QJniObject::callStaticMethod<void>(
+            "com/sachk/spool/NetworkInUse", "watch", "(Landroid/content/Context;)V", activity.object<jobject>());
     };
     QObject::connect(qGuiApp, &QGuiApplication::applicationStateChanged, context, [watch](Qt::ApplicationState state) {
         if (state == Qt::ApplicationActive)
@@ -34,27 +34,34 @@ void watchNetworkInUse(QObject *context, std::function<void(bool metered)> chang
     watch();
 }
 #elif defined(Q_OS_DARWIN)
-void watchApplePath(QObject *context, std::function<void(bool)> changed);
+void watchApplePath(QObject *context, NetworkChanged changed);
 
-void watchNetworkInUse(QObject *context, std::function<void(bool metered)> changed)
+void watchNetworkInUse(QObject *context, NetworkChanged changed)
 {
-    // The monitor's first answer is asynchronous. Hold restored transfers
-    // until we know that the current network is affordable.
-    watchApplePath(context, changed);
-    changed(true);
+    watchApplePath(context, std::move(changed));
+}
+#elif defined(SPOOL_WEBOS)
+void watchNetworkInUse(QObject *, NetworkChanged changed)
+{
+    changed(false, true);
 }
 #else
-void watchNetworkInUse(QObject *context, std::function<void(bool metered)> changed)
+void watchNetworkInUse(QObject *context, NetworkChanged changed)
 {
     constexpr bool phone = false;
     if (!QNetworkInformation::loadDefaultBackend()) {
         qWarning() << "downloads: cannot follow the network";
-        changed(mayCostData(QNetworkInformation::TransportMedium::Unknown, false, phone));
+        changed(false, true);
         return;
     }
     const auto *network = QNetworkInformation::instance();
-    const auto update = [network, changed = std::move(changed)] {
-        changed(mayCostData(network->transportMedium(), network->isMetered(), phone));
+    // Qt's GLib backend also maps local-only connectivity to Disconnected.
+    const bool known = network->supports(QNetworkInformation::Feature::Reachability)
+        && (network->backendName() == QStringLiteral("networkmanager")
+            || network->backendName() == QStringLiteral("networklistmanager"));
+    const auto update = [network, known, changed = std::move(changed)] {
+        changed(mayCostData(network->transportMedium(), network->isMetered(), phone),
+            !known || linkAvailable(network->reachability()));
     };
     QObject::connect(network, &QNetworkInformation::transportMediumChanged, context, update);
     QObject::connect(network, &QNetworkInformation::isMeteredChanged, context, update);
@@ -66,15 +73,16 @@ void watchNetworkInUse(QObject *context, std::function<void(bool metered)> chang
 } // namespace Spool
 
 #ifdef Q_OS_ANDROID
-extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_NetworkInUse_nativeChanged(JNIEnv *, jclass, jboolean metered)
+extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_NetworkInUse_nativeChanged(
+    JNIEnv *, jclass, jboolean metered, jboolean connected)
 {
     if (auto *app = QCoreApplication::instance())
         QMetaObject::invokeMethod(
             app,
-            [metered] {
+            [metered, connected] {
                 if (Spool::watcher)
-                    Spool::networkChanged(metered);
+                    Spool::networkChanged(metered, connected);
             },
-            Qt::QueuedConnection);
+            Qt::AutoConnection);
 }
 #endif

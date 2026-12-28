@@ -820,7 +820,8 @@ bool SourceHub::detachSource(const QString& accountId)
         cancelSpeedTest();
     if (m_playbackAccount == accountId) {
         m_playbackAccount.clear();
-        emit m_playback->credentialsChanged();
+        if (!m_registry->offline())
+            emit m_playback->credentialsChanged();
     }
     return entry.browse;
 }

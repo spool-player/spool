@@ -98,6 +98,7 @@ class ProviderRegistry final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList modules READ modules NOTIFY modulesChanged)
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
+    Q_PROPERTY(bool offline READ offline NOTIFY offlineChanged)
     Q_PROPERTY(bool restored READ restored NOTIFY restoredChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts NOTIFY accountsChanged)
     Q_PROPERTY(QVariantList waitingAccounts READ waitingAccounts NOTIFY accountsChanged)
@@ -132,6 +133,12 @@ public:
 
     // Reads the saved accounts and starts the enabled ones in parallel.
     QCoro::Task<void> restore();
+    bool offline() const
+    {
+        return m_connection == Connection::Offline;
+    }
+    Q_SLOT void networkChanged(bool connected);
+    Q_INVOKABLE void tryToConnect();
     bool restored() const
     {
         return m_restored;
@@ -313,6 +320,7 @@ signals:
     void accountChanged(const Spool::AccountTransition& change);
     void modulesChanged();
     void accountsChanged();
+    void offlineChanged();
     void restoredChanged();
     // All startup source attempts have settled, including unavailable accounts.
     void startupSourcesReady();
@@ -428,6 +436,11 @@ private:
     // For every source, or the one just installed.
     void applyStartupChoices(const QString& moduleId = {});
     void clearGrants(const QString& moduleId, const QString& family = {});
+    enum class Connection { Initial, Connected, Offline, Overridden };
+    Connection m_connection = Connection::Initial;
+    QTimer m_loss;
+    void setConnection(Connection next);
+    QCoro::Task<void> startEnabled();
     QCoro::Task<void> startRestored(QStringList ids);
     // Adds the stored configuration to each account, or marks it unavailable.
     QCoro::Task<std::vector<ProviderAccount>> withConfigurations(std::vector<ProviderAccount> accounts);

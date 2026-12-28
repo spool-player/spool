@@ -559,6 +559,8 @@ ProviderRegistry::ProviderRegistry(DatabaseManager *database, QObject *parent)
     : QObject(parent)
     , m_database(database)
 {
+    m_loss.setSingleShot(true);
+    connect(&m_loss, &QTimer::timeout, this, [this] { setConnection(Connection::Offline); });
     m_credentialPool.setMaxThreadCount(1);
     m_networkSaveTimer.setSingleShot(true);
     m_networkSaveTimer.setInterval(30000);
@@ -1274,6 +1276,56 @@ QCoro::Task<void> ProviderRegistry::restore()
         connect(&m_removalNotice, &QFileSystemWatcher::fileChanged, this, watch);
         watch();
     }
+    co_await startEnabled();
+    if (guard)
+        emit startupSourcesReady();
+}
+
+void ProviderRegistry::networkChanged(bool connected)
+{
+    if (connected) {
+        m_loss.stop();
+        setConnection(Connection::Connected);
+    } else if (m_connection == Connection::Initial) {
+        setConnection(Connection::Offline);
+    } else if (m_connection == Connection::Connected && !m_loss.isActive()) {
+        m_loss.start(3000);
+    }
+}
+
+void ProviderRegistry::tryToConnect()
+{
+    if (offline())
+        setConnection(Connection::Overridden);
+}
+
+void ProviderRegistry::setConnection(Connection next)
+{
+    const bool wasOffline = offline();
+    m_connection = next;
+    if (wasOffline == offline())
+        return;
+    emit offlineChanged();
+    if (!m_restored)
+        return;
+    if (offline()) {
+        // Retain account data, routes and queue ownership. Removing the
+        // runtime instances also stops provider timers and sockets.
+        const auto ids = m_running.keys();
+        for (const QString& id : ids) {
+            const auto *owner = module(m_running.value(id).module);
+            if (owner && !owner->native)
+                stopPublished(id);
+        }
+        transitionAll();
+    } else {
+        Async::runScoped(this, startEnabled(), [] { }, [](const std::exception_ptr&) { }, "resume providers");
+    }
+}
+
+QCoro::Task<void> ProviderRegistry::startEnabled()
+{
+    QPointer<ProviderRegistry> guard(this);
     QHash<QString, QStringList> modules;
     for (const ProviderAccount& account : m_accounts) {
         if (account.enabled)
@@ -1294,7 +1346,6 @@ QCoro::Task<void> ProviderRegistry::restore()
         if (!guard)
             co_return;
     }
-    emit startupSourcesReady();
 }
 
 QString ProviderRegistry::familyKey(const ProviderAccount& candidate) const
@@ -1489,6 +1540,8 @@ QCoro::Task<void> ProviderRegistry::start(
     if (!select && !replacement && m_running.value(accountId).provider)
         co_return;
     ProviderModule& module = m_modules[candidate.module];
+    if (offline() && !module.native)
+        co_return;
     const bool replacesRecord = replacement && (select || (module.native && reason == QStringLiteral("settings")));
     if (m_unavailableConfigurations.contains(accountId) && (!replacesRecord || candidate.configuration.isEmpty())) {
         reportProblem(module.native ? folderReadError()
@@ -3189,7 +3242,7 @@ ProviderUiContext *ProviderRegistry::createContext(
 QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& accountId, const QString& purpose)
 {
     ProviderModule *owner = m_modules.contains(moduleId) ? &m_modules[moduleId] : nullptr;
-    if (!owner)
+    if (!owner || (offline() && !owner->native))
         return nullptr;
     const ProviderAccount *existingAccount = accountId.isEmpty() ? nullptr : account(accountId);
     if (!accountId.isEmpty() && (!existingAccount || existingAccount->module != moduleId))

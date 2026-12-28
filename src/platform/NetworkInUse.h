@@ -15,8 +15,13 @@ constexpr bool mayCostData(QNetworkInformation::TransportMedium medium, bool met
     return metered || medium == Medium::Cellular || (phone && medium == Medium::Unknown);
 }
 
-// Calls changed, on the GUI thread, with whether the network this device uses is
-// metered: now, and each time that changes. One watcher at a time.
-void watchNetworkInUse(QObject *context, std::function<void(bool metered)> changed);
+constexpr bool linkAvailable(QNetworkInformation::Reachability reachability)
+{
+    return reachability != QNetworkInformation::Reachability::Disconnected;
+}
+
+// Cost follows the default route. A local-only link also reaches home servers.
+using NetworkChanged = std::function<void(bool metered, bool connected)>;
+void watchNetworkInUse(QObject *context, NetworkChanged changed);
 
 } // namespace Spool

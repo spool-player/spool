@@ -311,6 +311,9 @@ QCoro::Task<void> PlayOutbox::sendAll()
         } catch (const std::exception& error) {
             if (!guard)
                 co_return;
+            // Losing a runtime during a send says nothing about the play.
+            if (m_sources->source(account) != source)
+                continue;
             if (dated || offline(error)) {
                 postpone(account);
                 away.insert(account);
@@ -407,9 +410,11 @@ QCoro::Task<void> PlayOutbox::tell(PastPlay play)
     if (!mayTell(play))
         co_return;
     const QPointer<PlayOutbox> guard(this);
+    const auto account = m_sources->accountOf(play.itemId);
+    const QPointer<Provider> source = m_sources->source(account);
     const QStringList ids { play.itemId };
     const auto held = co_await m_sources->fetchSourceItems(ids);
-    if (!guard || !mayTell(play))
+    if (!guard || !source || source != m_sources->source(account) || !mayTell(play))
         co_return;
     if (!held.empty() && leadsOver(play, held.front())) {
         const QFuture<void> told = m_itemState->writePlay(play);
@@ -424,7 +429,7 @@ QCoro::Task<void> PlayOutbox::tell(PastPlay play)
         if (told.isCanceled())
             co_return;
     }
-    if (guard)
+    if (guard && source && source == m_sources->source(account))
         settle(play);
 }
 

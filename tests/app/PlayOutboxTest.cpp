@@ -452,6 +452,36 @@ void opensOffline()
     require(asked == 1 && run.player->sessionActive(), "once, and not again while it plays");
 }
 
+void connectionDuringFilm(bool overrideLoss)
+{
+    QTemporaryDir directory;
+    Server server;
+    QString origin;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        origin = run.id("film");
+    }
+    download(directory, { { origin } });
+    Run run(directory, server);
+    const QString film = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
+    run.watchSome(film);
+    run.registry->networkChanged(true);
+    run.registry->networkChanged(false);
+    waitUntil([&] { return run.registry->offline(); }, "connection lost");
+    require(run.player->sessionActive(), "loss leaves the download playing");
+    run.player->stop();
+    run.outbox().send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "offline send settles");
+    require(run.waiting() == QStringList { "film" } && server.writes.isEmpty(), "plays wait offline");
+    if (overrideLoss)
+        run.registry->tryToConnect();
+    else
+        run.registry->networkChanged(true);
+    waitUntil([&] { return run.waiting().isEmpty(); }, "rejoining sends the waiting play");
+    require(server.items["film"].position >= 29 * kSecond, "server receives the saved position");
+}
+
 // A season is several files, and one of them may hold two episodes.
 void season()
 {
@@ -1559,6 +1589,8 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    connectionDuringFilm(false);
+    connectionDuringFilm(true);
     progressAcrossTransferHandoff();
     removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);

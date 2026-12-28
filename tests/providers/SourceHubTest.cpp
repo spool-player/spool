@@ -13,6 +13,7 @@
 #include "common/AsyncTask.h"
 #include "common/MetaJson.h"
 #include "platform/CredentialStore.h"
+#include "platform/NetworkInUse.h"
 #include "player/PlayQueueController.h"
 #include "provider/ItemStateLedger.h"
 #include "provider/PortableProvider.h"
@@ -51,6 +52,39 @@ SPOOL_TEST_MAIN("source-hub")
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    {
+        SpoolTests::SearchFixture fixture;
+        const auto id = fixture.add("Viewer", "Study", { { "saved", true } });
+        waitUntil([&] { return CredentialStore::load(id).contains("saved"); }, "saved before restart");
+        ProviderRegistry restored(&fixture.database);
+        restored.setInstallDirectory(fixture.directory.filePath("providers"));
+        restored.loadModules();
+        SourceHub hub(&restored);
+        hub.addSource(&fixture.downloads);
+        using Reach = QNetworkInformation::Reachability;
+        require(linkAvailable(Reach::Local) && linkAvailable(Reach::Site) && linkAvailable(Reach::Unknown)
+                && !linkAvailable(Reach::Disconnected),
+            "local networks and unknown reachability stay online");
+        restored.networkChanged(false);
+        QCoro::waitFor(restored.restore());
+        require(restored.offline() && !hub.source(id) && hub.sources().size() == 1 && hub.accountEnabled(id),
+            "flight mode starts only Downloads and keeps the account enabled");
+        restored.tryToConnect();
+        restored.networkChanged(false);
+        waitUntil([&] { return hub.source(id); }, "override lasts through repeated offline samples");
+        restored.networkChanged(true);
+        auto *running = hub.source(id);
+        hub.setPlaybackActive(true);
+        restored.networkChanged(false);
+        restored.networkChanged(true);
+        require(hub.source(id) == running, "a network handover keeps the source");
+        restored.networkChanged(false);
+        waitUntil([&] { return restored.offline(); }, "loss settles during playback");
+        require(hub.accountEnabled(id) && !hub.source(id) && hub.source("spool-downloads") == &fixture.downloads,
+            "loss keeps the playing download and pauses its remote account");
+        restored.networkChanged(true);
+        waitUntil([&] { return hub.source(id); }, "return restarts remote work without waiting for playback");
+    }
     {
         SpoolTests::SearchFixture fixture;
         auto& search = fixture.search;
