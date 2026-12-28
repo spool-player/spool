@@ -94,6 +94,8 @@ double scrollThenStop(ArtworkConcurrency& control, const Server& server, int scr
             const auto first = std::min_element(
                 open.begin(), open.end(), [](const Fetch& a, const Fetch& b) { return a.done < b.done; });
             if (first->done > leaveAt) {
+                for (const Fetch& abandoned : open)
+                    control.cancelled(leaveAt - abandoned.started);
                 now = leaveAt;
                 break;
             }
@@ -130,6 +132,25 @@ SPOOL_TEST_MAIN("artwork-concurrency")
     distant.seed(120);
     require(lan.limit() == ArtworkConcurrency::kDefault, "a LAN starts at the default");
     require(distant.limit() > lan.limit(), "a long round trip starts with more in flight");
+
+    // A scroll aborts all but four warm HTTP/1.1 connections. The next
+    // screen mixes those four with connections paying two round trips of
+    // setup and another two growing their TCP windows.
+    ArtworkConcurrency reconnect;
+    reconnect.seed(300);
+    const int open = reconnect.limit();
+    for (int i = 0; i < 4; ++i)
+        reconnect.record(300, open);
+    for (int i = 4; i < open; ++i)
+        reconnect.record(1500, open, 600);
+    require(reconnect.limit() >= 24, "reconnecting after cancellation does not look like a server queue");
+
+    for (int i = 0; i < open; ++i)
+        reconnect.record(900, open, 0, 300);
+    require(reconnect.limit() >= 24, "slow start after the headers does not look like a scaler queue");
+    require(reconnect.recentMs() > 800, "settings still report the whole download duration");
+    reconnect.seed(1);
+    require(reconnect.limit() >= 24, "a later hint cannot overwrite measured capacity");
 
     // Only far away: every extra request is free, so the limit covers the
     // screen and fills it nearly as fast as anything could.

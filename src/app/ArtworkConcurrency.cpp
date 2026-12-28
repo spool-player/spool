@@ -11,8 +11,6 @@ namespace {
     // never waits on the network between requests, not so much that a scroll
     // leaves it a queue of posters nobody will see.
     constexpr double kHeadroom = 1.1;
-    // Where a measured round trip may start the limit. Higher is earned.
-    constexpr double kSeedCeiling = 8.0;
     // Fetches per bucket of the windowed minimum: the fastest is remembered
     // for between one and two buckets.
     constexpr int kBucketSamples = 60;
@@ -54,13 +52,29 @@ void ArtworkConcurrency::seed(double roundTripMs)
     // Each 10 ms of round trip is worth another request in flight; a LAN
     // starts where a fixed client would, a distant server well above it.
     if (m_samples < kWarmupSamples)
-        m_limit = std::clamp(kDefault + roundTripMs / 10.0, static_cast<double>(kDefault), kSeedCeiling);
+        m_limit
+            = std::clamp(kDefault + roundTripMs / 10.0, static_cast<double>(kDefault), static_cast<double>(kMaximum));
 }
 
-void ArtworkConcurrency::record(double durationMs, int inFlight)
+void ArtworkConcurrency::cancelled(double elapsedMs)
+{
+    // An unanswered request past two trips may still occupy the scaler.
+    // Don't immediately replace a whole screen of these on the next scroll.
+    if (m_roundTripMs > 0 && elapsedMs > 2 * m_roundTripMs && m_limit > kDefault)
+        m_limit = std::max<double>(kDefault, m_limit - 1);
+}
+
+void ArtworkConcurrency::record(double durationMs, int inFlight, double setupMs, double firstByteMs)
 {
     if (!(durationMs >= 0) || inFlight < 1)
         return;
+    m_recentMs = m_recentMs < 0 ? durationMs : m_recentMs + (durationMs - m_recentMs) * kRecentWeight;
+    if (setupMs > std::max(20.0, m_roundTripMs / 2))
+        return;
+    // On a distant path even the second image can spend an extra round
+    // trip in TCP slow start. The headers already include any scaler queue.
+    if (m_roundTripMs >= 40 && firstByteMs > 0)
+        durationMs = firstByteMs;
     ++m_samples;
     m_fastestCurrent = minimum(m_fastestCurrent, durationMs);
     if (++m_bucketSamples >= kBucketSamples) {
@@ -68,7 +82,6 @@ void ArtworkConcurrency::record(double durationMs, int inFlight)
         m_fastestCurrent = -1;
         m_bucketSamples = 0;
     }
-    m_recentMs = m_recentMs < 0 ? durationMs : m_recentMs + (durationMs - m_recentMs) * kRecentWeight;
 
     // Little's law: of `inFlight` open, the server was really working on
     // this many, given how much longer than unqueued this fetch took.
