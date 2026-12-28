@@ -1289,7 +1289,7 @@ void twoWindows(const QString& directory)
 
 // Every list a window reads at its start and saves later: what the other
 // window saved in between stays, and what it removed does not come back.
-void windowsShareLists(const QString& directory)
+void windowsShareLists(const QString& directory, const QDir& folder)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
     QStringList lost;
@@ -1429,7 +1429,7 @@ void windowsShareLists(const QString& directory)
         };
         const auto job = [&](const QString& item, const QString& state) {
             return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
-                { "path", QDir(directory).filePath(item) }, { "state", state } };
+                { "path", folder.filePath(item) }, { "state", state } };
         };
         QJsonArray jobs { job("kept", "complete"), job("gone", "failed"), job("done", "downloading") };
         const auto save
@@ -1460,7 +1460,7 @@ void windowsShareLists(const QString& directory)
 
 // One window acts between another's look at a list and its save, or while the
 // other holds it: nothing removed comes back, and nothing newer is undone.
-void windowsTakeTurns(const QString& directory)
+void windowsTakeTurns(const QString& directory, const QDir& folder)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
     QStringList lost;
@@ -1617,7 +1617,9 @@ void windowsTakeTurns(const QString& directory)
         DownloadManager downloads(&hub, directory);
         expect(setAside(directory, "downloads.json").isEmpty(), "7: only the window with the lock sets a list aside");
     }
-    const QString part = QDir(directory).filePath("film.mkv.part");
+    const auto part = folder.filePath("paused.part");
+    const auto failed = folder.filePath("failed.part");
+    const auto watched = folder.filePath("watched");
     const auto rows = [&] {
         QStringList states;
         for (const auto& row : object(QString::fromUtf8(read(list))).value("jobs").toArray())
@@ -1626,26 +1628,28 @@ void windowsTakeTurns(const QString& directory)
     };
     const auto job = [&](const QString& item, const QString& state) {
         return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
-            { "path", QDir(directory).filePath(item) }, { "temporary", state == "complete" ? QString() : part },
-            { "state", state } };
+            { "path", folder.filePath(item) },
+            { "temporary", state == "complete" ? QString() : folder.filePath(item + ".part") }, { "state", state } };
     };
-    write(part, "part");
-    write(QDir(directory).filePath("watched"), "film");
-    write(list,
-        QJsonDocument(
-            QJsonObject { { "version", 2 },
-                { "jobs",
-                    QJsonArray { job("paused", "paused"), job("failed", "failed"), job("watched", "complete") } } })
-            .toJson());
-    {
-        std::optional<DownloadManager> first(std::in_place, &hub, directory);
-        DownloadManager second(&hub, directory);
+    using Storage = DownloadManager::Storage;
+    for (const auto storage : { Storage::Selectable, Storage::Private, Storage::Purgeable }) {
+        write(part, "part");
+        write(failed, "failed");
+        write(watched, "film");
+        const QJsonArray jobs { job("paused", "paused"), job("failed", "failed"), job("watched", "complete") };
+        write(list, QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson());
+        std::optional<DownloadManager> first(std::in_place, &hub, directory, nullptr, nullptr, storage);
+        DownloadManager second(&hub, directory, nullptr, nullptr, storage);
         const auto row
             = [](const DownloadManager& downloads, const QString& item) { return downloads.statusFor(item); };
+        require(row(second, "paused").value("received").toLongLong() == 4
+                && row(second, "failed").value("received").toLongLong() == 6,
+            "the second window finds both partial files");
         {
             FileLock other(list + ".lock");
             require(other.take() == FileLock::State::Mine, "another window saves the list");
             second.remove(row(second, "watched").value("id").toString());
+            expect(!QFile::exists(watched) && row(second, "watched").isEmpty(), "6: removal takes effect here at once");
             expect(rows().size() == 3, "6: no save without the lock");
         }
         SpoolTests::waitForEvent([&] { return rows().size() == 2; }, 8000);
@@ -1658,8 +1662,8 @@ void windowsTakeTurns(const QString& directory)
         second.remove(row(second, "failed").value("id").toString());
         second.cancelAll();
         second.clearFinished();
-        expect(QFile::exists(part) && rows() == QStringList { "paused", "failed" },
-            "4: the other window's partial file and rows stay");
+        expect(QFile::exists(part) && QFile::exists(failed) && rows() == QStringList { "paused", "failed" },
+            "4: the other window's partial files and rows stay");
         first->cancel(paused);
         first.reset();
         SpoolTests::waitForEvent([&] { return row(second, "paused").value("state") == "cancelled"; }, 8000);
@@ -1771,7 +1775,7 @@ void aloneWithLocks(const QString& directory, bool impossible)
         "it can cancel its download");
 }
 
-void downloadNeedsSignIn(const QString& directory)
+void downloadNeedsSignIn(const QString& directory, const QDir& folder)
 {
     const QDir data(directory);
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", data.filePath("credentials").toUtf8());
@@ -1784,10 +1788,10 @@ void downloadNeedsSignIn(const QString& directory)
         QString::fromUtf8(
             QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { saved } } }).toJson()));
     const auto item = SourceHub::scoped(account, "film");
-    const auto part = data.filePath("film.mkv.part");
+    const auto part = folder.filePath("film.mkv.part");
     write(part, "part");
     const QJsonObject job { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
-        { "path", data.filePath("film.mkv") }, { "temporary", part }, { "state", "downloading" } };
+        { "path", folder.filePath("film.mkv") }, { "temporary", part }, { "state", "downloading" } };
     write(data.filePath("downloads.json"),
         QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { job } } }).toJson());
     ProviderRegistry registry(&connection.database);
@@ -1797,6 +1801,7 @@ void downloadNeedsSignIn(const QString& directory)
     DownloadManager downloads(&hub, directory);
     const auto row = [&] { return downloads.statusFor(item); };
     require(row().value("state") == "queued", "a restored download waits for startup");
+    require(row().value("received").toLongLong() == 4, "the restored download finds the partial file");
     QCoro::waitFor(registry.restore());
     require(registry.phase(account) == AccountPhase::NeedsSignIn, "the restored account lacks credentials");
     require(row().value("waiting") == "signIn" && row().value("accountId") == account,
@@ -2687,13 +2692,15 @@ SPOOL_TEST_MAIN("state-files")
     noticeReplaced(directory("delete-notice"), false);
     newListIsNoRemoval(directory("new-list"));
     twoWindows(directory("two-windows"));
-    windowsShareLists(directory("shared-lists"));
+    // Private and purgeable storage resolve file names under the current app data root.
+    const QDir downloadFolder(directory("downloads"));
+    windowsShareLists(directory("shared-lists"), downloadFolder);
     lockRules(directory("locks"));
     aloneWithLocks(directory("old-locks"), false);
     aloneWithLocks(directory("no-locks"), true);
-    downloadNeedsSignIn(directory("needs-sign-in"));
+    downloadNeedsSignIn(directory("needs-sign-in"), downloadFolder);
     oneWindowDownloads(directory("one-window-downloads"));
-    windowsTakeTurns(directory("take-turns"));
+    windowsTakeTurns(directory("take-turns"), downloadFolder);
     waitsForAnotherProcess(directory("another-process"));
     signInDuringRemoval(directory("sign-in-during-removal"));
     removedWhileStarting(directory("removed-while-starting"));
