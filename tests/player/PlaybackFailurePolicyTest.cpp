@@ -163,6 +163,27 @@ SPOOL_TEST_MAIN("playback-failure-policy")
         require(stall.update(240'000, true, 3000.0, 2950.0, 0), "60 s without any fire");
     }
 
+    // The same when the watch looked before mpv told the new end: the old one
+    // is no mark for the data of the earlier place. It falls once, not again.
+    for (const double between : { 3050.0, 0.0 }) {
+        Stall stall;
+        require(!stall.update(1000, true, 3000.0, 3050.0, 0), "the end from before the seek");
+        require(!stall.update(2000, true, 3000.0, between, 0), "none yet for the new place");
+        for (int s = 3; s <= 180; ++s)
+            require(!stall.update(s * 1000LL, true, 3000.0, 2950.0 + s * 0.05, 0), "slow data for an earlier place");
+        for (int s = 181; s < 240; ++s)
+            require(!stall.update(s * 1000LL, true, 3000.0, 2950.0 + s % 2, 0), "and 59 s without any do not fire");
+        require(stall.update(240'000, true, 3000.0, 2950.0, 0), "60 s without any fire");
+    }
+
+    // The seek reaches a server that says nothing more, whatever mpv tells.
+    for (const double end : { 3050.0, 0.0 }) {
+        Stall stall;
+        for (int s = 0; s < 60; ++s)
+            require(!stall.update(s * 1000LL, true, 3000.0, s < 2 ? 3050.0 : end, 0), "59 s of silence do not fire");
+        require(stall.update(60'000, true, 3000.0, end, 0), "60 s of silence fire");
+    }
+
     // Never: bytes that make no cache end yet, such as those of a seek without
     // an index or of a second sound track.
     {

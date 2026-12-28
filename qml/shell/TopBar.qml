@@ -629,7 +629,7 @@ FocusScope {
             objectName: "navMoreMenuList"
             anchors.fill: parent
             anchors.margins: Metrics.scaled(8)
-            model: root.moreEntries
+            entries: root.moreEntries
             onDismissed: root.closeMoreMenu(true)
             onAccepted: index => root.activateMoreEntry(index)
 
