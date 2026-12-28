@@ -773,6 +773,22 @@ int supervise(QCoreApplication& app)
     if (!save(path, state))
         return 2;
 
+    // Start the long traditional selectors while other workers still have
+    // short jobs to fill the gaps. Keep an explicit --filter in caller order.
+    if (filter.isEmpty() && workers > 1) {
+        qsizetype nextLong = 0;
+        for (const char *name :
+            { "script-runtime", "provider-store", "download-manager", "play-sequences", "play-problem-start",
+                "play-problem-recovery", "app-stop-and-retry", "play-outbox-history", "play-outbox-reconnect",
+                "group-playback-controller", "app-state-refresh", "app-source-state", "remote-targets", "state-files",
+                "play-outbox-shutdown", "app-browse-and-queue", "settings-sync-controller", "live-tv-models",
+                "live-tv-app", "audio-filters-lavfi", "content-model-controller", "source-hub-speed-test" }) {
+            const auto index = pending.indexOf(QLatin1String(name));
+            if (index >= 0)
+                pending.move(index, nextLong++);
+        }
+    }
+
     struct Running {
         QString name;
         std::unique_ptr<SelectorProcess> process;
