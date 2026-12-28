@@ -1967,6 +1967,36 @@ export function createSource(config, sourceHost) {
                     && manager.statusFor(movie + "queued").value("state") == "queued"
                     && manager.statusFor(movie + "paused").value("state") == "paused";
             };
+            {
+                QJsonArray separate;
+                for (const auto& value : jobs) {
+                    auto row = value.toObject();
+                    row["destination"] = tree + "/document/" + row.value("id").toString();
+                    separate.append(row);
+                }
+                require(list.open(QIODevice::WriteOnly)
+                        && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", separate } }).toJson())
+                            > 0,
+                    "write separate folders on a detached card");
+                list.close();
+                constexpr int deadline = 31001;
+                DownloadManager card(
+                    &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable,
+                    [](const QUrl&, const QStringList&) { return QHash<QString, QUrl>(); }, nullptr, deadline);
+                const auto timers = card.findChildren<QTimer *>();
+                require(std::ranges::count_if(timers, [](QTimer *timer) { return timer->interval() == deadline; }) == 1,
+                    "only one missing folder has a lookup in flight");
+                waitUntil(
+                    [&] {
+                        return card.statusFor(movie).value("state") == "failed"
+                            && card.statusFor(movie + "queued").value("state") == "failed";
+                    },
+                    "each missing folder gets a turn");
+            }
+            require(list.open(QIODevice::WriteOnly)
+                    && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()) > 0,
+                "restore the shared folder");
+            list.close();
             static std::atomic<int> listings, turns;
             {
                 DownloadManager detached(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable,

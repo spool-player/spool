@@ -279,6 +279,8 @@ private:
     StateFile::Status m_listStatus = StateFile::Status::Missing;
     QNetworkAccessManager *m_network;
     AndroidDownloadStorage *m_androidStorage;
+    DocumentFolders m_pendingFolders;
+    bool m_listing = false;
     DocumentLookup m_findDocuments;
     VolumeLookup m_volume;
     int m_lookupTimeoutMs;

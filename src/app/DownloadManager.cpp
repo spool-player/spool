@@ -21,6 +21,7 @@
 #include <QImageReader>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QMutex>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -595,54 +596,61 @@ void DownloadManager::checkAvailability(const std::shared_ptr<Job>& row, Documen
 void DownloadManager::findDocuments(const DocumentFolders& folders)
 {
     for (auto folder = folders.cbegin(); folder != folders.cend(); ++folder) {
-        // The same listing checks opaque document IDs and finds films by
-        // their final display names after an interrupted rename.
-        QStringList keys;
-        for (const auto& job : folder.value()) {
+        for (const auto& job : folder.value())
             job->looking = true;
-            keys.append(job->path);
-            if ((job->unavailable || !job->tree.isEmpty()) && !job->temporary.isEmpty())
-                keys.append(job->temporary);
-        }
-        // The timer owns this generation's answer. A provider can ignore cancellation,
-        // so keep its thread out of the global pool, which waits at shutdown.
-        auto *deadline = new QTimer(this);
-        deadline->setSingleShot(true);
-        std::shared_ptr<QJniObject> cancel;
-#ifdef Q_OS_ANDROID
-        cancel = std::make_shared<QJniObject>("android/os/CancellationSignal");
-        connect(deadline, &QObject::destroyed, [cancel] { cancel->callMethod<void>("cancel", "()V"); });
-#endif
-        auto files = std::make_shared<QHash<QString, QUrl>>();
-        const bool recheck = std::ranges::any_of(folder.value(), [](const auto& job) { return !job->stopped; });
-        auto *thread
-            = QThread::create([find = m_findDocuments, tree = QUrl(folder.key()), keys, cancel, files, recheck] {
-                  const auto read = [&] {
-                      return find ? find(tree, keys) : AndroidDownloadStorage::findFiles(tree, keys, cancel.get());
-                  };
-                  *files = read();
-                  if (recheck && files->isEmpty())
-                      *files = read();
-              });
-        connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-        connect(thread, &QThread::finished, deadline, [this, deadline, jobs = folder.value(), files] {
-            if (!deadline->isActive())
-                return;
-            deadline->stop();
-            deadline->deleteLater();
-            documentsFound(jobs, *files);
-        });
-        connect(deadline, &QTimer::timeout, this, [this, deadline, jobs = folder.value()] {
-            deadline->deleteLater();
-            documentsFound(jobs, {});
-        });
-        deadline->start(m_lookupTimeoutMs);
-        thread->start();
+        m_pendingFolders[folder.key()].append(folder.value());
     }
+    if (m_listing || m_pendingFolders.isEmpty())
+        return;
+    m_listing = true;
+    auto folder = m_pendingFolders.begin();
+    // The same listing checks opaque document IDs and finds films by
+    // their final display names after an interrupted rename.
+    QStringList keys;
+    for (const auto& job : folder.value()) {
+        keys.append(job->path);
+        if ((job->unavailable || !job->tree.isEmpty()) && !job->temporary.isEmpty())
+            keys.append(job->temporary);
+    }
+    // The timer owns this generation's answer. A provider can ignore cancellation,
+    // so keep its thread out of the global pool, which waits at shutdown.
+    auto *deadline = new QTimer(this);
+    deadline->setSingleShot(true);
+    std::shared_ptr<QJniObject> cancel;
+#ifdef Q_OS_ANDROID
+    cancel = std::make_shared<QJniObject>("android/os/CancellationSignal");
+    connect(deadline, &QObject::destroyed, [cancel] { cancel->callMethod<void>("cancel", "()V"); });
+#endif
+    auto files = std::make_shared<QHash<QString, QUrl>>();
+    const bool recheck = std::ranges::any_of(folder.value(), [](const auto& job) { return !job->stopped; });
+    auto *thread = QThread::create([find = m_findDocuments, tree = QUrl(folder.key()), keys, cancel, files, recheck] {
+        const auto read
+            = [&] { return find ? find(tree, keys) : AndroidDownloadStorage::findFiles(tree, keys, cancel.get()); };
+        *files = read();
+        if (recheck && files->isEmpty())
+            *files = read();
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    connect(thread, &QThread::finished, deadline, [this, deadline, jobs = folder.value(), files] {
+        if (!deadline->isActive())
+            return;
+        deadline->stop();
+        deadline->deleteLater();
+        documentsFound(jobs, *files);
+    });
+    connect(deadline, &QTimer::timeout, this, [this, deadline, jobs = folder.value()] {
+        deadline->deleteLater();
+        documentsFound(jobs, {});
+    });
+    deadline->start(m_lookupTimeoutMs);
+    m_pendingFolders.erase(folder);
+    thread->start();
 }
 
 void DownloadManager::documentsFound(const QList<std::shared_ptr<Job>>& jobs, const QHash<QString, QUrl>& files)
 {
+    m_listing = false;
+    findDocuments({});
     bool failed = false;
     QList<std::shared_ptr<Job>> recovered;
     for (const auto& job : jobs) {
@@ -1568,14 +1576,21 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         bool created = false;
         if (android) {
             const auto key = name + QLatin1Char('/');
-            const auto found = AndroidDownloadStorage::findFiles(QUrl(folder), { key });
-            if (!found.contains(key)) {
-                failed();
+            auto lookup = Async::background([tree = QUrl(folder), key] {
+                // Two episodes can prepare the same season at once.
+                static QMutex mutex;
+                QMutexLocker lock(&mutex);
+                const auto files = AndroidDownloadStorage::findFiles(tree, { key });
+                const bool create = files.contains(key) && files.value(key).isEmpty();
+                return std::pair { create ? AndroidDownloadStorage::createFile(tree, key) : files.value(key), create };
+            });
+            const auto result = co_await Async::deferred(std::move(lookup));
+            if (!guard || job->stopped || job->generation != generation) {
+                co_await release(sources, std::move(plan));
                 co_return;
             }
-            created = found.value(key).isEmpty();
-            folder = (created ? AndroidDownloadStorage::createFile(QUrl(folder), key) : found.value(key))
-                         .toString(QUrl::FullyEncoded);
+            created = result.second;
+            folder = result.first.toString(QUrl::FullyEncoded);
             if (folder.isEmpty()) {
                 failed();
                 co_return;
@@ -1602,12 +1617,16 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     for (int attempt = 0;; ++attempt) {
         const auto path = android ? filename : QDir(folder).filePath(filename);
         const auto part = filename + QStringLiteral(".part");
-        bool taken = std::ranges::any_of(m_jobs, [&](const auto& other) {
-            return other != job && other->destination == job->destination
-                && other->path.compare(path, Qt::CaseInsensitive) == 0;
-        });
+        bool taken = false;
         if (android) {
-            const auto files = AndroidDownloadStorage::findFiles(QUrl(folder), { filename, part });
+            auto lookup = Async::background([tree = QUrl(folder), filename, part] {
+                return AndroidDownloadStorage::findFiles(tree, { filename, part });
+            });
+            const auto files = co_await Async::deferred(std::move(lookup));
+            if (!guard || job->stopped || job->generation != generation) {
+                co_await release(sources, std::move(plan));
+                co_return;
+            }
             if (!files.contains(filename) || !files.contains(part)) {
                 failed();
                 co_return;
@@ -1617,6 +1636,10 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             const QFileInfo finalFile(path), partial(QDir(folder).filePath(job->id + QStringLiteral(".part")));
             taken |= finalFile.exists() || finalFile.isSymLink() || partial.exists() || partial.isSymLink();
         }
+        taken |= std::ranges::any_of(m_jobs, [&](const auto& other) {
+            return other != job && other->destination == job->destination
+                && other->path.compare(path, Qt::CaseInsensitive) == 0;
+        });
         if (!taken)
             break;
         if (attempt) {
