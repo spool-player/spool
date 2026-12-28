@@ -74,16 +74,24 @@ public:
     Q_INVOKABLE void showDownloads()
     {
         Spool::LibraryItem library;
-        library.id = "fixture:downloads";
+        library.id = Spool::SourceHub::scoped("spool-downloads", "lib");
         library.name = "Downloads";
         library.collectionType = "movies";
         m_libraries.setLibraries({ library });
         Spool::HomeModelControllerTestAccess::setLatest(
             m_home, library, { movie("The Last Train"), movie("Summer Rain"), movie("Midnight Sun") });
     }
+    Q_INVOKABLE void startDownload()
+    {
+        auto item = movie("Summer Rain");
+        item.resumeTicks = 300000000;
+        item.runtimeTicks = 900000000;
+        m_home.resumeItems()->setMovies({ item });
+    }
     Q_INVOKABLE void clearDownloads()
     {
         offline = serversUnavailable = false;
+        m_home.resumeItems()->clear();
         m_libraries.clear();
         Spool::HomeModelControllerTestAccess::clearLatest(m_home);
         emit accountsChanged();
