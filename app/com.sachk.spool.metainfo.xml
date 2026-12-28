@@ -21,6 +21,9 @@
     <name>Spool</name>
   </developer>
   <releases>
+    <release version="0.13.0" date="2026-12-30">
+      <description><p>Spool now explains why a browser download failed and keeps your place on the page while you choose where to save the file.</p></description>
+    </release>
     <release version="0.12.0" date="2026-12-13">
       <description><p>Jellyfin Live TV arrives: browse channels, a programme guide and what is On Now, and watch live channels. Audio filter chains can now be edited, stacked for each output device and tried on what is playing before you add them; a new community catalog offers ready-made chains such as night mode levels and speaker EQ, and your own chains can be shared to it with a QR code on a TV. On Jellyfin and Emby, your settings, chain library and each device&apos;s audio setup now sync through your account, with a choice to keep, replace or merge the first time a device meets an account that already has them; device-only details stay on the device. Toasts are announced to screen readers. Files holding several episodes show combined titles and mark every episode watched. Offline playback starts without stalls, the TV keeps its library cache through storage errors and heals from backups, playback keeps the requested start position, and many crashes and races in providers, views, the collection editor and TLS are fixed.</p></description>
     </release>
