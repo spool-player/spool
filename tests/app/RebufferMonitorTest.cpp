@@ -31,7 +31,11 @@ SPOOL_TEST_MAIN("rebuffer-monitor")
     monitor.reset();
     monitor.update(0, true, false, false);
     require(rebuffer(monitor, 10'000, 8'000), "an 8 s stall fires");
+    require(!monitor.repeated(), "one long interruption never triggers a conversion");
     require(monitor.fired() && !rebuffer(monitor, 60'000, 20'000), "it fires once per item");
+
+    require(!monitor.repeated() && !rebuffer(monitor, 90'000, 1000) && monitor.repeated(),
+        "repeated interruptions are still noticed after an earlier source offer");
 
     monitor.reset();
     monitor.update(0, true, false, false);
@@ -52,6 +56,7 @@ SPOOL_TEST_MAIN("rebuffer-monitor")
         monitor.update(t, true, false, true);
         require(!rebuffer(monitor, t + 500, 2'000), "a refill after a seek is not a rebuffer");
     }
+    require(!monitor.repeated(), "seek refills never lower the quality");
     monitor.update(99'000, true, false, true);
     require(!rebuffer(monitor, 99'500, 10'000), "a seek's refill gets grace on top of the stall allowance");
     monitor.update(120'000, true, false, true);

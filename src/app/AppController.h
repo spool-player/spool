@@ -558,6 +558,7 @@ private:
     void connectSourceSwitching();
     bool noteBrokenCopy(const QString& itemId, qint64 positionTicks, bool paused);
     void observeBuffering();
+    bool lowerQualityAfterBuffering();
     void offerBetterSource(const QString& itemId);
     void setBufferingPrompt(const QVariantMap& prompt);
 
@@ -620,6 +621,7 @@ private:
     QString m_activePlayMethod;
     QString m_playingAccountId;
     bool m_retryQueueWhenStopped = false;
+    bool m_loweredForBuffering = false;
     RebufferMonitor m_rebuffer;
     QElapsedTimer m_rebufferClock;
     QTimer m_rebufferTick;

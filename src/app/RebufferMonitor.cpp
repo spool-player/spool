@@ -9,7 +9,7 @@ void RebufferMonitor::reset()
 
 bool RebufferMonitor::update(qint64 nowMs, bool fileLoaded, bool buffering, bool seeking)
 {
-    if (m_fired)
+    if (repeated())
         return false;
     if (seeking)
         m_lastSeekMs = nowMs;
@@ -30,7 +30,9 @@ bool RebufferMonitor::update(qint64 nowMs, bool fileLoaded, bool buffering, bool
     m_buffering = buffering;
     // A refill after a seek gets the grace on top of the stall allowance.
     const qint64 allowance = kStallMs + (m_seekCaused ? kSeekGraceMs : 0);
-    m_fired = (buffering && nowMs - m_stallStartMs >= allowance) || int(m_rebuffers.size()) >= kRebuffers;
+    if (m_fired)
+        return false;
+    m_fired = (buffering && nowMs - m_stallStartMs >= allowance) || repeated();
     return m_fired;
 }
 
