@@ -105,17 +105,26 @@ bool ArtworkRenderQueue::cancel(int requestId)
     return true;
 }
 
-std::optional<ArtworkRenderRequest> ArtworkRenderQueue::takeNext(const std::function<bool(const QString&)>& eligible)
+std::optional<ArtworkRenderRequest> ArtworkRenderQueue::takeNext(
+    const std::function<bool(const QString&)>& eligible, const QString& opening)
 {
-    auto selected = m_origins.end();
+    Pending *selected = nullptr;
     for (auto it = m_origins.begin(); it != m_origins.end(); ++it) {
-        if (eligible(it.key())
-            && (selected == m_origins.end() || (*it)->front().sequence < (*selected)->front().sequence))
-            selected = it;
+        if (!eligible(it.key()))
+            continue;
+        for (Pending& entry : **it) {
+            const auto& picture = entry.request;
+            if (!opening.isEmpty() && !picture.preview && picture.itemId != opening && !picture.url.isLocalFile()
+                && picture.url.scheme() != QLatin1String("qrc"))
+                continue;
+            if (!selected || entry.sequence < selected->sequence)
+                selected = &entry;
+            break;
+        }
     }
-    if (selected == m_origins.end())
+    if (!selected)
         return std::nullopt;
-    ArtworkRenderRequest request = std::move((*selected)->front().request);
+    ArtworkRenderRequest request = std::move(selected->request);
     cancel(request.requestId);
     return request;
 }

@@ -136,11 +136,27 @@ public:
         , m_tlsTrust(tlsTrust)
         , m_budget(std::clamp<qint64>(byteCacheBytes / 4, 4 * 1024 * 1024, 24 * 1024 * 1024))
     {
+        m_openingTimer->setSingleShot(true);
+        connect(m_openingTimer, &QTimer::timeout, this, [this] { setOpeningItem({}); });
+    }
+
+    void setOpeningItem(const QString& itemId)
+    {
+        if (m_opening == itemId)
+            return;
+        m_opening = itemId;
+        if (itemId.isEmpty())
+            m_openingTimer->stop();
+        else
+            m_openingTimer->start(15000);
+        drainRender();
+        drainPrefetch();
     }
 
     // A render whose image is already on its way, for another tile or as a
     // prefetch, waits for that response rather than asking a second time.
-    void fetchRender(int requestId, QUrl url, QString key, QByteArray headers, bool approvedLocal = false)
+    void fetchRender(
+        int requestId, QUrl url, QString key, QByteArray headers, bool approvedLocal, QString itemId, bool preview)
     {
         ensureNetwork();
         const bool valid = approvedLocal ? validApprovedLocalArtworkUrl(url) : validArtworkUrl(url);
@@ -158,7 +174,10 @@ public:
         if (fetch == m_fetches.end()) {
             fetch = m_fetches.insert(key, Fetch {});
             fetch->queueId = requestId;
-            m_renderQueue.enqueue({ requestId, std::move(url), queuedNs, key, std::move(headers) });
+            fetch->itemId = std::move(itemId);
+            fetch->preview = preview;
+            m_renderQueue.enqueue(
+                { requestId, std::move(url), queuedNs, key, std::move(headers), fetch->itemId, preview });
         } else if (fetch->reply && !fetch->token) {
             // A prefetch the screen now waits for takes a download slot.
             holdSlot(*fetch);
@@ -309,6 +328,8 @@ private:
         qint64 sentNs = 0;
         qint64 headersNs = 0;
         bool prefetch = false;
+        QString itemId;
+        bool preview = false;
     };
 
     struct Origin {
@@ -407,10 +428,13 @@ private:
             return false;
         pause(origin, *delay);
         Fetch again;
+        again.itemId = fetch.itemId;
+        again.preview = fetch.preview;
         again.queueId = fetch.waiters.front().requestId;
         again.waiters = std::move(fetch.waiters);
         again.refusals = fetch.refusals + 1;
-        m_renderQueue.enqueue({ again.queueId, fetch.url, monotonicNs(), key, fetch.headers });
+        m_renderQueue.enqueue(
+            { again.queueId, fetch.url, monotonicNs(), key, fetch.headers, again.itemId, again.preview });
         m_fetches.insert(key, std::move(again));
         return true;
     }
@@ -646,13 +670,16 @@ private:
         ensureNetwork();
         if (!m_network)
             return;
-        while (auto next = m_renderQueue.takeNext([this](const QString& key) {
-            Origin& origin = originFor(key);
-            // One server that hangs may hold the whole budget, but not up the others.
-            if (m_reserved + kPosterBytes > m_budget && origin.inFlight >= ArtworkConcurrency::kMinimum)
-                return false;
-            return (!origin.resume || !origin.resume->isActive()) && origin.inFlight < origin.control.limit();
-        })) {
+        while (auto next = m_renderQueue.takeNext(
+                   [this](const QString& key) {
+                       Origin& origin = originFor(key);
+                       // One server that hangs may hold the whole budget, but not up the others.
+                       if (m_reserved + kPosterBytes > m_budget && origin.inFlight >= ArtworkConcurrency::kMinimum)
+                           return false;
+                       return (!origin.resume || !origin.resume->isActive())
+                           && origin.inFlight < origin.control.limit();
+                   },
+                   m_opening)) {
             const auto fetch = m_fetches.find(next->key);
             if (fetch != m_fetches.end() && !fetch->reply)
                 start(fetch, next->url, next->headers, false);
@@ -662,7 +689,7 @@ private:
     void drainPrefetch()
     {
         ensureNetwork();
-        if (!m_network || !m_renderQueue.empty() || m_prefetchQueue.empty())
+        if (!m_network || !m_opening.isEmpty() || !m_renderQueue.empty() || m_prefetchQueue.empty())
             return;
         // Speculative fetches get half of what the screen would, and only
         // while it is not waiting on anything.
@@ -738,6 +765,8 @@ private:
     static constexpr qsizetype kMaxPartitions = 16;
     QHash<QString, QNetworkAccessManager *> m_partitions;
     ArtworkRenderQueue m_renderQueue;
+    QString m_opening;
+    QTimer *m_openingTimer = new QTimer(this);
     ArtworkPrefetchQueue m_prefetchQueue;
     // The headers of each kept partition, one per account.
     QHash<QString, QByteArray> m_prefetchHeaders;
@@ -1096,7 +1125,10 @@ QString ArtworkService::movieUrl(const MovieItem& item, const QString& kind, int
         maxWidth = width > 0 ? width : 720;
         qualityOffset = 7;
     }
-    return buildUrl(itemId, tag, imageType, maxWidth, qualityOffset, fillWidth, fillHeight);
+    const QString url = buildUrl(itemId, tag, imageType, maxWidth, qualityOffset, fillWidth, fillHeight);
+    if (!url.isEmpty())
+        m_pictureItems.insert(QUrl(url), new QString(item.id));
+    return url;
 }
 
 QString ArtworkService::buildLosslessUrl(
@@ -1196,6 +1228,11 @@ void ArtworkService::setMetered(bool metered)
     invokeWorker([metered](ArtworkFetchWorker *worker) { worker->setMetered(metered); });
 }
 
+void ArtworkService::setOpeningItem(const QString& itemId)
+{
+    invokeWorker([itemId](ArtworkFetchWorker *worker) { worker->setOpeningItem(itemId); });
+}
+
 void ArtworkService::setDownloadLimit(int fixed)
 {
     invokeWorker([fixed](ArtworkFetchWorker *worker) { worker->setDownloadLimit(fixed); });
@@ -1266,6 +1303,10 @@ ArtworkService::Target ArtworkService::targetFor(const QUrl& identity) const
 int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResponse *response)
 {
     Q_ASSERT(thread() == QThread::currentThread());
+    const auto *item = m_pictureItems.object(url);
+    const QString itemId = item ? *item : QString();
+    const bool preview
+        = url.scheme() == QLatin1String("spool-artwork") && url.path().startsWith(QLatin1String("/preview/"));
     Target target = targetFor(url);
     url = std::move(target.url);
     QByteArray headers = std::move(target.headers);
@@ -1318,9 +1359,9 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
         return requestId;
     }
     seedOrigin(url);
-    invokeWorker([requestId, url = std::move(url), key, headers = std::move(headers), approvedLocal](
+    invokeWorker([requestId, url = std::move(url), key, headers = std::move(headers), approvedLocal, itemId, preview](
                      ArtworkFetchWorker *worker) mutable {
-        worker->fetchRender(requestId, std::move(url), key, std::move(headers), approvedLocal);
+        worker->fetchRender(requestId, std::move(url), key, std::move(headers), approvedLocal, itemId, preview);
     });
     return requestId;
 }

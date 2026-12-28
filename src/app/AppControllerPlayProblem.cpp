@@ -12,6 +12,7 @@
 #include "../provider/ItemStateLedger.h"
 #include "../provider/ProviderIssue.h"
 #include "../provider/SourceHub.h"
+#include "ArtworkService.h"
 #include "ContentModelController.h"
 #include "GroupPlaybackController.h"
 #include "PlayProblem.h"
@@ -22,6 +23,12 @@ namespace Spool {
 
 void AppController::connectPlayProblems()
 {
+    if (m_artwork) {
+        connect(this, &AppController::playbackStartingChanged, this, [this] {
+            if (!playbackStarting())
+                m_artwork->setOpeningItem({});
+        });
+    }
     // A changed note or a restart may be the very fix the problem asked for.
     // Not a note that changes while the dialog is up: nothing can have been
     // fixed behind it, and a provider often reports the cause just as the
@@ -264,6 +271,9 @@ bool AppController::beginAttempt(PlayAttempt attempt)
     attempt.destination = attempt.local ? std::nullopt : userPlayDestination();
     attempt.playedId = attempt.itemId;
     attempt.startTicks.reset();
+    if (m_artwork && attempt.asker == PlayAttempt::Asker::Viewer && !attempt.autoAdvance
+        && (!attempt.destination || attempt.destination->targetId.isEmpty()))
+        m_artwork->setOpeningItem(attempt.itemId);
     setAttempt(std::move(attempt));
     return guard && m_playbackLoadGeneration.isCurrent(generation);
 }
@@ -411,6 +421,8 @@ std::optional<PlayAttempt::Position> AppController::knownPosition(MovieItem item
 void AppController::noteAttemptItem(const MovieItem& item)
 {
     m_attempt->playedId = item.id;
+    if (m_artwork && (item.itemType == QStringLiteral("Audio") || item.itemType == QStringLiteral("AudioBook")))
+        m_artwork->setOpeningItem({});
     // Without progress of its own a title resumes nowhere, and another copy
     // may still know where the viewer was.
     m_attempt->position = !m_attempt->fromStart && item.resumeTicks > 0

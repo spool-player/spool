@@ -82,6 +82,7 @@ public:
     // latency and load, a positive number is fixed.
     void setDownloadLimit(int fixed);
     void setMetered(bool metered);
+    void setOpeningItem(const QString& itemId);
     // Called once per origin on the GUI thread, before the first download.
     void setNetworkProfileLookup(std::function<QVariantMap(const QUrl&)> lookup)
     {
@@ -171,6 +172,9 @@ private:
 
     QString m_thumbnailDirectory;
     const ArtworkSource *m_source = nullptr;
+    // The image provider receives just the URL. Remember recent choices so
+    // the title being opened can pass other posters, whatever their provider.
+    mutable QCache<QUrl, QString> m_pictureItems { 1024 };
     QString m_artworkFormat;
     int m_webpQuality = 75;
     int m_jpegQuality = 82;
