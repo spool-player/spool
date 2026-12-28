@@ -2115,7 +2115,9 @@ struct FaultyOrigin {
         const qint64 first = bounds.at(0).toLongLong();
         const qint64 end
             = bounds.at(1).isEmpty() ? body.size() : qMin<qint64>(body.size(), bounds.at(1).toLongLong() + 1);
-        socket->write("HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: "
+        // The WAV never changes. A strong validator lets mpv deliver a
+        // partial parallel range while the test holds back the rest of it.
+        socket->write("HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nETag: \"film\"\r\nContent-Type: "
                       "audio/wav\r\nContent-Range: bytes "
             + QByteArray::number(first) + '-' + QByteArray::number(end - 1) + '/' + QByteArray::number(body.size())
             + "\r\nContent-Length: " + QByteArray::number(end - first) + "\r\n\r\n");
@@ -2669,6 +2671,11 @@ void arrivingDataKeepsAStartAndASeekAlive(const QString& directory, NativeAppWin
         origin.send(3 * second);
         Watched w(window, farKeyframes.path());
         w.player.setThreadedStreaming(optimized);
+        // Exercise a range larger than one step of the origin.
+        if (optimized) {
+            w.player.setMaxStreamingThreads(2);
+            w.player.setForceStreamingThreads(true);
+        }
         w.player.play(session(origin, QStringLiteral("far-seek-%1").arg(optimized)));
         waitUntil([&] { return w.player.positionSeconds() > 0.4; }, "the film plays before the seek");
         w.player.seek(35);

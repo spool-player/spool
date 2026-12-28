@@ -2017,7 +2017,8 @@ void aDeadStreamDoesNotHoldTheGroup()
             waitUntil([&] { return PlayProblemTestAccess::waitsForTheFirstData(*f.player); },
                 "the group goes where nothing comes from");
         }
-        require(f.player->paused(), "the group holds the film");
+        // The seek can reach the network before mpv confirms the pause.
+        waitUntil([&] { return f.player->paused(); }, "the group holds the film");
         clock.pass(59);
         require(f.problem().isEmpty() && f.player->sessionActive(), "59 s of silence are no end");
         clock.pass(3);
