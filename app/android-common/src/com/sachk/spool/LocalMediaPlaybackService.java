@@ -8,16 +8,13 @@ import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
-import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -40,8 +37,8 @@ public final class LocalMediaPlaybackService extends Service {
     private static boolean stopping;
 
     private MediaSession session;
-    private AudioManager audio;
-    private AudioFocusRequest focusRequest;
+    private PlaybackAudioFocus focus;
+    private static PlaybackAudioFocus videoFocus;
     private PowerManager.WakeLock wakeLock;
     private boolean focusHeld;
     private boolean resumeOnFocusGain;
@@ -50,13 +47,36 @@ public final class LocalMediaPlaybackService extends Service {
     private boolean foreground;
     private Snapshot published;
     private Bitmap publishedArtwork;
-    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent)
-        {
-            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction()))
-                control(1, 0);
-        }
-    };
+
+    // No service or media controls for video. The token identifies one request
+    // across both event queues, including callbacks already on the way to Qt.
+    public static void setVideoFocus(Context context, long token, boolean television)
+    {
+        MAIN.post(() -> {
+            if (videoFocus != null) {
+                videoFocus.abandon();
+                videoFocus = null;
+            }
+            if (token == 0)
+                return;
+            AudioAttributes attributes = new AudioAttributes.Builder()
+                                             .setUsage(AudioAttributes.USAGE_MEDIA)
+                                             .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                             .build();
+            // Android ducks the film's AudioTrack for notifications. A TV
+            // launcher can also take short, non-duckable focus for a UI cue.
+            videoFocus = new PlaybackAudioFocus(context, attributes, false, change -> {
+                if (change == AudioManager.AUDIOFOCUS_LOSS)
+                    nativeControl(7, token);
+                else if (change == AudioManager.AUDIOFOCUS_GAIN)
+                    nativeControl(8, token);
+                else if (!television && change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+                    nativeControl(9, token);
+            });
+            if (!videoFocus.acquire())
+                nativeControl(7, token);
+        });
+    }
 
     private static final class Snapshot {
         final String title, artist, album;
@@ -143,16 +163,11 @@ public final class LocalMediaPlaybackService extends Service {
             = new NotificationChannel(CHANNEL_ID, "Music playback", NotificationManager.IMPORTANCE_LOW);
         channel.setShowBadge(false);
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
-        audio = getSystemService(AudioManager.class);
         AudioAttributes attributes = new AudioAttributes.Builder()
                                          .setUsage(AudioAttributes.USAGE_MEDIA)
                                          .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                                          .build();
-        focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                           .setAudioAttributes(attributes)
-                           .setWillPauseWhenDucked(true)
-                           .setOnAudioFocusChangeListener(this::focusChanged, MAIN)
-                           .build();
+        focus = new PlaybackAudioFocus(this, attributes, true, this::focusChanged);
         wakeLock
             = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Spool:MusicPlayback");
         wakeLock.setReferenceCounted(false);
@@ -187,11 +202,6 @@ public final class LocalMediaPlaybackService extends Service {
         Intent launch = SpoolActivity.launchIntent(this);
         if (launch != null)
             session.setSessionActivity(PendingIntent.getActivity(this, 0, launch, pendingIntentFlags()));
-        IntentFilter noisy = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
-        if (Build.VERSION.SDK_INT >= 33)
-            registerReceiver(noisyReceiver, noisy, Context.RECEIVER_NOT_EXPORTED);
-        else
-            registerReceiver(noisyReceiver, noisy);
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId)
@@ -251,7 +261,7 @@ public final class LocalMediaPlaybackService extends Service {
             if (!wakeLock.isHeld())
                 wakeLock.acquire();
             if (!focusHeld && !resumeOnFocusGain && !focusPausePending) {
-                focusHeld = audio.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+                focusHeld = focus.acquire();
                 if (!focusHeld) {
                     focusPausePending = true;
                     nativeControl(1, 0);
@@ -288,7 +298,7 @@ public final class LocalMediaPlaybackService extends Service {
 
     private void abandonFocus()
     {
-        audio.abandonAudioFocusRequest(focusRequest);
+        focus.abandon();
         focusHeld = false;
     }
 
@@ -374,7 +384,6 @@ public final class LocalMediaPlaybackService extends Service {
         abandonFocus();
         if (wakeLock.isHeld())
             wakeLock.release();
-        unregisterReceiver(noisyReceiver);
         session.setActive(false);
         session.release();
         stopForeground(STOP_FOREGROUND_REMOVE);

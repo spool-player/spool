@@ -174,6 +174,62 @@ struct PlayerControllerTestAccess {
         player.m_sessionActive = false;
     }
 
+    static void androidVideoFocus(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_sessionActive = true;
+        player.m_mediaKind = QStringLiteral("video");
+        player.m_paused = false;
+        qint64 token = 0;
+        AndroidVideoFocus focus(player, [&](qint64 request) { token = request; });
+        focus.update(true);
+        require(!token, "a silent film leaves other music alone");
+        ParsedPlaybackTracks tracks;
+        tracks.audioIds = { 1 };
+        tracks.audioLabels = { QStringLiteral("Sound") };
+        tracks.selectedAudioIndex = 0;
+        player.m_tracks.applyParsedTracks(tracks);
+        player.setMuted(true);
+        focus.update(true);
+        require(!token, "a muted film leaves other music alone");
+        player.setMuted(false);
+        focus.update(true);
+        require(token, "an audible film requests focus");
+        const auto first = token;
+        focus.changed(first, AndroidVideoFocus::TransientLoss, true);
+        focus.changed(first, AndroidVideoFocus::TransientLoss, true);
+        require(player.paused() && token == first, "the call pauses the film and keeps its focus listener");
+        focus.changed(first, AndroidVideoFocus::Gain, true);
+        require(!player.paused(), "a visible film resumes after the call");
+        focus.changed(first, AndroidVideoFocus::TransientLoss, true);
+        focus.changed(first, AndroidVideoFocus::Loss, true);
+        focus.changed(first, AndroidVideoFocus::Gain, true);
+        require(player.paused() && !token, "unplugging during a call cancels resume and releases focus");
+        player.setPaused(false);
+        focus.update(true);
+        focus.changed(first, AndroidVideoFocus::Loss, true);
+        require(!player.paused() && token && token != first, "a stale loss cannot pause a new request");
+        focus.changed(token, AndroidVideoFocus::TransientLoss, true);
+        player.setPaused(true);
+        focus.changed(token, AndroidVideoFocus::Gain, true);
+        require(player.paused() && !token, "the viewer's pause wins over a call ending");
+        player.setPaused(false);
+        focus.update(true);
+        focus.changed(token, AndroidVideoFocus::TransientLoss, true);
+        focus.changed(token, AndroidVideoFocus::Gain, false);
+        require(player.paused() && !token, "a film never resumes behind Home");
+        player.setPaused(false);
+        focus.update(true);
+        focus.changed(token, AndroidVideoFocus::Loss, true);
+        require(player.paused() && !token, "another player taking focus pauses the film for good");
+        player.setPaused(false);
+        focus.update(true);
+        player.m_sessionActive = false;
+        focus.update(true);
+        require(!token, "stop or hand-off gives focus back");
+    }
+
     static void queueVideoEnd(PlayerController& player, bool& delivered)
     {
         const auto generation = player.m_mpvEventGeneration;
@@ -5413,6 +5469,7 @@ SPOOL_TEST_MAIN("player-controller")
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
     PlayerControllerTestAccess::interruptedAudio(window);
+    PlayerControllerTestAccess::androidVideoFocus(window);
     RecordingSource interrupted;
     PlayerControllerTestAccess::runInterruptedSeekContract(window, interrupted);
     require(interrupted.startedAt == 6.0 && !interrupted.progress.empty()

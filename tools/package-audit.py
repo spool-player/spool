@@ -533,9 +533,56 @@ def audit_macho(args: argparse.Namespace) -> int:
     return 0
 
 
+def check_android_loads(library: zipfile.ZipExtFile) -> None:
+    # Both 64-bit Android ABIs use little-endian ELF64. Read just the
+    # program headers, even for the large compressed Qt and mpv libraries.
+    header = library.read(64)
+    if len(header) != 64 or not header.startswith(b"\x7fELF\x02\x01"):
+        raise AuditError("expected little-endian ELF64")
+    offset, size, count = struct.unpack_from("<Q14xHH", header, 32)
+    if size != 56:
+        raise AuditError("invalid ELF64 program header size")
+    library.seek(offset)
+    found = False
+    for _ in range(count):
+        kind, _, file_offset, address, _, _, _, align = struct.unpack("<II6Q", library.read(size))
+        if kind != 1:  # PT_LOAD
+            continue
+        found = True
+        if align < 16384 or align & (align - 1) or (address - file_offset) % 16384:
+            raise AuditError(f"LOAD incompatible with 16 KiB pages (p_align={align:#x})")
+    if not found:
+        raise AuditError("no LOAD segments")
+
+
+def audit_apk(args: argparse.Namespace) -> int:
+    with zipfile.ZipFile(args.apk) as apk:
+        libraries = [entry for entry in apk.infolist()
+                     if entry.filename.startswith("lib/") and entry.filename.endswith(".so")]
+        if not libraries:
+            raise AuditError(f"{args.apk}: no native libraries")
+        errors = []
+        for entry in libraries:
+            if entry.compress_type != zipfile.ZIP_DEFLATED:
+                errors.append(f"{entry.filename}: not compressed")
+            if entry.filename.startswith(("lib/arm64-v8a/", "lib/x86_64/")):
+                try:
+                    with apk.open(entry) as library:
+                        check_android_loads(library)
+                except (AuditError, struct.error) as error:
+                    errors.append(f"{entry.filename}: {error}")
+        if errors:
+            raise AuditError(f"{args.apk}:\n" + "\n".join(errors))
+    print(f"{args.apk}: checked compression and 64-bit LOAD alignment across {len(libraries)} libraries")
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="Audit deterministic release package payloads")
     commands = result.add_subparsers(dest="command", required=True)
+    apk_parser = commands.add_parser("apk")
+    apk_parser.add_argument("apk", type=Path)
+    apk_parser.set_defaults(handler=audit_apk)
     inventory_parser = commands.add_parser("inventory")
     inventory_parser.add_argument("root", type=Path)
     inventory_parser.add_argument("--output", type=Path)

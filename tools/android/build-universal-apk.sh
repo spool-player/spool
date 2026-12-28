@@ -92,5 +92,6 @@ prepare_keystore
   "$project/aligned.apk"
 "$BUILD_TOOLS/zipalign" -c 4 "$OUT"
 "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT"
+python3 "$ROOT/tools/package-audit.py" apk "$OUT"
 
 printf 'universal APK: %s (%s)\n' "$OUT" "$(du -h "$OUT" | cut -f1)"

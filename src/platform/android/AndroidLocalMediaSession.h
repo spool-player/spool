@@ -1,5 +1,7 @@
 #pragma once
 
+#include "AndroidVideoPause.h"
+
 #include <QObject>
 #include <QPointer>
 
@@ -30,6 +32,7 @@ private:
     ApplicationHooks& m_hooks;
     PlayerController& m_player;
     PlayQueueController& m_queue;
+    AndroidVideoFocus m_video;
     bool m_active = false;
     std::optional<bool> m_transitionPaused;
     QString m_artworkUrl;
