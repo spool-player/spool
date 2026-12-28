@@ -248,6 +248,13 @@ FocusScope {
                                                                                                                    qsTr("Download…"),
                                  checked: false
                              })
+            if (queueable && ["Movie", "Episode", "Audio"].includes(itemType) && Sources.canDownloadInBrowser(itemId))
+                options.push({
+                                 action: "browserDownload",
+                                 icon: "open_in_new",
+                                 label: qsTr("Download in browser"),
+                                 checked: false
+                             })
             if (editorContainerId && Sources.collectionEditingAvailable(editorContainerId))
                 options.push({
                                  action: "collectionEditor",
@@ -449,6 +456,8 @@ FocusScope {
             ItemActivation.mark(item, action, ItemState)
         } else if (action === "favorite") {
             ItemState.setFavorite(itemId, !favoriteState)
+        } else if (action === "browserDownload") {
+            Sources.downloadInBrowser(itemId)
         } else if (action === "download") {
             shell.openDownloads(itemId, anchorItem, false, item)
         } else if (action === "removeEntry") {

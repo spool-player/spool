@@ -11,6 +11,7 @@ namespace {
     constexpr const char *kCapabilities[] = {
         "search",
         "searchItemTypes",
+        "browserDownload",
         "userState",
         "reporting",
         "segments",
@@ -169,6 +170,7 @@ QString operationCapability(const QString& operation)
         { "groupLeave", "groupPlayback" },
         { "groupSend", "groupPlayback" },
         { "clock", "groupPlayback" },
+        { "browserDownload", "browserDownload" },
         { "download", "downloads" },
         { "discover", "discovery" },
         { "speedTest", "speedTest" },

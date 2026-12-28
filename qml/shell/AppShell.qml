@@ -239,10 +239,12 @@ KeyRouter {
                                 goHome()
     readonly property bool layerInputOwned: startupFailurePending || Providers.startupChoicePending
                                             || startupSplash.visible || updateDialog.open || tlsTrustPending
-                                            || networkConsentPending || remoteGroupConfirmationPending
-                                            || providerOverlay !== null || playProblemPending || Downloads.opened
-                                            || itemMenuOpen || mediaInfoVisible || pageInputOwned || (
-                                                videoSurface.active && videoSurface.modalInputActive) || openMenu.opened
+                                            || networkConsentPending || browserPrompt.active
+                                            || remoteGroupConfirmationPending || providerOverlay !== null
+                                            || playProblemPending || Downloads.opened || itemMenuOpen
+                                            || mediaInfoVisible || pageInputOwned || (videoSurface.active
+                                                                                      && videoSurface.modalInputActive)
+                                            || openMenu.opened
     // Something opened from another app plays over a form; a drop waits for it.
     readonly property bool formInputOwned: shortcutsHelpOpen || (!(fileDropDialog && fileDropDialog.openingFromOutside)
                                                                  && (textInputActive || setupRoute))
@@ -293,11 +295,12 @@ KeyRouter {
             return toast
         return playerExpanded ? videoSurface : null
     }
+    readonly property var consentDialog: browserPrompt.item || networkConsentLoader.item
     activeTarget: startupFailurePending ? startupFailureLoader.item : updateDialog.open ? updateDialog :
                                                                                           tlsTrustPending
                                                                                           ? tlsTrustDialog :
-                                                                                            networkConsentPending
-                                                                                            ? networkConsentLoader.item :
+                                                                                            consentDialog
+                                                                                            ? consentDialog :
                                                                                               providerInstallDialog.visible
                                                                                               ? providerInstallDialog :
                                                                                                 fileDropDialog
@@ -746,6 +749,10 @@ KeyRouter {
 
     Connections {
         target: Sources
+        function onConfirmBrowserDownload() {
+            browserPrompt.active = true
+            InputKeys.focus(browserPrompt.item)
+        }
         function onSourceAvailable() {
             root.restoreRecoveredRoute()
         }
@@ -1208,6 +1215,10 @@ KeyRouter {
             return updateDialog.back()
         if (tlsTrustPending)
             return tlsTrustDialog.back()
+        if (browserPrompt.active) {
+            browserPrompt.answer(false)
+            return true
+        }
         if (networkConsentPending) {
             resolveNetworkConsent(false)
             return true
@@ -2191,6 +2202,26 @@ KeyRouter {
                        !root.setupRoute && !root.shortcutsHelpOpen && !providerInstallDialog.visible &&
                        !providerReviewLoader.item && !(root.fileDropDialog && root.fileDropDialog.visible)
             onFinished: root.focusContent()
+        }
+        Loader {
+            id: browserPrompt
+            anchors.fill: parent
+            z: 241
+            active: false
+            function answer(accepted) {
+                active = false
+                Sources.answerBrowserDownload(accepted)
+                root.focusContent()
+            }
+            sourceComponent: ConfirmationDialog {
+                title: qsTr("Download in browser")
+                message: qsTr("Your browser history may keep a link that signs you in.")
+                confirmText: qsTr("Open")
+                cancelText: qsTr("Cancel")
+                focusConfirm: false
+                onAccepted: browserPrompt.answer(true)
+                onDismissed: browserPrompt.answer(false)
+            }
         }
         Loader {
             id: networkConsentLoader

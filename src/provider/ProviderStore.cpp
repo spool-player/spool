@@ -225,6 +225,8 @@ namespace {
             { QStringLiteral("speedTest"), QT_TRANSLATE_NOOP("ProviderStore", "Can now test your connection speed") },
             { QStringLiteral("downloads"),
                 QT_TRANSLATE_NOOP("ProviderStore", "Can now download videos to this device") },
+            { QStringLiteral("browserDownload"),
+                QT_TRANSLATE_NOOP("ProviderStore", "Can now open downloads in your browser") },
             { QStringLiteral("downloadTranscode"),
                 QT_TRANSLATE_NOOP("ProviderStore", "Can now download smaller copies of videos") },
             { QStringLiteral("discovery"),

@@ -10,6 +10,7 @@
 #include <QCborArray>
 #include <QDateTime>
 #include <QDebug>
+#include <QDesktopServices>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QUrlQuery>
@@ -565,9 +566,10 @@ private:
     quint64 m_resolveGeneration = 0;
 };
 
-SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
+SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent, std::function<bool(const QUrl&)> openBrowser)
     : Provider(parent)
     , m_registry(registry)
+    , m_openBrowser(openBrowser ? std::move(openBrowser) : QDesktopServices::openUrl)
     , m_ledger(new ItemStateLedger(this))
     , m_playback(new Playback(this))
 {
@@ -659,6 +661,55 @@ QString SourceHub::displayName() const
 PlaybackSource *SourceHub::playback()
 {
     return m_playback;
+}
+
+bool SourceHub::canDownloadInBrowser(const QString& itemId) const
+{
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS))
+    const auto *provider = owner(itemId);
+    return provider && accountEnabled(provider->id()) && provider->capabilities().testFlag(BrowserDownload)
+        && provider->capabilities().testFlag(Downloads);
+#else
+    Q_UNUSED(itemId)
+    return false;
+#endif
+}
+
+void SourceHub::downloadInBrowser(const QString& itemId)
+{
+    const auto failed = [this] { emit toastRequested(tr("Couldn’t open this download in your browser."), true); };
+    if (!canDownloadInBrowser(itemId) || m_pendingBrowserDownload)
+        return failed();
+    DownloadRequest request;
+    request.itemId = itemId;
+    request.browser = true;
+    const QPointer<Provider> provider = owner(itemId);
+    Async::runScoped(
+        this, negotiateDownload(request, QStringLiteral("browser-download")),
+        [this, itemId, provider, failed](const DownloadPlan& link) {
+            if (!provider || provider != owner(itemId) || !downloadOriginAllowed(itemId, link.url)
+                || m_pendingBrowserDownload)
+                return failed();
+            auto open = [this, provider, itemId, link, failed] {
+                if (!provider || provider != owner(itemId) || !canDownloadInBrowser(itemId)
+                    || !downloadOriginAllowed(itemId, link.url) || !m_openBrowser(link.url))
+                    return failed();
+                if (link.signedIn)
+                    m_browserApproved.insert(accountOf(itemId));
+            };
+            if (!link.signedIn || m_browserApproved.contains(accountOf(itemId)))
+                return open();
+            m_pendingBrowserDownload = open;
+            emit confirmBrowserDownload();
+        },
+        [failed](const std::exception_ptr&) { failed(); }, "browser download");
+}
+
+void SourceHub::answerBrowserDownload(bool accepted)
+{
+    auto open = std::exchange(m_pendingBrowserDownload, {});
+    if (accepted && open)
+        open();
 }
 
 QVariantList SourceHub::downloadOptions(const QString& itemId) const

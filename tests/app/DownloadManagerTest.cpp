@@ -502,6 +502,7 @@ SPOOL_TEST_MAIN("download-manager")
     auto package = ProviderFixture::package();
     auto manifest = QJsonDocument::fromJson(package.files["manifest.json"]).object();
     manifest.insert("capabilities", QJsonArray { "downloads", "downloadTranscode" });
+    manifest.insert("optionalCapabilities", QJsonArray { "browserDownload" });
     manifest.insert("origins", QJsonArray { origin });
     package.files["manifest.json"] = QJsonDocument(manifest).toJson();
     package.manifest = *ProviderManifest::parse(package.files["manifest.json"]);
@@ -510,7 +511,7 @@ export function createSource(config, sourceHost) {
     return {
         describe: function() {
             if (config.offline) throw new Error('network_error');
-            return {capabilities: {downloads:true, downloadTranscode:true}};
+            return {capabilities: {downloads:true, downloadTranscode:true, browserDownload:!config.legacy}};
         },
         details: function(args) {
             if (args.itemId === 'split')
@@ -543,6 +544,12 @@ export function createSource(config, sourceHost) {
                 return Object.assign({type:'Episode',seriesName:'Orbital Watch',playable:true,variants:[{id:'file-' + row.id,sizeBytes:'1000'}]}, row);
             })};
         },
+        browserDownload: function(args) {
+            if (args.itemId === 'denied') throw new Error('download_forbidden');
+            if (args.itemId === 'foreign') return {url:'https://foreign.invalid/private-link',signedIn:false};
+            if (args.itemId === 'bad') return {url:'file:///private-link',signedIn:false};
+            return {url:config.origin + '/private-link', signedIn:args.itemId !== 'public'};
+        },
         download: function(args, host) {
             if (args.itemId === 'wrong-format')
                 return {url:config.origin + '/original.mp4',container:'mkv',headers:{Authorization:'Download account-secret'}};
@@ -570,8 +577,14 @@ export function createSource(config, sourceHost) {
     ProviderRegistry registry(&database);
     registry.setInstallDirectory(root.filePath("providers"));
     registry.loadModules();
-    SourceHub hub(&registry);
+    int opened = 0;
+    SourceHub hub(&registry, nullptr, [&](const QUrl& url) {
+        require(url == QUrl(origin + "/private-link"), "only the allowed browser link opens");
+        ++opened;
+        return true;
+    });
     QCoro::waitFor(registry.restore());
+    registry.approveCapabilities("fixture.test", { "browserDownload" });
     const QString account = registry.finishSetup({},
         { { "module", "fixture.test" }, { "account", "download-account" }, { "label", "Downloads fixture" },
             { "configuration", QVariantMap { { "origin", origin } } } });
@@ -590,6 +603,43 @@ export function createSource(config, sourceHost) {
     QObject::connect(&registry, &ProviderRegistry::componentRequested, &app,
         [&](QObject *context) { pickers.push_back(qobject_cast<ProviderUiContext *>(context)); });
     const QString movie = hub.scoped(account, "movie");
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS))
+    {
+        QObject context;
+        static std::atomic_bool leaked = false;
+        const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& message) {
+            if (message.contains("private-link"))
+                leaked = true;
+        });
+        int questions = 0;
+        int errors = 0;
+        QObject::connect(&hub, &SourceHub::confirmBrowserDownload, &context, [&] { ++questions; });
+        QObject::connect(&hub, &SourceHub::toastRequested, &context, [&](const QString& message, bool error) {
+            require(error && !message.isEmpty() && !message.contains("private-link"), "safe browser error");
+            ++errors;
+        });
+        require(hub.canDownloadInBrowser(movie), "optional browser download available");
+        hub.downloadInBrowser(hub.scoped(account, "public"));
+        waitUntil([&] { return opened == 1; }, "public link opens directly");
+        hub.downloadInBrowser(movie);
+        waitUntil([&] { return questions == 1; }, "asks before handing off a reusable sign-in");
+        hub.answerBrowserDownload(false);
+        require(opened == 1, "cancel keeps the link private");
+        hub.downloadInBrowser(movie);
+        waitUntil([&] { return questions == 2; }, "cancel does not approve");
+        hub.answerBrowserDownload(true);
+        hub.downloadInBrowser(movie);
+        waitUntil([&] { return opened == 3; }, "approval lasts for this source");
+        for (const auto id : { "bad", "foreign", "denied" }) {
+            const int before = errors;
+            hub.downloadInBrowser(hub.scoped(account, id));
+            waitUntil([&] { return errors > before; }, "bad links and refusals explain the failure");
+        }
+        qInstallMessageHandler(previous);
+        require(!leaked, "browser links never reach the log");
+        require(questions == 2 && opened == 3, "unsafe links never reach the browser");
+    }
+#endif
     reclaimedDownloads(hub, movie);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Selectable);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Private);
@@ -2029,6 +2079,11 @@ export function createSource(config, sourceHost) {
             "account removal exposes download failure rather than retaining preparation");
     }
     require(authenticated >= resumableRequests + 5, "actual authenticated streaming requests exercised");
+    const QString legacy = registry.finishSetup({},
+        { { "module", "fixture.test" }, { "account", "legacy" }, { "label", "Legacy" },
+            { "configuration", QVariantMap { { "legacy", true }, { "origin", origin } } } });
+    waitUntil([&] { return registry.sourceRunning(legacy); }, "legacy download account activates");
+    require(!hub.canDownloadInBrowser(hub.scoped(legacy, "movie")), "older source has no browser entry");
     server.close();
     {
         DownloadManager restarted(&hub, root.filePath("ledger"));

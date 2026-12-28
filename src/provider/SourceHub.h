@@ -52,7 +52,8 @@ class SourceHub final : public Provider,
     Q_PROPERTY(bool multipleSources READ multipleSources NOTIFY browseSourcesChanged)
 
 public:
-    explicit SourceHub(ProviderRegistry *registry, QObject *parent = nullptr);
+    explicit SourceHub(
+        ProviderRegistry *registry, QObject *parent = nullptr, std::function<bool(const QUrl&)> openBrowser = {});
     ~SourceHub() override;
 
     // What this session did with items. They leave the hub with it applied.
@@ -110,6 +111,9 @@ public:
     void cancelLiveTvRequests(const QString& scope) override;
     QCoro::Task<DownloadPlan> negotiateDownload(DownloadRequest request, QString scope) override;
     QCoro::Task<void> releaseDownload(QVariantMap cleanup) override;
+    Q_INVOKABLE bool canDownloadInBrowser(const QString& itemId) const;
+    Q_INVOKABLE void downloadInBrowser(const QString& itemId);
+    Q_INVOKABLE void answerBrowserDownload(bool accepted);
     Q_INVOKABLE QVariantList downloadOptions(const QString& itemId) const;
     bool downloadOriginAllowed(const QString& itemId, const QUrl& url) const;
     void cancelDownloadNegotiation(const QString& itemId, const QString& scope);
@@ -352,6 +356,7 @@ public:
     }
 
 signals:
+    void confirmBrowserDownload();
     void startupSourcesReady();
     void accountChanged(const Spool::AccountTransition& change);
     void accountRemoved(const QString& accountId);
@@ -435,6 +440,9 @@ private:
     void updateHomeAccounts();
     template <typename Fetch> QCoro::Task<std::vector<MovieItem>> gatherHome(HomeQuery query, Fetch fetch, int limit);
     ProviderRegistry *m_registry;
+    std::function<bool(const QUrl&)> m_openBrowser;
+    std::function<void()> m_pendingBrowserDownload;
+    QSet<QString> m_browserApproved;
     ItemStateLedger *m_ledger;
     // Whether pages browsed it.
     bool detachSource(const QString& accountId);

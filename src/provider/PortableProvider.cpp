@@ -599,7 +599,8 @@ QCoro::Task<DownloadPlan> PortableProvider::negotiateDownload(DownloadRequest re
         args.insert(QStringLiteral("maxBitrate"), request.maxBitrate);
     if (request.maxHeight > 0)
         args.insert(QStringLiteral("maxHeight"), request.maxHeight);
-    QVariantMap result = co_await registry->callSource(accountId, QStringLiteral("download"), args, scope);
+    const auto operation = request.browser ? QStringLiteral("browserDownload") : QStringLiteral("download");
+    QVariantMap result = co_await registry->callSource(accountId, operation, args, scope);
     for (int round = 0;; ++round) {
         if (!guard || !registry)
             throw std::runtime_error("source_unavailable");
@@ -633,7 +634,16 @@ QCoro::Task<DownloadPlan> PortableProvider::negotiateDownload(DownloadRequest re
             args.insert(QStringLiteral("maxBitrate"), request.maxBitrate);
         if (request.maxHeight > 0)
             args.insert(QStringLiteral("maxHeight"), request.maxHeight);
-        result = co_await registry->callSource(accountId, QStringLiteral("download"), args, scope);
+        result = co_await registry->callSource(accountId, operation, args, scope);
+    }
+    if (request.browser) {
+        const auto signedIn = result.value(QStringLiteral("signedIn"));
+        if (signedIn.metaType().id() != QMetaType::Bool || result.contains(QStringLiteral("headers")))
+            throw std::runtime_error("invalid_download");
+        DownloadPlan link;
+        link.url = QUrl(result.value(QStringLiteral("url")).toString(), QUrl::StrictMode);
+        link.signedIn = signedIn.toBool();
+        co_return link;
     }
     co_return DownloadPlan { QUrl(result.value(QStringLiteral("url")).toString()),
         result.value(QStringLiteral("container")).toString().toLower(), result.value(QStringLiteral("headers")).toMap(),
