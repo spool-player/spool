@@ -11,9 +11,11 @@ TestCase {
     when: windowShown
     property int underlayClicks: 0
 
-    Item {
+    KeyRouter {
         id: stage
         anchors.fill: parent
+        trackDesktopPointer: true
+        activeTarget: picker
     }
 
     MouseArea {
@@ -74,6 +76,31 @@ TestCase {
     function test_wideAnchorMakesLongOptionsReadable() {
         pickerAnchor.width = 680
         verify(picker.panelWidth >= 520)
+    }
+
+    // A mouse lies wherever it was left, and a menu may open right under it. The
+    // row there is hovered with the next frame, so between any two key presses.
+    function test_restingPointerLeavesTheKeysTheirRow() {
+        const list = findChild(picker, "optionPickerList")
+        const under = list.itemAtIndex(1)
+        const background = findChild(under, "menuRowBackground")
+        const spot = under.mapToItem(testCase, under.width / 2, under.height / 2)
+        picker.visible = false
+        stage.forceActiveFocus()
+        mouseMove(testCase, spot.x, spot.y)
+        tryCompare(picker.metrics, "pointerActive", true)
+        keyClick(Qt.Key_Menu)
+        compare(picker.metrics.pointerActive, false)
+        picker.visible = true
+        tryVerify(() => background.color.a > 0, 5000, "the row that opened under the mouse is hovered")
+        compare(list.currentIndex, 0, "a mouse at rest takes no row from the keys")
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        compare(selectedSpy.count, 1)
+        compare(selectedSpy.signalArguments[0][0], 2)
+        mouseMove(testCase, spot.x + 8, spot.y)
+        tryCompare(list, "currentIndex", 1, 5000, "a mouse that moves takes the row it is on")
     }
 
     function test_pointerSelectionDoesNotClickThrough() {
