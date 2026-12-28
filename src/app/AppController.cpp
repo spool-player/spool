@@ -218,6 +218,8 @@ AppController::AppController(
         // A library queue has taken over while the last file was still playing.
         // Neither a late playlist read nor its closing notification owns that queue.
         if (!m_activePlaybackItem.id.isEmpty()) {
+            if (!m_player->localPlaylist())
+                setLastLocalFiles({});
             updateReportingQueue();
             return;
         }
@@ -226,28 +228,7 @@ AppController::AppController(
             m_playQueue->setPersistenceEnabled(!inGroup());
             return;
         }
-        m_playQueue->setPersistenceEnabled(false);
-        std::vector<MovieItem> items;
-        int currentIndex = -1;
-        const QVariantList entries = m_player->localPlaylistEntries();
-        items.reserve(entries.size());
-        for (const QVariant& value : entries) {
-            const QVariantMap row = value.toMap();
-            MovieItem item;
-            item.playlistItemId = row.value(QStringLiteral("id")).toString();
-            item.id = QStringLiteral("local-playlist:") + item.playlistItemId;
-            item.title = row.value(QStringLiteral("title")).toString();
-            item.itemType
-                = row.value(QStringLiteral("audio")).toBool() ? QStringLiteral("Audio") : QStringLiteral("Video");
-            if (row.value(QStringLiteral("current")).toBool())
-                currentIndex = static_cast<int>(items.size());
-            items.push_back(std::move(item));
-        }
-        m_playQueue->setShuffled(false);
-        if (!items.empty())
-            m_playQueue->playNow(items, std::max(0, currentIndex), true);
-        else
-            m_playQueue->clear();
+        syncLocalQueue();
     });
     connect(m_player, &PlayerController::localFilesLoaded, this,
         [this](const QList<QUrl>& added, const QStringList& refused, bool opening) {
@@ -1361,6 +1342,31 @@ void AppController::setLastLocalFiles(QList<QUrl> files)
     emit localFilesChanged();
 }
 
+void AppController::syncLocalQueue()
+{
+    m_playQueue->setPersistenceEnabled(false);
+    std::vector<MovieItem> items;
+    int currentIndex = -1;
+    const QVariantList entries = m_player->localPlaylistEntries();
+    items.reserve(entries.size());
+    for (const QVariant& value : entries) {
+        const QVariantMap row = value.toMap();
+        MovieItem item;
+        item.playlistItemId = row.value(QStringLiteral("id")).toString();
+        item.id = QStringLiteral("local-playlist:") + item.playlistItemId;
+        item.title = row.value(QStringLiteral("title")).toString();
+        item.itemType = row.value(QStringLiteral("audio")).toBool() ? QStringLiteral("Audio") : QStringLiteral("Video");
+        if (row.value(QStringLiteral("current")).toBool())
+            currentIndex = static_cast<int>(items.size());
+        items.push_back(std::move(item));
+    }
+    m_playQueue->setShuffled(false);
+    if (!items.empty())
+        m_playQueue->playNow(items, std::max(0, currentIndex), true);
+    else
+        m_playQueue->clear();
+}
+
 void AppController::rememberLocalQueue()
 {
     // mpv owns entry order and can expand a playlist or move/remove its rows.
@@ -2342,8 +2348,8 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     if (start == PlayStart::Fresh)
         m_retryStart = PlayStart::Fresh;
     clearPlaybackRetry();
-    setLastLocalFiles({});
-    m_lastLocalMuted = false;
+    if (!m_player->localPlaylist())
+        setLastLocalFiles({});
     PlaybackSession session;
     const bool liveChannel = playItem.itemType == QStringLiteral("TvChannel");
     m_retryPositionTicks = liveChannel ? 0 : std::max<qint64>(0, playItem.resumeTicks);

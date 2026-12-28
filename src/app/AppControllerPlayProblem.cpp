@@ -433,6 +433,10 @@ void AppController::noteAttemptItem(const MovieItem& item)
 void AppController::startFailed(const std::exception_ptr& error)
 {
     const auto attempt = takeAttempt();
+    if (m_player->localPlaylist() && !m_activePlaybackItem.id.isEmpty()) {
+        m_activePlaybackItem = {};
+        syncLocalQueue();
+    }
     if (m_liveTv->stepping())
         return clearPlaybackWait();
     const bool lookingUp = attempt && attempt->lookingUp();
@@ -442,7 +446,7 @@ void AppController::startFailed(const std::exception_ptr& error)
         clearPlaybackWait();
         if (!lookingUp)
             m_player->reportStartFailure(message);
-    } else if (lookingUp) {
+    } else if (lookingUp || m_player->localPlaylist()) {
         clearPlaybackWait();
         showErrorToast(message);
     } else {

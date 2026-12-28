@@ -401,6 +401,7 @@ private:
     void setPlaybackRetrying(bool retrying);
     void offerPlaybackRetry(const QString& message);
     void clearPlaybackRetry();
+    void syncLocalQueue();
     void rememberLocalQueue();
     void setLastLocalFiles(QList<QUrl> files);
     void setErrorText(const QString& errorText);
