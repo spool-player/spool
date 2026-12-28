@@ -83,56 +83,48 @@ SPOOL_TEST_MAIN("streaming-cache-policy")
             "constrained device under reserve must not grow past base floor");
     }
 
-    // 3. Monotonic 1:2 behind:forward growth up to 128 MiB behind / 256 MiB forward,
-    //    then forward continues growing smoothly up to 512 MiB cap while back stays at 128 MiB.
+    // A running film on a 2 GiB television can still afford one ordinary jump.
     {
-        StreamingCacheTarget previous { 32 * kMiB, 16 * kMiB };
-        bool sawIntermediate1To2 = false;
-        bool sawKnee128To256 = false;
-        bool sawMax128To512 = false;
-        for (qint64 availMiB = 512; availMiB <= 16384; availMiB += 128) {
-            const auto target = computeStreamingCacheTarget({
-                .totalMemoryBytes = 16 * kGiB,
-                .availableMemoryBytes = availMiB * kMiB,
-                .availableMemoryKnown = true,
-                .constrainedDevice = false,
-                .autoScaleEnabled = true,
-                .configuredForwardBytes = 32 * kMiB,
-            });
-            require(target.forwardBytes >= previous.forwardBytes && target.backBytes >= previous.backBytes,
-                "cache scaling must be monotonically non-decreasing with available memory");
-            require(target.backBytes <= 128 * kMiB, "behind cache must never exceed 128 MiB");
-            require(target.forwardBytes <= 512 * kMiB, "auto-scaled forward cache must never exceed 512 MiB");
-            if (target.backBytes < 128 * kMiB) {
-                require(target.backBytes * 2 == target.forwardBytes,
-                    "before hitting the 128 MiB behind cap, behind:forward must stay at exact 1:2 ratio");
-                if (target.backBytes > 16 * kMiB)
-                    sawIntermediate1To2 = true;
-            }
-            if (target.backBytes == 128 * kMiB && target.forwardBytes == 256 * kMiB)
-                sawKnee128To256 = true;
-            if (target.backBytes == 128 * kMiB && target.forwardBytes == 512 * kMiB)
-                sawMax128To512 = true;
-            previous = target;
-        }
-        require(sawIntermediate1To2, "growth curve must visit intermediate 1:2 steps");
-        require(sawKnee128To256, "growth curve must pass through 128 MiB behind / 256 MiB forward knee");
-        require(sawMax128To512, "abundant free memory must reach 128 MiB behind / 512 MiB forward cap");
+        StreamingCacheInput tv { 2 * kGiB, 427 * kMiB, true, true, true, 32 * kMiB };
+        const auto film = computeStreamingCacheTarget(tv);
+        require(film == StreamingCacheTarget { 96 * kMiB, 48 * kMiB },
+            "427 MiB available must leave space for the preceding keyframe at 23 Mbit/s");
+        tv.availableMemoryBytes -= 96 * kMiB;
+        tv.residentExtraBytes = 96 * kMiB;
+        require(computeStreamingCacheTarget(tv) == film, "the cache filling does not look like external pressure");
+        tv.availableMemoryBytes = 255 * kMiB;
+        require(computeStreamingCacheTarget(tv) == StreamingCacheTarget { 32 * kMiB, 16 * kMiB },
+            "the reserve wins even with a full cache");
+        tv.residentExtraBytes = 0;
+        tv.availableMemoryBytes = 427 * kMiB;
+        tv.totalMemoryBytes = kGiB;
+        require(computeStreamingCacheTarget(tv) == StreamingCacheTarget { 64 * kMiB, 32 * kMiB },
+            "a one GiB television has a smaller ceiling");
+        tv.totalMemoryBytes = 4 * kGiB;
+        tv.availableMemoryBytes = 1536 * kMiB;
+        require(computeStreamingCacheTarget(tv) == StreamingCacheTarget { 320 * kMiB, 160 * kMiB },
+            "a larger television can retain a high bitrate jump");
     }
 
-    // 4. Huge free RAM (128 GiB) still respects 128 MiB / 512 MiB auto cap;
-    //    explicit user slider override above 512 MiB is honored as floor.
+    // Growth stays monotonic, bounded and proportional until the device ceiling.
     {
-        const auto hugeRam = computeStreamingCacheTarget({
-            .totalMemoryBytes = 128 * kGiB,
-            .availableMemoryBytes = 96 * kGiB,
-            .availableMemoryKnown = true,
-            .constrainedDevice = false,
-            .autoScaleEnabled = true,
-            .configuredForwardBytes = 32 * kMiB,
-        });
-        require(hugeRam.backBytes == 128 * kMiB && hugeRam.forwardBytes == 512 * kMiB,
-            "128 GiB machine must cap auto-scaled cache at 128 MiB behind / 512 MiB forward");
+        StreamingCacheTarget previous { 32 * kMiB, 16 * kMiB };
+        bool intermediate = false;
+        for (qint64 availMiB = 512; availMiB <= 16384; availMiB += 128) {
+            const auto target
+                = computeStreamingCacheTarget({ 16 * kGiB, availMiB * kMiB, true, false, true, 32 * kMiB });
+            require(target.forwardBytes >= previous.forwardBytes && target.backBytes >= previous.backBytes,
+                "cache scaling must be monotonically non-decreasing with available memory");
+            require(target.backBytes <= 512 * kMiB && target.forwardBytes <= 1024 * kMiB,
+                "automatic cache stays within the desktop ceiling");
+            require(target.backBytes * 2 == target.forwardBytes, "reserve half of read-ahead for history");
+            intermediate |= target.backBytes > 16 * kMiB && target.backBytes < 512 * kMiB;
+            previous = target;
+        }
+        require(intermediate && previous == StreamingCacheTarget { 1024 * kMiB, 512 * kMiB },
+            "abundant free memory reaches the ceiling through intermediate steps");
+        const auto hugeRam = computeStreamingCacheTarget({ 128 * kGiB, 96 * kGiB, true, false, true, 32 * kMiB });
+        require(hugeRam == previous, "128 GiB machine still respects the ceiling");
 
         const auto manualOverride = computeStreamingCacheTarget({
             .totalMemoryBytes = 16 * kGiB,

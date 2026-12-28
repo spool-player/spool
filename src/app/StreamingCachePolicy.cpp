@@ -10,16 +10,28 @@ namespace {
     constexpr qint64 kMinForwardBytes = 16 * kMiB;
     constexpr qint64 kMinBackBytes = 8 * kMiB;
     constexpr qint64 kMaxManualForwardBytes = 4096 * kMiB;
-    constexpr qint64 kAutoMaxBackBytes = 128 * kMiB;
-    constexpr qint64 kAutoMaxForwardBytes = 512 * kMiB;
-    // Each 1:2 growth step adds 16 MiB behind + 32 MiB forward = 48 MiB total.
-    constexpr qint64 kRatioStepBackBytes = 16 * kMiB;
-    constexpr qint64 kRatioStepForwardBytes = 32 * kMiB;
-    constexpr qint64 kRatioStepTotalBytes = kRatioStepBackBytes + kRatioStepForwardBytes;
-    // Total demuxer memory at the 1:2 knee (128 MiB behind + 256 MiB forward).
-    constexpr qint64 kKneeTotalBytes = kAutoMaxBackBytes + 2 * kAutoMaxBackBytes;
+    constexpr qint64 kGrowthStep = 24 * kMiB;
 
 } // namespace
+
+qint64 streamingMemoryAllowance(const StreamingCacheInput& input)
+{
+    if (!input.autoScaleEnabled || !input.availableMemoryKnown)
+        return 0;
+    const qint64 total = input.totalMemoryBytes;
+    const qint64 reserve = input.constrainedDevice ? std::clamp(total / 8, 256 * kMiB, 512 * kMiB)
+                                                   : std::clamp(total / 8, 512 * kMiB, 2048 * kMiB);
+    if (input.availableMemoryBytes <= reserve)
+        return 0;
+    // Available RAM already excludes live packets. Credit only measured usage,
+    // never a pending target or an unused grant.
+    const qint64 surplus = input.availableMemoryBytes - reserve + input.residentExtraBytes;
+    if (input.constrainedDevice) {
+        const qint64 cap = total < 1536 * kMiB ? 48 : total < 2560 * kMiB ? 144 : 432;
+        return std::min(cap * kMiB, surplus * 3 / 5);
+    }
+    return std::min((total < 8192 * kMiB ? 720 : 1488) * kMiB, surplus / 3);
+}
 
 StreamingCacheTarget computeStreamingCacheTarget(const StreamingCacheInput& input)
 {
@@ -27,34 +39,12 @@ StreamingCacheTarget computeStreamingCacheTarget(const StreamingCacheInput& inpu
     const qint64 baseForward
         = std::clamp(input.configuredForwardBytes > 0 ? input.configuredForwardBytes : defaultForward, kMinForwardBytes,
             kMaxManualForwardBytes);
-    const qint64 baseBack = std::clamp(baseForward / 2, kMinBackBytes, kAutoMaxBackBytes);
-
-    if (!input.autoScaleEnabled || !input.availableMemoryKnown || input.availableMemoryBytes <= 0)
+    const qint64 baseBack = std::clamp(baseForward / 2, kMinBackBytes, 128 * kMiB);
+    const qint64 steps = streamingMemoryAllowance(input) / kGrowthStep;
+    const qint64 forward = std::min(1024 * kMiB, baseForward + steps * 16 * kMiB);
+    if (forward <= baseForward)
         return { baseForward, baseBack };
-
-    const qint64 reserve = input.constrainedDevice
-        ? std::clamp(input.totalMemoryBytes > 0 ? input.totalMemoryBytes / 4 : 384 * kMiB, 256 * kMiB, 512 * kMiB)
-        : std::clamp(input.totalMemoryBytes > 0 ? input.totalMemoryBytes / 8 : 1024 * kMiB, 512 * kMiB, 2048 * kMiB);
-
-    const qint64 surplus = std::max<qint64>(0, input.availableMemoryBytes - reserve);
-    const qint64 usableBudget = input.constrainedDevice ? surplus / 5 : surplus / 4;
-
-    qint64 scaledBack = 0;
-    qint64 scaledForward = 0;
-    if (usableBudget >= kKneeTotalBytes) {
-        scaledBack = kAutoMaxBackBytes;
-        const qint64 extraSteps = (usableBudget - kKneeTotalBytes) / kRatioStepForwardBytes;
-        scaledForward = std::min(kAutoMaxForwardBytes, 2 * kAutoMaxBackBytes + extraSteps * kRatioStepForwardBytes);
-    } else if (usableBudget >= kRatioStepTotalBytes) {
-        const qint64 steps = usableBudget / kRatioStepTotalBytes;
-        scaledBack = std::min(kAutoMaxBackBytes, steps * kRatioStepBackBytes);
-        scaledForward = std::min(2 * kAutoMaxBackBytes, steps * kRatioStepForwardBytes);
-    }
-
-    const qint64 forwardBytes = std::max(baseForward, scaledForward);
-    const qint64 backCap = std::min(kAutoMaxBackBytes, forwardBytes / 2);
-    const qint64 backBytes = std::clamp(std::max(baseBack, scaledBack), kMinBackBytes, backCap);
-    return { forwardBytes, backBytes };
+    return { forward, baseBack + (forward - baseForward) / 2 };
 }
 
 StreamingCacheTarget cacheForJump(StreamingCacheTarget budget, double bitsPerSecond, int stepSeconds)

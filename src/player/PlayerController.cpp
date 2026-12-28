@@ -6134,8 +6134,6 @@ void PlayerController::applyStreamingMemory(
     const bool constrained = platformMpvOptionProfile() == MpvOptionProfile::Platform::WebOS
         || (policy.totalBytes > 0 && policy.totalBytes < policy.lowMemoryBytes);
     const auto& options = m_sessionActive ? m_sessionStreamingOptions : m_streamingOptions;
-    // Automatically scale demuxer readahead and behind cache up to
-    // 128 MiB behind / 512 MiB forward at a 1:2 growth ratio based on free RAM.
     const qint64 effectiveTotal = policy.totalBytes > 0 ? policy.totalBytes : policy.fallbackBytes;
     StreamingCacheInput input {
         .totalMemoryBytes = effectiveTotal,
@@ -6145,17 +6143,18 @@ void PlayerController::applyStreamingMemory(
         .autoScaleEnabled = options.allowExtraMemory,
         .configuredForwardBytes = m_forwardCacheSizeMiB > 0 ? qint64(m_forwardCacheSizeMiB) * mib : 0,
     };
-    const StreamingCacheTarget desiredCache = computeStreamingCacheTarget(input);
+    const bool automatic = input.autoScaleEnabled;
     input.autoScaleEnabled = false;
     const StreamingCacheTarget baseline = computeStreamingCacheTarget(input);
-    const qint64 reserve = constrained ? std::clamp(effectiveTotal / 4, 256 * mib, 512 * mib)
-                                       : std::clamp(effectiveTotal / 8, 512 * mib, 2048 * mib);
-    const qint64 headroom
-        = memory.available ? std::max<qint64>(0, memory.availableBytes - reserve) / (constrained ? 5 : 4) : 0;
-    const qint64 allowance = options.allowExtraMemory
-        ? std::min(headroom, options.maxExtraBytes > 0 ? options.maxExtraBytes : 704 * mib)
-        : 0;
     const qint64 baselineBytes = baseline.forwardBytes + baseline.backBytes;
+    input.autoScaleEnabled = automatic;
+    if (m_demuxerUsageKnown && m_appliedDemuxerTarget) {
+        const qint64 limit = m_appliedDemuxerTarget->forwardBytes + m_appliedDemuxerTarget->backBytes;
+        input.residentExtraBytes = std::max<qint64>(0, std::min(m_committedDemuxerBytes, limit) - baselineBytes);
+    }
+    const StreamingCacheTarget desiredCache = computeStreamingCacheTarget(input);
+    const qint64 headroom = streamingMemoryAllowance(input);
+    const qint64 allowance = options.maxExtraBytes > 0 ? std::min(headroom, options.maxExtraBytes) : headroom;
     qint64 committedCache = m_demuxerUsageKnown
         ? m_committedDemuxerBytes
         : (m_appliedDemuxerTarget ? m_appliedDemuxerTarget->forwardBytes + m_appliedDemuxerTarget->backBytes
