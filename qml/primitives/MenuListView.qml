@@ -17,6 +17,7 @@ ListView {
     // belongs on its entry, wherever that is now.
     property var entries: null
     property var shownEntries: []
+    property var entryKey: entry => entry
     property var rowEnabled: function (entry, index) {
         return !(entry && (entry.section || entry.enabled === false || entry.actionable === false))
     }
@@ -123,11 +124,11 @@ ListView {
     onEntriesChanged: {
         if (!entries)
             return
-        const nameOf = entry => entry && entry.label || entry
+        const keyOf = entry => entry === undefined ? undefined : entryKey(entry)
         const row = currentIndex
-        const name = nameOf(shownEntries[row])
+        const key = keyOf(shownEntries[row])
         model = shownEntries = entries
-        const now = nameOf(entries[row]) === name ? row : entries.findIndex(entry => nameOf(entry) === name)
+        const now = keyOf(entries[row]) === key ? row : entries.findIndex(entry => keyOf(entry) === key)
         currentIndex = now < 0 ? Math.min(row, count - 1) : now
         clampEnabled()
     }

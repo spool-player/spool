@@ -611,6 +611,13 @@ TestCase {
         menu.routeKey(Qt.Key_Down, "press", false)
         group.groups = [found("new"), found("one"), found("two")]
         compare(selected().groupId, "two")
+        const renamed = Object.assign(found("two"), {
+                                          name: "one"
+                                      })
+        group.groups = [renamed, found("one")]
+        compare(selected().groupId, "two", "renamed groups can share a name")
+        group.groups = [found("one"), renamed]
+        compare(selected().groupId, "two", "a refresh can reorder namesakes")
         menu.routeKey(Qt.Key_Down, "press", false)
         group.groups = []
         compare(selected().kind, "create")

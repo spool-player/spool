@@ -103,6 +103,16 @@ TestCase {
         settled(0)
     }
 
+    function test_emptyMenuCannotActivate() {
+        const list = findChild(picker, "optionPickerList")
+        picker.options = []
+        compare(list.currentIndex, -1)
+        picker.activate()
+        compare(selectedSpy.count, 0)
+        picker.options = ["Again"]
+        compare(list.currentIndex, 0)
+    }
+
     function test_wideAnchorMakesLongOptionsReadable() {
         pickerAnchor.width = 680
         verify(picker.panelWidth >= 520)

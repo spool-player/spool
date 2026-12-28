@@ -246,6 +246,7 @@ FocusScope {
                 Layout.preferredHeight: contentHeight > 0 ? contentHeight : menu.entries.length * Metrics.scaled(48)
                 interactive: contentHeight > height
                 entries: menu.entries
+                entryKey: entry => entry.kind + ":" + (entry.groupId || entry.accountId || "")
                 rowEnabled: function (entry, index) {
                     return menu.isActionable(menu.entries[index])
                 }

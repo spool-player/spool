@@ -630,6 +630,7 @@ FocusScope {
             anchors.fill: parent
             anchors.margins: Metrics.scaled(8)
             entries: root.moreEntries
+            entryKey: entry => entry.id
             onDismissed: root.closeMoreMenu(true)
             onAccepted: index => root.activateMoreEntry(index)
 
