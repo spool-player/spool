@@ -120,6 +120,7 @@ void PlayOutbox::add(PastPlay play, quint64 reportId)
         m_entries.erase(earlier);
     }
     m_entries.push_back({ account, play, reportId });
+    prune();
     save();
 }
 
@@ -166,15 +167,14 @@ void PlayOutbox::load(const QVariantMap& values)
     }
     const bool changed = !m_entries.empty();
     m_entries.insert(m_entries.begin(), entries.begin(), entries.end());
-    if (changed)
+    if (prune() || changed)
         save();
-    else
-        prune();
     send();
 }
 
-void PlayOutbox::prune()
+bool PlayOutbox::prune()
 {
+    const auto before = m_entries.size();
     const qint64 oldest = QDateTime::currentMSecsSinceEpoch() - kKeptMs;
     std::erase_if(m_entries,
         [&](const Entry& entry) { return entry.play.deviceAtMs >= kEarliestMs && entry.play.deviceAtMs < oldest; });
@@ -182,11 +182,11 @@ void PlayOutbox::prune()
         m_entries.erase(
             std::ranges::min_element(m_entries, {}, [](const Entry& entry) { return entry.play.deviceAtMs; }));
     }
+    return before != m_entries.size();
 }
 
 void PlayOutbox::save()
 {
-    prune();
     if (!m_loaded)
         return;
     const auto without = [](std::vector<Entry> entries, const std::vector<Entry>& others) {
@@ -244,7 +244,8 @@ void PlayOutbox::send()
     m_sendAgain = m_sending;
     if (m_held || std::exchange(m_sending, true))
         return;
-    prune();
+    if (prune())
+        save();
     const auto done = [this] {
         m_sending = false;
         if (m_sendAgain)

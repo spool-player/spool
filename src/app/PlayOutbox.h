@@ -58,7 +58,7 @@ private:
 
     void load(const QVariantMap& values);
     void save();
-    void prune();
+    bool prune();
     QCoro::Task<void> sendAll();
     // Whether the source answered for any of them.
     QCoro::Task<bool> tellDated(const QString& account, const std::vector<Entry>& entries);

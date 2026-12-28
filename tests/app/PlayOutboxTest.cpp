@@ -1253,6 +1253,7 @@ void signedOut()
     run.outbox().setHeld(false);
     SpoolTests::waitForEvent([] { return false; }, 100);
     require(asked == 0, "and is dropped before the next round");
+    require(run.waiting().isEmpty(), "an expired play is also removed from disk");
 }
 
 void bounds()
