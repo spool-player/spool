@@ -2822,7 +2822,11 @@ void arrivingDataKeepsAStartAndASeekAlive(const QString& directory, NativeAppWin
         late.startTimeTicks = 360'000'000;
         origin.send(origin.body.size());
         w.player.play(late);
-        waitUntil([&] { return w.player.positionSeconds() > 36.1; }, "a later part of the film plays");
+        // mpv tells the cache end four times a second. The film can be past 36 s
+        // while the player still knows none, or one from the middle of the
+        // reading that no step below would ever get beyond.
+        waitUntil([&] { return w.player.positionSeconds() > 36.1 && demuxedUntil(w.player) > 36; },
+            "a later part of the film plays and its cache end is known");
         origin.available = 0;
         w.player.seek(30);
         // Short of what is still cached from the start at 36 s.
