@@ -352,7 +352,7 @@ void SpeedTest::completeRound()
             sample.httpVersion = httpVersion;
         // Grow the aggregate range on fast links, including repeated batches
         // at this concurrency. Keep lane sizes equal even for odd-sized parts.
-        if (m_range && sample.rateBps / 8 > m_chunkBytes * 1.5)
+        while (m_range && m_chunkBytes < m_rangeLimit && sample.rateBps / 8 > m_chunkBytes * 1.5)
             m_chunkBytes = std::min(m_chunkBytes * 2, m_rangeLimit);
         // Short transfers get more wall time instead of rewarding a single
         // millisecond-scale result. Bound both traffic and duration.
