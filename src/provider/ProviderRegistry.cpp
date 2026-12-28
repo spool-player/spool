@@ -51,8 +51,17 @@ void ProviderRegistry::reportProblem(const QString& message, bool background, co
 namespace {
     const QString kAccountsKey = QString(ProviderAccountsKey);
     const QString kApprovalsKey = QStringLiteral("providers/approvals/1");
-    QString credentialSaveError()
+    QString folderReadError()
     {
+        return QCoreApplication::translate("ProviderRegistry",
+            "Spool couldn’t read your folders. Unlock your credential store and restart Spool, or choose your folders "
+            "again.");
+    }
+
+    QString credentialSaveError(const ProviderModule *owner)
+    {
+        if (owner && owner->native)
+            return QCoreApplication::translate("ProviderRegistry", "Spool couldn’t save your library folders.");
         return QCoreApplication::translate(
             "ProviderRegistry", "Spool couldn’t save this sign-in to the system credential store.");
     }
@@ -1480,11 +1489,12 @@ QCoro::Task<void> ProviderRegistry::start(
     if (!select && !replacement && m_running.value(accountId).provider)
         co_return;
     ProviderModule& module = m_modules[candidate.module];
-    if (m_unavailableConfigurations.contains(accountId)
-        && (!replacement || !select || candidate.configuration.isEmpty())) {
-        reportProblem(tr("Saved configuration for %1 is unavailable. Unlock your credential store "
-                         "and restart Spool, or sign in again.")
-                          .arg(candidate.label),
+    const bool replacesRecord = replacement && (select || (module.native && reason == QStringLiteral("settings")));
+    if (m_unavailableConfigurations.contains(accountId) && (!replacesRecord || candidate.configuration.isEmpty())) {
+        reportProblem(module.native ? folderReadError()
+                                    : tr("Saved configuration for %1 is unavailable. Unlock your credential store "
+                                         "and restart Spool, or sign in again.")
+                                          .arg(candidate.label),
             !select);
         co_return;
     }
@@ -1745,7 +1755,7 @@ QCoro::Task<void> ProviderRegistry::start(
     m_unavailableConfigurations.remove(accountId);
     m_expired.remove(accountId);
     m_accountErrors.remove(accountId);
-    if (select && replacement)
+    if (replacesRecord)
         m_signedIn.insert(accountId);
     persist(true);
     emit sourceStarted(m_running[accountId].provider);
@@ -2012,8 +2022,8 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
             // One thread, so saves land in the order they were made.
             Async::background(
                 [this, guard, saving = secrets, removing, signedIn, known = m_storedSecrets]() mutable {
-                    // Only a sign-in replaces all that is stored, also when it
-                    // takes more than one try.
+                    // A sign-in or an explicit folder selection replaces the
+                    // whole record, even when it takes more than one try.
                     known->removeIf([&](const auto& entry) { return signedIn.contains(entry.key()); });
                     saving.removeIf([&](QHash<QString, QString>::iterator entry) {
                         return known->value(entry.key()) == entry.value();
@@ -2069,7 +2079,8 @@ void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded,
         m_credentialRetry.start();
     bool changed = false;
     for (const QString& id : succeeded) {
-        if (m_accountErrors.value(id) == credentialSaveError()) {
+        const auto *entry = account(id);
+        if (entry && m_accountErrors.value(id) == credentialSaveError(module(entry->module))) {
             m_accountErrors.remove(id);
             changed = true;
         }
@@ -2079,8 +2090,9 @@ void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded,
         if (!entry)
             continue;
         qWarning("providers: failed to save %s account configuration", qPrintable(entry->module));
-        if (m_accountErrors.value(id) != credentialSaveError()) {
-            m_accountErrors.insert(id, credentialSaveError());
+        const auto error = credentialSaveError(module(entry->module));
+        if (m_accountErrors.value(id) != error) {
+            m_accountErrors.insert(id, error);
             changed = true;
         }
     }
@@ -3026,11 +3038,15 @@ QVariantList ProviderRegistry::accountIssues(const ProviderAccount& account) con
     QVariantList issues;
     const ProviderModule *owner = module(account.module);
     if (m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id)) {
-        issues.append(ProviderIssue::make(QStringLiteral("sign_in_required"), QStringLiteral("error"),
-            owner && owner->native
-                ? tr("Spool couldn’t read your library folders. Unlock your credential store and restart Spool.")
-                : tr("Sign in again to keep watching."),
-            {}, QStringLiteral("signIn")));
+        if (owner && owner->native)
+            issues.append(ProviderIssue::make(QStringLiteral("folders_unavailable"), QStringLiteral("error"),
+                folderReadError(), {}, QStringLiteral("settings")));
+        else
+            issues.append(ProviderIssue::make(QStringLiteral("sign_in_required"), QStringLiteral("error"),
+                tr("Sign in again to keep watching."), {}, QStringLiteral("signIn")));
+    } else if (owner && owner->native && m_accountErrors.value(account.id) == credentialSaveError(owner)) {
+        issues.append(ProviderIssue::make(QStringLiteral("folders_not_saved"), QStringLiteral("error"),
+            credentialSaveError(owner), {}, QStringLiteral("settings")));
     } else if (owner && owner->failed) {
         issues.append(ProviderIssue::make(QStringLiteral("provider_stopped"), QStringLiteral("error"),
             tr("%1 stopped responding and was turned off.").arg(owner->manifest.name), {}, QStringLiteral("retry")));
@@ -3534,23 +3550,34 @@ void ProviderRegistry::restartAccount(const QString& accountId, const QVariantMa
 {
     if (postponed([this, accountId, changes] { restartAccount(accountId, changes); }))
         return;
-    if (ProviderAccount *entry = account(accountId); entry && !entry->enabled) {
-        const ProviderModule *owner = module(entry->module);
-        if (owner && owner->native) {
-            entry->configuration.insert(changes);
+    ProviderAccount *entry = account(accountId);
+    if (!entry)
+        return;
+    const ProviderModule *owner = module(entry->module);
+    // Native settings supply the whole folder selection. Scripted settings
+    // are only a patch and cannot stand in for a missing sign-in.
+    const bool folders = owner && owner->native && !changes.isEmpty();
+    if (!entry->enabled) {
+        if (folders) {
+            entry->configuration = changes;
+            m_unavailableConfigurations.remove(accountId);
+            m_failedAccounts.remove(accountId);
+            m_signedIn.insert(accountId);
             persist(true);
+            transition(accountId);
             emit accountsChanged();
         }
         return;
     }
-    if (const ProviderAccount *entry = account(accountId); entry && entry->enabled) {
-        ProviderAccount candidate = *entry;
+    ProviderAccount candidate = *entry;
+    if (folders)
+        candidate.configuration = changes;
+    else
         candidate.configuration.insert(changes);
-        clearGrants(entry->module, entry->activationFamily);
-        Async::runScoped(
-            this, start(accountId, QStringLiteral("restart"), false, candidate), [] { },
-            [](const std::exception_ptr&) { }, "provider restart");
-    }
+    clearGrants(entry->module, entry->activationFamily);
+    Async::runScoped(
+        this, start(accountId, folders ? QStringLiteral("settings") : QStringLiteral("restart"), false, candidate),
+        [] { }, [](const std::exception_ptr&) { }, "provider restart");
 }
 
 void ProviderRegistry::endContext(const QString& sourceId)
