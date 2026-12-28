@@ -13,8 +13,10 @@
 #include <QHash>
 #include <QHttp1Configuration>
 #include <QImage>
+#include <QNetworkProxy>
 #include <QPointer>
 #include <QQuickImageResponse>
+#include <QRandomGenerator>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -284,8 +286,9 @@ void credentialPolicy()
 constexpr int kLatencyMs = 100;
 
 // A slow image server: it answers each GET after a delay, or holds it until
-// released, and counts the GETs per image. "missing-*" images are 404s that
-// still carry an image, as servers sending a placeholder do.
+// released, and counts the GETs per image. The start of a name asks for
+// something else: "missing-*" images are 404s that still carry an image, as
+// servers sending a placeholder do.
 class ImageServer final : public QObject {
 public:
     explicit ImageServer(bool cacheable = false)
@@ -312,6 +315,26 @@ public:
     int gets(const QString& name) const
     {
         return m_gets.value(name);
+    }
+    // Answers for every host through a SOCKS proxy, `ms` away to connect to.
+    void standInForAll(int ms)
+    {
+        m_connectMs = ms;
+        QNetworkProxy::setApplicationProxy(
+            { QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), m_server.serverPort() });
+    }
+    // Qt repeats a GET whose connection closed underneath it.
+    int held() const
+    {
+        return static_cast<int>(std::count_if(m_held.begin(), m_held.end(), [](const auto& get) { return get.first; }));
+    }
+    // Hangs up on everybody still waiting for a "silent-*" image.
+    void hangUp()
+    {
+        for (const auto& socket : std::exchange(m_silent, {})) {
+            if (socket)
+                socket->abort();
+        }
     }
     int total() const
     {
@@ -342,26 +365,52 @@ public:
     int connections = 0;
     int peak = 0;
     bool hold = false;
+    // The most GETs it takes at once; it refuses more. Zero takes them all.
+    int most = 0;
+    // How the body travels, "chunked" or "deflate"; with its length if empty.
+    QByteArray encoding;
 
     void padPictures(int bytes)
     {
-        m_png.append(bytes, '\0');
+        // Noise, which compression cannot shrink below the read buffer.
+        QByteArray noise(bytes, Qt::Uninitialized);
+        QRandomGenerator(1).generate(noise.begin(), noise.end());
+        m_png.append(noise);
     }
 
 private:
     void read(QTcpSocket *socket)
     {
         QByteArray request = socket->property("request").toByteArray() + socket->readAll();
+        if (m_connectMs && !socket->property("connected").toBool()) {
+            if (request.startsWith(QByteArray("\x05\x01\x00\x03", 4))) {
+                socket->setProperty("connected", true);
+                QTimer::singleShot(m_connectMs, socket,
+                    [socket] { socket->write(QByteArray("\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00", 10)); });
+            } else
+                socket->write(QByteArray("\x05\x00", 2));
+            return;
+        }
         for (qsizetype end = request.indexOf("\r\n\r\n"); end >= 0; end = request.indexOf("\r\n\r\n")) {
             QString name = QString::fromLatin1(request.left(end).split(' ').value(1)).mid(1);
             name.chop(4);
             request.remove(0, end + 4);
             ++m_gets[name];
-            if (hold) {
+            if (name.startsWith(QLatin1String("silent")))
+                m_silent.push_back(socket);
+            else if (most && m_open >= most)
+                socket->write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+            else if (hold) {
                 m_held.push_back({ socket, name });
-                peak = std::max(peak, static_cast<int>(m_held.size()));
-            } else
-                QTimer::singleShot(kLatencyMs, socket, [this, socket, name] { respond(socket, name); });
+                peak = std::max(peak, held());
+            } else {
+                ++m_open;
+                QTimer::singleShot(kLatencyMs, this, [this, socket = QPointer(socket), name] {
+                    --m_open;
+                    if (socket)
+                        respond(socket, name);
+                });
+            }
         }
         socket->setProperty("request", request);
     }
@@ -369,10 +418,41 @@ private:
     {
         const QByteArray status = name.startsWith(QLatin1String("missing")) ? QByteArrayLiteral("404 Not Found")
                                                                             : QByteArrayLiteral("200 OK");
-        const QByteArray response = "HTTP/1.1 " + status
-            + "\r\nContent-Type: image/png\r\nContent-Length: " + QByteArray::number(m_png.size()) + "\r\n"
+        QByteArray body = m_png;
+        QByteArray framing;
+        if (name.startsWith(QLatin1String("moved"))) {
+            socket->write(
+                "HTTP/1.1 302 Found\r\nLocation: /large-" + name.toLatin1() + ".png\r\nContent-Length: 0\r\n\r\n");
+            return;
+        }
+        if (name.startsWith(QLatin1String("empty"))) {
+            socket->write("HTTP/1.1 204 No Content\r\n\r\n");
+            return;
+        }
+        if (name.startsWith(QLatin1String("cut"))) {
+            socket->write("HTTP/1.1 200 OK\r\nContent-Length: 900000\r\n\r\n" + QByteArray(400000, 'x'));
+            socket->disconnectFromHost();
+            return;
+        }
+        if (name.startsWith(QLatin1String("large")))
+            body += QByteArray(300 * 1024, '\0');
+        if (encoding == "chunked") {
+            framing = "Transfer-Encoding: chunked\r\n";
+            body.clear();
+            for (qsizetype at = 0; at < m_png.size(); at += 16 * 1024) {
+                const QByteArray chunk = m_png.mid(at, 16 * 1024);
+                body += QByteArray::number(chunk.size(), 16) + "\r\n" + chunk + "\r\n";
+            }
+            body += "0\r\n\r\n";
+        } else if (encoding == "deflate") {
+            body = qCompress(m_png).mid(4); // Without Qt's own length in front.
+            framing = "Content-Encoding: deflate\r\n";
+        }
+        if (encoding != "chunked")
+            framing += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+        const QByteArray response = "HTTP/1.1 " + status + "\r\nContent-Type: image/png\r\n" + framing
             + (m_cacheable ? "Cache-Control: public, max-age=31536000\r\n" : "Cache-Control: no-store\r\n") + "\r\n"
-            + m_png;
+            + body;
         if (name == QLatin1String("stalled")) {
             m_stalled = socket;
             m_tail = response.right(128 * 1024);
@@ -382,6 +462,9 @@ private:
         socket->flush();
     }
 
+    int m_connectMs = 0;
+    int m_open = 0;
+    std::vector<QPointer<QTcpSocket>> m_silent;
     QPointer<QTcpSocket> m_stalled;
     QByteArray m_tail;
     QTcpServer m_server;
@@ -487,6 +570,17 @@ void largePictures()
         urls << server.url(QString::number(i));
     require(finish(request(service, urls)).count(QString()) == urls.size(),
         "oversized posters share the byte budget and unblock queued work");
+}
+
+// Qt tells of less than a full read buffer for these, however much waits.
+void encodedPictures(const QByteArray& encoding)
+{
+    ImageServer server;
+    server.encoding = encoding;
+    server.padPictures(512 * 1024);
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    const auto pictures = request(service, { server.url("a"), server.url("b") });
+    require(finish(pictures).count(QString()) == 2, "large pictures arrive without a declared length or compressed");
 }
 
 void clearPictures()
@@ -674,6 +768,8 @@ SPOOL_TEST_MAIN("artwork-service")
     parallelPictures();
     stalledPicture();
     largePictures();
+    encodedPictures("chunked");
+    encodedPictures("deflate");
     clearPictures();
     pageLoadFetchesOnce(false);
     pageLoadFetchesOnce(true);

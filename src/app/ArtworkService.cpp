@@ -480,42 +480,22 @@ private:
         Http::verifyRedirects(
             reply, headers.isEmpty() && !url.hasQuery() ? Http::Redirects::Public : Http::Redirects::SameOrigin);
         Http::abortAfter(reply, 30000);
-        // Reserve a socket buffer per reply. Charge larger pictures as we
-        // read them, leaving the next buffer in Qt until there is room.
+        // Reserve room for a poster. A larger picture counts for all that has
+        // arrived, and no other starts until there is room again.
+        m_held.insert(reply, kPosterBytes);
         m_reserved += kPosterBytes;
-        reply->setReadBufferSize(kPosterBytes);
+        reply->setReadBufferSize(kMaxArtworkBytes + 1);
         connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
-            if (reply->bytesAvailable() >= kPosterBytes && !m_blocked.contains(reply))
-                readChunk(reply);
+            const qint64 arrived = reply->bytesAvailable();
+            if (arrived > kMaxArtworkBytes) {
+                reply->abort();
+                return;
+            }
+            qint64& held = m_held[reply];
+            m_reserved += std::max<qint64>(0, arrived - held);
+            held = std::max(held, arrived);
         });
         return reply;
-    }
-
-    void readChunk(QNetworkReply *reply)
-    {
-        const qint64 available = reply->bytesAvailable();
-        auto& body = m_bodies[reply];
-        if (body.size() + available > kMaxArtworkBytes) {
-            reply->abort();
-            return;
-        }
-        // A full budget of partially read pictures must still make progress.
-        // Only one may grow past the budget, up to the single-picture limit.
-        if (m_reserved > m_budget && reply != m_overflow) {
-            m_blocked.append(reply);
-            return;
-        }
-        const QByteArray chunk = reply->readAll();
-        m_reserved += chunk.size();
-        if (m_reserved > m_budget)
-            m_overflow = reply;
-        body.append(chunk);
-    }
-
-    void resumeLarge()
-    {
-        while (!m_blocked.isEmpty() && m_reserved <= m_budget)
-            readChunk(m_blocked.takeFirst());
     }
 
     void start(QHash<QString, Fetch>::iterator fetch, const QUrl& url, const QByteArray& headers, bool prefetch)
@@ -576,14 +556,9 @@ private:
 
     void finishFetch(const QString& key, QNetworkReply *reply)
     {
-        QByteArray body = m_bodies.take(reply);
-        m_reserved -= kPosterBytes + body.size();
-        if (reply == m_overflow)
-            m_overflow = nullptr;
-        m_blocked.removeAll(reply);
+        m_reserved -= m_held.take(reply);
         const auto found = m_fetches.find(key);
         if (found == m_fetches.end() || found->reply != reply) {
-            resumeLarge();
             reply->deleteLater();
             return;
         }
@@ -606,7 +581,7 @@ private:
             m_prefetchQueue.complete(fetch.url);
         for (const Waiter& waiter : std::as_const(fetch.waiters))
             m_waiting.remove(waiter.requestId);
-        finishReply(reply, std::move(body), [&](QByteArray bytes, QString error) {
+        finishReply(reply, [&](QByteArray bytes, QString error) {
             // Cached here, before anything can ask for it again, and whether
             // or not the tiles that asked are still there.
             if (error.isEmpty() && !bytes.isEmpty())
@@ -626,7 +601,6 @@ private:
         ensureNetwork();
         if (!m_network)
             return;
-        resumeLarge();
         while (auto next = m_renderQueue.takeNext([this](const QString& key) {
             if (m_reserved + kPosterBytes > m_budget)
                 return false;
@@ -671,7 +645,7 @@ private:
         }
     }
 
-    template <typename Callback> void finishReply(QNetworkReply *reply, QByteArray bytes, Callback callback)
+    template <typename Callback> void finishReply(QNetworkReply *reply, Callback callback)
     {
         if (!reply) {
             callback({}, QStringLiteral("Network reply disappeared"));
@@ -680,15 +654,10 @@ private:
 
         const int status = Http::status(reply);
         const bool ok = reply->error() == QNetworkReply::NoError && (status == 0 || (status >= 200 && status < 300));
-        if (ok && reply->isReadable())
-            bytes.append(reply->readAll());
-        else
-            bytes.clear();
+        QByteArray bytes = ok && reply->isReadable() ? reply->readAll() : QByteArray();
         const QString error = ok ? QString() : Http::failure(reply);
         reply->deleteLater();
-        if (bytes.size() > kMaxArtworkBytes)
-            callback({}, QStringLiteral("Artwork response was too large"));
-        else if (ok && bytes.isEmpty())
+        if (ok && bytes.isEmpty())
             callback({}, QStringLiteral("Artwork response was empty"));
         else
             callback(std::move(bytes), error);
@@ -733,9 +702,7 @@ private:
     QHash<QString, Origin> m_origins;
     const qint64 m_budget;
     qint64 m_reserved = 0;
-    QHash<QNetworkReply *, QByteArray> m_bodies;
-    QList<QNetworkReply *> m_blocked;
-    QNetworkReply *m_overflow = nullptr;
+    QHash<QNetworkReply *, qint64> m_held;
     QHash<int, qint64> m_decoding;
     bool m_metered = false;
     int m_fixedLimit = 0;
