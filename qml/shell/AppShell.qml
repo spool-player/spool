@@ -359,6 +359,8 @@ KeyRouter {
     readonly property var player: Player
     readonly property bool playerSessionActive: player.sessionActive
     readonly property bool playerExpanded: miniPlayer.playerExpanded
+    readonly property bool videoExpanded: playerExpanded && !miniPlayer.localMinimized && player.mediaKind === "video"
+    onVideoExpandedChanged: Art.setVideoExpanded(videoExpanded)
     // The player owns the screen for a whole queue step, not only while a file
     // is decoding. mpv drops the surface the instant it reports end-of-file and
     // the next item takes most of a second to negotiate, so keying the shell on

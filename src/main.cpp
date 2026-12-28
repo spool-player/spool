@@ -1290,6 +1290,7 @@ int main(int argc, char **argv)
     auto artworkService
         = std::make_unique<Spool::ArtworkService>(qmlImageCachePath, memoryBudget.qmlImageDiskCacheBytes,
             memoryBudget.artworkByteCacheBytes, cpuTopology.artworkDecodeThreads, &tlsTrust);
+    artworkService->setLowMemory(memoryBudget.lowMemory);
     artworkService->setUiWidth(window.width());
     artworkService->setSource(hub.artwork());
     artworkService->setNetworkProfileLookup(

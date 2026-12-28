@@ -783,6 +783,36 @@ void budgetComesBack(quint32 seed)
     finish(last);
 }
 
+void playbackBudget()
+{
+    ImageServer server(false);
+    server.padPictures(1024 * 1024);
+    ArtworkService service({}, 0, 16 * 1024 * 1024, 1, nullptr);
+    auto render = [&](int index) {
+        const auto url = server.url(QStringLiteral("poster-%1").arg(index));
+        require(finish(request(service, { url })).first().isEmpty(), "poster renders");
+    };
+    for (int i = 0; i < 9; ++i)
+        render(i);
+    service.setVideoExpanded(true);
+    render(0);
+    require(server.total() == 9, "a roomy device keeps the browsing budget");
+    service.setVideoExpanded(false);
+    service.setLowMemory(true);
+    service.setVideoExpanded(true);
+    render(8);
+    require(server.total() == 9, "the newest poster stays warm");
+    render(1);
+    require(server.total() == 10, "expanded video evicts the oldest poster");
+    service.setVideoExpanded(false);
+    render(0);
+    for (int i = 1; i < 10; ++i)
+        render(i);
+    const int requests = server.total();
+    render(0);
+    require(server.total() == requests, "leaving video restores the browsing budget");
+}
+
 void clearPictures()
 {
     QTemporaryDir directory;
@@ -963,6 +993,7 @@ void quitsWhileAThumbnailHangs()
 SPOOL_TEST_MAIN("artwork-service")
 {
     QCoreApplication app(argc, argv);
+    playbackBudget();
     renderCancellation();
     renderFairness();
     prefetchWindow();
