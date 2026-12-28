@@ -1,28 +1,13 @@
 #include "platform/PlatformPlaybackRuntime.h"
 
 #include "platform/webos/WebOSMpvRuntime.h"
+#include "platform/webos/WebOSVideoCodecs.h"
 
 #include <QDebug>
 #include <QMetaObject>
 #include <QPointer>
 
 namespace Spool {
-namespace {
-
-    const QStringList kSoftwareVideoCodecs { QStringLiteral("mpeg1video"), QStringLiteral("mpeg2video"),
-        QStringLiteral("mpeg4"), QStringLiteral("h263"), QStringLiteral("vc1") };
-
-    QStringList withSoftwareVideoCodecs(QStringList codecs)
-    {
-        for (const QString& codec : kSoftwareVideoCodecs) {
-            if (!codecs.contains(codec, Qt::CaseInsensitive))
-                codecs.push_back(codec);
-        }
-        return codecs;
-    }
-
-} // namespace
-
 qint64 platformAudioDecodeCpuTimeNs()
 {
     return WebOSMpvRuntime::audioDecodeCpuTimeNs();
@@ -30,7 +15,7 @@ qint64 platformAudioDecodeCpuTimeNs()
 
 void configurePlatformPlaybackCapabilities(VideoCodecCapabilityApplier apply, QObject& callbackContext)
 {
-    apply(withSoftwareVideoCodecs({ QStringLiteral("h264") }), true);
+    apply(webOSVideoCodecs(), true);
     QPointer<QObject> guardedContext(&callbackContext);
     WebOSMpvRuntime::probeStarfishVideoCodecsAsync([apply, guardedContext](const QStringList& codecs) {
         if (!guardedContext)
@@ -39,10 +24,11 @@ void configurePlatformPlaybackCapabilities(VideoCodecCapabilityApplier apply, QO
             guardedContext,
             [apply, codecs] {
                 if (codecs.isEmpty()) {
-                    qWarning() << "playback capabilities: Starfish probe returned no codecs; retaining software set";
+                    qWarning() << "playback capabilities: Starfish probe returned no codecs; retaining initial codecs";
                     return;
                 }
-                apply(withSoftwareVideoCodecs(codecs), true);
+                qInfo() << "playback capabilities: Starfish codecs" << codecs;
+                apply(webOSVideoCodecs(codecs), true);
             },
             Qt::QueuedConnection);
     });
