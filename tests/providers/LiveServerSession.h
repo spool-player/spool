@@ -4,12 +4,11 @@
 // harness started, and sign in to it the way the provider's login screen does.
 
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
 #include "provider/SourceHub.h"
 
-#include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -75,12 +74,7 @@ inline std::optional<Server> emby()
 
 inline void waitUntil(const std::function<bool()>& condition, const char *message, int milliseconds = 10000)
 {
-    QElapsedTimer timeout;
-    timeout.start();
-    while (!condition() && timeout.elapsed() < milliseconds) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        QThread::msleep(2);
-    }
+    SpoolTests::waitForCondition(condition, milliseconds);
     require(condition(), message);
 }
 

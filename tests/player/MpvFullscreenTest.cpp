@@ -1,5 +1,6 @@
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "platform/NativeAppWindow.h"
 #include "player/MpvVideoItem.h"
 #include "player/PlayerController.h"
@@ -37,12 +38,7 @@ using SpoolTests::require;
 
 template <typename Predicate> bool waitUntil(Predicate ready, int timeout = 5000)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!ready() && timer.elapsed() < timeout) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
+    SpoolTests::waitForCondition(ready, timeout);
     return ready();
 }
 

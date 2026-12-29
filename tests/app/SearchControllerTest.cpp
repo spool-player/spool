@@ -1,14 +1,13 @@
 #include "app/SearchController.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "provider/SearchSource.h"
 
 #include <QCoreApplication>
 #include <QCoroFuture>
-#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QPromise>
-#include <QThread>
 
 #include <cstdlib>
 #include <iostream>
@@ -79,12 +78,7 @@ public:
     }
     void waitForCompletion(int count)
     {
-        QElapsedTimer elapsed;
-        elapsed.start();
-        while (completions < count && elapsed.elapsed() < 2000) {
-            QCoreApplication::processEvents();
-            QThread::msleep(1);
-        }
+        SpoolTests::waitForEvent([&] { return completions >= count; }, 2000);
         require(completions >= count, "controlled search response must settle");
     }
     int completions = 0;

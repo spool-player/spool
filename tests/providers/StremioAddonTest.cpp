@@ -1,6 +1,7 @@
 #include "ProviderCompatibilityVideo.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "provider/PlaybackSource.h"
 #include "provider/ProviderRegistry.h"
@@ -10,7 +11,6 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
-#include <QThread>
 
 using namespace Spool;
 using SpoolTests::require;
@@ -65,14 +65,11 @@ SPOOL_TEST_MAIN("stremio-addon-provider")
     QString accountId;
     QObject::connect(&registry, &ProviderRegistry::accountAdded, &registry, [&](const QString& id) { accountId = id; });
     setup->complete(configured);
-    QElapsedTimer startup;
-    startup.start();
     // Only bounds a hang: starting the account runs the add-on's provider
     // script, which is slowest on loaded CI runners.
-    while ((!hub.source(accountId) || !hub.source(accountId)->ready()) && startup.elapsed() < 60000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        QThread::msleep(2);
-    }
+    QElapsedTimer startup;
+    startup.start();
+    SpoolTests::waitForEvent([&] { return hub.source(accountId) && hub.source(accountId)->ready(); }, 60000);
     if (accountId.isEmpty() || !hub.source(accountId) || !hub.source(accountId)->ready())
         std::cerr << "add-on account " << (accountId.isEmpty() ? "was never added" : "never became ready") << " after "
                   << startup.elapsed() << " ms\n";

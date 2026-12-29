@@ -75,20 +75,12 @@ struct PlaySequenceTestAccess {
 
 namespace {
 using SpoolTests::require;
+using SpoolTests::turn;
 using SpoolTests::waitUntil;
 
 struct Broken : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
-
-void turn(int milliseconds)
-{
-    QElapsedTimer elapsed;
-    elapsed.start();
-    do
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    while (elapsed.elapsed() < milliseconds);
-}
 
 bool writeSilentWav(const QString& path, int seconds)
 {

@@ -2,6 +2,7 @@
 #include "TestAwait.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "provider/ProviderCapabilityContract.h"
 #include "provider/ProviderPackage.h"
 #include "provider/ScriptBridge.h"
@@ -458,9 +459,13 @@ SPOOL_TEST_MAIN("script-runtime")
                             socket->write(headers + "Connection: close\r\n\r\n");
                             auto *tick = new QTimer(socket);
                             tick->setTimerType(Qt::PreciseTimer);
+                            QElapsedTimer sent;
+                            sent.start();
                             QObject::connect(tick, &QTimer::timeout, socket,
-                                [socket, tick, link, lane, &speedActive, left = bytes]() mutable {
-                                    const int share = std::min(lane * 2500, link * 2500 / std::max(1, speedActive));
+                                [socket, tick, link, lane, &speedActive, sent, left = bytes]() mutable {
+                                    // By the time that passed: a late tick on a busy machine is no slower link.
+                                    const int time = 125 * int(sent.restart());
+                                    const int share = std::min(lane * time, link * time / std::max(1, speedActive));
                                     const int chunk = std::min(left, share);
                                     socket->write(QByteArray(chunk, 'm'));
                                     left -= chunk;
@@ -737,10 +742,7 @@ SPOOL_TEST_MAIN("script-runtime")
         return QByteArray();
     };
     const auto waitForSpeedAbort = [&] {
-        QElapsedTimer elapsed;
-        elapsed.start();
-        while (speedActive != 0 && elapsed.elapsed() < 2000)
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        SpoolTests::waitForEvent([&] { return speedActive == 0; }, 2000);
         require(speedActive == 0, "settled benchmark leaves no live peer requests");
     };
     require(!QCoro::waitFor(runtime->call("a", "speedHosts")).value("sourceCanMeasure").toBool(),
@@ -886,18 +888,12 @@ SPOOL_TEST_MAIN("script-runtime")
             events.append(source + '/' + type + '/' + payload.value("itemId").toString());
         });
     QCoro::waitFor(runtime->call("b", "announce", { { "itemId", "x" } }));
-    QElapsedTimer eventWait;
-    eventWait.start();
-    while (events.isEmpty() && eventWait.elapsed() < 2000)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    SpoolTests::waitForEvent([&] { return !events.isEmpty(); }, 2000);
     require(events == QStringList { "b/changed/x" }, "host.emit from a source arrives tagged with that source");
     cancelSlow = [&] { runtime->cancelScope("a", "http-cancel"); };
     rejects(runtime->call("a", "raw", { { "path", "slow" } }, "http-cancel"),
         "cancelling a scope settles an in-flight provider HTTP call");
-    QElapsedTimer closeWait;
-    closeWait.start();
-    while (!closedSlow && closeWait.elapsed() < 2000)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    SpoolTests::waitForEvent([&] { return closedSlow; }, 2000);
     require(closedSlow == 1, "cancelling provider HTTP closes the in-flight connection");
     auto pendingTimer = runtime->call("a", "delay", { { "milliseconds", 10000 } });
     cancelSlow = [&] { runtime->removeSource("a"); };
@@ -930,11 +926,13 @@ SPOOL_TEST_MAIN("script-runtime")
         const auto releaseOne = [&] {
             const qsizetype before = started().size();
             QCoro::waitFor(burst.call("b", "releaseHeld"));
-            QElapsedTimer wait;
-            wait.start();
-            QStringList now = started();
-            while (now.size() == before && wait.elapsed() < 5000)
-                now = started();
+            QStringList now;
+            SpoolTests::waitForCondition(
+                [&] {
+                    now = started();
+                    return now.size() != before;
+                },
+                5000);
             return now;
         };
         std::vector<QCoro::Task<QVariantMap>> calls;

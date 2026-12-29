@@ -1,9 +1,8 @@
 // What was watched while its server could not be told, against a scripted
 // provider and a server that can be away, is slow to clock or refuses.
 #include "app/PlayOutbox.h"
-#include "../player/AudioSession.h"
 #include "../providers/ProviderFixture.h"
-#include "TestMain.h"
+#include "AppTest.h"
 #include "TestWait.h"
 #include "app/AppController.h"
 #include "app/DownloadManager.h"
@@ -19,7 +18,6 @@
 #include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
 
-#include <QGuiApplication>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTcpServer>
@@ -28,7 +26,6 @@
 #include <QTimer>
 #include <QUrlQuery>
 
-#include <clocale>
 #include <functional>
 #include <optional>
 
@@ -336,7 +333,7 @@ export function createSource(config) {
 
     void watch(const QString& itemId, double from)
     {
-        auto session = SpoolTests::audioSession(root, "film", 60);
+        auto session = SpoolTests::silentAudio<60>();
         session.itemId = itemId;
         session.itemType = "Movie";
         // Sound alone needs no surface to play on.
@@ -380,7 +377,9 @@ void download(const QTemporaryDir& directory, const std::vector<QStringList>& fi
     QJsonArray jobs;
     for (const QStringList& ids : files) {
         const QString name = "film" + QString::number(jobs.size());
-        SpoolTests::audioSession(directory.path(), name, 60);
+        // A download can be removed independently of the other copies.
+        require(QFile::copy(QUrl(SpoolTests::silentAudio<60>().url).toLocalFile(), directory.filePath(name + ".wav")),
+            "download fixture copies");
         jobs.append(QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) },
             { "itemId", ids.front() }, { "title", "Film" }, { "destination", directory.path() },
             { "path", directory.filePath(name + ".wav") }, { "state", "complete" }, { "batch", "season" },
@@ -1889,15 +1888,8 @@ void endedInBackground(QGuiApplication& application)
         "where the film was left");
 }
 
-} // namespace
-
-SPOOL_TEST_MAIN("play-outbox")
+void playOutboxReconnect(QGuiApplication&)
 {
-#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
-    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
-#endif
-    QGuiApplication application(argc, argv);
-    std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
     clockBehind();
     interruptedOffline();
     interruptedStream();
@@ -1927,6 +1919,11 @@ SPOOL_TEST_MAIN("play-outbox")
     batchRetry(true);
     catalogueRetry(false);
     catalogueRetry(true);
+    plane();
+}
+
+void playOutboxHistory(QGuiApplication&)
+{
     datedPlays();
     sharedPlay();
     newerStays();
@@ -1942,10 +1939,20 @@ SPOOL_TEST_MAIN("play-outbox")
     unknownAccount();
     twoWindows();
     marksByHand();
-    quitting(application);
-    endedInBackground(application);
-    plane();
     opensOffline();
     season();
-    return 0;
 }
+
+void playOutboxShutdown(QGuiApplication& application)
+{
+    quitting(application);
+    endedInBackground(application);
+}
+
+[[maybe_unused]] const bool playOutboxReconnectRegistered
+    = SpoolTests::registerTest("play-outbox-reconnect", SpoolTests::runAppTest<playOutboxReconnect>);
+[[maybe_unused]] const bool playOutboxHistoryRegistered
+    = SpoolTests::registerTest("play-outbox-history", SpoolTests::runAppTest<playOutboxHistory>);
+[[maybe_unused]] const bool playOutboxShutdownRegistered
+    = SpoolTests::registerTest("play-outbox-shutdown", SpoolTests::runAppTest<playOutboxShutdown>);
+} // namespace
