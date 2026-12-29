@@ -3,6 +3,7 @@
 #include <QFuture>
 #include <QHostInfo>
 #include <QList>
+#include <QNetworkProxy>
 #include <QUrl>
 
 #include <functional>
@@ -22,6 +23,9 @@ enum class Place { Elsewhere, Home, Unknown };
 // Concurrent callers share a lookup. A proxy resolves its own names.
 // The connection still resolves again, so the answer can change in between.
 QFuture<Place> locate(const QUrl& url);
+// PAC rules can depend on the whole URL. The player and the home-network
+// check share the answer, including while the system is still finding it.
+void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetworkProxy)> found);
 void networkChanged();
 
 // The servers the viewer's accounts were allowed one by one, from any thread.

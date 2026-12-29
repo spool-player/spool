@@ -3520,7 +3520,7 @@ QCoro::Task<void> ProviderRegistry::requestMediaOrigin(QString accountId, QUrl u
         const quint64 generation = running->generation;
         const quint64 revision = running->networkRevision;
         const QPointer<ProviderRegistry> guard(this);
-        auto film = HomeNetwork::locate(origin);
+        auto film = HomeNetwork::locate(url);
         QList<QFuture<HomeNetwork::Place>> servers;
         if (!lan) {
             for (const QUrl& approved : running->origins) {

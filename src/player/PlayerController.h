@@ -686,6 +686,7 @@ private:
         bool subtitlesEnabled = false;
         bool hdrPlayback = false;
         bool userConfig = false;
+        bool explicitProxy = false;
         QVariantMap transportCapabilities;
         QByteArray audioDevice {};
         QByteArray audioSpdif {};
@@ -695,6 +696,7 @@ private:
     static bool configureAndInitializeMpv(mpv_handle *handle, MpvPreparation& preparation);
     static QVariantMap parseTransportCapabilities(mpv_handle *handle);
     void observeMpvProperties(mpv_handle *handle);
+    void routeLoad(QByteArrayList command, std::function<void(QByteArrayList)> submit);
     void configureTransportForLoad(QByteArrayList loadCommand);
     void submitTransportLoad(quint64 serial);
     void failTransportLoad(bool configuration);
@@ -847,6 +849,7 @@ private:
     QVariantMap m_transportCapabilities;
     QVariantMap m_streamingPerformanceMetrics;
     QUrl m_networkOrigin;
+    bool m_systemProxy = false;
     QByteArray m_sessionRequestHeaders;
     QByteArray m_appliedRequestHeaders;
     QVariantMap m_sessionNetworkProfile;

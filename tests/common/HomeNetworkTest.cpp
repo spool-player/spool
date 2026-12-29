@@ -101,6 +101,7 @@ SPOOL_TEST_MAIN("home-network")
 try {
     QCoreApplication app(argc, argv);
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    qunsetenv("http_proxy");
     qunsetenv("all_proxy");
     qunsetenv("ALL_PROXY");
     answerNames();
@@ -199,11 +200,14 @@ try {
     std::function<void(const QHostInfo&)> late;
     HomeNetwork::setLookup([&](const QString&, QObject *, auto found) { late = std::move(found); });
     const auto previous = HomeNetwork::locate(QUrl("http://films.test"));
-    const auto oldAnswer = late;
+    SpoolTests::waitUntil([&] { return bool(late); }, "the old network starts its lookup");
+    const auto oldAnswer = std::exchange(late, {});
     HomeNetwork::networkChanged();
+    SpoolTests::waitUntil([&] { return previous.isFinished(); }, "the old network releases its callers");
     require(previous.isFinished() && previous.result() == Place::Unknown,
         "the network change releases callers waiting on the old network");
     const auto current = HomeNetwork::locate(QUrl("http://films.test"));
+    SpoolTests::waitUntil([&] { return bool(late); }, "the new network starts its lookup");
     QHostInfo reply;
     reply.setAddresses({ QHostAddress::LocalHost });
     oldAnswer(reply);
@@ -211,6 +215,7 @@ try {
         "an answer from the old network neither settles nor answers for this one");
     reply.setAddresses({ QHostAddress(QStringLiteral("203.0.113.7")) });
     late(reply);
+    SpoolTests::waitUntil([&] { return current.isFinished(); }, "the current network answers");
     require(current.isFinished() && current.result() == Place::Elsewhere, "only the new network answers");
 
     int started = 0;

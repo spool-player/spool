@@ -8,6 +8,7 @@
 #include "app/SettingsController.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
+#include "common/HomeNetwork.h"
 #include "common/TlsTrust.h"
 #include "common/UserErrorFormatter.h"
 #include "platform/NativeAppWindow.h"
@@ -38,7 +39,9 @@
 #include <QJsonObject>
 #include <QMetaMethod>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QPointer>
+#include <QProcessEnvironment>
 #include <QPromise>
 #include <QQuickWindow>
 #include <QScopeGuard>
@@ -2368,6 +2371,87 @@ struct FaultyOrigin {
         replies.clear();
     }
 };
+
+void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
+{
+    class Routes final : public QNetworkProxyFactory {
+    public:
+        QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery& query) override
+        {
+            if (query.url() != film)
+                return { QNetworkProxy::NoProxy };
+            ++queries;
+            onMain = QThread::isMainThread();
+            return { proxy };
+        }
+        QUrl film { QStringLiteral("http://film.invalid/movie.wav?part=2") };
+        QNetworkProxy proxy;
+        std::atomic_int queries = 0;
+        std::atomic_bool onMain = false;
+    };
+    const auto environment = QProcessEnvironment::systemEnvironment();
+    const QList<QByteArray> names { "all_proxy", "ALL_PROXY", "http_proxy", "no_proxy", "NO_PROXY" };
+    for (const auto& name : names)
+        qunsetenv(name);
+    const auto restore = qScopeGuard([&] {
+        QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+        HomeNetwork::networkChanged();
+        for (const auto& name : names) {
+            if (environment.contains(QString::fromLatin1(name)))
+                qputenv(name, environment.value(QString::fromLatin1(name)).toUtf8());
+        }
+    });
+    auto session = audioSession(directory, QStringLiteral("proxy"), 10);
+    FaultyOrigin proxy(QUrl(session.url).toLocalFile());
+    proxy.send(proxy.body.size());
+    auto *routes = new Routes;
+    routes->proxy = { QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), proxy.server.serverPort() };
+    QNetworkProxyFactory::setApplicationProxyFactory(routes);
+    session.url = routes->film.toString();
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    QString failure;
+    QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
+        [&](const QString&, qint64, const QString& message, bool, std::optional<bool>) { failure = message; });
+    const auto place = HomeNetwork::locate(routes->film);
+    player.play(session);
+    waitUntil(
+        [&] { return player.positionSeconds() > 0 || !failure.isEmpty(); }, "the film opens or reports a failure");
+    require(place.isFinished() && place.result() == HomeNetwork::Place::Elsewhere,
+        "the home-network check shares the film's route");
+    require(failure.isEmpty() && !proxy.replies.isEmpty(), "the film plays through the system proxy");
+    require(routes->queries == 1 && !routes->onMain, "one off-thread lookup uses the complete film URL");
+    player.stop();
+    routes->proxy.setUser(QStringLiteral("private"));
+    HomeNetwork::networkChanged();
+    player.play(session);
+    waitUntil([&] { return !failure.isEmpty(); }, "a proxy needing credentials explains why it cannot play");
+    require(failure.contains(QStringLiteral("proxy")) && !failure.contains(QStringLiteral("private")),
+        "an unsupported proxy stops the play without disclosing credentials");
+
+    const auto plays = [&](const char *reason) {
+        failure.clear();
+        player.play(session);
+        waitUntil([&] { return player.positionSeconds() > 0 || !failure.isEmpty(); }, reason);
+        require(failure.isEmpty(), reason);
+        player.stop();
+    };
+    const auto endpoint = QByteArrayLiteral("http://127.0.0.1:") + QByteArray::number(proxy.server.serverPort());
+    qputenv("http_proxy", endpoint);
+    plays("an explicit environment proxy takes precedence");
+    qunsetenv("http_proxy");
+    QTemporaryDir custom;
+    QFile config(custom.filePath(QStringLiteral("mpv.conf")));
+    require(config.open(QIODevice::WriteOnly) && config.write("ao=null\nhttp-proxy=" + endpoint + "\n") > 0,
+        "write the explicit player proxy");
+    config.close();
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, custom.path() });
+    plays("an explicit mpv proxy takes precedence");
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    session.url = QStringLiteral("http://127.0.0.1:%1/direct.wav").arg(proxy.server.serverPort());
+    plays("a bypassed local file plays directly");
+    require(routes->queries == 2, "the new network was queried once and explicit proxies bypassed it");
+}
 
 // Cases A, B, C and every "never" with real libmpv and a local HTTP server,
 // driven by a deterministic test clock so loaded CI machines never race it.
@@ -5580,6 +5664,7 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+    systemProxyForFilm(directory.path(), window);
     PlayerControllerTestAccess::interruptedAudio(window);
     PlayerControllerTestAccess::androidVideoFocus(window);
     RecordingSource interrupted;

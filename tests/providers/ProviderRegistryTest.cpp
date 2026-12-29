@@ -2065,10 +2065,12 @@ export function createSource(config, sourceHost) {
     refuse(unseen);
     registry.setOwnPlayerConfiguration(false);
     QNetworkProxy::setApplicationProxy({ QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), 9 });
+    HomeNetwork::networkChanged();
     const auto proxied = play(finn, QStringLiteral("http://films.evil.test/film.mp4"));
     require(!proxied->settled && lookups.isEmpty(), "nor beside one of the system's");
     refuse(proxied);
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    HomeNetwork::networkChanged();
     // The provider's own request, as from its picker.
     bool pickerSettled = false;
     registry.requestAccountOrigin(finn, QUrl("http://films.evil.test"), {}, true)

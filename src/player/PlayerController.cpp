@@ -2,6 +2,7 @@
 #include "../app/TrickplayService.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/HomeNetwork.h"
 #include "../common/TlsTrust.h"
 #include "../common/TrimHeap.h"
 #include "../diagnostics/Diagnostics.h"
@@ -269,6 +270,8 @@ namespace {
         // As an option they are printed escaped, so all of them go.
         if (const qsizetype option = text.indexOf("http-header-fields"); option >= 0)
             return text.first(option) + "http-header-fields=<redacted:credential>";
+        if (const qsizetype option = text.indexOf("http-proxy"); option >= 0)
+            return text.first(option) + "http-proxy=<redacted:credential>";
         for (const QByteArray& header : headers.split('\n')) {
             if (!header.trimmed().isEmpty())
                 text.replace(header.trimmed(), "<redacted:credential>");
@@ -1096,6 +1099,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
                 mpv_terminate_destroy(std::exchange(preparation->handle, nullptr));
             } else if (preparation->handle) {
                 preparation->metadata.transportCapabilities = parseTransportCapabilities(preparation->handle);
+                preparation->metadata.explicitProxy = !mpvString(preparation->handle, "options/http-proxy").isEmpty();
                 preparation->metadata.audioDevice = mpvString(preparation->handle, "audio-device");
                 preparation->metadata.audioSpdif = mpvString(preparation->handle, "audio-spdif");
             }
@@ -1232,7 +1236,15 @@ void PlayerController::preconnectMedia(const QUrl& origin, const QString& itemTy
 void PlayerController::connectIdleCore()
 {
     m_mediaConnectionFresh.setRemainingTime(kMediaConnectionFreshMs);
-    warmForPlay(m_idleMpvHandle, m_wantedMediaOrigin);
+    const QUrl origin = m_wantedMediaOrigin;
+    if (m_idleMpvMetadata && m_idleMpvMetadata->explicitProxy)
+        return warmForPlay(m_idleMpvHandle, origin);
+    // curl-preconnect takes only an origin. Never send a speculative direct
+    // HEAD when this address needs a proxy, or change a waiting core globally.
+    HomeNetwork::playbackProxy(origin, this, [this, origin](const QNetworkProxy& proxy) {
+        if (m_idleMpvHandle && m_wantedMediaOrigin == origin && proxy.type() == QNetworkProxy::NoProxy)
+            warmForPlay(m_idleMpvHandle, origin);
+    });
 }
 
 mpv_handle *PlayerController::takeIdleMpvHandle()
@@ -2132,6 +2144,10 @@ void PlayerController::playSession(
 {
     const quint64 generation = ++m_playGeneration;
     m_liveStreamReleased = false;
+    m_systemProxy = false;
+    // Run any PAC script alongside core and surface preparation.
+    if (isHttpUrl(session.url) && !usesUserMpvConfig())
+        HomeNetwork::playbackProxy(QUrl(session.url), this, [](const QNetworkProxy&) { });
     m_pendingTransportLoads.clear();
     m_mpvPreparationContinuation = {};
     const bool needsVideoSurface = MpvOptionProfile::needsVideoSurface(session);
@@ -2524,7 +2540,41 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
         QByteArrayLiteral("-1") };
     if (!loadFileOptions.isEmpty())
         loadCommand.append(loadFileOptions);
-    configureTransportForLoad(std::move(loadCommand));
+    routeLoad(
+        std::move(loadCommand), [this](QByteArrayList command) { configureTransportForLoad(std::move(command)); });
+}
+
+void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByteArrayList)> submit)
+{
+    if (command.first() != "loadfile" || (m_adoptedMpvMetadata && m_adoptedMpvMetadata->explicitProxy)
+        || !isHttpUrl(QString::fromUtf8(command.at(1))))
+        return submit(std::move(command));
+    const QUrl url = QUrl::fromEncoded(command.at(1));
+    HomeNetwork::playbackProxy(url, this,
+        [this, generation = m_playGeneration, command = std::move(command), submit = std::move(submit)](
+            const QNetworkProxy& proxy) mutable {
+            if (generation != m_playGeneration || !m_sessionActive || !m_mpvLifecycle.handle())
+                return;
+            if (proxy.type() != QNetworkProxy::NoProxy) {
+                QUrl endpoint;
+                endpoint.setScheme(QStringLiteral("http"));
+                endpoint.setHost(proxy.hostName());
+                endpoint.setPort(proxy.port());
+                if ((proxy.type() != QNetworkProxy::HttpProxy && proxy.type() != QNetworkProxy::HttpCachingProxy)
+                    || !endpoint.isValid() || endpoint.host().isEmpty() || !proxy.port())
+                    return failLoad(tr("Playback needs an HTTP proxy that does not require a password."));
+                // Keep the option on this entry. A playlist may mix direct and proxied files.
+                if (command.size() == 3)
+                    command.append("-1");
+                if (command.size() == 4)
+                    command.append(QByteArray());
+                if (!command.last().isEmpty())
+                    command.last() += ',';
+                command.last() += "http-proxy=" + endpoint.toEncoded();
+                m_systemProxy = true;
+            }
+            submit(std::move(command));
+        });
 }
 
 void PlayerController::configureTransportForLoad(QByteArrayList loadCommand)
@@ -2703,8 +2753,10 @@ void PlayerController::sendPlaylistEdit()
             return failLoad(tr("The local playlist contains no playable entries."));
         m_networkTimer.start();
     }
-    if (!mpvCommand(command, kPlaylistEditReply))
-        playlistEditAnswered(false);
+    routeLoad(std::move(command), [this](const QByteArrayList& routed) {
+        if (!mpvCommand(routed, kPlaylistEditReply))
+            playlistEditAnswered(false);
+    });
 }
 
 void PlayerController::playlistEditAnswered(bool accepted)
@@ -5880,6 +5932,9 @@ void PlayerController::handleMpvEvent(
                 m_errorText = endFileError == MPV_ERROR_LOADING_FAILED && !live && isHttpUrl(m_session.url)
                     ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
                     : tr("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(endFileError)));
+                if (m_systemProxy && endFileError == MPV_ERROR_LOADING_FAILED)
+                    m_errorText
+                        = tr("The film could not open through the system proxy. Check whether it requires a password.");
                 // Which stream mpv could not open is the first thing anyone
                 // reading this log wants to know.
                 qWarning() << "player: playback failed method=" << m_session.playMethod

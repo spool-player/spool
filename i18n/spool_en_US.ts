@@ -805,4 +805,15 @@
         <translation>Canceling keeps your current account active.</translation>
     </message>
 </context>
+<context>
+    <name>Spool::PlayerController</name>
+    <message>
+        <source>Playback needs an HTTP proxy that does not require a password.</source>
+        <translation>Playback needs an HTTP proxy that does not require a password.</translation>
+    </message>
+    <message>
+        <source>The film could not open through the system proxy. Check whether it requires a password.</source>
+        <translation>The film could not open through the system proxy. Check whether it requires a password.</translation>
+    </message>
+</context>
 </TS>

@@ -1,4 +1,5 @@
 #include "HomeNetwork.h"
+#include "AsyncTask.h"
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
@@ -55,13 +56,23 @@ namespace {
             || address.isInSubnet(QHostAddress(QHostAddress::AnyIPv4), 8);
     }
 
-    bool proxied(const QUrl& url)
+    struct Route {
+        QFuture<QNetworkProxy> proxy;
+        QDeadlineTimer until;
+    };
+    QHash<QUrl, Route> routes;
+    quint64 network = 0;
+
+    template <typename T, typename Callback> void whenReady(const QFuture<T>& future, QObject *context, Callback found)
     {
-        // The player's curl heeds these where Qt may not.
-        if (!qEnvironmentVariableIsEmpty("all_proxy") || !qEnvironmentVariableIsEmpty("ALL_PROXY"))
-            return true;
-        const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
-        return !proxies.isEmpty() && proxies.first().type() != QNetworkProxy::NoProxy;
+        if (future.isFinished())
+            return found(future.result());
+        auto *watcher = new QFutureWatcher<T>(context);
+        QObject::connect(watcher, &QFutureWatcherBase::finished, context, [watcher, found = std::move(found)] {
+            watcher->deleteLater();
+            found(watcher->result());
+        });
+        watcher->setFuture(future);
     }
 } // namespace
 
@@ -75,13 +86,49 @@ bool localHost(const QUrl& url)
     return address.setAddress(host) && localAddress(address);
 }
 
-QFuture<Place> locate(const QUrl& url)
+static bool environmentProxy(const QUrl& url)
 {
-    if (localHost(url))
-        return QtFuture::makeReadyValueFuture(Place::Home);
-    const QString host = plainHost(url);
-    if (QHostAddress().setAddress(host) || proxied(url))
+    // Leave curl in charge of explicit environment settings, including no_proxy.
+    const bool https = url.scheme() == QLatin1String("https");
+    return !qEnvironmentVariableIsEmpty("all_proxy") || !qEnvironmentVariableIsEmpty("ALL_PROXY")
+        || (https ? !qEnvironmentVariableIsEmpty("https_proxy") || !qEnvironmentVariableIsEmpty("HTTPS_PROXY")
+                  : !qEnvironmentVariableIsEmpty("http_proxy"));
+}
+
+static QFuture<QNetworkProxy> proxyFor(const QUrl& url)
+{
+    QMutexLocker locker(&mutex);
+    const auto known = routes.constFind(url);
+    if (known != routes.cend() && !known->until.hasExpired())
+        return known->proxy;
+    auto future = Async::background([url, revision = network] {
+        const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
+        const auto proxy = proxies.value(0, QNetworkProxy::NoProxy);
+        QMutexLocker lock(&mutex);
+        if (revision != network || !proxy.user().isEmpty() || !proxy.password().isEmpty())
+            return QNetworkProxy(QNetworkProxy::DefaultProxy);
+        return proxy;
+    });
+    if (routes.size() >= 256)
+        routes.clear();
+    routes.insert(url, { future, QDeadlineTimer(60000) });
+    return future;
+}
+
+void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetworkProxy)> found)
+{
+    if (environmentProxy(url))
+        return found(QNetworkProxy::NoProxy);
+    whenReady(proxyFor(url), context, std::move(found));
+}
+
+static QFuture<Place> resolve(const QUrl& url, const QNetworkProxy& proxy)
+{
+    if (proxy.type() == QNetworkProxy::DefaultProxy)
+        return QtFuture::makeReadyValueFuture(Place::Unknown);
+    if (proxy.type() != QNetworkProxy::NoProxy)
         return QtFuture::makeReadyValueFuture(Place::Elsewhere);
+    const QString host = plainHost(url);
     Lookup lookup;
     Pending request;
     {
@@ -124,12 +171,34 @@ QFuture<Place> locate(const QUrl& url)
     return request->future();
 }
 
+QFuture<Place> locate(const QUrl& url)
+{
+    if (localHost(url))
+        return QtFuture::makeReadyValueFuture(Place::Home);
+    if (QHostAddress().setAddress(plainHost(url)) || environmentProxy(url))
+        return QtFuture::makeReadyValueFuture(Place::Elsewhere);
+    const auto route = proxyFor(url);
+    if (route.isFinished())
+        return resolve(url, route.result());
+    auto request = std::make_shared<QPromise<Place>>();
+    request->start();
+    whenReady(route, qApp, [request, url](const QNetworkProxy& proxy) {
+        whenReady(resolve(url, proxy), qApp, [request](Place place) {
+            request->addResult(place);
+            request->finish();
+        });
+    });
+    return request->future();
+}
+
 void networkChanged()
 {
     QHash<QString, Pending> previous;
     {
         QMutexLocker locker(&mutex);
         answers.clear();
+        ++network;
+        routes.clear();
         previous.swap(pending);
     }
     for (const auto& request : std::as_const(previous)) {
@@ -155,28 +224,14 @@ bool needsCheck(const QUrl& url)
     return !approvedHosts.contains(plainHost(url));
 }
 
-// QFuture::then supports a single continuation. Each caller needs its own.
-static void locate(const QUrl& url, QObject *context, std::function<void(Place)> found)
-{
-    const auto future = locate(url);
-    if (future.isFinished())
-        return found(future.result());
-    auto *watcher = new QFutureWatcher<Place>(context);
-    QObject::connect(watcher, &QFutureWatcherBase::finished, context, [watcher, found = std::move(found)] {
-        watcher->deleteLater();
-        found(watcher->result());
-    });
-    watcher->setFuture(future);
-}
-
 void mayFetch(const QUrl& url, QObject *context, std::function<void(bool)> decide, const QUrl& from)
 {
     if (!needsCheck(url))
         return decide(true);
-    locate(url, context, [context, decide = std::move(decide), from](Place place) {
+    whenReady(locate(url), context, [context, decide = std::move(decide), from](Place place) {
         if (place != Place::Home || from.isEmpty())
             return decide(place == Place::Elsewhere);
-        locate(from, context, [decide](Place origin) { decide(origin == Place::Home); });
+        whenReady(locate(from), context, [decide](Place origin) { decide(origin == Place::Home); });
     });
 }
 
