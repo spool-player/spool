@@ -153,6 +153,7 @@ private:
         QMetaObject::invokeMethod(m_worker, std::forward<Callback>(callback), Qt::QueuedConnection);
     }
 
+    bool (*m_networkDrive)(const QString&) = nullptr;
     QThread m_thread;
     QString m_stateDirectory;
     DatabaseWorker *m_worker = nullptr;

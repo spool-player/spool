@@ -17,6 +17,7 @@
 #include <QString>
 #include <QTimer>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -39,10 +40,12 @@ class LocalProvider final : public Provider,
                             public UserItemStateSink,
                             public ArtworkSource {
     Q_OBJECT
+    Q_PROPERTY(QString folderNotice READ folderNotice NOTIFY folderNoticeChanged)
 
 public:
     LocalProvider(QString accountId, QStringList libraryRoots, QObject *parent = nullptr,
-        QVariantList downloadedFiles = {}, QString stateRoot = {});
+        QVariantList downloadedFiles = {}, QString stateRoot = {},
+        std::function<bool(const QString&)> networkDrive = {});
     ~LocalProvider() override;
 
     QString id() const override;
@@ -73,6 +76,11 @@ public:
 
     // Blocking convenience for noninteractive callers; disk work still runs on a worker.
     void scan();
+    QString folderNotice() const
+    {
+        return m_folderNotice;
+    }
+    Q_SIGNAL void folderNoticeChanged();
     Q_INVOKABLE void rescan();
     void setDownloadedFiles(QVariantList files);
     void setDownloadPicture(const QString& id, const QString& path, bool backdrop);
@@ -132,19 +140,33 @@ private:
     struct ScanResult {
         std::vector<Record> records;
         QJsonObject states;
+        QStringList missing;
+        qsizetype skipped = 0;
+        QByteArray device;
+        bool network = false;
+        bool unchanged = false;
 #ifndef Q_OS_WIN
         QStringList watchPaths;
         bool watchOverflow = false;
 #endif
     };
-    static ScanResult scanFolders(const QStringList& folders, const QVariantList& downloads, const QString& stateRoot);
+    struct FolderScan {
+        QFutureWatcher<ScanResult> *watcher = nullptr;
+        ScanResult snapshot;
+        bool pending = false;
+        bool announce = false;
+    };
+    static ScanResult scanFolders(
+        const QStringList& folders, const QVariantList& downloads, const QString& stateRoot, bool network);
     struct StateWrites;
     static void restoreState(MovieItem& item, const QJsonObject& state);
     // Watch and poll scans announce only real changes; explicit rescans always do.
     QCoro::Task<bool> ensureScanned();
     std::vector<const Record *> children(const QString& parentId, bool allEpisodes = false) const;
-    void startScan(bool announce);
-    void finishScan();
+    void startScan(bool announce, bool poll = false);
+    void scanRoot(const QString& root, bool poll);
+    void finishScan(const QString& root);
+    ScanResult combinedScan() const;
     // True when the visible library differs from the previous scan.
     bool setRecords(ScanResult result);
     void persistState(const Record& record);
@@ -162,6 +184,7 @@ private:
     QHash<QString, QPair<QString, QString>> m_latePictures;
     QString m_stateRoot;
     QString m_libraryName;
+    QString m_folderNotice;
     std::vector<Record> m_records;
     bool m_initialScanApplied = false;
     QHash<QString, size_t> m_index;
@@ -179,10 +202,10 @@ private:
     QTimer m_rescanTimer;
     QTimer m_pollTimer;
     QTimer m_saveTimer;
-    QFutureWatcher<ScanResult> *m_scanWatcher = nullptr;
+    std::function<bool(const QString&)> m_networkDrive;
+    QHash<QString, FolderScan> m_scans;
+    bool m_watchMissed = false;
     QFutureWatcher<bool> m_saveWatcher;
-    bool m_rescanPending = false;
-    bool m_announceScan = false;
     bool m_scanStarted = false;
     bool m_shutdown = false;
     Playback *m_playback = nullptr;
