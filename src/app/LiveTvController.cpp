@@ -91,8 +91,10 @@ void LiveTvController::dropAccount(const QString& accountId)
     const auto owned = [&](const MovieItem& item) { return m_ledger->owns(accountId, item.id); };
     if (owned(targetChannel()))
         cancelPending();
-    if (owned(m_previous))
+    if (owned(m_previous)) {
         m_previous = {};
+        emit hasPreviousChanged();
+    }
     if (owned(m_current)) {
         m_current = {};
         emit targetChannelChanged();
@@ -454,8 +456,12 @@ void LiveTvController::notePlaying(const MovieItem& item)
         stopAiring();
         return;
     }
-    if (!m_current.id.isEmpty() && m_current.id != item.id)
+    if (!m_current.id.isEmpty() && m_current.id != item.id) {
+        const bool first = !hasPrevious();
         m_previous = m_current;
+        if (first)
+            emit hasPreviousChanged();
+    }
     const int row = rowOf(m_channels, item.id);
     m_current = row >= 0 ? m_channels.movieAt(row) : item;
     // A newer step takes precedence. A tune may already have a fresher
@@ -606,6 +612,8 @@ bool LiveTvController::commitNumber()
         if (!match && channel.channelNumber.startsWith(prefix))
             match = &channel;
     }
+    if (!m_focusOnly && number == QStringLiteral("0") && (!match || match->channelNumber != number) && lastChannel())
+        return true;
     if (match) {
         const MovieItem channel = *match;
         if (m_focusOnly) {

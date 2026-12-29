@@ -33,6 +33,7 @@ class LiveTvController final : public QObject {
     Q_PROPERTY(bool favoritesOnly READ favoritesOnly WRITE setFavoritesOnly NOTIFY queryChanged)
     // The channel last asked for: the one being tuned, else the playing one.
     Q_PROPERTY(Spool::MovieItem targetChannel READ targetChannel NOTIFY targetChannelChanged)
+    Q_PROPERTY(bool hasPrevious READ hasPrevious NOTIFY hasPreviousChanged)
     Q_PROPERTY(QString pendingNumber READ pendingNumber NOTIFY pendingNumberChanged)
     // Where the account's guide data ends; 0 until known.
     Q_PROPERTY(qint64 guideEndMs READ guideEndMs NOTIFY guideRangeChanged)
@@ -125,6 +126,10 @@ public:
     Q_INVOKABLE void playChannelId(const QString& channelId);
     Q_INVOKABLE bool channelUp();
     Q_INVOKABLE bool channelDown();
+    bool hasPrevious() const
+    {
+        return !m_previous.id.isEmpty();
+    }
     Q_INVOKABLE bool lastChannel();
     // Channel number entry: digits gather until a pause or a unique match.
     Q_INVOKABLE void enterDigit(int digit, bool focusOnly = false);
@@ -158,6 +163,7 @@ signals:
     void loadErrorToast(const QString& message);
     void queryChanged();
     void targetChannelChanged();
+    void hasPreviousChanged();
     void pendingNumberChanged();
     void numberNotFound(const QString& number);
     void guideRangeChanged();

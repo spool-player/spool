@@ -436,6 +436,11 @@ FocusScope {
     ]
     readonly property var debugOptions: {
         const values = []
+        if (liveStream && LiveTv.hasPrevious)
+            values.push({
+                            action: "lastChannel",
+                            label: qsTr("Previous channel")
+                        })
         if (overflowUtilityActions.indexOf("queue") >= 0 && playQueue && playQueue.count > 0)
             values.push({
                             "action": "queue",
@@ -1159,6 +1164,10 @@ FocusScope {
                 "chapter": menuOrigin.chapter
             }
             menuKind = ""
+            if (action === "lastChannel" && liveStream) {
+                LiveTv.lastChannel()
+                return
+            }
             if (action === "goTo" && canSeek && !liveStream) {
                 openMenu(action, origin)
                 return

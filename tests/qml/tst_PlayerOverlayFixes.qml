@@ -355,6 +355,11 @@ TestCase {
 
     QtObject {
         id: liveTv
+        property bool hasPrevious: false
+        property int recalls: 0
+        function lastChannel() {
+            ++recalls
+        }
         property var targetChannel: ({})
         property string pendingNumber: ""
         function offers(itemId) {
@@ -548,6 +553,8 @@ TestCase {
         player.debugOsdVisible = false
         liveTv.targetChannel = ({})
         liveTv.pendingNumber = ""
+        liveTv.hasPrevious = false
+        liveTv.recalls = 0
         playQueue.count = 2
         playQueue.shuffled = false
         capabilities.groupPlayback = false
@@ -1103,6 +1110,20 @@ TestCase {
         compare(chaptersSurface.baseColor, ThemeModule.Theme.bgPanel, "chapters sheet uses opaque Theme.bgPanel")
         verify(!rectsIntersect(rectIn(hud, overlay), rectIn(chaptersSurface, overlay)), "HUD intersects Chapters sheet")
         verify(!overlay.segmentPromptVisible, "Skip intro hidden while Chapters sheet is open")
+    }
+
+    function test_previousChannelInPlayerMenu() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const previous = () => overlay.debugOptions.findIndex(o => o.action === "lastChannel")
+        player.live = true
+        compare(previous(), -1)
+        liveTv.hasPrevious = true
+        overlay.openMenu("debug")
+        verify(previous() >= 0)
+        overlay.activateMenuItem(previous())
+        compare(liveTv.recalls, 1)
+        player.live = false
+        compare(previous(), -1)
     }
 
     function test_liveSessionClearsBackButtonAndHidesDurationAndEndsAt() {
@@ -2830,6 +2851,13 @@ TestCase {
         }
 
         try {
+            player.live = true
+            liveTv.hasPrevious = true
+            for (const size of [Screens.sizes[0], Screens.sizes[2]])
+                capture("previous-" + size.name, size.width, size.height, 100, !size.touch, size.touch, ov
+                        => ov.openMenu("debug"))
+            liveTv.hasPrevious = false
+            player.live = false
             // Item 2 & 3: Touch & TV settings menus with Volume, Mute, Shuffle
             capture("menu-touch-412x915", 412, 915, 100, false, true, function (ov) {
                 player.volume = 80

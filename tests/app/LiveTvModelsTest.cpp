@@ -526,6 +526,12 @@ void channelKeysAndFavorites()
     live.commitNumber();
     settle([&] { return !live.loading(); });
     require(tuned == "3", "digits retry a missing lineup too");
+    rows.push_back(channel("a:0", "0"));
+    live.setAccountId({});
+    live.setAccountId("a");
+    settle([&] { return !live.loading(); });
+    live.enterDigit(0);
+    require(tuned == "0", "a real channel zero takes precedence over recall");
 }
 
 void playingProgramme()
@@ -773,6 +779,15 @@ void lineupZappingAndNumbers()
     settle([&] { return tuned.size() == 2; }, 10000);
     require(tuned.back() == QStringLiteral("a:ch0"), "up from the last channel wraps");
     require(live.lastChannel() && tuned.back() == QStringLiteral("a:ch0"), "last channel goes back to the one before");
+
+    tuned.clear();
+    live.enterDigit(0);
+    require(tuned.empty() && live.pendingNumber() == QStringLiteral("0"), "zero waits for more digits");
+    require(live.commitNumber() && tuned.size() == 1 && tuned.back() == QStringLiteral("a:ch0"),
+        "zero recalls the previous channel");
+    live.notePlaying(live.channels()->movieAt(0));
+    live.enterDigit(0);
+    require(live.commitNumber() && tuned.back() == QStringLiteral("a:ch219"), "zero switches back again");
 
     tuned.clear();
     live.enterDigit(1);
