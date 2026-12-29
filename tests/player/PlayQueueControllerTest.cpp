@@ -1,4 +1,5 @@
 #include "player/PlayQueueController.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "provider/PlaybackSource.h"
 
@@ -15,7 +16,6 @@
 #include <QPromise>
 #include <QRandomGenerator>
 #include <QTemporaryDir>
-#include <QThread>
 
 #include <cstdlib>
 #include <iostream>
@@ -78,12 +78,12 @@ void testPersistence()
         require(queue.next(), "shuffled queue advances before saving");
         queue.setRepeatMode(QStringLiteral("RepeatAll"));
         require(QCoro::waitFor(database.loadSettingAsync(key)).isEmpty(), "queue mutations are debounced");
-        QElapsedTimer timeout;
-        timeout.start();
-        do {
-            saved = QCoro::waitFor(database.loadSettingAsync(key));
-            QCoreApplication::processEvents();
-        } while (saved.isEmpty() && timeout.elapsed() < 5000);
+        SpoolTests::waitForCondition(
+            [&] {
+                saved = QCoro::waitFor(database.loadSettingAsync(key));
+                return !saved.isEmpty();
+            },
+            5000);
         require(!saved.isEmpty(), "debounce saves without an explicit flush");
         savedIndex = queue.currentIndex();
         savedOrder = queue.nowPlayingQueue();
@@ -485,10 +485,7 @@ void testPersistence()
             }));
         held = true;
         auto retry = racing.retryDeferredRestore(QStringLiteral("offline-account"));
-        QElapsedTimer timeout;
-        timeout.start();
-        while (!asked && timeout.elapsed() < 5000)
-            QCoreApplication::processEvents();
+        SpoolTests::waitForEvent([&] { return asked; }, 5000);
         require(asked, "the retry asks for the waiting rows");
         racing.forgetItems([&](const QString& id) { return id == entries[1].id; });
         answer.finish();
@@ -607,8 +604,7 @@ void testPersistence()
         task.then([&] { finished = true; });
         QElapsedTimer timeout;
         timeout.start();
-        while (!requested && timeout.elapsed() < 5000)
-            QCoreApplication::processEvents();
+        SpoolTests::waitForEvent([&] { return requested; }, 5000);
         require(requested, "restoration reaches deferred provider lookup");
         if (cancellation == 0)
             pending.clear();
@@ -620,8 +616,7 @@ void testPersistence()
             pending.discardPersistedQueue();
         promise.addResult(PlayQueueController::ResolvedItems { entries, false });
         promise.finish();
-        while (!finished && timeout.elapsed() < 5000)
-            QCoreApplication::processEvents();
+        SpoolTests::waitForEvent([&] { return finished; }, qMax(0LL, 5000 - timeout.elapsed()));
         require(finished && pending.count() == (cancellation == 1 ? 1 : 0),
             "late restoration cannot undo clear, a new local queue, group takeover or logout");
     }
@@ -680,12 +675,7 @@ public:
         const int previous = completedRequests;
         pending->addResult(episodes);
         pending->finish();
-        QElapsedTimer timer;
-        timer.start();
-        while (completedRequests == previous && timer.elapsed() < 5000) {
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-            QThread::msleep(1);
-        }
+        SpoolTests::waitForEvent([&] { return completedRequests != previous; }, 5000);
         require(completedRequests > previous, "episode context request completes");
     }
     QString requestedSeries;

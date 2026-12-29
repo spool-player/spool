@@ -1153,10 +1153,16 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         item-state-ledger tests/app/ItemStateLedgerTest.cpp
         live-tv-models tests/app/LiveTvModelsTest.cpp
         live-tv-app tests/app/LiveTvAppTest.cpp
-        app-controller tests/app/AppControllerTest.cpp
-        play-outbox tests/app/PlayOutboxTest.cpp
+        app-browse-and-queue tests/app/AppControllerTest.cpp
+        app-source-state tests/app/AppControllerTest.cpp
+        app-state-refresh tests/app/AppControllerTest.cpp
+        app-stop-and-retry tests/app/AppControllerTest.cpp
+        play-outbox-reconnect tests/app/PlayOutboxTest.cpp
+        play-outbox-history tests/app/PlayOutboxTest.cpp
+        play-outbox-shutdown tests/app/PlayOutboxTest.cpp
         playback-source-switch tests/app/PlaybackSourceSwitchTest.cpp
-        play-problem tests/app/PlayProblemTest.cpp
+        play-problem-start tests/app/PlayProblemTest.cpp
+        play-problem-recovery tests/app/PlayProblemTest.cpp
         play-problem-rules tests/app/PlayProblemRulesTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
@@ -1455,19 +1461,18 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         else()
             set(SPOOL_TRADITIONAL_PROCESSORS 1)
         endif()
-    elseif(_spool_host_cores GREATER 4)
-        set(SPOOL_TRADITIONAL_PROCESSORS 4)
+    elseif(_spool_host_cores GREATER 32)
+        set(SPOOL_TRADITIONAL_PROCESSORS 32)
     else()
         set(SPOOL_TRADITIONAL_PROCESSORS "${_spool_host_cores}")
     endif()
-    # spool-tests spawns SPOOL_TEST_WORKERS parallel child processes, so reserve
-    # its processor slots to stop CTest from oversubscribing the runner.
-    # High COST runs native unit tests first before long transport suites.
-    # The limit only ends a hang, as for the window tests. Windows needs over
-    # two minutes for app-controller on an ordinary runner.
+    # Reserve the driver's full CTest budget (at most 32 slots). The native
+    # supervisor overlaps more waiting children than there are cores.
+    # Keep COST above the transport suites so this group starts first.
+    # The limit only ends a hang, as for the window tests.
     add_test(NAME traditional-native COMMAND spool-tests --run-all --timeout-ms 600000 --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
     set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}"
-        PROCESSORS "${SPOOL_TRADITIONAL_PROCESSORS}" COST 500 TIMEOUT 0)
+        PROCESSORS "${SPOOL_TRADITIONAL_PROCESSORS}" COST 500 RUN_SERIAL TRUE TIMEOUT 0)
     add_test(NAME bundled-jellyfin-interpreter-explicit-fixture
         COMMAND spool-tests --child bundled-jellyfin-interpreter "${CMAKE_CURRENT_BINARY_DIR}/missing-contract-fixture.mjs")
     set_tests_properties(bundled-jellyfin-interpreter-explicit-fixture PROPERTIES

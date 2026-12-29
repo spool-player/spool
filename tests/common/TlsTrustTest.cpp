@@ -1,4 +1,5 @@
 #include "common/TlsTrust.h"
+#include "TestWait.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -6,7 +7,6 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -265,20 +265,15 @@ SPOOL_TEST_MAIN("tls-trust")
             QList<QNetworkReply *> replies;
             for (int i = 0; i < count; ++i)
                 replies.append(manager.get(QNetworkRequest(target)));
-            QElapsedTimer timer;
-            timer.start();
-            while (timer.elapsed() < 30'000) {
-                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                bool allDone = true;
-                for (QNetworkReply *reply : replies) {
-                    if (!reply->isFinished()) {
-                        allDone = false;
-                        break;
+            SpoolTests::waitForEvent(
+                [&] {
+                    for (QNetworkReply *reply : replies) {
+                        if (!reply->isFinished())
+                            return false;
                     }
-                }
-                if (allDone)
-                    break;
-            }
+                    return true;
+                },
+                30'000);
             for (QNetworkReply *reply : replies) {
                 require(reply->isFinished() && reply->error() != QNetworkReply::NoError,
                     "concurrent unknown TLS request fails closed");

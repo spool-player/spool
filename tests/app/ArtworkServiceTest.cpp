@@ -83,6 +83,23 @@ void renderCancellation()
     require(queue.cancel(2) && queue.empty(), "cleared IDs can be reused and the last origin removed");
 }
 
+void openingTitle()
+{
+    const auto any = [](const QString&) { return true; };
+    ArtworkRenderQueue queue;
+    queue.enqueue(poster(1, 0));
+    auto shared = poster(2, 0);
+    shared.itemIds = { QStringLiteral("episode-1"), QStringLiteral("episode-2") };
+    queue.enqueue(shared);
+    require(!queue.takeNext(any, QStringLiteral("episode-3")), "other pictures wait while a title opens");
+    queue.addItems(2, { QStringLiteral("episode-3") });
+    queue.addItems(3, { QStringLiteral("episode-3") });
+    const auto next = queue.takeNext(any, QStringLiteral("episode-3"));
+    require(next && next->requestId == 2, "a queued picture passes for a title that joined it");
+    queue.enqueue(shared);
+    require(queue.takeNext(any, QStringLiteral("episode-1")).has_value(), "a shared picture passes for each title");
+}
+
 void renderFairness()
 {
     // Compare against the previous global FIFO scan while capacities change,
@@ -636,7 +653,7 @@ void refusingServer()
 void scrollKeepsConnections()
 {
     ImageServer server;
-    server.standInForAll(500);
+    server.standInForAll(2000);
     ArtworkService service(QString(), 0, 24 * 1024 * 1024, 1, nullptr);
     const auto screen = [](int page) {
         QStringList urls;
@@ -645,9 +662,15 @@ void scrollKeepsConnections()
         return urls;
     };
     finish(request(service, { "http://distant.invalid/first.png" }));
+    // The first connection measured the distance, and what was sent within twice
+    // that is kept. The others open at once, which leaves a busy machine the time.
+    server.standInForAll(1);
     server.hold = true;
     const auto passed = request(service, screen(1));
     SpoolTests::waitUntil([&] { return server.held() == 16; }, "a screen is on its way");
+    // The server has each request before the service hears that it was sent, and
+    // until then a scroll drops it.
+    pump(5 * kLatencyMs);
     for (QQuickImageResponse *response : passed.list)
         response->cancel();
     finish(passed);
@@ -1007,6 +1030,7 @@ SPOOL_TEST_MAIN("artwork-service")
     QCoreApplication app(argc, argv);
     playbackBudget();
     renderCancellation();
+    openingTitle();
     renderFairness();
     prefetchWindow();
     deliveryTicks();

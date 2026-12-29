@@ -1,3 +1,4 @@
+#include "TestWait.h"
 #include "app/ArtworkService.h"
 #include "platform/PlatformSettingsPolicy.h"
 
@@ -6,7 +7,6 @@
 #include "TestRequire.h"
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QQuickImageResponse>
 #include <QUrl>
 #include <QUrlQuery>
@@ -171,10 +171,7 @@ SPOOL_TEST_MAIN("artwork-url")
             artwork->requestImageResponse(QString::fromLatin1(QUrl::toPercentEncoding(thumbnail)), {}));
         bool finished = false;
         QObject::connect(response.get(), &QQuickImageResponse::finished, &app, [&] { finished = true; });
-        QElapsedTimer wait;
-        wait.start();
-        while (!finished && wait.elapsed() < 5000)
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        SpoolTests::waitForEvent([&] { return finished; }, 5000);
         require(finished && response->errorString() == QStringLiteral("The local media file is unavailable"),
             QStringLiteral("local folder thumbnail URLs reach the thumbnail decoder"));
     }
@@ -189,10 +186,7 @@ SPOOL_TEST_MAIN("artwork-url")
                 artwork->requestImageResponse(QString::fromLatin1(QUrl::toPercentEncoding(blocked)), {}));
             bool finished = false;
             QObject::connect(response.get(), &QQuickImageResponse::finished, &app, [&] { finished = true; });
-            QElapsedTimer wait;
-            wait.start();
-            while (!finished && wait.elapsed() < 5000)
-                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            SpoolTests::waitForEvent([&] { return finished; }, 5000);
             require(finished && response->errorString() == QStringLiteral("Invalid artwork URL"),
                 QStringLiteral("unapproved UNC and provider-resolved UNC artwork URLs fail closed"));
         }
@@ -205,10 +199,7 @@ SPOOL_TEST_MAIN("artwork-url")
             artwork->requestImageResponse(QString::fromLatin1(QUrl::toPercentEncoding(allowedThumb)), {}));
         bool finished = false;
         QObject::connect(allowedResponse.get(), &QQuickImageResponse::finished, &app, [&] { finished = true; });
-        QElapsedTimer wait;
-        wait.start();
-        while (!finished && wait.elapsed() < 5000)
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        SpoolTests::waitForEvent([&] { return finished; }, 5000);
         require(finished && allowedResponse->errorString() == QStringLiteral("The local media file is unavailable"),
             QStringLiteral("viewer-approved UNC thumbnail URLs reach the thumbnail decoder"));
         g_source.allowedLocalArtworkUrls.clear();

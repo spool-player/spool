@@ -2,6 +2,7 @@
 #include "TestAwait.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "player/PlayQueueController.h"
@@ -11,9 +12,7 @@
 #include "provider/SourceHub.h"
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QTimer>
 
 using namespace Spool;
@@ -63,12 +62,7 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
     QObject::connect(&registry, &ProviderRegistry::accountAdded, &registry, [&](const QString& id) { accountId = id; });
     setup->complete({ { "account", QStringLiteral("fixture-user@") + serverId }, { "group", serverId },
         { "label", QStringLiteral("Fixture viewer") }, { "configuration", configuration } });
-    QElapsedTimer timeout;
-    timeout.start();
-    while ((!hub.source(accountId) || !hub.source(accountId)->ready()) && timeout.elapsed() < 10000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        QThread::msleep(2);
-    }
+    SpoolTests::waitForEvent([&] { return hub.source(accountId) && hub.source(accountId)->ready(); }, 10000);
     require(!accountId.isEmpty() && hub.source(accountId) && hub.source(accountId)->ready(),
         "open the local PMS-only source");
 
@@ -151,16 +145,13 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
         UserItemStateController itemState(&hub, hub.itemStates());
         itemState.recordPlaybackStopped(multi, multi.id, multi.runtimeTicks, true, after, 1);
         itemState.persistPlaybackWatched(multi.id, 1);
-        QElapsedTimer watchTimer;
-        watchTimer.start();
-        while (watchTimer.elapsed() < 5000) {
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-            const auto firstDetail = awaitCall("plex details(ep1)", hub.fetchItemDetails(multi.coveredItemIds[0]));
-            const auto secondDetail = awaitCall("plex details(ep2)", hub.fetchItemDetails(multi.coveredItemIds[1]));
-            if (firstDetail.played && secondDetail.played)
-                break;
-            QThread::msleep(10);
-        }
+        SpoolTests::waitForCondition(
+            [&] {
+                const auto firstDetail = awaitCall("plex details(ep1)", hub.fetchItemDetails(multi.coveredItemIds[0]));
+                const auto secondDetail = awaitCall("plex details(ep2)", hub.fetchItemDetails(multi.coveredItemIds[1]));
+                return firstDetail.played && secondDetail.played;
+            },
+            5000);
         require(awaitCall("plex details(ep1) final", hub.fetchItemDetails(multi.coveredItemIds[0])).played
                 && awaitCall("plex details(ep2) final", hub.fetchItemDetails(multi.coveredItemIds[1])).played,
             "finishing a Plex multi-episode file marks every covered episode watched");

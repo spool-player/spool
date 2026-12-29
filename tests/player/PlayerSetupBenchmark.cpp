@@ -1,5 +1,6 @@
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "platform/NativeAppWindow.h"
 #include "player/MpvVideoItem.h"
 #include "player/PlayerController.h"
@@ -17,7 +18,6 @@
 #include <QSurfaceFormat>
 #include <QSysInfo>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QTimer>
 
 #include <algorithm>
@@ -54,12 +54,7 @@ void messages(QtMsgType type, const QMessageLogContext& context, const QString& 
 
 bool waitUntil(const std::function<bool()>& ready, int timeout = 30000)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!ready() && timer.elapsed() < timeout) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
+    SpoolTests::waitForCondition(ready, timeout);
     return ready();
 }
 
