@@ -316,7 +316,7 @@ public:
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE bool forwardMpvKey(int key, int modifiers, const QString& text, bool pressed, bool repeat);
     Q_INVOKABLE void releaseMpvKeys();
-    void setPaused(bool paused);
+    Q_INVOKABLE void setPaused(bool paused);
     void pauseForInterruption();
     bool pausedForInterruption() const;
     bool takeInterruptionResume(bool permitted, bool foreground);

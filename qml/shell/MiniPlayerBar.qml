@@ -165,13 +165,21 @@ FocusScope {
         case Qt.Key_MediaNext:
             step(key === Qt.Key_MediaPrevious ? -1 : 1)
             break
+        case Qt.Key_AudioRewind:
+        case Qt.Key_AudioForward:
+            if (Shortcuts.acceptMediaKey(key))
+                skipLocalRequested(key === Qt.Key_AudioRewind ? -10 : 10)
+            break
         case Qt.Key_MediaStop:
-            stopOrClose()
+            if (Shortcuts.acceptMediaKey(key))
+                stopOrClose()
             break
         case Qt.Key_MediaPause:
         case Qt.Key_Pause:
         case Qt.Key_MediaPlay:
         case Qt.Key_Play:
+            if (!Shortcuts.acceptMediaKey(key))
+                return true
             const pause = key === Qt.Key_MediaPause || key === Qt.Key_Pause
             if (group)
                 group.requestPause(pause)
@@ -179,7 +187,8 @@ FocusScope {
                 toggle()
             break
         case Qt.Key_MediaTogglePlayPause:
-            toggle()
+            if (Shortcuts.acceptMediaKey(key))
+                toggle()
             break
         default:
             return false

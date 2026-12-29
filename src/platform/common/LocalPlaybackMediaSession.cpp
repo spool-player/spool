@@ -1,4 +1,5 @@
 #include "platform/LocalPlaybackMediaSession.h"
+#include "common/MediaKeys.h"
 
 #include "app/ArtworkService.h"
 #include "platform/PlatformApplicationServices.h"
@@ -35,8 +36,14 @@ LocalPlaybackMediaSession::LocalPlaybackMediaSession(
     , m_queue(*hooks.playQueue)
     , m_session(std::move(backend))
 {
-    connect(&m_session, &PlatformLocalMediaSession::pauseRequested, this, &LocalPlaybackMediaSession::setPaused);
-    connect(&m_session, &PlatformLocalMediaSession::stopRequested, this, [this] { m_hooks.stopPlayback(); });
+    connect(&m_session, &PlatformLocalMediaSession::pauseRequested, this, [this](bool paused) {
+        if (acceptMediaKey(paused ? Qt::Key_MediaPause : Qt::Key_MediaPlay))
+            setPaused(paused);
+    });
+    connect(&m_session, &PlatformLocalMediaSession::stopRequested, this, [this] {
+        if (acceptMediaKey(Qt::Key_MediaStop))
+            m_hooks.stopPlayback();
+    });
     connect(&m_session, &PlatformLocalMediaSession::nextRequested, this, [this] { m_hooks.playNext(); });
     connect(&m_session, &PlatformLocalMediaSession::previousRequested, this, [this] { m_hooks.playPrevious(); });
     connect(&m_session, &PlatformLocalMediaSession::seekRequested, this, [this](qint64 positionMs) {

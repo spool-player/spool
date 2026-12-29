@@ -77,6 +77,8 @@ Item {
         // These actions run on release, but their press belongs to Spool too.
         // Otherwise an unhandled press could also trigger the user's mpv binding.
         const action = Shortcuts.action(Shortcuts.Playback, key)
+        if (key === Qt.Key_AudioRewind || key === Qt.Key_AudioForward)
+            return true
         const delta = seekDelta(action)
         if (action !== Shortcuts.NoAction && action !== Shortcuts.ShowControls && delta === 0)
             return true
@@ -304,8 +306,14 @@ Item {
             overlay.toggleDebugStats()
             return true
         }
+        if (overlay.hasPlayer && (key === Qt.Key_AudioForward || key === Qt.Key_AudioRewind)) {
+            if (!repeat && overlay.canSeek && Shortcuts.acceptMediaKey(key))
+                overlay.seekRelative(seekDelta(action) * tapSeconds)
+            return true
+        }
         if (action === Shortcuts.Stop && overlay.hasPlayer) {
-            overlay.player.stopWithReason("player-q", true)
+            if (!repeat && (key !== Qt.Key_MediaStop || Shortcuts.acceptMediaKey(key)))
+                overlay.player.stopWithReason("player-q", true)
             return true
         }
         if (action === Shortcuts.PreviousItem) {
@@ -316,9 +324,15 @@ Item {
             overlay.playNext()
             return true
         }
-        if (action === Shortcuts.TogglePlayback && overlay.hasPlayer) {
-            if (!repeat) {
-                overlay.togglePlayback()
+        if (overlay.hasPlayer && (action === Shortcuts.TogglePlayback || action === Shortcuts.Play || action
+                                  === Shortcuts.Pause)) {
+            if (!repeat && Shortcuts.acceptMediaKey(key)) {
+                if (action === Shortcuts.TogglePlayback)
+                    overlay.togglePlayback()
+                else if (overlay.syncPlayActive)
+                    overlay.syncPlay.requestPause(action === Shortcuts.Pause)
+                else
+                    overlay.player.setPaused(action === Shortcuts.Pause)
                 overlay.showControls("actions")
             }
             return true

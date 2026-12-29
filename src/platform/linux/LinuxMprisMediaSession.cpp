@@ -1,4 +1,5 @@
 #include "LinuxMprisMediaSession.h"
+#include "common/MediaKeys.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -363,22 +364,22 @@ void LinuxMprisMediaSession::clear()
 }
 void LinuxMprisMediaSession::play()
 {
-    if (m_state.active)
+    if (m_state.active && acceptMediaKey(Qt::Key_MediaPlay))
         emit playRequested();
 }
 void LinuxMprisMediaSession::pause()
 {
-    if (m_state.active)
+    if (m_state.active && acceptMediaKey(Qt::Key_MediaPause))
         emit pauseRequested();
 }
 void LinuxMprisMediaSession::playPause()
 {
-    if (m_state.active)
+    if (m_state.active && acceptMediaKey(Qt::Key_MediaTogglePlayPause))
         emit playPauseRequested();
 }
 void LinuxMprisMediaSession::stop()
 {
-    if (m_state.active) {
+    if (m_state.active && acceptMediaKey(Qt::Key_MediaStop)) {
         emit stopRequested();
         clear();
     }
@@ -397,6 +398,8 @@ void LinuxMprisMediaSession::previous()
 void LinuxMprisMediaSession::seek(qint64 offsetUs)
 {
     if (!m_state.active || !m_state.canSeek)
+        return;
+    if (offsetUs && !acceptMediaKey(offsetUs < 0 ? Qt::Key_AudioRewind : Qt::Key_AudioForward))
         return;
     const qint64 current = position();
     const qint64 maximum = std::numeric_limits<qint64>::max();

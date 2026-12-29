@@ -38,6 +38,8 @@ public:
         MoveLeft,
         MoveRight,
         TogglePlayback,
+        Play,
+        Pause,
         SeekBackward,
         SeekForward,
         ShowControls,
@@ -87,6 +89,7 @@ public:
     static std::span<const Definition> definitions();
 
     Q_INVOKABLE Action action(Scope scope, int key, int modifiers = 0, bool textInput = false) const;
+    Q_INVOKABLE bool acceptMediaKey(int key) const;
     Q_INVOKABLE QVariantList groups() const;
 };
 
