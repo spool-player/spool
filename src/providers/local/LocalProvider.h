@@ -10,6 +10,8 @@
 #include <QCoroTask>
 
 #include <QDateTime>
+#include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QFuture>
 #include <QFutureWatcher>
 #include <QHash>
@@ -83,6 +85,7 @@ public:
     }
     Q_SIGNAL void folderNoticeChanged();
     Q_INVOKABLE void rescan();
+    void setWindowVisible(bool visible);
     void setDownloadedFiles(QVariantList files);
     void setDownloadPicture(const QString& id, const QString& path, bool backdrop);
 
@@ -155,6 +158,8 @@ private:
     struct FolderScan {
         QFutureWatcher<ScanResult> *watcher = nullptr;
         ScanResult snapshot;
+        QElapsedTimer walking;
+        QDeadlineTimer nextWalk;
         bool pending = false;
         bool announce = false;
     };
@@ -208,6 +213,7 @@ private:
     QTimer m_saveTimer;
     std::function<bool(const QString&)> m_networkDrive;
     QHash<QString, FolderScan> m_scans;
+    bool m_windowVisible = true;
     bool m_watchMissed = false;
     QFutureWatcher<bool> m_saveWatcher;
     bool m_scanStarted = false;

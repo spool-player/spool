@@ -949,8 +949,16 @@ SPOOL_TEST_MAIN("local-provider")
         writeMedia(slow + "/New.mkv");
         auto *poll = folders.findChild<QTimer *>("folderPoll");
         require(poll && QMetaObject::invokeMethod(poll, "timeout"), "poll network root");
-        waitUntil([&] { return hasTitle(rows(), "New"); }, "poll picks up remote changes without a watch");
-        require(probes == 2, "one scan per poll");
+        folders.scan(); // Finish the local mount probe.
+        require(probes == 1, "an early poll skips the network walk");
+        folders.setWindowVisible(false);
+        require(QMetaObject::invokeMethod(poll, "timeout"), "poll while minimized");
+        folders.scan();
+        require(probes == 1, "hidden window leaves the share alone");
+        folders.setWindowVisible(true);
+        folders.setWindowVisible(true);
+        waitUntil([&] { return hasTitle(rows(), "New"); }, "return picks up remote changes without a watch");
+        require(probes == 2, "one scan on return");
     }
 #ifdef Q_OS_UNIX
     {

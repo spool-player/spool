@@ -41,6 +41,12 @@ namespace Spool {
 
 namespace {
 
+    constexpr qint64 pollDelay(qint64 walkMs)
+    {
+        return std::max<qint64>(30000, 10 * walkMs);
+    }
+    static_assert(pollDelay(100) == 30000 && pollDelay(6000) == 60000);
+
     constexpr auto kLibraryId = "local";
     // Of each item's saved file. One without a version is the same format.
     constexpr int stateVersion = 1;
@@ -403,6 +409,17 @@ void LocalProvider::setDownloadPicture(const QString& id, const QString& path, b
         emit contentChanged(item);
 }
 
+void LocalProvider::setWindowVisible(bool visible)
+{
+    if (std::exchange(m_windowVisible, visible) == visible || !visible || m_shutdown)
+        return;
+    for (const auto& root : m_scans.keys()) {
+        const auto& scan = m_scans[root];
+        if (scan.snapshot.network && !scan.watcher)
+            scanRoot(root, true);
+    }
+}
+
 void LocalProvider::startScan(bool announce, bool poll)
 {
     if (m_shutdown)
@@ -415,7 +432,7 @@ void LocalProvider::startScan(bool announce, bool poll)
     for (const auto& root : m_scans.keys()) {
         auto& scan = m_scans[root];
         // Watch notifications on another root must never walk a share.
-        if (!announce && !poll && scan.snapshot.network)
+        if (!announce && scan.snapshot.network && (!poll || !m_windowVisible || !scan.nextWalk.hasExpired()))
             continue;
         scan.announce |= announce;
         if (scan.watcher) {
@@ -429,6 +446,7 @@ void LocalProvider::startScan(bool announce, bool poll)
 void LocalProvider::scanRoot(const QString& root, bool poll)
 {
     auto& scan = m_scans[root];
+    scan.walking.start();
     auto *watcher = scan.watcher = new QFutureWatcher<ScanResult>(this);
     connect(watcher, &QFutureWatcher<ScanResult>::finished, this, [this, root, watcher] {
         if (m_scans[root].watcher == watcher)
@@ -473,6 +491,8 @@ void LocalProvider::finishScan(const QString& root)
     if (m_shutdown)
         return;
     auto result = watcher->result();
+    if (result.network)
+        scan.nextWalk = QDeadlineTimer(pollDelay(scan.walking.elapsed()), Qt::PreciseTimer);
     const bool announce = std::exchange(scan.announce, false);
     const bool readyNow = m_pendingRoots.remove(root) && m_pendingRoots.isEmpty();
     if (readyNow)

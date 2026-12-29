@@ -1258,10 +1258,17 @@ int main(int argc, char **argv)
             { QStringLiteral("settings"), QStringLiteral("LocalFolders.qml") } };
         providers.addNativeModule(
             folder,
-            [](const QString& accountId, const QVariantMap& configuration, QObject *parent) -> Spool::Provider * {
-                return new Spool::LocalProvider(accountId,
-                    configuration.value(QStringLiteral("folders")).toStringList(), parent, {},
-                    Spool::localStateDirectory(Spool::persistentDataRoot(), accountId));
+            [&window](
+                const QString& accountId, const QVariantMap& configuration, QObject *parent) -> Spool::Provider * {
+                auto *local
+                    = new Spool::LocalProvider(accountId, configuration.value(QStringLiteral("folders")).toStringList(),
+                        parent, {}, Spool::localStateDirectory(Spool::persistentDataRoot(), accountId));
+                const auto visibility = [local](QWindow::Visibility state) {
+                    local->setWindowVisible(state != QWindow::Hidden && state != QWindow::Minimized);
+                };
+                QObject::connect(&window, &QWindow::visibilityChanged, local, visibility);
+                visibility(window.visibility());
+                return local;
             },
             QUrl(QStringLiteral("qrc:/qt/qml/Spool/qml/pages/")));
     }
