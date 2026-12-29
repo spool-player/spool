@@ -2,6 +2,7 @@
 
 #include "../../app/BrowseIndex.h"
 #include "../../common/AsyncTask.h"
+#include "../../common/DriveTask.h"
 #include "../../common/MediaPath.h"
 #include "../../common/NetworkDrive.h"
 #include "../../common/SavedChanges.h"
@@ -17,7 +18,6 @@
 #include <QFutureWatcher>
 #include <QJsonObject>
 #include <QMutex>
-#include <QScopeGuard>
 #include <QSet>
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
@@ -419,16 +419,9 @@ void LocalProvider::scanRoot(const QString& root, bool poll)
     // Healthy watches only need a mount check. A changed device means
     // a mount over a watched directory, which does not notify the watch.
     const auto previous = poll && !m_watchMissed && !scan.snapshot.network ? scan.snapshot.device : QByteArray();
-    watcher->setFuture(Async::background([root, previous, networkDrive = m_networkDrive, downloads = m_downloadedFiles,
-                                             stateRoot = m_stateRoot, writes = m_writes->result,
-                                             opening = !m_initialScanApplied, multiple = m_scans.size() > 1]() mutable {
-        // A blocked share must leave a worker available even on a single-core machine.
-        if (multiple)
-            QThreadPool::globalInstance()->releaseThread();
-        const auto reserve = qScopeGuard([multiple] {
-            if (multiple)
-                QThreadPool::globalInstance()->reserveThread();
-        });
+    watcher->setFuture(Async::driveTask([root, previous, networkDrive = m_networkDrive, downloads = m_downloadedFiles,
+                                            stateRoot = m_stateRoot, writes = m_writes->result,
+                                            opening = !m_initialScanApplied]() mutable {
         if (opening)
             QDir().mkpath(stateRoot);
         if (opening && writes.isValid())

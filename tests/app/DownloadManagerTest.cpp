@@ -977,6 +977,8 @@ export function createSource(config, sourceHost) {
         const auto volume = [](const QString&) {
             if (device == 3) {
                 require(QThread::currentThread() != QCoreApplication::instance()->thread(), "probe off the UI thread");
+                require(!QThreadPool::globalInstance()->contains(QThread::currentThread()),
+                    "a blocked mount cannot hold the global pool at exit");
                 probing.release();
                 answer.acquire();
             }

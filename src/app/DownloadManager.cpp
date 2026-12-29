@@ -1,6 +1,7 @@
 #include "DownloadManager.h"
 #include "../common/AsyncTask.h"
 #include "../common/ByteSize.h"
+#include "../common/DriveTask.h"
 #include "../common/HomeNetwork.h"
 #include "../common/HttpRequest.h"
 #include "../common/MediaPath.h"
@@ -389,7 +390,7 @@ QFuture<DownloadManager::Mount> DownloadManager::inspectMount(const QString& fol
         if ((job->readyToPublish || job->state == QStringLiteral("complete")) && job->received > 0)
             files.append({ job->path, job->received });
     }
-    return Async::background([folder, expected, files, choose, volume = m_volume, returning = m_away.contains(folder)] {
+    return Async::driveTask([folder, expected, files, choose, volume = m_volume, returning = m_away.contains(folder)] {
         Mount drive;
         if (volume) {
             const auto info = volume(folder);
