@@ -380,7 +380,7 @@ bool DownloadManager::needsProbe(const QString& folder) const
 
 QFuture<DownloadManager::Mount> DownloadManager::inspectMount(const QString& folder, bool choose) const
 {
-    const auto expected = m_mounts.value(folder).toString();
+    const auto remembered = m_mounts.value(folder).toString();
     QList<QPair<QString, qint64>> files;
     for (const auto& job : std::as_const(m_jobs)) {
         if (job->destination != folder)
@@ -390,47 +390,48 @@ QFuture<DownloadManager::Mount> DownloadManager::inspectMount(const QString& fol
         if ((job->readyToPublish || job->state == QStringLiteral("complete")) && job->received > 0)
             files.append({ job->path, job->received });
     }
-    return Async::driveTask([folder, expected, files, choose, volume = m_volume, returning = m_away.contains(folder)] {
-        Mount drive;
-        if (volume) {
-            const auto info = volume(folder);
-            drive.mountPoint = info.mountPoint;
-            drive.connected = info.connected;
-        } else {
-            drive.mountPoint = mountedAt(folder);
-            drive.connected = !drive.mountPoint.isEmpty();
-        }
-        if (!drive.connected)
-            return drive;
-        // A more specific mount under the chosen one (e.g. a new home
-        // partition) is fine. Keep the original mount as the boundary.
-        const auto prefix = expected.endsWith(QLatin1Char('/')) ? expected : expected + QLatin1Char('/');
-        if (choose && QFileInfo(folder).isDir()) {
-            // An explicit choice of an existing directory establishes a new boundary.
-        } else if (!expected.isEmpty() && (drive.mountPoint == expected || drive.mountPoint.startsWith(prefix))) {
-            drive.mountPoint = expected;
-        } else if (!choose || !expected.isEmpty()) {
-            // A UUID part or a finished file at its recorded size identifies
-            // the library after a move, including choices made before tracking.
-            const bool found = std::ranges::any_of(files, [](const auto& entry) {
-                const QFileInfo file(entry.first);
-                return file.isFile() && (entry.second < 0 || file.size() == entry.second);
-            });
-            if (!found && !expected.isEmpty())
-                drive.connected = false;
-            if (!found && expected.isEmpty() && !choose)
-                drive.mountPoint.clear();
-        }
-        if (returning && drive.connected) {
-            for (const auto& [path, bytes] : files) {
-                if (bytes < 0 && QFileInfo(path).isFile())
-                    drive.partSizes.insert(path, QFileInfo(path).size());
+    return Async::driveTask(
+        [folder, remembered, files, choose, volume = m_volume, returning = m_away.contains(folder)] {
+            Mount drive;
+            if (volume) {
+                const auto info = volume(folder);
+                drive.mountPoint = info.mountPoint;
+                drive.connected = info.connected;
+            } else {
+                drive.mountPoint = mountedAt(folder);
+                drive.connected = !drive.mountPoint.isEmpty();
             }
-        }
-        if (choose && drive.connected && !makeDownloadPath(folder))
-            drive.writable = false;
-        return drive;
-    });
+            if (!drive.connected)
+                return drive;
+            // Explicitly choosing an existing directory establishes a new boundary.
+            const auto expected = choose && QFileInfo(folder).isDir() ? QString() : remembered;
+            // A more specific mount under the chosen one (e.g. a new home
+            // partition) is fine. Keep the original mount as the boundary.
+            const auto prefix = expected.endsWith(QLatin1Char('/')) ? expected : expected + QLatin1Char('/');
+            if (!expected.isEmpty() && (drive.mountPoint == expected || drive.mountPoint.startsWith(prefix))) {
+                drive.mountPoint = expected;
+            } else if (!choose || !expected.isEmpty()) {
+                // A UUID part or a finished file at its recorded size identifies
+                // the library after a move, including choices made before tracking.
+                const bool found = std::ranges::any_of(files, [](const auto& entry) {
+                    const QFileInfo file(entry.first);
+                    return file.isFile() && (entry.second < 0 || file.size() == entry.second);
+                });
+                if (!found && !expected.isEmpty())
+                    drive.connected = false;
+                if (!found && expected.isEmpty() && !choose)
+                    drive.mountPoint.clear();
+            }
+            if (returning && drive.connected) {
+                for (const auto& [path, bytes] : files) {
+                    if (bytes < 0 && QFileInfo(path).isFile())
+                        drive.partSizes.insert(path, QFileInfo(path).size());
+                }
+            }
+            if (choose && drive.connected && !makeDownloadPath(folder))
+                drive.writable = false;
+            return drive;
+        });
 }
 
 QCoro::Task<void> DownloadManager::refreshDrive(QString folder)

@@ -34,6 +34,7 @@
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 #include <sys/resource.h>
 #endif
+#include <algorithm>
 #include <atomic>
 #include <clocale>
 #include <cstdio>
@@ -934,6 +935,10 @@ SPOOL_TEST_MAIN("local-provider")
         const auto rows = [&] { return QCoro::waitFor(folders.fetchLatestItems()); };
         waitUntil([&] { return entered.available() && hasTitle(rows(), "Local"); },
             "a stalled share does not hold up another folder");
+        const auto known = rows().front().id;
+        auto available = folders.fetchItemsByIds({ known });
+        require(available.isReady() && QCoro::waitFor(std::move(available)).size() == 1,
+            "known IDs do not wait for the slow root");
         auto lookup = folders.fetchItemsByIds({ "unknown" });
         const bool held = !lookup.isReady() && !folders.ready();
         auto *deadline = folders.findChild<QTimer *>("initialFolderDeadline");
