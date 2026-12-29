@@ -88,7 +88,7 @@ void PlaybackTrackState::resetForPlayback(
 int PlaybackTrackState::takeSecondarySubtitleTarget()
 {
     const auto preference = std::exchange(m_pendingSecondary, std::nullopt);
-    return preference ? m_subtitlePreferences.indexOf(*preference) : -1;
+    return preference ? PlaybackTrackParser::match(m_subtitlePreferences, *preference) : -1;
 }
 
 const QList<SeriesTrackPreference>& PlaybackTrackState::trackPreferences(TrackKind kind) const
@@ -106,7 +106,7 @@ std::optional<int> PlaybackTrackState::takeRememberedTrackTarget(TrackKind kind)
     const auto preference = std::exchange(pendingPreference(kind), std::nullopt);
     if (!preference)
         return std::nullopt;
-    const int index = trackPreferences(kind).indexOf(*preference);
+    const int index = PlaybackTrackParser::match(trackPreferences(kind), *preference);
     return index >= 0 ? std::optional<int>(index) : std::nullopt;
 }
 

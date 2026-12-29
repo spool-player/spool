@@ -70,6 +70,7 @@ public:
     // The stream a remembered choice means in these, if it is there.
     static std::optional<int> streamFor(
         const QList<MediaStreamInfo>& streams, TrackKind kind, const SeriesTrackPreference& preference);
+    static int match(const QList<SeriesTrackPreference>& tracks, const SeriesTrackPreference& wanted);
     // One key for every spelling of a language, empty without one.
     static QString languageKey(QString language);
     static bool sameLanguage(const QString& left, const QString& right);

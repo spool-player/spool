@@ -25,6 +25,9 @@ struct SeriesTrackPreference {
     QString key;
     int occurrence = 0; // One-based within the key and forced flag; zero is Subtitle Off.
     bool forced = false;
+    QString title;
+    enum Role { Commentary = 1, Description = 2, HearingImpaired = 4 };
+    int roles = 0;
     friend bool operator==(const SeriesTrackPreference&, const SeriesTrackPreference&) = default;
 };
 
