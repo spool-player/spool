@@ -1011,13 +1011,20 @@ int episodicPlaybackStartIndex(const std::vector<MovieItem>& episodes)
     const bool regular = std::any_of(episodes.begin(), episodes.end(),
         [](const MovieItem& item) { return item.seasonNumber != 0 && isPlayableItem(item); });
     const auto eligible = [regular](const MovieItem& item) { return !regular || item.seasonNumber != 0; };
+    QDateTime earliest;
     QDateTime latest;
+    bool allDatedAndWatched = true;
     int anchor = -1;
     for (int i = 0; i < int(episodes.size()); ++i) {
         const auto& item = episodes[size_t(i)];
         if (!eligible(item))
             continue;
         const auto played = QDateTime::fromString(item.datePlayed, Qt::ISODateWithMs);
+        if (isPlayableItem(item)) {
+            allDatedAndWatched &= item.played && played.isValid();
+            if (played.isValid() && (!earliest.isValid() || played < earliest))
+                earliest = played;
+        }
         if (played.isValid() && (!latest.isValid() || played >= latest)) {
             latest = played;
             anchor = i;
@@ -1045,13 +1052,16 @@ int episodicPlaybackStartIndex(const std::vector<MovieItem>& episodes)
             continue;
         if (gap < 0)
             gap = i;
-        if (i > anchor && next < 0)
+        if (i >= anchor && next < 0)
             next = i;
     }
     if (next >= 0)
         return next;
     if (gap >= 0)
         return gap;
+    // Marking a series watched can stamp each episode separately, in any order.
+    if (allDatedAndWatched && earliest.isValid() && earliest.msecsTo(latest) <= 5 * 60 * 1000)
+        return first;
     return replay >= 0 ? replay : first;
 }
 

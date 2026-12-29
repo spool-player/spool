@@ -639,6 +639,15 @@ void testEpisodePlaybackMetadata()
     MovieItem older = episode;
     older.datePlayed = "2026-10-01T12:00:00+02:00";
     require(episodicPlaybackStartIndex({ latest, older }) == 1, "a rewatch continues after the latest viewing");
+    MovieItem marked = older;
+    marked.datePlayed = "2026-10-01T10:57:30Z";
+    require(episodicPlaybackStartIndex({ latest, marked, marked }) == 0,
+        "a series marked watched in a few minutes restarts at the beginning");
+    MovieItem opened = fresh;
+    opened.datePlayed = latest.datePlayed;
+    const int third = episodicPlaybackStartIndex({ older, older, opened, fresh });
+    const int pilot = episodicPlaybackStartIndex({ opened, fresh });
+    require(third == 2 && pilot == 0, "a brief opening without a saved position keeps E3 or a new pilot next");
     latest.resumeTicks = resumableEpisode.resumeTicks;
     require(episodicPlaybackStartIndex({ older, latest }) == 1, "resume even a previously completed episode");
     latest.played = false;
