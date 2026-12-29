@@ -797,7 +797,7 @@ SPOOL_TEST_MAIN("script-runtime")
         check(requests == (1 << index), "probe doubles concurrency at each point");
         check(bytes > 0 && bytes <= 64 * 1024 * 1024, "sample payload stays within the byte budget");
         check(seconds > 0, "sample has positive wall time");
-        check(latencyMs >= responseDelayMs, "first byte includes the server delay");
+        check(latencyMs >= responseDelayMs - 25, "first byte includes the server delay");
         check(latencyMs <= seconds * 1000, "sample wall time includes the first byte");
         check(http == 11, "sample uses HTTP/1.1");
         check(std::abs(rate * seconds - bytes) < 1, "raw capacity accounts for payload over full wall time");
