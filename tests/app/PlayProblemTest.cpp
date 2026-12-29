@@ -1246,8 +1246,13 @@ void postersWaitForPlay()
         };
         const auto other = request(pictures.imageUrl({ .maxWidth = 320 }));
         const auto poster = request(art.itemUrl(film, false, 400));
-        const auto next = [&] {
-            waitUntil([&] { return pictures.server.hasPendingConnections(); }, "poster reaches the server");
+        const auto next = [&](const auto& image) {
+            // A failed download never reaches the server. Waiting on the socket alone
+            // would mistake the next poster after the pause expires for the failed one.
+            waitUntil([&] { return pictures.server.hasPendingConnections() || !image->errorString().isEmpty(); },
+                "poster reaches the server");
+            require(image->errorString().isEmpty(),
+                qPrintable(QStringLiteral("poster failed before reaching the server: ") + image->errorString()));
             auto *socket = pictures.server.nextPendingConnection();
             waitUntil([&] { return socket->canReadLine(); }, "poster requested");
             const auto line = socket->readLine();
@@ -1255,7 +1260,12 @@ void postersWaitForPlay()
             socket->disconnectFromHost();
             return line;
         };
-        require(next().startsWith("GET /400 "), "only the film poster passes while Play waits");
+        const auto first = next(poster);
+        require(!first.startsWith("HEAD "), "a media preconnect reached the poster server");
+        require(!first.startsWith("GET /320 "),
+            f.app->playbackStarting() ? "the other poster passed while Play was still starting"
+                                      : "Play ended before the film poster arrived");
+        require(first.startsWith("GET /400 "), "only the film poster passes while Play waits");
         const auto path = f.directory.filePath(QStringLiteral("local.png"));
         QImage image(4, 4, QImage::Format_RGB32);
         image.fill(Qt::black);
@@ -1266,7 +1276,7 @@ void postersWaitForPlay()
         waitUntil([&] { return ready; }, "a local poster loads during Play");
         require(local->errorString().isEmpty(), "the local poster decoded");
         const auto preview = request(QStringLiteral("spool-artwork://fixture/preview/chapter"));
-        require(next().startsWith("GET /200 "), "a chapter preview passes the waiting poster");
+        require(next(preview).startsWith("GET /200 "), "a chapter preview passes the waiting poster");
         waitUntil([&] { return f.resolves(f.den) == 1; }, "the film is opening");
         if (end == End::Cancel)
             f.app->stopPlayback();
@@ -1274,7 +1284,7 @@ void postersWaitForPlay()
         if (end == End::Silent)
             QObject::disconnect(f.player.get(), &PlayerController::playbackStateChanged, f.app.get(), nullptr);
         f.configure(f.den, "release", {});
-        require(next().startsWith("GET /320 "), "the waiting poster goes on by itself");
+        require(next(other).startsWith("GET /320 "), "the waiting poster goes on by itself");
         require(f.app->playbackStarting() == (end == End::Silent), "only a silent start outlasts the pause");
         if (end == End::Picture || end == End::Silent)
             require(f.player->playbackStarted(), "the player reached the first picture");
