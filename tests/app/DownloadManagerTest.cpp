@@ -48,6 +48,9 @@
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+#include "platform/linux/LinuxFilePermissions.h"
+#endif
 #ifdef Q_OS_LINUX
 #include <sys/inotify.h>
 #include <sys/stat.h>
@@ -437,11 +440,15 @@ SPOOL_TEST_MAIN("download-manager")
     qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
     // Mobile destinations must be an app-storage choice, not an arbitrary
     // directory. Use the real default under our isolated application data root.
-    const QString destination = root.filePath("downloads");
+    QString destination = root.filePath("downloads");
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
-    umask(0077);
-    require(QDir().mkpath(destination) && chmod(QFile::encodeName(destination).constData(), 0750) == 0,
-        "choose a group-readable download folder");
+    umask(0027);
+    Spool::LinuxFilePermissions::makePrivate();
+    const auto shared = root.filePath("group");
+    require(QDir().mkdir(shared) && chmod(QFile::encodeName(shared).constData(), 0750) == 0,
+        "choose a group-readable parent for the default download folder");
+    qputenv("SPOOL_DATA_HOME", shared.toUtf8());
+    destination = shared + "/downloads";
 #endif
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", root.filePath("credentials").toUtf8());
     const QByteArray media = readFile(SpoolTests::fixturePath("tests/media/fixtures/remux-h264.mp4"));
@@ -946,9 +953,19 @@ export function createSource(config, sourceHost) {
                 struct stat info {};
                 return stat(QFile::encodeName(path).constData(), &info) == 0 ? info.st_mode & 0777 : 0;
             };
+            const auto parent = root.filePath("public");
+            require(QDir().mkdir(parent) && chmod(QFile::encodeName(parent).constData(), 0777) == 0,
+                "make a public parent for a new download folder");
+            DownloadManager chosen(
+                &hub, root.filePath("private"), nullptr, nullptr, DownloadManager::Storage::Selectable);
+            chosen.setDestination(QUrl::fromLocalFile(parent + "/Videos/Spool"));
+            require(mode(parent) == 0777 && mode(parent + "/Videos") == 0750 && mode(parent + "/Videos/Spool") == 0750
+                    && mode(root.filePath("private")) == 0700,
+                "create download folders within the session mask");
             const QFileInfo published(manifestRow(idFor(film)).value("path").toString());
             require(mode(published.filePath()) == 0640 && mode(published.absolutePath()) == 0750
-                    && mode(destination + "/Movies") == 0750 && mode(QDir(ledger).filePath("downloads.json")) == 0600,
+                    && mode(destination) == 0750 && mode(destination + "/Movies") == 0750
+                    && mode(QDir(ledger).filePath("downloads.json")) == 0600,
                 "publish only the movie and new folders with the chosen folder's sharing permissions");
             downloads->remove(idFor(film));
         }
