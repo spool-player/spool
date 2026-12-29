@@ -28,7 +28,7 @@ namespace {
         return SourceHub::belongsTo(id, QStringLiteral("spool-downloads"));
     }
 
-    constexpr int kHomePayloadSchemaVersion = 17;
+    constexpr int kHomePayloadSchemaVersion = 18;
 
     // Cover art is square; cropping it to a poster or a thumbnail throws away
     // the edges of the artwork the way the album was meant to be seen.
@@ -143,7 +143,8 @@ namespace {
             series.title = item.seriesName.isEmpty() ? item.title : item.seriesName;
             series.posterTag = item.seriesPrimaryImageTag;
             series.itemType = QStringLiteral("Series");
-            if (numbers.size() > 1 && numbers.back() - numbers.front() + 1 == numbers.size()) {
+            if (item.seasonNumber >= 0 && numbers.size() > 1
+                && numbers.back() - numbers.front() + 1 == numbers.size()) {
                 series.episodeLabel = QStringLiteral("S%1 · E%2-E%3")
                                           .arg(item.seasonNumber, 2, 10, QLatin1Char('0'))
                                           .arg(numbers.front(), 2, 10, QLatin1Char('0'))

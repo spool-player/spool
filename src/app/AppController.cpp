@@ -2253,7 +2253,8 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
                          showToast(tr("No playable episodes are available."));
                          return;
                      }
-                     if (episodes[size_t(startIndex)].played)
+                     const auto& start = episodes[size_t(startIndex)];
+                     if (start.played && !isMeaningfulResumePosition(start.resumeTicks, start.runtimeTicks))
                          m_attempt->fromStart = true;
                      playQueuedItems(episodes, startIndex);
                  },

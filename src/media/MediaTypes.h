@@ -296,7 +296,7 @@ public:
     QString albumPrimaryImageTag;
     QString path;
     int year = 0;
-    int seasonNumber = 0;
+    int seasonNumber = -1; // Zero is an explicit season of specials.
     int episodeNumber = 0;
     int episodeNumberEnd = 0;
     QString episodeLabel;

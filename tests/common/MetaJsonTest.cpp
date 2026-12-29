@@ -634,6 +634,21 @@ void testEpisodePlaybackMetadata()
     episodes[1] = episode;
     episodes[3].played = true;
     require(episodicPlaybackStartIndex(episodes) == 1, "a finished series restarts on its first playable episode");
+    MovieItem latest = episode;
+    latest.datePlayed = "2026-10-01T11:00:00Z";
+    MovieItem older = episode;
+    older.datePlayed = "2026-10-01T12:00:00+02:00";
+    require(episodicPlaybackStartIndex({ latest, older }) == 1, "a rewatch continues after the latest viewing");
+    latest.resumeTicks = resumableEpisode.resumeTicks;
+    require(episodicPlaybackStartIndex({ older, latest }) == 1, "resume even a previously completed episode");
+    latest.played = false;
+    require(
+        episodicPlaybackStartIndex({ latest, older, fresh }) == 0, "a later mark in series order cannot hide progress");
+    MovieItem unknown;
+    unknown.id = "absolute";
+    unknown.itemType = "Episode";
+    unknown.episodeNumber = 13;
+    require(episodicPlaybackStartIndex({ episode, unknown }) == 1, "a missing season number is not a special");
     MovieItem special = fresh;
     special.seasonNumber = 0;
     require(episodicPlaybackStartIndex({ special, episode }) == 1, "a remaining special does not prevent a rewatch");

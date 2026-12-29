@@ -938,7 +938,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         item.overview = meta.value(QStringLiteral("overview")).toString();
         item.year = meta.value(QStringLiteral("year")).toInt();
         item.seriesName = meta.value(QStringLiteral("seriesName")).toString();
-        item.seasonNumber = meta.value(QStringLiteral("seasonNumber")).toInt();
+        item.seasonNumber = meta.value(QStringLiteral("seasonNumber"), -1).toInt();
         item.episodeNumber = meta.value(QStringLiteral("episodeNumber")).toInt();
         item.episodeNumberEnd = meta.value(QStringLiteral("episodeNumberEnd")).toInt();
         item.mediaFileId = meta.value(QStringLiteral("mediaFileId")).toString();
@@ -984,7 +984,9 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
                 show.item.overview = meta.value(QStringLiteral("seriesOverview")).toString();
             item.seriesPrimaryImageTag = show.item.posterTag;
             auto& season = parent(item.seasonId, QStringLiteral("Season"),
-                item.seasonNumber ? tr("Season %1").arg(item.seasonNumber) : tr("Specials"));
+                item.seasonNumber < 0   ? tr("Episodes")
+                    : item.seasonNumber ? tr("Season %1").arg(item.seasonNumber)
+                                        : tr("Specials"));
             season.parentId = item.seriesId;
             season.item.seriesId = item.seriesId;
             season.item.seriesName = item.seriesName;

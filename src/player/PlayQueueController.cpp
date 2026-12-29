@@ -931,7 +931,7 @@ bool PlayQueueController::albumInOrder() const
         if (item.itemType != QLatin1String("Audio") || item.albumId != m_entries.front().albumId)
             return false;
         if (item.episodeNumber > 0) {
-            const auto position = std::pair(item.seasonNumber, item.episodeNumber);
+            const auto position = std::pair(std::max(0, item.seasonNumber), item.episodeNumber);
             if (position <= previous)
                 return false;
             previous = position;
@@ -963,8 +963,8 @@ MovieItem PlayQueueController::nextUnplayedEpisode(const MovieItem& episode) con
     const MovieItem *successor = nullptr;
     const auto completedOrder = std::pair(episode.seasonNumber, effectiveEpisodeEnd(episode));
     for (const MovieItem& candidate : m_entries) {
-        if (candidate.itemType != QStringLiteral("Episode") || !isPlayableItem(candidate) || candidate.played
-            || candidate.seriesId != episode.seriesId || itemCoversId(episode, candidate.id)
+        if (candidate.itemType != QStringLiteral("Episode") || candidate.seasonNumber == 0 || !isPlayableItem(candidate)
+            || candidate.played || candidate.seriesId != episode.seriesId || itemCoversId(episode, candidate.id)
             || itemCoversId(candidate, episode.id) || itemsShareMediaFile(episode, candidate))
             continue;
         const auto order = std::pair(candidate.seasonNumber, candidate.episodeNumber);

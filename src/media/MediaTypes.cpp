@@ -1010,34 +1010,49 @@ int episodicPlaybackStartIndex(const std::vector<MovieItem>& episodes)
 {
     const bool regular = std::any_of(episodes.begin(), episodes.end(),
         [](const MovieItem& item) { return item.seasonNumber != 0 && isPlayableItem(item); });
-    int firstPlayable = -1;
-    int firstUnwatched = -1;
-    int next = -1;
-    int resume = -1;
-    for (int index = 0; index < static_cast<int>(episodes.size()); ++index) {
-        const MovieItem& episode = episodes[static_cast<size_t>(index)];
-        if (regular && episode.seasonNumber == 0)
+    const auto eligible = [regular](const MovieItem& item) { return !regular || item.seasonNumber != 0; };
+    QDateTime latest;
+    int anchor = -1;
+    for (int i = 0; i < int(episodes.size()); ++i) {
+        const auto& item = episodes[size_t(i)];
+        if (!eligible(item))
             continue;
-        if (episode.played)
-            next = resume = -1;
-        if (!isPlayableItem(episode))
-            continue;
-        if (firstPlayable < 0)
-            firstPlayable = index;
-        if (episode.played)
-            continue;
-        if (firstUnwatched < 0)
-            firstUnwatched = index;
-        if (next < 0)
-            next = index;
-        if (resume < 0 && isMeaningfulResumePosition(episode.resumeTicks, episode.runtimeTicks))
-            resume = index;
+        const auto played = QDateTime::fromString(item.datePlayed, Qt::ISODateWithMs);
+        if (played.isValid() && (!latest.isValid() || played >= latest)) {
+            latest = played;
+            anchor = i;
+        } else if (!latest.isValid() && item.played) {
+            anchor = i;
+        }
     }
-    if (resume >= 0)
-        return resume;
+
+    int first = -1;
+    int gap = -1;
+    int next = -1;
+    int replay = -1;
+    for (int i = 0; i < int(episodes.size()); ++i) {
+        const auto& item = episodes[size_t(i)];
+        if (!eligible(item) || !isPlayableItem(item))
+            continue;
+        if (first < 0)
+            first = i;
+        if ((i == anchor || (!latest.isValid() && i > anchor))
+            && isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks))
+            return i;
+        if (i > anchor && replay < 0)
+            replay = i;
+        if (item.played)
+            continue;
+        if (gap < 0)
+            gap = i;
+        if (i > anchor && next < 0)
+            next = i;
+    }
     if (next >= 0)
         return next;
-    return firstUnwatched >= 0 ? firstUnwatched : firstPlayable;
+    if (gap >= 0)
+        return gap;
+    return replay >= 0 ? replay : first;
 }
 
 QVariantMap formatMediaInfo(const MovieItem& item, const QString& preferredAudioLanguage)

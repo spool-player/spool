@@ -69,6 +69,7 @@ public:
     // Set where an answer is held back while something changes here: what
     // leaves SourceHub carries that change.
     ItemStateLedger *ledger = nullptr;
+    std::shared_ptr<QPromise<std::vector<MovieItem>>> pendingEpisodes;
     std::optional<std::vector<MovieItem>> episodeRows;
     bool failContext = false;
     QString scopeKey = QStringLiteral("test-scope");
@@ -169,6 +170,11 @@ public:
         Q_UNUSED(seasonId);
         if (failContext)
             throw std::runtime_error("offline");
+        if (pendingEpisodes) {
+            auto future = pendingEpisodes->future();
+            auto pending = qCoro(future);
+            co_return co_await pending.takeResult();
+        }
         if (episodeRows)
             co_return std::vector<MovieItem>(*episodeRows);
         MovieItem episode;
@@ -869,6 +875,14 @@ SPOOL_TEST_MAIN("content-model-controller")
         controller.loadDetailRows(id, type, QStringLiteral("series-1"), QStringLiteral("season-1"));
         require(waitForDetailRowsIdle(controller, 1000), "episode context did not settle");
     };
+    catalog.pendingEpisodes = std::make_shared<QPromise<std::vector<MovieItem>>>();
+    catalog.pendingEpisodes->start();
+    controller.loadDetailRows("series-1", "Series", {}, {});
+    waitUntil([&] { return !controller.detailRowsBusy(); }, "a pending Play label cannot block series actions");
+    catalog.pendingEpisodes->addResult(seasonEpisodes);
+    catalog.pendingEpisodes->finish();
+    catalog.pendingEpisodes.reset();
+    waitUntil([&] { return !controller.property("episodePlayLabel").toString().isEmpty(); }, "the label arrives later");
     loadEpisodeContext(QStringLiteral("series-1"), QStringLiteral("Series"));
     require(controller.property("episodePlayLabel").toString() == seasonEpisodes[4].playActionLabel(),
         "series Play uses the resumable episode while the row still shows seasons");

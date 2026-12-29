@@ -3394,6 +3394,22 @@ void lateAlbumTrack()
         "a song beyond the first two pages has the right neighbours");
 }
 
+void seriesRewatch()
+{
+    Fixture f;
+    f.set("m0",
+        { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", 12 }, { "played", true },
+            { "datePlayed", "2026-12-01T10:00:00Z" } });
+    f.set("m1",
+        { { "type", "Episode" }, { "seriesId", "show" }, { "episode", 13 }, { "played", true },
+            { "datePlayed", "2026-12-02T10:00:00Z" }, { "resumeTicks", "150000000" } });
+    f.app->playEpisodicContainer(f.scoped("show"));
+    waitUntil([&] { return !f.stats().value("resolved").toStringList().isEmpty(); }, "series Play asks for a stream");
+    require(
+        f.queue() == QStringList({ "m0", "m1" }) && f.stats().value("resolved").toStringList().last() == "m1@150000000",
+        "an episode without a season stays in the run and resumes on a rewatch");
+}
+
 void specialQueues()
 {
     Fixture f;
@@ -3431,6 +3447,7 @@ void appBrowseAndQueue(QGuiApplication&)
         QSqlDatabase::removeDatabase("startup-read");
     }
     specialQueues();
+    seriesRewatch();
     playlistEpisode();
     longPlaylist();
     pageBoundary(false);
