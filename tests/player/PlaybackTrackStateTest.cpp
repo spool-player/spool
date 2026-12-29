@@ -400,6 +400,10 @@ SPOOL_TEST_MAIN("playback-track-state")
     require(
         state.toggleSubtitleTarget("eng") == 2 && state.enableSubtitleTarget("eng") == 2 && !state.lastSubtitleChosen(),
         "the preferred language is an automatic choice");
+    tracks.subtitlePreferences[2].key = PlaybackTrackParser::languageKey("nor");
+    state.applyParsedTracks(tracks);
+    require(state.enableSubtitleTarget("nno") == 2 && state.enableSubtitleTarget("nob") == 2,
+        "both Norwegian standards accept generic Norwegian");
     testChapterBoundaries();
     testTrackBoundaries();
 

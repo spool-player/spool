@@ -117,8 +117,10 @@ std::optional<int> PlaybackTrackState::markedSubtitleTarget(const QString& prefe
     if (m_markedSubtitles.isEmpty() || (shown > 0 && !m_markedSubtitles.contains(shown)))
         return std::nullopt;
     const QString language = PlaybackTrackParser::languageKey(preferredLanguage);
-    const auto preferred
-        = [&](int index) { return !language.isEmpty() && m_subtitlePreferences.value(index).key == language; };
+    const auto preferred = [&](int index) {
+        return !language.isEmpty()
+            && PlaybackTrackParser::sameLanguage(m_subtitlePreferences.value(index).key, language);
+    };
     if (shown > 0 && (language.isEmpty() || preferred(shown)))
         return std::nullopt;
     const auto match = std::find_if(m_markedSubtitles.cbegin(), m_markedSubtitles.cend(), preferred);
@@ -136,7 +138,9 @@ std::optional<int> PlaybackTrackState::forcedSubtitleTarget(const QString& prefe
     const auto selected = m_subtitlePreferences.value(shown);
     const QString sound = m_audioPreferences.value(m_selectedAudioIndex).key;
     for (const QString& language : { PlaybackTrackParser::languageKey(preferredLanguage), sound }) {
-        const auto fits = [&](const SeriesTrackPreference& track) { return track.forced && track.key == language; };
+        const auto fits = [&](const SeriesTrackPreference& track) {
+            return track.forced && PlaybackTrackParser::sameLanguage(track.key, language);
+        };
         if (!isLanguage(language))
             continue;
         if (fits(selected))
@@ -276,7 +280,7 @@ std::optional<int> PlaybackTrackState::enableSubtitleTarget(const QString& langu
         return last;
     const auto key = PlaybackTrackParser::languageKey(language);
     for (int row = 1; !key.isEmpty() && row < m_subtitlePreferences.size(); ++row)
-        if (m_subtitlePreferences.at(row).key == key)
+        if (PlaybackTrackParser::sameLanguage(m_subtitlePreferences.at(row).key, key))
             return row;
     return 1;
 }

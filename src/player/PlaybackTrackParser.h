@@ -72,6 +72,7 @@ public:
         const QList<MediaStreamInfo>& streams, TrackKind kind, const SeriesTrackPreference& preference);
     // One key for every spelling of a language, empty without one.
     static QString languageKey(QString language);
+    static bool sameLanguage(const QString& left, const QString& right);
 };
 
 } // namespace Spool

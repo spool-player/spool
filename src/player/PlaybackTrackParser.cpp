@@ -249,7 +249,9 @@ namespace {
     {
         const auto tagged
             = [](const SeriesTrackPreference& track) { return track.key.startsWith(QLatin1String("lang:")); };
-        const auto same = [&](const SeriesTrackPreference& other) { return other.key == playing.key; };
+        const auto same = [&](const SeriesTrackPreference& other) {
+            return PlaybackTrackParser::sameLanguage(other.key, playing.key);
+        };
         const qsizetype matches = tagged(playing) ? std::count_if(languages.cbegin(), languages.cend(), same) : 0;
         if (matches == 1)
             return streams.at(std::find_if(languages.cbegin(), languages.cend(), same) - languages.cbegin()).index;
@@ -369,10 +371,20 @@ QString PlaybackTrackParser::languageKey(QString language)
     language = language.trimmed().toLower();
     language.replace(QLatin1Char('_'), QLatin1Char('-'));
     language = language.section(QLatin1Char('-'), 0, 0);
+    if (language == QLatin1String("nor") || language == QLatin1String("no"))
+        return QStringLiteral("lang:no");
     const auto localeLanguage = QLocale::codeToLanguage(language);
     if (localeLanguage != QLocale::AnyLanguage)
         language = QLocale::languageToCode(localeLanguage);
     return language.isEmpty() || language == QLatin1String("und") ? QString() : QStringLiteral("lang:") + language;
+}
+
+bool PlaybackTrackParser::sameLanguage(const QString& left, const QString& right)
+{
+    const auto standard
+        = [](const QString& key) { return key == QLatin1String("lang:nb") || key == QLatin1String("lang:nn"); };
+    return left == right || (left == QLatin1String("lang:no") && standard(right))
+        || (right == QLatin1String("lang:no") && standard(left));
 }
 
 ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)

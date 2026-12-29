@@ -600,6 +600,14 @@ SPOOL_TEST_MAIN("mpv-option-profile")
     }
     setlocale(LC_NUMERIC, "C");
     neighbouringSubtitles();
+    sound.mode = QStringLiteral("Always");
+    for (const auto& code : { QStringLiteral("nob"), QStringLiteral("nno") }) {
+        sound.audioLanguage = sound.language = code;
+        const auto options = MpvOptionProfile::subtitleOptions(sound, true);
+        for (const auto& name : { "alang", "slang" })
+            require(valueFor(options, name).startsWith(code.toUtf8() + ",nor"),
+                "Norwegian accepts a generic language after the preferred written standard");
+    }
     taggedQueueLevels();
     queuedToneLevels(false);
     queuedToneLevels(true);

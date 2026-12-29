@@ -1094,6 +1094,11 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const bool alwaysPlay = subtitleMode == QStringLiteral("Always");
     const bool smart = subtitleMode == QStringLiteral("Smart");
     const bool byMarks = choosesMarkedSubtitles(prefs);
+    const auto languages = [](const QString& language) {
+        // mpv equates no with nor, but keeps both written standards separate.
+        const auto code = language.trimmed().toUtf8();
+        return code == "nob" || code == "nno" || code == "nb" || code == "nn" ? code + ",nor" : code;
+    };
     const QString audioLanguage = prefs.audioLanguage.trimmed();
     const bool smartAudio = prefs.audioMode == QStringLiteral("Smart") && !audioLanguage.isEmpty();
     const auto style = subtitleTextStyle(prefs, hdrPlayback);
@@ -1104,8 +1109,8 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     std::vector<MpvOption> options {
         { "sid", !subtitlesEnabled || noSubtitles ? QByteArrayLiteral("no") : QByteArrayLiteral("auto") },
         // mpv would also show an unmarked track in this language. Spool picks among the marked ones itself.
-        { "slang", byMarks ? QByteArray() : prefs.language.toUtf8() },
-        { "alang", smartAudio ? audioLanguage.toUtf8() : QByteArray() },
+        { "slang", byMarks ? QByteArray() : languages(prefs.language) },
+        { "alang", smartAudio ? languages(audioLanguage) : QByteArray() },
         { "sub-auto", "fuzzy" },
         { "sub-visibility", mpvBool(!noSubtitles) },
         { "sub-forced-events-only", mpvBool(onlyForced) },
