@@ -1,9 +1,12 @@
 #include "StateCopy.h"
 
 #include "../app/SettingsController.h"
+#include "../app/SettingsSchema.h"
+#include "../common/StateFile.h"
 #include "DatabaseManager.h"
 
 #include <QCryptographicHash>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSqlError>
@@ -18,6 +21,8 @@ namespace {
     constexpr int MaxJson = 2 * 1024 * 1024;
     const auto Marker = u"state/tvCopy"_s;
     const auto Removed = u"providers/removed/1/"_s;
+    const auto History = u"state/history"_s;
+    const auto Tracks = u"state/tracks"_s;
     const auto SyncAccount = u"settingsSync/accountId"_s;
 
     QByteArray digest(QByteArrayView data)
@@ -71,9 +76,24 @@ namespace {
     {
         QJsonObject result;
         const auto account = rows[SyncAccount].toString();
-        const auto ledger = object(rows[u"settingsSync/state/"_s + account].toString());
+        const auto ledgerKey = u"settingsSync/state/"_s + account;
+        const auto ledger = object(rows[ledgerKey].toString());
         const auto keys = ledger["keys"].toObject();
         const auto remote = ledger["replica"]["entries"].toObject();
+        // An unsent edit needs its original stamp and the value it was
+        // compared with. Leave confirmed keys and the audio library behind.
+        QJsonObject pending, baseline;
+        for (auto it = keys.begin(); it != keys.end(); ++it) {
+            const auto *spec = findSettingSpec(it.key());
+            if (spec && spec->syncPolicy != SettingSyncPolicy::Never && it.value().toObject().contains("intent")) {
+                pending.insert(it.key(), it.value());
+                baseline.insert(it.key(), remote.value(it.key()));
+            }
+        }
+        if (!account.isEmpty() && !pending.isEmpty() && ledger["format"].toInt() == 1)
+            result.insert(ledgerKey,
+                encode({ { "format", 1 }, { "counter", ledger["counter"] }, { "keys", pending },
+                    { "replica", QJsonObject { { "format", 1 }, { "entries", baseline } } } }));
         const auto overrides = object(rows["settingsSync/overrides"].toString())[account].toObject();
         for (const auto& key : SettingsController::localSettingKeys()) {
             const auto status = keys[key].toObject();
@@ -100,10 +120,13 @@ QByteArray StateCopy::readHeader(QString& notice)
     return bytes;
 }
 
-QVariantMap StateCopy::read(QString& notice)
+QVariantMap StateCopy::read(QString& notice, const QString& expected)
 {
     const auto bytes = readHeader(notice);
     if (bytes.isEmpty())
+        return {};
+    const auto marker = QString::fromLatin1(bytes.mid(2, 32).toHex());
+    if (!expected.isEmpty() && marker != expected)
         return {};
     notice = u"Spool could not recover its saved data."_s;
     if (!bytes.startsWith("S1") || bytes.size() < 38 || bytes.size() > MaxCopy)
@@ -120,9 +143,40 @@ QVariantMap StateCopy::read(QString& notice)
     for (auto it = rows.begin(); it != rows.end(); ++it)
         if (!it.value().isString() || (it.key().startsWith(Removed) && QUuid(it.key().sliced(Removed.size())).isNull()))
             return {};
-    rows.insert(Marker, QString::fromLatin1(bytes.mid(2, 32).toHex()));
+    history = object(rows.take(History).toString());
     notice.clear();
+    if (history["version"].toInt() == 1 && !QFileInfo::exists(historyPath)) {
+        const auto file = StateFile::open(historyPath, 1);
+        if (file.status == StateFile::Status::Missing && !file.save(history))
+            notice = u"Spool could not recover its saved data."_s;
+    }
+    // A live database may have lost just the history file.
+    if (!expected.isEmpty())
+        return {};
+    tracks = QJsonDocument::fromJson(rows.take(Tracks).toString().toUtf8()).array();
+    rows.insert(Marker, marker);
     return rows.toVariantMap();
+}
+
+bool StateCopy::restoreTracks(const QSqlDatabase& database) const
+{
+    if (tracks.isEmpty())
+        return true;
+    QSqlQuery query(database);
+    if (!query.exec(u"BEGIN"_s)
+        || !query.prepare(u"INSERT INTO series_track_preferences "
+                          "(account_id,series_id,kind,track_key,occurrence,forced) VALUES (?,?,?,?,?,?)"_s))
+        return false;
+    for (const auto& value : tracks) {
+        const auto row = value.toArray();
+        if (row.size() != 6)
+            return false;
+        for (int i = 0; i < 6; ++i)
+            query.bindValue(i, row[i].toVariant());
+        if (!query.exec())
+            return false;
+    }
+    return query.exec(u"COMMIT"_s);
 }
 
 bool StateCopy::save(const QSqlDatabase& database, Save mode)
@@ -164,10 +218,56 @@ bool StateCopy::save(const QSqlDatabase& database, Save mode)
     const auto current = digest(QJsonDocument(immediate).toJson(QJsonDocument::Compact));
     if (mode == Save::Immediate && current == immediateDigest)
         return true;
+    QJsonArray selections;
+    qsizetype textSize = 0;
+    bool selectedTracks = query.exec(u"SELECT account_id,series_id,kind,track_key,occurrence,forced "
+                                     "FROM series_track_preferences ORDER BY account_id,series_id,kind"_s);
+    while (selectedTracks && query.next()) {
+        if (!live.contains(query.value(0).toString()))
+            continue;
+        QJsonArray row;
+        for (int i = 0; i < 4; ++i) {
+            const auto text = query.value(i).toString();
+            textSize += text.size();
+            row.append(text);
+        }
+        row.append(query.value(4).toInt());
+        row.append(query.value(5).toInt());
+        selections.append(row);
+        // Once the text alone exceeds the JSON budget this tier cannot fit.
+        if (textSize > MaxJson)
+            break;
+    }
+    selectedTracks = selectedTracks && !query.lastError().isValid();
+    query.finish();
+    if (!selectedTracks && mode != Save::Removal)
+        return false;
     immediateDigest = current;
     auto copy = localSettings(rows);
     for (auto it = immediate.begin(); it != immediate.end(); ++it)
         copy.insert(it.key(), it.value());
+
+    if (selectedTracks && !selections.isEmpty())
+        copy.insert(Tracks, QString::fromUtf8(QJsonDocument(selections).toJson(QJsonDocument::Compact)));
+    const auto file = StateFile::read(historyPath, 1);
+    if (file.status != StateFile::Status::Missing)
+        history = file.root;
+    if (history["version"].toInt() == 1) {
+        QJsonArray entries;
+        for (const auto& entry : history["entries"].toArray()) {
+            const auto row = entry.toObject();
+            if (!live.contains(row["accountId"].toString()))
+                continue;
+            QJsonObject saved;
+            for (const auto field : { "accountId", "itemId", "title", "series", "episode", "artworkId", "artworkTag",
+                     "positionTicks", "durationTicks", "completed", "watchedAt" })
+                saved.insert(field, row.value(field));
+            entries.append(saved);
+        }
+        history = { { "version", 1 }, { "entries", entries } };
+        if (!entries.isEmpty())
+            copy.insert(History, encode(history));
+    }
 
     // The marker belongs to the removal transaction too. If neither writing
     // nor clearing worked, the next open must retry before accepting changes.
@@ -178,10 +278,16 @@ bool StateCopy::save(const QSqlDatabase& database, Save mode)
         query.addBindValue(value);
         return query.exec();
     };
-    for (int tier = 0; valid && tier < 3; ++tier) {
-        if (tier == 1)
+    // The defaults domain can fill before we reach MaxCopy. Retry smaller
+    // snapshots there too, keeping pending plays and accounts until last.
+    for (int tier = 0; valid && tier < 5; ++tier) {
+        if (tier == 1 && copy.take(Tracks).isUndefined())
+            continue;
+        if (tier == 2 && copy.take(History).isUndefined())
+            continue;
+        if (tier == 3)
             copy = immediate;
-        else if (tier == 2)
+        else if (tier == 4)
             copy = essential;
         if (copy.isEmpty())
             break;
@@ -198,7 +304,6 @@ bool StateCopy::save(const QSqlDatabase& database, Save mode)
         if (store->write(data))
             return mark(QString::fromLatin1(hash.toHex())) && tier == 0;
         rows.remove(Marker); // The store may have accepted the bytes but failed to flush.
-        break;
     }
     if (valid && copy.isEmpty() && !rows.contains(Marker))
         return true;

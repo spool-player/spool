@@ -149,6 +149,8 @@ public:
         }
         m_copy.store = store;
         const QFileInfo cacheInfo(cachePath);
+        if (store)
+            m_copy.historyPath = cacheInfo.dir().filePath(QStringLiteral("watch-history.json"));
         const QString statePath = cacheInfo.dir().filePath(QStringLiteral("state.sqlite"));
         if (!QDir().mkpath(cacheInfo.absolutePath())) {
             qWarning() << "database: failed to create data directory for" << cachePath;
@@ -167,8 +169,13 @@ public:
         switch (state.status) {
         case StoreStatus::Ready:
             // Even a healthy database must leave a newer copy alone.
-            if (store && !missing)
-                m_copy.readHeader(m_recoveryNotice);
+            if (store && !missing) {
+                const auto marker = value(QStringLiteral("state/tvCopy")).toString();
+                if (!marker.isEmpty() && !QFileInfo::exists(m_copy.historyPath))
+                    m_copy.read(m_recoveryNotice, marker);
+                else
+                    m_copy.readHeader(m_recoveryNotice);
+            }
             // A .corrupt-* set may have been made before the last removal.
             if (!store && restoreFromBackup(statePath))
                 addNotice(QStringLiteral(
@@ -367,7 +374,8 @@ public:
             if (!query.exec()) {
                 qWarning() << "database: could not delete series track preference" << query.lastError().text();
                 stopSavingAfter(query.lastError());
-            }
+            } else if (m_copyTimer)
+                saveCopy();
             return;
         }
         query.prepare(QStringLiteral(
@@ -384,7 +392,8 @@ public:
         if (!query.exec()) {
             qWarning() << "database: could not save series track preference" << query.lastError().text();
             stopSavingAfter(query.lastError());
-        }
+        } else if (m_copyTimer)
+            saveCopy();
     }
 
     void finishAccountRemoval(const QString& id, bool removed, bool done)
@@ -623,8 +632,9 @@ private:
     void saveCopy(StateCopy::Save mode = StateCopy::Save::All)
     {
         m_copyTimer->stop();
-        m_copyDirty = mode == StateCopy::Save::Immediate;
-        if (!m_copy.save(m_database, mode) && !std::exchange(m_copy.warned, true)) {
+        const bool saved = m_copy.save(m_database, mode);
+        m_copyDirty = !saved || mode == StateCopy::Save::Immediate;
+        if (!saved && !std::exchange(m_copy.warned, true)) {
             const auto warning = QStringLiteral("Spool could not keep a complete copy of your data outside the cache.");
             if (m_initialized)
                 emit savingStopped(warning);
@@ -1197,7 +1207,7 @@ private:
         if (!staging.isValid())
             return false;
         const auto staged = staging.filePath(QStringLiteral("state.sqlite"));
-        const bool written = openState(staged).ready() && writeValues(rows);
+        const bool written = openState(staged).ready() && writeValues(rows) && m_copy.restoreTracks(m_database);
         m_database.close();
         return written && !QFileInfo::exists(staged + QStringLiteral("-wal")) && inspectState(staged).ready()
             && QFile::rename(staged, path);
@@ -1271,6 +1281,8 @@ private:
         if (state.ready() && !rows.isEmpty()) {
             if (const auto error = insertValues(rows); error.isValid())
                 return failure(error);
+            if (!m_copy.restoreTracks(m_database))
+                return { StoreStatus::Unavailable, 0, QStringLiteral("track restore failed") };
         }
         return state;
     }
@@ -1721,6 +1733,14 @@ void DatabaseManager::flush()
 {
     if (m_worker && m_thread.isRunning())
         QMetaObject::invokeMethod(m_worker, &DatabaseWorker::flushCopy, Qt::BlockingQueuedConnection);
+}
+
+void DatabaseManager::historySaved()
+{
+    invokeOnWorkerAsync([this] {
+        if (m_worker->m_copyTimer)
+            m_worker->saveCopy();
+    });
 }
 
 void DatabaseManager::setPlaybackActive(bool active)

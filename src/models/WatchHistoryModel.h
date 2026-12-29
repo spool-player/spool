@@ -54,6 +54,7 @@ public:
     }
     void setFilter(Filter filter);
     bool hasHistory() const;
+    void reload();
 
     // Only `retained` accounts add entries. Everyone's stay on disk until
     // clearAccount(): an account unknown here can be another window's.
@@ -69,6 +70,7 @@ public:
     Q_INVOKABLE void setCompleted(const QString& accountId, const QString& itemId, bool completed);
 
 signals:
+    void saved();
     void filterChanged();
     void countChanged();
     // Once, until a save works again: the changes wait for it.

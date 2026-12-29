@@ -904,6 +904,11 @@ QCoro::Task<void> AppController::initializeAsync()
         setStartupError(tr("Spool couldn’t read your saved settings. Restart Spool to try again."));
         co_return;
     }
+#ifdef Q_OS_TVOS
+    // The database worker may have restored the file after this model opened.
+    m_watchHistory.reload();
+    connect(&m_watchHistory, &WatchHistoryModel::saved, m_database, &DatabaseManager::historySaved);
+#endif
     QString deviceId = std::move(startupState.deviceId);
     if (deviceId.isEmpty()) {
         deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);

@@ -131,6 +131,7 @@ public:
     std::optional<QString> savedNow(const QString& key);
     // Returns once every write queued so far has run.
     void flush();
+    void historySaved();
 
     QCoro::Task<SeriesTrackPreferences> loadSeriesTrackPreferences(SeriesTrackScope scope);
     void saveSeriesTrackPreference(
