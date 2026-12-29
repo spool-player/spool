@@ -363,6 +363,8 @@ namespace {
             closedir(dir);
 #endif
         for (;;) {
+            if (Async::driveStopping())
+                return {};
             const QFileInfo info(folder);
             if (const auto resolved = info.canonicalFilePath(); !resolved.isEmpty()) {
                 const QStorageInfo storage(resolved);
@@ -397,6 +399,8 @@ QFuture<DownloadManager::Mount> DownloadManager::inspectMount(const QString& fol
     return Async::driveTask(
         [folder, remembered, files, choose, volume = m_volume, returning = m_away.contains(folder)] {
             Mount drive;
+            if (Async::driveStopping())
+                return drive;
             if (volume) {
                 const auto info = volume(folder);
                 drive.mountPoint = info.mountPoint;
@@ -405,7 +409,7 @@ QFuture<DownloadManager::Mount> DownloadManager::inspectMount(const QString& fol
                 drive.mountPoint = mountedAt(folder);
                 drive.connected = !drive.mountPoint.isEmpty();
             }
-            if (!drive.connected)
+            if (!drive.connected || Async::driveStopping())
                 return drive;
             // Explicitly choosing an existing directory establishes a new boundary.
             const auto expected = choose && QFileInfo(folder).isDir() ? QString() : remembered;
@@ -418,6 +422,8 @@ QFuture<DownloadManager::Mount> DownloadManager::inspectMount(const QString& fol
                 // A UUID part or a finished file at its recorded size identifies
                 // the library after a move, including choices made before tracking.
                 const bool found = std::ranges::any_of(files, [](const auto& entry) {
+                    if (Async::driveStopping())
+                        return true;
                     const QFileInfo file(entry.first);
                     return file.isFile() && (entry.second < 0 || file.size() == entry.second);
                 });
@@ -428,11 +434,13 @@ QFuture<DownloadManager::Mount> DownloadManager::inspectMount(const QString& fol
             }
             if (returning && drive.connected) {
                 for (const auto& [path, bytes] : files) {
+                    if (Async::driveStopping())
+                        return drive;
                     if (bytes < 0 && QFileInfo(path).isFile())
                         drive.partSizes.insert(path, QFileInfo(path).size());
                 }
             }
-            if (choose && drive.connected && !makeDownloadPath(folder))
+            if (choose && drive.connected && !Async::driveStopping() && !makeDownloadPath(folder))
                 drive.writable = false;
             return drive;
         });
@@ -795,11 +803,11 @@ void DownloadManager::findDocuments(const DocumentFolders& folders)
     auto *thread = QThread::create([find = m_findDocuments, tree = QUrl(folder.key()), keys, cancel, files, recheck] {
         const auto read
             = [&] { return find ? find(tree, keys) : AndroidDownloadStorage::findFiles(tree, keys, cancel.get()); };
-        *files = read();
-        if (recheck && files->isEmpty())
+        if (!Async::driveStopping())
+            *files = read();
+        if (recheck && files->isEmpty() && !Async::driveStopping())
             *files = read();
     });
-    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     connect(thread, &QThread::finished, deadline, [this, deadline, jobs = folder.value(), files] {
         if (!deadline->isActive())
             return;
@@ -813,7 +821,7 @@ void DownloadManager::findDocuments(const DocumentFolders& folders)
     });
     deadline->start(m_lookupTimeoutMs);
     m_pendingFolders.erase(folder);
-    thread->start();
+    Async::startDriveThread(thread);
 }
 
 void DownloadManager::documentsFound(const QList<std::shared_ptr<Job>>& jobs, const QHash<QString, QUrl>& files)

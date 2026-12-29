@@ -2,6 +2,7 @@
 #include "TestWait.h"
 #include "app/LocalThumbnail.h"
 #include "cache/DatabaseManager.h"
+#include "common/DriveTask.h"
 #include "provider/Catalog.h"
 #include "provider/PlaybackSource.h"
 #include "provider/Provider.h"
@@ -1165,6 +1166,22 @@ SPOOL_TEST_MAIN("local-provider")
                     { QStringLiteral("/tmp/media") }, {}),
             "a POSIX local root must not authorize a UNC host URL");
     }
+
+    // The owner can disappear with a walk still inside a mount probe.
+    QSemaphore entered;
+    std::atomic_bool stopped = false;
+    {
+        LocalProvider quitting(
+            "quit", { combined.path() }, nullptr, {}, combined.filePath("quit-state"), [&](const QString&) {
+                entered.release();
+                while (!Async::driveStopping())
+                    QThread::msleep(1);
+                stopped = true;
+                return true;
+            });
+        waitUntil([&] { return entered.available() > 0; }, "walk reached the drive");
+    }
+    require(Async::stopDriveThreads() && stopped, "quit interrupts and joins the orphaned walk");
 
     std::cout << "local provider ok\n";
     return 0;
