@@ -798,8 +798,8 @@
         <translation>The media server’s certificate could not be verified.</translation>
     </message>
     <message>
-        <source>Playback needs an HTTP proxy that does not require a password.</source>
-        <translation>Playback needs an HTTP proxy that does not require a password.</translation>
+        <source>Playback needs an HTTP or SOCKS5 proxy that does not require a password.</source>
+        <translation>Playback needs an HTTP or SOCKS5 proxy that does not require a password.</translation>
     </message>
     <message>
         <source>The film could not open through the system proxy. Check whether it requires a password.</source>

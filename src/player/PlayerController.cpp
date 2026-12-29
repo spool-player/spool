@@ -2559,12 +2559,14 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
                 return;
             if (proxy.type() != QNetworkProxy::NoProxy) {
                 QUrl endpoint;
-                endpoint.setScheme(QStringLiteral("http"));
+                const bool socks = proxy.type() == QNetworkProxy::Socks5Proxy;
+                endpoint.setScheme(socks ? QStringLiteral("socks5h") : QStringLiteral("http"));
                 endpoint.setHost(proxy.hostName());
                 endpoint.setPort(proxy.port());
-                if ((proxy.type() != QNetworkProxy::HttpProxy && proxy.type() != QNetworkProxy::HttpCachingProxy)
+                if ((!socks && proxy.type() != QNetworkProxy::HttpProxy
+                        && proxy.type() != QNetworkProxy::HttpCachingProxy)
                     || !endpoint.isValid() || endpoint.host().isEmpty() || !proxy.port())
-                    return failLoad(tr("Playback needs an HTTP proxy that does not require a password."));
+                    return failLoad(tr("Playback needs an HTTP or SOCKS5 proxy that does not require a password."));
                 // Keep the option on this entry. A playlist may mix direct and proxied files.
                 if (command.size() == 3)
                     command.append("-1");

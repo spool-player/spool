@@ -179,7 +179,7 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
     // Only complete, translated player sentences can pass the credential filter.
     if (text
             == QCoreApplication::translate(
-                "Spool::PlayerController", "Playback needs an HTTP proxy that does not require a password.")
+                "Spool::PlayerController", "Playback needs an HTTP or SOCKS5 proxy that does not require a password.")
         || text
             == QCoreApplication::translate("Spool::PlayerController",
                 "The film could not open through the system proxy. Check whether it requires a password."))

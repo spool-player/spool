@@ -2301,6 +2301,7 @@ struct FaultyOrigin {
         qint64 next;
         qint64 end;
     };
+    QByteArray socksName;
     QList<Reply> replies;
 
     explicit FaultyOrigin(const QString& path)
@@ -2316,6 +2317,24 @@ struct FaultyOrigin {
     }
     void answer(QTcpSocket *socket)
     {
+        if (socket->peek(1) == "\x05") {
+            const auto bytes = socket->peek(260);
+            if (bytes.size() < 2)
+                return;
+            if (!socket->property("socks").toBool()) {
+                if (bytes.size() < 2 + quint8(bytes[1]))
+                    return;
+                socket->read(2 + quint8(bytes[1]));
+                socket->setProperty("socks", true);
+                socket->write("\x05\x00", 2);
+            } else {
+                if (bytes.size() < 5 || bytes.size() < 7 + quint8(bytes[4]))
+                    return;
+                socksName = socket->read(7 + quint8(bytes[4])).mid(5, quint8(bytes[4]));
+                socket->write("\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x50", 10);
+            }
+            return;
+        }
         const QByteArray request = socket->readAll();
         const qsizetype range = request.toLower().indexOf("range: bytes=");
         const QList<QByteArray> bounds
@@ -2447,6 +2466,12 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
         require(failure.isEmpty(), reason);
         player.stop();
     };
+    routes->proxy = { QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), proxy.server.serverPort() };
+    HomeNetwork::networkChanged();
+    plays("an unauthenticated SOCKS proxy resolves the film name and plays it");
+    require(proxy.socksName == routes->film.host().toLatin1(), "curl sends the name to SOCKS");
+    routes->proxy.setUser(QStringLiteral("private"));
+    HomeNetwork::networkChanged();
     const auto endpoint = QByteArrayLiteral("http://127.0.0.1:") + QByteArray::number(proxy.server.serverPort());
     qputenv("http_proxy", endpoint);
     plays("an explicit environment proxy takes precedence");
@@ -2461,7 +2486,7 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     session.url = QStringLiteral("http://127.0.0.1:%1/direct.wav").arg(proxy.server.serverPort());
     plays("a bypassed local file plays directly");
-    require(routes->queries == 4, "the new network was queried once and explicit proxies bypassed it");
+    require(routes->queries == 5, "the new network was queried once and explicit proxies bypassed it");
 }
 
 void untrustedFilm(const QString& directory, NativeAppWindow& window)

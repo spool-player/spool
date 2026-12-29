@@ -31,7 +31,7 @@ SPOOL_TEST_MAIN("user-error-formatter")
     QCoreApplication app(argc, argv);
     using Context = UserErrorFormatter::Context;
     for (const auto& message :
-        { QStringLiteral("Playback needs an HTTP proxy that does not require a password."),
+        { QStringLiteral("Playback needs an HTTP or SOCKS5 proxy that does not require a password."),
             QStringLiteral("The film could not open through the system proxy. Check whether it requires a password.") })
         require(UserErrorFormatter::format(message, Context::Playback) == message
                 && UserErrorFormatter::format(message) == message,
