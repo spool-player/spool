@@ -621,7 +621,7 @@ private:
             fetch->prefetch = false;
             fetch->queueId = fetch->waiters.front().requestId;
             m_renderQueue.enqueue({ fetch->queueId, fetch->url, fetch->waiters.front().queuedNs, key, fetch->headers,
-                fetch->itemId, fetch->preview });
+                fetch->itemIds, fetch->preview });
         }
         drainRender();
         drainPrefetch();
