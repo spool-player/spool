@@ -163,7 +163,8 @@ SPOOL_TEST_MAIN("remote-targets")
         const auto row = target.toMap();
         const int index = accounts.indexOf(row.value("accountId").toString());
         if (index >= 0)
-            require(row.value("detail").toString().contains(QStringLiteral("Server %1").arg(index)) == (index >= 3),
+            require(
+                row.value("detail").toString().startsWith(QStringLiteral("Server %1 · ").arg(index)) == (index >= 3),
                 "only matching device lines include the server name");
     }
     for (const auto& id : accounts)

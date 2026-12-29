@@ -417,7 +417,7 @@ void RemoteTargetsController::rebuildTargets()
         const auto detail = row.value("detail").toString();
         const auto server = servers.value(row.value("accountId").toString());
         if (!server.isEmpty() && counts.value({ row.value("name").toString(), detail }) > 1) {
-            row.insert("detail", detail + QStringLiteral(" · ") + server);
+            row.insert("detail", server + QStringLiteral(" · ") + detail);
             value = row;
         }
     }
