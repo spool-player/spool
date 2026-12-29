@@ -906,8 +906,7 @@ SPOOL_TEST_MAIN("content-model-controller")
         episode.played = true;
     catalog.episodeRows = seasonEpisodes;
     loadEpisodeContext(QStringLiteral("season-1"), QStringLiteral("Season"));
-    require(controller.detailContextInitialIndex() == 5,
-        "a completed season should begin at its last watched episode rather than wrap to the beginning");
+    require(controller.detailContextInitialIndex() == 0, "a completed season opens on its first episode");
     controller.reset();
     require(controller.detailContextInitialIndex() == 0 && controller.detailSeasons()->rowCount() == 0,
         "reset should discard both the old episode selection and its rows");

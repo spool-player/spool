@@ -633,8 +633,12 @@ void testEpisodePlaybackMetadata()
 
     episodes[1] = episode;
     episodes[3].played = true;
-    require(
-        episodicPlaybackStartIndex(episodes) == -1, "Episodic playback must not wrap after the final watched episode");
+    require(episodicPlaybackStartIndex(episodes) == 1, "a finished series restarts on its first playable episode");
+    MovieItem special = fresh;
+    special.seasonNumber = 0;
+    require(episodicPlaybackStartIndex({ special, episode }) == 1, "a remaining special does not prevent a rewatch");
+    require(episodicPlaybackStartIndex({ special }) == 0, "a season of specials plays on its own");
+    require(episodicPlaybackStartIndex({ virtualEpisode }) == -1, "missing episodes cannot start a rewatch");
 }
 
 } // namespace

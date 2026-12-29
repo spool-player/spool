@@ -135,7 +135,9 @@ void ContentModelController::loadDetailRows(
             this, m_api->fetchEpisodes(itemId, {}, DetailRowsScope), m_detailRowsGeneration, generation,
             [this, generation](const std::vector<MovieItem>& episodes) {
                 const int start = episodicPlaybackStartIndex(episodes);
-                m_episodePlayLabel = start < 0 ? QString() : episodes[size_t(start)].playActionLabel();
+                m_episodePlayLabel = start < 0 || episodes[size_t(start)].played
+                    ? QString()
+                    : episodes[size_t(start)].playActionLabel();
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
             },
@@ -157,15 +159,10 @@ void ContentModelController::loadDetailRows(
                 qInfo() << "detail rows: episodes loaded" << seriesId << episodes.size();
                 int initialIndex = episodicPlaybackStartIndex(episodes);
                 if (itemType == QStringLiteral("Season"))
-                    m_episodePlayLabel
-                        = initialIndex < 0 ? QString() : episodes[size_t(initialIndex)].playActionLabel();
-                if (initialIndex < 0) {
-                    initialIndex = 0;
-                    for (int index = 0; index < static_cast<int>(episodes.size()); ++index) {
-                        if (episodes[static_cast<size_t>(index)].played)
-                            initialIndex = index;
-                    }
-                }
+                    m_episodePlayLabel = initialIndex < 0 || episodes[size_t(initialIndex)].played
+                        ? QString()
+                        : episodes[size_t(initialIndex)].playActionLabel();
+                initialIndex = std::max(0, initialIndex);
                 if (itemType == QStringLiteral("Episode")) {
                     const auto current = std::find_if(episodes.cbegin(), episodes.cend(),
                         [&itemId](const MovieItem& episode) { return itemCoversId(episode, itemId); });

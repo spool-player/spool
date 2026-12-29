@@ -2092,12 +2092,11 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
                      const int startIndex = episodicPlaybackStartIndex(episodes);
                      if (startIndex < 0) {
                          endAttempt();
-                         const bool watchedEpisode = std::any_of(episodes.cbegin(), episodes.cend(),
-                             [](const MovieItem& episode) { return episode.played; });
-                         showToast(watchedEpisode ? tr("There is no unwatched episode after the last watched episode.")
-                                                  : tr("No playable episodes are available."));
+                         showToast(tr("No playable episodes are available."));
                          return;
                      }
+                     if (episodes[size_t(startIndex)].played)
+                         m_attempt->fromStart = true;
                      playQueuedItems(episodes, startIndex);
                  },
                  [this](const std::exception_ptr& error) {

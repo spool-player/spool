@@ -1010,6 +1010,7 @@ int episodicPlaybackStartIndex(const std::vector<MovieItem>& episodes)
 {
     const bool regular = std::any_of(episodes.begin(), episodes.end(),
         [](const MovieItem& item) { return item.seasonNumber != 0 && isPlayableItem(item); });
+    int firstPlayable = -1;
     int firstUnwatched = -1;
     int next = -1;
     int resume = -1;
@@ -1017,11 +1018,13 @@ int episodicPlaybackStartIndex(const std::vector<MovieItem>& episodes)
         const MovieItem& episode = episodes[static_cast<size_t>(index)];
         if (regular && episode.seasonNumber == 0)
             continue;
-        if (episode.played) {
+        if (episode.played)
             next = resume = -1;
-            continue;
-        }
         if (!isPlayableItem(episode))
+            continue;
+        if (firstPlayable < 0)
+            firstPlayable = index;
+        if (episode.played)
             continue;
         if (firstUnwatched < 0)
             firstUnwatched = index;
@@ -1032,7 +1035,9 @@ int episodicPlaybackStartIndex(const std::vector<MovieItem>& episodes)
     }
     if (resume >= 0)
         return resume;
-    return next >= 0 ? next : firstUnwatched;
+    if (next >= 0)
+        return next;
+    return firstUnwatched >= 0 ? firstUnwatched : firstPlayable;
 }
 
 QVariantMap formatMediaInfo(const MovieItem& item, const QString& preferredAudioLanguage)
