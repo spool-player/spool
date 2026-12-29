@@ -11,6 +11,11 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 
+#ifdef Q_OS_WIN
+#include <QTimer>
+#include <qt_windows.h>
+#endif
+
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -302,6 +307,40 @@ SPOOL_TEST_MAIN("provider-package-unpack")
     const auto installed = ProviderPackage::install(*package, root.path(), &error);
     require(installed && QFile::exists(QDir(*installed).filePath(QStringLiteral("logic/provider.mjs"))),
         "a package installs into its version directory");
+#ifdef Q_OS_WIN
+    QDir provider(root.filePath(QStringLiteral("spool.test")));
+    const QString marker = QDir(*installed).filePath(QStringLiteral("old.txt"));
+    for (bool release : { true, false }) {
+        require(QFile(marker).open(QIODevice::WriteOnly), "mark the installed copy");
+        auto staged = ProviderPackage::stage(*package, root.path(), &error);
+        require(bool(staged), "stage a replacement");
+        const auto stages = provider.entryList({ QStringLiteral(".staging-*") }, QDir::Dirs | QDir::Hidden);
+        require(stages.size() == 1, "one replacement is staged");
+        const auto path = QDir::toNativeSeparators(provider.filePath(stages.front() + QStringLiteral("/manifest.json")))
+                              .toStdWString();
+        HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        require(file != INVALID_HANDLE_VALUE, "hold a staged file without delete sharing");
+        QTimer timer;
+        timer.setSingleShot(true);
+        QObject::connect(&timer, &QTimer::timeout, [&] {
+            CloseHandle(file);
+            file = INVALID_HANDLE_VALUE;
+        });
+        if (release)
+            timer.start(200);
+        const auto result = QCoro::waitFor(ProviderPackage::activate(*staged, &error));
+        if (file != INVALID_HANDLE_VALUE)
+            CloseHandle(file);
+        require(result.has_value() == release && QFile::exists(marker) == !release,
+            "a transient lock allows replacement and a persistent lock preserves the installed copy");
+    }
+    require(provider.rename(QStringLiteral("1.0.0"), QStringLiteral(".replaced-1.0.0")),
+        "leave a backup as after an interrupted rollback");
+    require(ProviderPackage::installedVersions(root.path()).value(QStringLiteral("spool.test")) == *installed
+            && QFile::exists(marker),
+        "the next inventory restores the previous package");
+#endif
     const auto newer = ProviderPackage::read(makeZstd(makeTar(validEntries("1.1.0"))));
     const auto upgraded = ProviderPackage::install(*newer, root.path(), &error);
     require(upgraded && !QFile::exists(*installed), "installing a newer version removes the older one");

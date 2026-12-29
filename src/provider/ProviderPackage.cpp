@@ -19,6 +19,11 @@
 #include <QUrl>
 #include <QUuid>
 
+#ifdef Q_OS_WIN
+#include <QCoroTimer>
+#include <qt_windows.h>
+#endif
+
 #include <algorithm>
 #include <stdexcept>
 
@@ -251,6 +256,35 @@ namespace {
             }
         }
         return manifest;
+    }
+
+    QCoro::Task<bool> renamePackage(const QString& from, const QString& to, const std::function<bool()>& admitted)
+    {
+#ifdef Q_OS_WIN
+        const auto source = QDir::toNativeSeparators(from).toStdWString();
+        const auto target = QDir::toNativeSeparators(to).toStdWString();
+        // A scanner can hold a freshly written file without delete sharing.
+        int delay = 10;
+        int remaining = 2000;
+        while (!MoveFileW(source.c_str(), target.c_str())) {
+            const DWORD code = GetLastError();
+            if (!remaining
+                || (code != ERROR_ACCESS_DENIED && code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION)) {
+                qWarning("providers: package rename failed (Win32 error %lu)", code);
+                co_return false;
+            }
+            const int wait = std::min(delay, remaining);
+            co_await QCoro::sleepFor(std::chrono::milliseconds(wait));
+            if (admitted && !admitted())
+                co_return false;
+            remaining -= wait;
+            delay = std::min(delay * 2, 250);
+        }
+        co_return true;
+#else
+        Q_UNUSED(admitted)
+        co_return QDir().rename(from, to);
+#endif
     }
 
     bool realDirectory(const QString& path)
@@ -543,31 +577,35 @@ namespace ProviderPackage {
         return staged;
     }
 
-    std::optional<QString> activate(StagedPackage& staged, QString *error)
+    QCoro::Task<std::optional<QString>> activate(StagedPackage& staged, QString *error, std::function<bool()> admitted)
     {
         if (staged.m_path.isEmpty() || !realDirectory(staged.m_path)) {
             fail(error, QCoreApplication::translate("ProviderPackage", "Package staging is unavailable"));
-            return std::nullopt;
+            co_return std::nullopt;
         }
         const QDir providerDir(QFileInfo(staged.m_target).path());
+#ifdef Q_OS_WIN
+        const QString backup = providerDir.filePath(QStringLiteral(".replaced-") + staged.m_version);
+#else
         const QString backup
             = providerDir.filePath(QStringLiteral(".replaced-") + QUuid::createUuid().toString(QUuid::Id128));
+#endif
         const QFileInfo destination(staged.m_target);
         if (destination.isSymLink() || destination.isJunction()
             || (destination.exists() && !realDirectory(staged.m_target))) {
             fail(error, QCoreApplication::translate("ProviderPackage", "Invalid installed package directory"));
-            return std::nullopt;
+            co_return std::nullopt;
         }
         const bool replacing = destination.exists();
-        if (replacing && !QDir().rename(staged.m_target, backup)) {
+        if (replacing && !(co_await renamePackage(staged.m_target, backup, admitted))) {
             fail(error, QCoreApplication::translate("ProviderPackage", "Could not preserve the installed package"));
-            return std::nullopt;
+            co_return std::nullopt;
         }
-        if (!QDir().rename(staged.m_path, staged.m_target)) {
+        if (!(co_await renamePackage(staged.m_path, staged.m_target, admitted))) {
             if (replacing)
-                QDir().rename(backup, staged.m_target);
+                co_await renamePackage(backup, staged.m_target, {});
             fail(error, QCoreApplication::translate("ProviderPackage", "Could not activate the staged package"));
-            return std::nullopt;
+            co_return std::nullopt;
         }
         staged.m_path.clear();
         if (replacing)
@@ -578,13 +616,13 @@ namespace ProviderPackage {
             if (other != staged.m_version && validVersion(other) && realDirectory(path))
                 QDir(path).removeRecursively();
         }
-        return staged.m_target;
+        co_return staged.m_target;
     }
 
     std::optional<QString> install(const ProviderPackageContents& package, const QString& root, QString *error)
     {
         auto staged = stage(package, root, error);
-        return staged ? activate(*staged, error) : std::nullopt;
+        return staged ? QCoro::waitFor(activate(*staged, error)) : std::nullopt;
     }
 
     QMap<QString, QString> installedVersions(const QString& root)
@@ -597,7 +635,7 @@ namespace ProviderPackage {
         const QDir base(canonicalRoot);
         constexpr auto directories = QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks;
         for (const QString& id : base.entryList(directories)) {
-            const QDir providerDir(base.filePath(id));
+            QDir providerDir(base.filePath(id));
             if (!validId(id) || !realDirectory(providerDir.path()))
                 continue;
             QString newest;
@@ -606,6 +644,21 @@ namespace ProviderPackage {
                     && (newest.isEmpty() || compareVersions(version, newest) > 0))
                     newest = version;
             }
+#ifdef Q_OS_WIN
+            // A failed rollback leaves the previous copy under its versioned backup name.
+            if (newest.isEmpty()) {
+                const auto prefix = QStringLiteral(".replaced-");
+                for (const QString& backup :
+                    providerDir.entryList({ prefix + QStringLiteral("*") }, directories | QDir::Hidden)) {
+                    const QString version = backup.sliced(prefix.size());
+                    if (validVersion(version) && realDirectory(providerDir.filePath(backup))
+                        && providerDir.rename(backup, version)) {
+                        newest = version;
+                        break;
+                    }
+                }
+            }
+#endif
             if (!newest.isEmpty())
                 result.insert(id, providerDir.filePath(newest));
         }
