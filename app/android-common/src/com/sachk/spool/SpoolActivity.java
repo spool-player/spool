@@ -14,6 +14,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
@@ -28,8 +29,10 @@ import android.view.VelocityTracker;
 import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import java.io.File;
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.TreeMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -209,12 +212,55 @@ public class SpoolActivity extends QtActivity {
             && (provider.pathPermissions == null || provider.pathPermissions.length == 0);
     }
 
+    public static String removableDownloads(Context context)
+    {
+        ArrayList<String> paths = new ArrayList<>();
+        for (File folder : context.getExternalFilesDirs(null)) {
+            try {
+                if (folder != null && Environment.isExternalStorageRemovable(folder)
+                        && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(folder))
+                        && folder.canWrite())
+                    paths.add(new File(folder, "downloads").getAbsolutePath());
+            } catch (IllegalArgumentException | SecurityException unavailable) {
+                // The volume disappeared between enumeration and inspection.
+            }
+        }
+        return android.text.TextUtils.join("\n", paths);
+    }
+
+    private static String downloadParent(Uri tree)
+    {
+        return tree.getPathSegments().size() == 2 ? DocumentsContract.getTreeDocumentId(tree)
+                                                   : DocumentsContract.getDocumentId(tree);
+    }
+
+    public static void removeEmptyDownloadFolder(ContentResolver resolver, Uri folder)
+    {
+        try {
+            if (!"com.android.externalstorage.documents".equals(folder.getAuthority())
+                    || !DocumentsContract.getDocumentId(folder).startsWith("primary:"))
+                return;
+            final Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, DocumentsContract.getDocumentId(folder));
+            try (Cursor files = resolver.query(children, new String[] { DocumentsContract.Document.COLUMN_DOCUMENT_ID }, null, null, null)) {
+                if (files == null || files.moveToFirst() || files.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)
+                        || files.getExtras().containsKey(DocumentsContract.EXTRA_ERROR))
+                    return;
+            }
+            DocumentsContract.deleteDocument(resolver, folder);
+        } catch (IOException | RuntimeException unavailable) {
+            // Folder cleanup is best effort.
+        }
+    }
+
     // A storage provider can throw even for an advertised operation. Return
     // failure to the download manager without leaving an exception in JNI.
     public static Uri createDownload(ContentResolver resolver, Uri tree, String mime, String name)
     {
         try {
-            final Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+            final Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, downloadParent(tree));
+            if (name.endsWith("/"))
+                return DocumentsContract.createDocument(resolver, parent, DocumentsContract.Document.MIME_TYPE_DIR,
+                    name.substring(0, name.length() - 1));
             return DocumentsContract.createDocument(resolver, parent, mime, name);
         } catch (IOException | RuntimeException refused) {
             return null;
@@ -265,16 +311,40 @@ public class SpoolActivity extends QtActivity {
     // means the lookup was inconclusive, an empty string means no match.
     public static String[] findDownloads(ContentResolver resolver, Uri tree, String[] names, CancellationSignal cancel)
     {
+        final String[] found = listDownloads(resolver, tree, names, cancel);
+        // Only the system storage provider uses volume:path IDs. A missing
+        // movie directory is conclusive if its parent still lists successfully.
+        if (found.length == 0 || found[0] != null || !names[0].startsWith("content://")
+                || !"com.android.externalstorage.documents".equals(tree.getAuthority()))
+            return found;
+        try {
+            final String folder = downloadParent(tree);
+            final String root = DocumentsContract.getTreeDocumentId(tree);
+            final int slash = folder.lastIndexOf('/');
+            if (slash >= root.length() && folder.startsWith(root + "/")) {
+                final Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, folder.substring(0, slash));
+                final String[] entry = listDownloads(resolver, parent, new String[] { tree.toString() }, cancel);
+                if ("".equals(entry[0]))
+                    Arrays.fill(found, "");
+            }
+        } catch (RuntimeException unavailable) {
+            // The grant or the drive may be gone.
+        }
+        return found;
+    }
+
+    private static String[] listDownloads(ContentResolver resolver, Uri tree, String[] names, CancellationSignal cancel)
+    {
         final String[] found = new String[names.length];
         try {
-            final String parent = DocumentsContract.getTreeDocumentId(tree);
+            final String parent = downloadParent(tree);
             final HashMap<String, Integer> byId = new HashMap<>();
-            final HashMap<String, Integer> byName = new HashMap<>();
+            final TreeMap<String, Integer> byName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
             for (int i = 0; i < names.length; ++i) {
                 if (names[i].startsWith("content://")) {
                     final Uri uri = Uri.parse(names[i]);
                     if (!tree.getAuthority().equals(uri.getAuthority())
-                            || !parent.equals(DocumentsContract.getTreeDocumentId(uri)))
+                            || !DocumentsContract.getTreeDocumentId(tree).equals(DocumentsContract.getTreeDocumentId(uri)))
                         return found;
                     byId.put(DocumentsContract.getDocumentId(uri), i);
                 } else {
@@ -297,8 +367,9 @@ public class SpoolActivity extends QtActivity {
                     final Integer document = byId.get(key);
                     if (document != null)
                         found[document] = names[document];
-                    final Integer name = byName.get(files.getString(display));
-                    if (name != null && !DocumentsContract.Document.MIME_TYPE_DIR.equals(files.getString(mime)))
+                    final boolean directory = DocumentsContract.Document.MIME_TYPE_DIR.equals(files.getString(mime));
+                    final Integer name = byName.get(files.getString(display) + (directory ? "/" : ""));
+                    if (name != null)
                         found[name] = DocumentsContract.buildDocumentUriUsingTree(tree, key).toString();
                 }
                 final Bundle extras = files.getExtras();

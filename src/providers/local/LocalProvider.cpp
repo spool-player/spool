@@ -168,9 +168,9 @@ public:
     {
         co_return {};
     }
-    QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString) override
+    QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString id) override
     {
-        co_return {};
+        return m_provider->fetchEpisodes(id);
     }
     QCoro::Task<PlaybackReply> reportPlaybackStart(PlaybackSession, double, int, bool) override
     {
@@ -341,8 +341,25 @@ void LocalProvider::rescan()
 
 void LocalProvider::setDownloadedFiles(QVariantList files)
 {
+    m_latePictures.clear();
     m_downloadedFiles = std::move(files);
     rescan();
+}
+
+void LocalProvider::setDownloadPicture(const QString& id, const QString& path, bool backdrop)
+{
+    auto& pair = m_latePictures[id];
+    (backdrop ? pair.second : pair.first) = path;
+    QStringList changed;
+    for (auto& record : m_records) {
+        if (record.pictureId != id)
+            continue;
+        (backdrop ? record.backdrop : record.poster) = path;
+        (backdrop ? record.item.backdropTag : record.item.posterTag) = QFileInfo(path).fileName();
+        changed.append(record.item.id);
+    }
+    for (const auto& item : changed)
+        emit contentChanged(item);
 }
 
 void LocalProvider::startScan(bool announce)
@@ -397,11 +414,21 @@ void LocalProvider::finishScan()
 
 bool LocalProvider::setRecords(ScanResult result)
 {
+    for (auto& record : result.records) {
+        const auto it = m_latePictures.constFind(record.pictureId);
+        if (it == m_latePictures.cend())
+            continue;
+        if (!it->first.isEmpty())
+            record.item.posterTag = QFileInfo(record.poster = it->first).fileName();
+        if (!it->second.isEmpty())
+            record.item.backdropTag = QFileInfo(record.backdrop = it->second).fileName();
+    }
     const bool changed = !m_initialScanApplied
         || !std::equal(m_records.cbegin(), m_records.cend(), result.records.cbegin(), result.records.cend(),
             [](const Record& left, const Record& right) {
                 return left.path == right.path && left.modified == right.modified && left.item.title == right.item.title
-                    && left.item.mediaSources.front().size == right.item.mediaSources.front().size;
+                    && left.item.id == right.item.id && left.poster == right.poster && left.backdrop == right.backdrop
+                    && left.item.mediaSources.value(0).size == right.item.mediaSources.value(0).size;
             });
     m_initialScanApplied = true;
     // Mutations made while the worker scanned win over its disk snapshot.
@@ -417,6 +444,7 @@ bool LocalProvider::setRecords(ScanResult result)
             restoreState(item, m_states.value(item.id).toObject());
         m_index.insert(item.id, index);
     }
+    updateGroups();
 #ifndef Q_OS_WIN
     // Keep existing directory watches attached so platforms with asynchronous
     // watcher threads do not drop events during a rescan, while dropping stale
@@ -520,6 +548,19 @@ void LocalProvider::syncWindowsWatches()
         m_pollTimer.stop();
 }
 #endif
+
+void LocalProvider::updateGroups()
+{
+    QSet<QString> unwatched;
+    for (const Record& entry : m_records) {
+        if (!entry.path.isEmpty() && !entry.item.played)
+            unwatched << entry.parentId << entry.item.seriesId;
+    }
+    for (Record& entry : m_records) {
+        if (entry.path.isEmpty())
+            entry.item.played = !unwatched.contains(entry.item.id);
+    }
+}
 
 void LocalProvider::restoreState(MovieItem& item, const QJsonObject& state)
 {
@@ -668,6 +709,10 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
             result.records.push_back(std::move(record));
         }
     }
+    QHash<QString, Record> parents;
+    const auto groupId = [](const QString& key) {
+        return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
+    };
     QSet<QString> existing;
     for (const Record& record : result.records)
         existing.insert(record.path);
@@ -699,6 +744,62 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         item.mediaFileId = meta.value(QStringLiteral("mediaFileId")).toString();
         item.runtimeTicks = meta.value(QStringLiteral("runtimeTicks")).toLongLong();
         item.resumeTicks = meta.value(QStringLiteral("resumeTicks")).toLongLong();
+        item.album = meta.value(QStringLiteral("album")).toString();
+        item.albumArtist = meta.value(QStringLiteral("artist")).toString();
+        record.pictureId = meta.value(QStringLiteral("pictureId")).toString();
+        record.poster = file.value(QStringLiteral("poster")).toString();
+        record.backdrop = file.value(QStringLiteral("backdrop")).toString();
+        if (!record.poster.isEmpty())
+            item.posterTag = QFileInfo(record.poster).fileName();
+        if (!record.backdrop.isEmpty())
+            item.backdropTag = QFileInfo(record.backdrop).fileName();
+        const auto parent = [&](const QString& id, const QString& type, const QString& title) -> Record& {
+            auto& group = parents[id];
+            group.modified = std::max(group.modified, record.modified);
+            group.pictureId = record.pictureId;
+            group.item.id = id;
+            group.item.title = title;
+            group.item.itemType = type;
+            if (group.poster.isEmpty()) {
+                group.poster = record.poster;
+                group.item.posterTag = item.posterTag;
+            }
+            if (group.backdrop.isEmpty()) {
+                group.backdrop = record.backdrop;
+                group.item.backdropTag = item.backdropTag;
+            }
+            return group;
+        };
+        auto series = meta.value(QStringLiteral("seriesId")).toString();
+        if (series.isEmpty() && !item.seriesName.isEmpty() && meta.contains(QStringLiteral("account")))
+            series = meta.value(QStringLiteral("account")).toString() + QChar::Null + item.seriesName;
+        if (item.itemType == QStringLiteral("Episode") && !series.isEmpty()) {
+            item.seriesId = groupId(QStringLiteral("series/") + series);
+            item.seasonId = groupId(item.seriesId + QLatin1Char('/') + QString::number(item.seasonNumber));
+            record.parentId = item.seasonId;
+            auto& show = parent(item.seriesId, QStringLiteral("Series"), item.seriesName);
+            if (!show.item.year)
+                show.item.year = meta.value(QStringLiteral("seriesYear")).toInt();
+            if (show.item.overview.isEmpty())
+                show.item.overview = meta.value(QStringLiteral("seriesOverview")).toString();
+            item.seriesPrimaryImageTag = show.item.posterTag;
+            auto& season = parent(item.seasonId, QStringLiteral("Season"),
+                item.seasonNumber ? tr("Season %1").arg(item.seasonNumber) : tr("Specials"));
+            season.parentId = item.seriesId;
+            season.item.seriesId = item.seriesId;
+            season.item.seriesName = item.seriesName;
+            season.item.seasonNumber = item.seasonNumber;
+        } else if (item.itemType == QStringLiteral("Audio") && !item.album.isEmpty()) {
+            QString album = meta.value(QStringLiteral("albumId")).toString();
+            if (album.isEmpty())
+                album = meta.value(QStringLiteral("account")).toString() + QChar::Null + item.albumArtist + QChar::Null
+                    + item.album;
+            record.parentId = item.albumId = groupId(QStringLiteral("album/") + album);
+            auto& group = parent(item.albumId, QStringLiteral("MusicAlbum"), item.album);
+            group.item.albumArtist = item.albumArtist;
+            group.item.year = item.year;
+            item.albumPrimaryImageTag = group.item.posterTag;
+        }
         item.path = path;
         MediaSourceInfo source;
         source.id = item.id;
@@ -711,6 +812,8 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         result.records.push_back(std::move(record));
         existing.insert(path);
     }
+    for (auto& group : parents)
+        result.records.push_back(std::move(group));
     std::sort(result.records.begin(), result.records.end(),
         [](const Record& left, const Record& right) { return titleLess(left.item, right.item); });
     for (const Record& record : result.records) {
@@ -728,7 +831,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
 
 QString LocalProvider::libraryScopeKey() const
 {
-    return QStringLiteral("local:5:") + m_roots.join(QLatin1Char('\n'));
+    return QStringLiteral("local:6:") + m_roots.join(QLatin1Char('\n'));
 }
 
 const LocalProvider::Record *LocalProvider::record(const QString& itemId) const
@@ -743,16 +846,6 @@ LocalProvider::Record *LocalProvider::record(const QString& itemId)
     return found == m_index.cend() ? nullptr : &m_records[*found];
 }
 
-std::vector<MovieItem> LocalProvider::items(int startIndex, int limit) const
-{
-    std::vector<MovieItem> page;
-    const size_t begin = static_cast<size_t>(std::max(0, startIndex));
-    const size_t end = limit > 0 ? std::min(m_records.size(), begin + static_cast<size_t>(limit)) : m_records.size();
-    for (size_t index = begin; index < end; ++index)
-        page.push_back(m_records[index].item);
-    return page;
-}
-
 std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QVariantMap& options) const
 {
     const QStringList filters = stringListFromVariantMap(options, QStringLiteral("filters"));
@@ -761,8 +854,11 @@ std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QV
     std::vector<const Record *> selected;
     for (const Record& entry : m_records) {
         const MovieItem& item = entry.item;
+        if (!entry.parentId.isEmpty() && !types.contains(item.itemType))
+            continue;
         if ((!types.isEmpty() && !types.contains(item.itemType)
-                && !(types.contains(QStringLiteral("Video")) && item.itemType != QStringLiteral("Audio")))
+                && !(types.contains(QStringLiteral("Video")) && item.itemType != QStringLiteral("Audio")
+                    && item.itemType != QStringLiteral("MusicAlbum")))
             || (filters.contains(QStringLiteral("IsPlayed")) && !item.played)
             || (filters.contains(QStringLiteral("IsUnplayed")) && item.played)
             || (filters.contains(QStringLiteral("IsFavorite")) && !item.favorite)
@@ -821,12 +917,16 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(BrowseDescriptor des
     PagedMovieItems page;
     page.startIndex = startIndex;
     page.limit = limit;
-    // One flat library: the folder's own listing and anything that asks for
-    // its children. Every other browse shape (people, seasons, genres) has
-    // nothing behind it here.
+    if (!co_await ensureScanned())
+        co_return {};
     const bool wholeLibrary = descriptor.kind == BrowseKind::Library && descriptor.id == QLatin1String(kLibraryId);
-    if (wholeLibrary || descriptor.kind == BrowseKind::FolderChildren) {
-        const auto selected = browseRecords(queryOptions);
+    if (wholeLibrary || descriptor.kind == BrowseKind::FolderChildren || descriptor.kind == BrowseKind::SeriesSeasons
+        || descriptor.kind == BrowseKind::SeasonEpisodes) {
+        const auto selected = wholeLibrary
+                || (descriptor.kind == BrowseKind::FolderChildren
+                    && (descriptor.id == QLatin1String(kLibraryId) || !m_roots.isEmpty()))
+            ? browseRecords(queryOptions)
+            : children(descriptor.id, descriptor.kind == BrowseKind::SeasonEpisodes && descriptor.seasonId.isEmpty());
         page.totalRecordCount = static_cast<int>(selected.size());
         const int endIndex = startIndex + std::min(limit, std::max(0, page.totalRecordCount - startIndex));
         for (int index = startIndex; index < endIndex; ++index)
@@ -842,23 +942,62 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(BrowseDescriptor des
 
 QCoro::Task<MovieItem> LocalProvider::fetchItemDetails(QString itemId, QString)
 {
+    if (!co_await ensureScanned())
+        co_return {};
     if (const Record *found = record(itemId))
         co_return found->item;
     throw std::runtime_error("No such file in the library.");
 }
 
-QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchSeasons(QString, QString)
+std::vector<const LocalProvider::Record *> LocalProvider::children(const QString& id, bool allEpisodes) const
 {
-    co_return {};
+    std::vector<const Record *> rows;
+    if (id.isEmpty())
+        return rows;
+    for (const auto& entry : m_records) {
+        if (allEpisodes ? entry.item.seriesId == id && entry.item.itemType == QStringLiteral("Episode")
+                        : entry.parentId == id)
+            rows.push_back(&entry);
+    }
+    // Specials come after the seasons. What has no number stays in order of title.
+    std::stable_sort(rows.begin(), rows.end(), [](const Record *a, const Record *b) {
+        const auto key = [](const MovieItem& item) {
+            return std::tuple(
+                item.seasonNumber == 0 && !item.seasonId.isEmpty(), item.seasonNumber, item.episodeNumber);
+        };
+        return key(a->item) < key(b->item);
+    });
+    return rows;
 }
 
-QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchEpisodes(QString, QString, QString)
+QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchSeasons(QString seriesId, QString)
 {
-    co_return {};
+    if (!co_await ensureScanned())
+        co_return {};
+    std::vector<MovieItem> rows;
+    for (auto entry : children(seriesId))
+        if (entry->item.itemType == QStringLiteral("Season"))
+            rows.push_back(entry->item);
+    co_return rows;
 }
 
+QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchEpisodes(QString seriesId, QString seasonId, QString)
+{
+    if (!co_await ensureScanned())
+        co_return {};
+    std::vector<MovieItem> rows;
+    for (auto entry : children(seriesId, true))
+        if (seasonId.isEmpty() || seasonId == entry->item.seasonId)
+            rows.push_back(entry->item);
+    co_return rows;
+}
+
+// Home waits for every account, so a slow folder answers with what it has and
+// announces its first scan. Downloads are a list of known files.
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchResumeItems(int limit)
 {
+    if (m_roots.isEmpty() && !co_await ensureScanned())
+        co_return {};
     std::vector<MovieItem> resumable;
     for (const Record& entry : m_records) {
         if (entry.item.resumeTicks > 0 && !entry.item.played)
@@ -869,17 +1008,42 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchResumeItems(int limit)
     co_return resumable;
 }
 
-QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchNextUpEpisodes(int)
+QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchNextUpEpisodes(int limit)
 {
-    co_return {};
+    if (m_roots.isEmpty() && !co_await ensureScanned())
+        co_return {};
+    std::vector<MovieItem> rows;
+    for (const auto& group : m_records) {
+        if (group.item.itemType != QStringLiteral("Series"))
+            continue;
+        const MovieItem *next = nullptr;
+        for (const auto entry : children(group.item.id, true)) {
+            if (entry->item.resumeTicks > 0 && !entry->item.played) {
+                next = nullptr;
+                break;
+            }
+            if (entry->item.played)
+                next = nullptr;
+            else if (!next)
+                next = &entry->item;
+        }
+        if (next)
+            rows.push_back(*next);
+        if (limit > 0 && int(rows.size()) >= limit)
+            break;
+    }
+    co_return rows;
 }
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchLatestItems(QString, int limit)
 {
+    if (m_roots.isEmpty() && !co_await ensureScanned())
+        co_return {};
     std::vector<const Record *> byDate;
     byDate.reserve(m_records.size());
     for (const Record& entry : m_records)
-        byDate.push_back(&entry);
+        if (entry.parentId.isEmpty())
+            byDate.push_back(&entry);
     std::sort(byDate.begin(), byDate.end(),
         [](const Record *left, const Record *right) { return left->modified > right->modified; });
     std::vector<MovieItem> latest;
@@ -923,6 +1087,8 @@ QCoro::Task<std::vector<LibraryItem>> LocalProvider::fetchLibraries()
 QCoro::Task<std::vector<BrowseIndexEntry>> LocalProvider::fetchBrowseIndex(
     BrowseDescriptor descriptor, QVariantMap options, QString)
 {
+    if (!co_await ensureScanned())
+        co_return {};
     if (descriptor.kind != BrowseKind::Library || descriptor.id != QLatin1String(kLibraryId))
         co_return {};
     // The host derives row offsets from ascending letter counts, including
@@ -941,7 +1107,7 @@ QCoro::Task<std::vector<BrowseIndexEntry>> LocalProvider::fetchBrowseIndex(
 
 QCoro::Task<QVariantMap> LocalProvider::fetchLibraryFilterOptions(QString libraryId, QString)
 {
-    if (libraryId != QLatin1String(kLibraryId))
+    if (!co_await ensureScanned() || libraryId != QLatin1String(kLibraryId))
         co_return {};
     QSet<int> years;
     for (const Record& record : m_records) {
@@ -965,7 +1131,7 @@ QCoro::Task<QVariantMap> LocalProvider::fetchLibraryFilterOptions(QString librar
                     { QStringLiteral("value"), QStringLiteral("Audio") } } } } };
 }
 
-QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList itemIds)
+QCoro::Task<bool> LocalProvider::ensureScanned()
 {
     // Queue restoration can precede the first contentChanged notification.
     // Await the background scan before deciding that saved local IDs are gone.
@@ -977,11 +1143,19 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList i
             const QFuture<void> scan = m_scanWatcher->future();
             co_await scan;
             if (!guard || m_shutdown)
-                co_return std::vector<MovieItem> {};
+                co_return false;
             if (!m_initialScanApplied && m_scanWatcher && m_scanWatcher->isFinished())
                 finishScan();
+            co_return guard && !m_shutdown;
         }
     }
+    co_return !m_shutdown;
+}
+
+QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList itemIds)
+{
+    if (!co_await ensureScanned())
+        co_return {};
     std::vector<MovieItem> found;
     for (const QString& itemId : itemIds) {
         if (const Record *entry = record(itemId))
@@ -998,6 +1172,8 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItems(QString searchTer
 QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItemsInScope(
     QString searchTerm, int limit, QString, SearchTypes types)
 {
+    if (!co_await ensureScanned())
+        co_return {};
     const QString term = searchTerm.trimmed();
     std::vector<MovieItem> matches;
     for (const Record& entry : m_records) {
@@ -1012,7 +1188,16 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItemsInScope(
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchSearchSuggestions(int limit)
 {
-    co_return items(0, limit);
+    if (!co_await ensureScanned())
+        co_return {};
+    std::vector<MovieItem> suggestions;
+    for (const Record& entry : m_records) {
+        if (limit > 0 && static_cast<int>(suggestions.size()) >= limit)
+            break;
+        if (entry.parentId.isEmpty())
+            suggestions.push_back(entry.item);
+    }
+    co_return suggestions;
 }
 
 QCoro::Task<void> LocalProvider::setItemFavorite(QString itemId, bool favorite)
@@ -1026,14 +1211,21 @@ QCoro::Task<void> LocalProvider::setItemFavorite(QString itemId, bool favorite)
 
 QCoro::Task<void> LocalProvider::setItemPlayed(QString itemId, bool played, qint64)
 {
-    if (Record *entry = record(itemId)) {
-        entry->item.played = played;
+    if (itemId.isEmpty())
+        co_return;
+    // A series, season or album stands for what is in it.
+    for (Record& entry : m_records) {
+        if (entry.path.isEmpty()
+            || (entry.item.id != itemId && entry.parentId != itemId && entry.item.seriesId != itemId))
+            continue;
+        entry.item.played = played;
         if (played) {
-            entry->item.resumeTicks = 0;
-            ++entry->item.playCount;
+            entry.item.resumeTicks = 0;
+            ++entry.item.playCount;
         }
-        persistState(*entry);
+        persistState(entry);
     }
+    updateGroups();
     co_return;
 }
 
@@ -1049,7 +1241,12 @@ QCoro::Task<void> LocalProvider::setItemPlaybackPosition(QString itemId, qint64 
 QString LocalProvider::imageUrl(const ImageRequest& request) const
 {
     const Record *entry = record(request.itemId);
-    if (!entry || entry->item.posterTag.isEmpty())
+    if (!entry)
+        return {};
+    const auto& picture = request.imageType == QStringLiteral("Backdrop") ? entry->backdrop : entry->poster;
+    if (!picture.isEmpty())
+        return QUrl::fromLocalFile(picture).toString(QUrl::FullyEncoded);
+    if (entry->path.isEmpty() || entry->item.posterTag.isEmpty())
         return {};
     QUrl url = QUrl::fromLocalFile(entry->path);
     url.setScheme(QStringLiteral("spool-thumbnail"));
@@ -1123,6 +1320,7 @@ bool LocalProvider::allowsLocalArtwork(const QUrl& url) const
     }
     if (m_roots.isEmpty()) {
         for (const Record& entry : m_records) {
+            downloadedPaths << entry.poster << entry.backdrop;
             if (!entry.path.isEmpty() && !entry.path.startsWith(QLatin1String("content://")))
                 downloadedPaths.push_back(entry.path);
         }
@@ -1133,7 +1331,7 @@ bool LocalProvider::allowsLocalArtwork(const QUrl& url) const
 PlaybackSession LocalProvider::playbackSession(const QString& itemId, qint64 positionTicks) const
 {
     const Record *entry = record(itemId);
-    if (!entry)
+    if (!entry || entry->item.mediaSources.isEmpty())
         throw std::runtime_error("No such file in the library.");
     PlaybackSession session;
     session.itemId = entry->item.id;

@@ -75,6 +75,7 @@ public:
     void scan();
     Q_INVOKABLE void rescan();
     void setDownloadedFiles(QVariantList files);
+    void setDownloadPicture(const QString& id, const QString& path, bool backdrop);
 
     // Catalog, SearchSource, UserItemStateSink
     bool signedIn() const override
@@ -121,6 +122,10 @@ private:
         MovieItem item;
         QString path;
         QDateTime modified;
+        QString pictureId;
+        QString poster;
+        QString backdrop;
+        QString parentId;
     };
     class Playback;
 
@@ -136,21 +141,25 @@ private:
     struct StateWrites;
     static void restoreState(MovieItem& item, const QJsonObject& state);
     // Watch and poll scans announce only real changes; explicit rescans always do.
+    QCoro::Task<bool> ensureScanned();
+    std::vector<const Record *> children(const QString& parentId, bool allEpisodes = false) const;
     void startScan(bool announce);
     void finishScan();
     // True when the visible library differs from the previous scan.
     bool setRecords(ScanResult result);
     void persistState(const Record& record);
+    // A series, season or album is watched when all in it is.
+    void updateGroups();
     void savePendingStates();
 
     const Record *record(const QString& itemId) const;
     Record *record(const QString& itemId);
-    std::vector<MovieItem> items(int startIndex, int limit) const;
     std::vector<const Record *> browseRecords(const QVariantMap& queryOptions) const;
 
     QString m_accountId;
     QStringList m_roots;
     QVariantList m_downloadedFiles;
+    QHash<QString, QPair<QString, QString>> m_latePictures;
     QString m_stateRoot;
     QString m_libraryName;
     std::vector<Record> m_records;

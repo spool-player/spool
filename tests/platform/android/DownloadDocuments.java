@@ -45,12 +45,12 @@ public final class DownloadDocuments extends DocumentsProvider {
     }
 
     private void add(MatrixCursor rows, String id) {
-        boolean folder = !id.contains(":");
+        boolean folder = !id.contains(":") || file(id).isDirectory();
         if (!folder && !file(id).exists())
             return;
         MatrixCursor.RowBuilder row = rows.newRow();
         row.add(Document.COLUMN_DOCUMENT_ID, id);
-        row.add(Document.COLUMN_DISPLAY_NAME, id.substring(id.indexOf(':') + 1));
+        row.add(Document.COLUMN_DISPLAY_NAME, id.substring(id.lastIndexOf(':') + 1));
         row.add(Document.COLUMN_MIME_TYPE, folder ? Document.MIME_TYPE_DIR : "video/mp4");
         row.add(Document.COLUMN_SIZE, file(id).length());
         row.add(Document.COLUMN_FLAGS, folder ? Document.FLAG_DIR_SUPPORTS_CREATE :
@@ -67,7 +67,7 @@ public final class DownloadDocuments extends DocumentsProvider {
     @Override public Cursor queryChildDocuments(String parent, String[] projection, String sort) {
         MatrixCursor rows = rows(projection);
         for (String id : getContext().getFilesDir().list())
-            if (isChildDocument(parent, id))
+            if (isChildDocument(parent, id) && id.lastIndexOf(':') == parent.length())
                 add(rows, id);
         return rows;
     }
@@ -75,14 +75,14 @@ public final class DownloadDocuments extends DocumentsProvider {
     @Override public String createDocument(String parent, String mime, String name) throws FileNotFoundException {
         String id = parent + ":" + name;
         try {
-            if (file(id).createNewFile())
+            if (Document.MIME_TYPE_DIR.equals(mime) ? file(id).mkdir() : file(id).createNewFile())
                 return id;
         } catch (IOException ignored) {}
         throw new FileNotFoundException();
     }
 
     @Override public String renameDocument(String id, String name) throws FileNotFoundException {
-        String renamed = id.substring(0, id.indexOf(':') + 1) + name;
+        String renamed = id.substring(0, id.lastIndexOf(':') + 1) + name;
         if (id.startsWith("fixed:") || (id.startsWith("locked:") && renameFailures++ < 4)
                 || (id.startsWith("evicted:") && evictedFailures++ < 4)
                 || !file(id).renameTo(file(renamed)))

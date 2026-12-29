@@ -54,6 +54,7 @@ public:
         PastPlays = 1u << 12,
         // `search` honours includeItemTypes and excludeItemTypes.
         SearchItemTypes = 1u << 13,
+        BrowserDownload = 1u << 14,
     };
     Q_DECLARE_FLAGS(Capabilities, Capability)
     Q_FLAG(Capabilities)

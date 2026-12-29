@@ -343,6 +343,7 @@ namespace {
             { QStringLiteral("trickplay"), Provider::Trickplay },
             { QStringLiteral("speedTest"), Provider::SpeedTest },
             { QStringLiteral("downloads"), Provider::Downloads },
+            { QStringLiteral("browserDownload"), Provider::BrowserDownload },
             { QStringLiteral("downloadTranscode"), Provider::DownloadTranscode },
             { QStringLiteral("liveTv"), Provider::LiveTv },
         };

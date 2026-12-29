@@ -79,8 +79,10 @@ public:
             m_owner,
             [owner = m_owner, resultCode, intent]() {
                 owner->m_pickerOpen = false;
-                if (resultCode == 0) // Activity.RESULT_CANCELED
+                if (resultCode == 0) { // Activity.RESULT_CANCELED
+                    emit owner->cancelled();
                     return;
+                }
                 if (resultCode != -1 || !intent.isValid()) { // Activity.RESULT_OK
                     emit owner->problem(tr("The download folder could not be selected."));
                     return;
@@ -287,6 +289,19 @@ bool AndroidDownloadStorage::isMissing(const QUrl& tree, const QUrl& document)
     const auto key = document.toString(QUrl::FullyEncoded);
     const auto files = findFiles(tree, { key });
     return files.contains(key) && files.value(key).isEmpty();
+}
+
+void AndroidDownloadStorage::removeEmptyFolder(const QUrl& folder)
+{
+#ifdef Q_OS_ANDROID
+    const auto resolver = contentResolver();
+    const auto uri = androidUri(folder);
+    if (resolver.isValid() && uri.isValid())
+        QJniObject::callStaticMethod<void>("com/sachk/spool/SpoolActivity", "removeEmptyDownloadFolder",
+            "(Landroid/content/ContentResolver;Landroid/net/Uri;)V", resolver.object<jobject>(), uri.object<jobject>());
+#else
+    Q_UNUSED(folder)
+#endif
 }
 
 bool AndroidDownloadStorage::removeFile(const QUrl& document)

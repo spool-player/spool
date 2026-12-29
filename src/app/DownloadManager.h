@@ -24,7 +24,9 @@ class DownloadManager final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList jobs READ jobs NOTIFY changed)
     Q_PROPERTY(QString destination READ destination NOTIFY changed)
-    Q_PROPERTY(bool supported READ supported CONSTANT)
+    Q_PROPERTY(bool askDestination READ askDestination NOTIFY changed)
+    Q_PROPERTY(QString folderLabel READ folderLabel NOTIFY changed)
+    Q_PROPERTY(bool supported READ available NOTIFY drivesChanged)
     Q_PROPERTY(bool enabled READ enabled NOTIFY enabledChanged)
     Q_PROPERTY(bool mobile READ mobile CONSTANT)
     Q_PROPERTY(bool canChooseFolder READ canChooseFolder CONSTANT)
@@ -47,12 +49,13 @@ class DownloadManager final : public QObject {
     // What a download can still use in the download folder, or -1 if unknown.
     Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY changed)
 public:
-    enum class Storage { Selectable, Private, Purgeable };
-    static Storage platformStorage();
+    // Explicit storage models a local folder even on a television.
+    enum class Storage { Platform, Selectable, Private, Purgeable };
+    static Storage localStorage();
     using VolumeLookup = DownloadVolume (*)(const QString& path);
     using DocumentLookup = QHash<QString, QUrl> (*)(const QUrl& folder, const QStringList& names);
     DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustController *trust = nullptr,
-        QObject *parent = nullptr, Storage storage = platformStorage(), DocumentLookup lookup = nullptr,
+        QObject *parent = nullptr, Storage storage = Storage::Platform, DocumentLookup lookup = nullptr,
         VolumeLookup volume = nullptr, int lookupTimeoutMs = 30'000);
     ~DownloadManager() override;
     // Inventory rows are a snapshot of the last change: constructed once per
@@ -63,7 +66,14 @@ public:
         return m_destination;
     }
     QVariantList libraryFiles() const;
-    static bool supported();
+    bool supported() const;
+    bool available() const
+    {
+        return !m_television || !m_destination.isEmpty();
+    }
+    bool askDestination() const;
+    QString folderLabel() const;
+    Q_INVOKABLE void answerDestination(bool useFolder);
     bool enabled() const
     {
         return m_enabled;
@@ -78,9 +88,9 @@ public:
     static bool mobile();
     bool canChooseFolder() const
     {
-        return m_storage == Storage::Selectable;
+        return !m_television && m_storage != Storage::Purgeable;
     }
-    static QVariantList destinationChoices();
+    QVariantList destinationChoices() const;
     bool opened() const
     {
         return m_opened;
@@ -148,10 +158,13 @@ public:
     Q_INVOKABLE void cancelAll();
     Q_INVOKABLE void clearFinished(const QStringList& listOnly = {});
 signals:
+    void destinationChosen();
+    void drivesChanged();
     void changed();
     void enabledChanged();
     void openedChanged();
     void libraryChanged();
+    void pictureReady(const QString& id, const QString& path, bool backdrop);
     void toastRequested(const QString& message, bool isError);
     // News of downloads the viewer may want to look at.
     void announced(const QString& message);
@@ -217,6 +230,7 @@ private:
     // the provider hub owns the acquisition and its normal release path.
     static QCoro::Task<void> release(SourceHub *sources, DownloadPlan plan);
     void transfer(const std::shared_ptr<Job>& job, DownloadPlan plan);
+    void savePictures(const std::shared_ptr<Job>& job, const MovieItem& item, const MovieItem& show);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
     void startOver(const std::shared_ptr<Job>& job);
     void consume(const std::shared_ptr<Job>& job);
@@ -236,6 +250,7 @@ private:
     // The others leave those alone, and one takes over when it is gone.
     bool ownsTransfers();
     void stopAll();
+    bool keyedByPath(const Job& job) const;
     // Only that window may change this download.
     bool elsewhere(const Job& job) const;
     void restore();
@@ -245,7 +260,7 @@ private:
     std::shared_ptr<Job> liveJobFor(
         const QStringList& itemIds, const QString& mediaFileId, const QString& except) const;
     static void mergeFile(Job& job, const QStringList& itemIds, const QString& mediaFileId);
-    static QString defaultDestination();
+    QString defaultDestination() const;
     QPointer<SourceHub> m_sources;
     QString m_dataRoot;
     const Storage m_storage;
@@ -257,16 +272,23 @@ private:
     // The last save has to wait for another window.
     bool m_busy = false;
     QString m_destination;
+    bool m_television = false;
+    bool m_answered = false;
+    bool m_firstPicker = false;
     QString m_problem;
     // Locked: the saved list stays as it is. Nothing is written and no download
     // starts, because neither could be remembered.
     StateFile::Status m_listStatus = StateFile::Status::Missing;
     QNetworkAccessManager *m_network;
     AndroidDownloadStorage *m_androidStorage;
+    DocumentFolders m_pendingFolders;
+    bool m_listing = false;
     DocumentLookup m_findDocuments;
     VolumeLookup m_volume;
     int m_lookupTimeoutMs;
     QSet<QString> m_missingDrives;
+    QSet<QString> m_fetchingPictures;
+    QHash<QString, MovieItem> m_shows;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;
     QStringList m_queue;

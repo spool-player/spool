@@ -279,7 +279,7 @@ void downloadRules(SourceHub& hub, const QString& directory)
     const QByteArray newer = R"({"version":99,"jobs":{"shape":"unknown"}})";
     write(path, newer);
     {
-        DownloadManager downloads(&hub, directory);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
         require(downloads.problem().contains(u"newer version"_s) && !downloads.lostNotice().isEmpty(),
             "a newer download list is reported");
         const QString destination = downloads.destination();
@@ -290,9 +290,8 @@ void downloadRules(SourceHub& hub, const QString& directory)
         QObject::connect(&downloads, &DownloadManager::toastRequested, &downloads,
             [&](const QString& message, bool) { toasts.append(message); });
         downloads.start(film().id, { { u"id"_s, u"original"_s } });
-        if (DownloadManager::supported())
-            require(toasts == QStringList { downloads.problem() } && downloads.problem().contains(u"newer version"_s),
-                "a download is refused with the reason");
+        require(toasts == QStringList { downloads.problem() } && downloads.problem().contains(u"newer version"_s),
+            "a download is refused with the reason");
         require(downloads.jobs().isEmpty(), "no download starts that could not be remembered");
         downloads.setDestination(QUrl::fromLocalFile(QDir(directory).filePath(u"elsewhere"_s)));
         downloads.resetDestination();
@@ -303,7 +302,7 @@ void downloadRules(SourceHub& hub, const QString& directory)
 
     QFile::remove(path);
     {
-        DownloadManager downloads(&hub, directory);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
         write(path, newer);
         downloads.clearFinished();
     }
@@ -312,12 +311,12 @@ void downloadRules(SourceHub& hub, const QString& directory)
     const QByteArray damaged = "{\"version\":2,\"jobs\":[";
     write(path, damaged);
     {
-        DownloadManager downloads(&hub, directory);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
         require(downloads.problem().isEmpty(), "a damaged download list does not block downloads");
         require(downloads.lostNotice().contains(downloads.destination()), "the empty list says where the files are");
     }
     {
-        DownloadManager downloads(&hub, directory);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
         require(!downloads.lostNotice().isEmpty(), "and says so again at the next start");
         changeDownloadFolder(downloads, directory);
         require(downloads.lostNotice().isEmpty(), "until a new list is saved");
@@ -365,12 +364,13 @@ void jsonSamples(SourceHub& hub, const QString& directory)
     auto large = QJsonDocument::fromJson(sample("downloads-2.json")).object();
     large.insert("note", QString(20 * 1024 * 1024, u'x'));
     write(list, QJsonDocument(large).toJson());
-    require(DownloadManager(&hub, directory).jobs().size() == 2 && setAside(directory, u"downloads.json"_s).isEmpty(),
+    require(DownloadManager(&hub, directory, nullptr, nullptr, DownloadManager::localStorage()).jobs().size() == 2
+            && setAside(directory, u"downloads.json"_s).isEmpty(),
         "a large download list loads");
 
     write(list, sample("downloads-2-season.json"));
     {
-        DownloadManager downloads(&hub, directory);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
         downloads.setMetered(true);
         const QVariantMap asked = downloads.statusFor(u"0123abcd:episode-3"_s);
         const QVariantMap paused = downloads.statusFor(u"0123abcd:episode-4"_s);
@@ -378,6 +378,18 @@ void jsonSamples(SourceHub& hub, const QString& directory)
                 && asked.value(u"state"_s) == u"queued"_s && asked.value(u"waiting"_s).toString().isEmpty(),
             "a season's download goes on, on mobile data if it was asked for there");
         require(paused.value(u"state"_s) == u"paused"_s, "what the viewer paused stays paused");
+    }
+
+    write(list, sample("downloads-2-library.json"));
+    {
+        const QDir folder(QDir(qEnvironmentVariable("SPOOL_DATA_HOME")).filePath(u"downloads"_s));
+        require(folder.mkpath(u"."_s), "the offline library folder exists");
+        write(folder.filePath(u"Crossing.mp4"_s), "complete");
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Private);
+        const auto files = downloads.libraryFiles();
+        require(files.size() == 1
+                && files.front().toMap().value(u"metadata"_s).toMap().value(u"seriesId"_s) == u"0123abcd:show"_s,
+            "downloaded series identity survives restart");
     }
 
     const auto awaitingName = sample("downloads-2-publication.json");
@@ -1494,9 +1506,9 @@ void windowsShareLists(const QString& directory, const QDir& folder)
         ProviderRegistry registry(&database);
         SourceHub hub(&registry);
         {
-            DownloadManager second(&hub, directory);
+            DownloadManager second(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
             {
-                DownloadManager third(&hub, directory);
+                DownloadManager third(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
                 third.remove(third.statusFor("gone").value("id").toString());
             }
             auto finished = jobs[2].toObject();
@@ -1669,7 +1681,7 @@ void windowsTakeTurns(const QString& directory, const QDir& folder)
         write(list, "{\"version\":2,");
         FileLock other(list + ".lock");
         require(other.take() == FileLock::State::Mine, "another window repairs a damaged list");
-        DownloadManager downloads(&hub, directory);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
         expect(setAside(directory, "downloads.json").isEmpty(), "7: only the window with the lock sets a list aside");
     }
     const auto part = folder.filePath("paused.part");
@@ -1853,7 +1865,7 @@ void downloadNeedsSignIn(const QString& directory, const QDir& folder)
     registry.setInstallDirectory(installs);
     registry.loadModules();
     SourceHub hub(&registry);
-    DownloadManager downloads(&hub, directory);
+    DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
     const auto row = [&] { return downloads.statusFor(item); };
     require(row().value("state") == "queued", "a restored download waits for startup");
     require(row().value("received").toLongLong() == 4, "the restored download finds the partial file");
@@ -1871,8 +1883,8 @@ void oneWindowDownloads(const QString& directory)
     write(QDir(directory).filePath(u"downloads.json"_s), sample("downloads-2.json"));
     Window window(directory);
     SourceHub hub(&window.registry);
-    DownloadManager first(&hub, directory);
-    DownloadManager second(&hub, directory);
+    DownloadManager first(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
+    DownloadManager second(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
     // With its account gone, a download that goes on ends there and then.
     emit hub.browseSourcesChanged();
     const auto state = [](const DownloadManager& downloads) {
@@ -2768,10 +2780,10 @@ SPOOL_TEST_MAIN("state-files")
     SourceHub hub(&registry);
 #ifdef Q_OS_TVOS
     qunsetenv("SPOOL_DATA_HOME");
-    const auto destination = DownloadManager(&hub, directory("tv-downloads")).destination();
+    DownloadManager television(&hub, directory("tv-downloads"));
     qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
     const auto data = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath(u"data"_s);
-    require(destination == QDir(data).filePath(u"downloads"_s), "downloads use the writable tvOS data root");
+    require(!television.available() && television.destination().isEmpty(), "tvOS has no download destination");
     const auto report = Diagnostics::saveSupportReport();
     require(QFileInfo(report).absolutePath() == data && QFileInfo(report).size() > 0,
         "diagnostics export writes a report under the writable tvOS data root");

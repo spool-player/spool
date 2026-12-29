@@ -79,6 +79,130 @@ QJsonObject storedStates(const QString& root)
     return states;
 }
 
+void downloadedLibrary()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    QVariantList files;
+    for (int i : { 3, 1, 2, 4, 5 }) {
+        const QString id = QString::number(i);
+        const QString path = fixture.filePath(id + ".mp4");
+        writeMedia(path);
+        QVariantMap meta { { "type", i < 4 ? "Episode" : "Audio" }, { "title", QString::number(6 - i) },
+            { "seriesId", "account:show" }, { "seriesName", "Rain" }, { "seasonNumber", i == 3 ? 2 : 1 },
+            { "episodeNumber", i }, { "album", "Sun" }, { "artist", "Cloud" }, { "albumId", "account:album" } };
+        files.append(QVariantMap { { "path", path }, { "downloadId", id }, { "metadata", meta } });
+    }
+    LocalProvider local("downloads", {}, nullptr, files, fixture.filePath("state"));
+    const auto library = BrowseDescriptor::library("local", "movies");
+    auto roots = [&] { return QCoro::waitFor(local.fetchBrowsePage(library, 0, 30, {}, std::nullopt)).items; };
+    const auto entries = roots();
+    require(entries.size() == 2 && entries.front().itemType == "Series" && entries.back().itemType == "MusicAlbum",
+        "first browse groups downloaded series and albums");
+    const auto show = entries.front().id;
+    auto seasons = QCoro::waitFor(local.fetchSeasons(show));
+    require(seasons.size() == 2 && seasons.front().seasonNumber == 1, "only saved seasons in order");
+    auto episodes = QCoro::waitFor(local.fetchEpisodes(show, seasons.front().id));
+    require(episodes.size() == 2 && episodes.front().id == "1", "episodes in numeric order");
+    require(QCoro::waitFor(local.playback()->fetchSeriesEpisodes(show)).size() == 3, "series queue");
+    QCoro::waitFor(local.setItemPlayed("1", true, 0));
+    auto next = QCoro::waitFor(local.fetchNextUpEpisodes());
+    require(next.size() == 1 && next.front().id == "2", "next downloaded episode");
+    auto tracks = QCoro::waitFor(
+        local.fetchBrowsePage(BrowseDescriptor::folderChildren(entries.back().id), 0, 30, {}, std::nullopt))
+                      .items;
+    require(tracks.size() == 2 && tracks.front().id == "4" && tracks.front().albumArtist == "Cloud", "album order");
+    const auto seasonPage = QCoro::waitFor(
+        local.fetchBrowsePage(BrowseDescriptor::seasonEpisodes(show, seasons.front().id), 1, 1, {}, std::nullopt));
+    require(seasonPage.items.size() == 1 && seasonPage.items.front().id == "2", "season page uses episode order");
+    QCoro::waitFor(local.setItemPlaybackPosition("2", 1000));
+    require(QCoro::waitFor(local.fetchNextUpEpisodes()).empty(), "resume takes priority over next up");
+    {
+        LocalProvider reopened("downloads", {}, nullptr, files, fixture.filePath("state"));
+        const auto again = QCoro::waitFor(reopened.fetchEpisodes(show, seasons.front().id));
+        require(again.size() == 2 && again.front().played && again.back().resumeTicks == 1000,
+            "restored hierarchy retains watched and resume state");
+    }
+    auto other = files.front().toMap();
+    auto meta = other.value("metadata").toMap();
+    meta.insert("seriesId", "another:show");
+    other.insert("metadata", meta);
+    other.insert("path", "content://fixture/other");
+    other.insert("downloadId", "other");
+    local.setDownloadedFiles(files + QVariantList { other });
+    local.scan();
+    require(roots().size() == 3 && QCoro::waitFor(local.fetchEpisodes(show)).size() == 3,
+        "identically titled series from two sources stay separate");
+    local.setDownloadedFiles(files.mid(3));
+    local.scan();
+    require(roots().size() == 1 && QCoro::waitFor(local.fetchSeasons(show)).empty(), "last episode removes series");
+}
+
+void downloadedOrder()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    QVariantList files;
+    const auto add = [&](const QString& id, QVariantMap meta) {
+        const QString path = fixture.filePath(id + ".mp4");
+        writeMedia(path);
+        meta.insert("seriesName", "Rain");
+        meta.insert("seriesId", "account:show");
+        files.append(QVariantMap { { "path", path }, { "downloadId", id }, { "metadata", meta } });
+    };
+    add("special", { { "type", "Episode" }, { "title", "Special" }, { "seasonNumber", 0 }, { "episodeNumber", 1 } });
+    add("one", { { "type", "Episode" }, { "title", "One" }, { "seasonNumber", 1 }, { "episodeNumber", 1 } });
+    // A gap: the second and third seasons are not here.
+    add("four", { { "type", "Episode" }, { "title", "Four" }, { "seasonNumber", 4 }, { "episodeNumber", 7 } });
+    for (const auto& [id, title] : { std::pair("a", "Cedar"), std::pair("b", "Birch"), std::pair("c", "Aspen") })
+        add(id, { { "type", "Audio" }, { "title", title }, { "album", "Trees" }, { "albumId", "account:album" } });
+    LocalProvider local("downloads", {}, nullptr, files, fixture.filePath("state"));
+    local.scan();
+    const auto ids = [](const std::vector<MovieItem>& items) {
+        QStringList result;
+        for (const auto& item : items)
+            result.append(item.id);
+        return result;
+    };
+    const auto browse = [&](const BrowseDescriptor& descriptor, const QVariantMap& options = {}) {
+        return QCoro::waitFor(local.fetchBrowsePage(descriptor, 0, 30, options, std::nullopt)).items;
+    };
+    const auto library = BrowseDescriptor::library("local", "movies");
+    const auto roots = browse(library);
+    require(roots.size() == 2, "one series and one album");
+    const QString show = roots.front().id;
+    require(ids(QCoro::waitFor(local.fetchEpisodes(show))) == QStringList { "one", "four", "special" },
+        "specials play after the seasons");
+    require(ids(QCoro::waitFor(local.fetchNextUpEpisodes())) == QStringList { "one" }, "a series starts at its first");
+    require(ids(browse(BrowseDescriptor::folderChildren(roots.back().id))) == QStringList { "c", "b", "a" },
+        "songs without a number are in order of title");
+    const auto videos = browse(library, { { "includeItemTypes", QStringList { "Video" } } });
+    require(videos.size() == 1 && videos.front().id == show, "an album is not a video");
+    for (const auto& item : QCoro::waitFor(local.fetchSearchSuggestions()))
+        require(item.itemType != "Season", "a season without its series says nothing");
+    const auto watched = [&] { return QCoro::waitFor(local.fetchItemDetails(show)).played; };
+    QCoro::waitFor(local.setItemPlayed(show, true, 0));
+    require(QCoro::waitFor(local.fetchItemDetails("four")).played && watched()
+            && QCoro::waitFor(local.fetchNextUpEpisodes()).empty(),
+        "a series marked watched marks its episodes");
+    QCoro::waitFor(local.setItemPlayed("one", false, 0));
+    require(!watched(), "a series with an unwatched episode is not watched");
+    QCoro::waitFor(local.setItemPlayed("one", true, 0));
+    require(watched(), "a series is watched with its last episode");
+}
+
+void homeDoesNotWaitForFolders()
+{
+    using namespace Spool;
+    QTemporaryDir media;
+    writeMedia(media.filePath("film.mkv"));
+    LocalProvider local("folders", { media.path() }, nullptr, {}, media.filePath("state"));
+    auto resume = local.fetchResumeItems();
+    auto next = local.fetchNextUpEpisodes();
+    auto latest = local.fetchLatestItems();
+    require(resume.isReady() && next.isReady() && latest.isReady(), "a slow folder does not hold up Home");
+}
+
 void savesWithoutAnEventLoop()
 {
     using namespace Spool;
@@ -556,6 +680,9 @@ SPOOL_TEST_MAIN("local-provider")
     std::setlocale(LC_NUMERIC, "C");
     using namespace Spool;
 
+    downloadedLibrary();
+    downloadedOrder();
+    homeDoesNotWaitForFolders();
     savesWithoutAnEventLoop();
     clearDownloadedProgressBeforeFirstPlay(false);
     clearDownloadedProgressBeforeFirstPlay(true);

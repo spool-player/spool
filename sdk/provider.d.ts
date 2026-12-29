@@ -29,7 +29,7 @@ export type SetupContext = {
  * offer only names present in `host.capabilities`.
  */
 export type Capability = 'search' | 'searchItemTypes' | 'userState' | 'reporting' | 'segments' | 'groupPlayback'
-    | 'remoteControl' | 'streamQuality' | 'trickplay' | 'speedTest' | 'downloads' | 'downloadTranscode'
+    | 'remoteControl' | 'streamQuality' | 'trickplay' | 'speedTest' | 'downloads' | 'downloadTranscode' | 'browserDownload'
     | 'discovery' | 'artworkOwners' | 'suggestions' | 'playbackPreferences' | 'settingsStorage'
     | 'itemActions' | 'collectionEditing' | 'playbackQueueReporting' | 'remoteTargets' | 'httpMetadata'
     | 'originGrants' | 'lanProbe' | 'accountActivation' | 'liveTv';
@@ -573,6 +573,8 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
         /** The tracks the viewer wants, numbered like `Stream.index` and `report`; -1 is subtitles Off. Absent: no
          *  choice yet. A provider whose server builds the stream asks it for these. See "Chosen tracks" in README.md. */
         audioStreamIndex?: number; subtitleStreamIndex?: number }, Resolved | PickRequest | Unavailable>;
+    /** Optional browserDownload, offered alongside downloads. Original only, no headers. */
+    browserDownload?: Operation<DownloadArgs & { mode: 'original' }, { url: string; signedIn: boolean } | PickRequest>;
     /** Capability downloads; downloadTranscode additionally allows mode=transcoded.
      * Negotiate only; native code streams the finite file without buffering it.
      * A PickRequest repeats this call with picker answers merged into the arguments.
