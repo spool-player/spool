@@ -557,18 +557,11 @@ FocusScope {
         property bool hasScenePosition: false
         enabled: router.trackDesktopPointer
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onHoveredChanged: {
-            if (hovered) {
-                lastScenePosition = point.scenePosition
-                hasScenePosition = true
-                Metrics.coarsePointer = false
-                Metrics.keyboardFocusActive = true
-                Metrics.pointerActive = true
-            } else {
-                hasScenePosition = false
-            }
-        }
-        onPointChanged: {
+        // The window can lose hover and get it back under a resting
+        // mouse. Keep the last position across the leave.
+        onHoveredChanged: updatePointer()
+        onPointChanged: updatePointer()
+        function updatePointer() {
             if (!hovered)
                 return
             const pos = point.scenePosition
