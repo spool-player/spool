@@ -828,13 +828,14 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         if (guard)
             emit playbackEndedBySource(issue);
     });
-    if (m_api)
+    if (m_api) {
         connect(m_api, &PlaybackSource::mediaOriginWanted, this, &PlayerController::preconnectMedia);
-    connect(m_api, &PlaybackSource::mediaOriginsDropped, this, [this] {
-        // A play that waits for this core connects by itself, if it may.
-        if (!m_wantedMediaOrigin.isEmpty() && !m_mpvPreparationContinuation)
-            destroyIdleMpv("an account it may have connected for is gone");
-    });
+        connect(m_api, &PlaybackSource::mediaOriginsDropped, this, [this] {
+            // A play that waits for this core connects by itself, if it may.
+            if (!m_wantedMediaOrigin.isEmpty() && !m_mpvPreparationContinuation)
+                destroyIdleMpv("an account it may have connected for is gone");
+        });
+    }
     scheduleIdleMpvPreparation();
 }
 
