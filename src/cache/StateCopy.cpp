@@ -6,7 +6,6 @@
 #include "DatabaseManager.h"
 
 #include <QCryptographicHash>
-#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSqlError>
@@ -86,7 +85,12 @@ namespace {
         for (auto it = keys.begin(); it != keys.end(); ++it) {
             const auto *spec = findSettingSpec(it.key());
             if (spec && spec->syncPolicy != SettingSyncPolicy::Never && it.value().toObject().contains("intent")) {
-                pending.insert(it.key(), it.value());
+                auto row = it.value().toObject();
+                // A provider's own preference has no stamp. If it changed since,
+                // ask instead of letting an edit from an old copy replace it.
+                if (row.value("backend").toString() == "native")
+                    row.insert("bootstrap", true);
+                pending.insert(it.key(), row);
                 baseline.insert(it.key(), remote.value(it.key()));
             }
         }
@@ -145,8 +149,9 @@ QVariantMap StateCopy::read(QString& notice, const QString& expected)
             return {};
     history = object(rows.take(History).toString());
     notice.clear();
-    if (history["version"].toInt() == 1 && !QFileInfo::exists(historyPath)) {
-        const auto file = StateFile::open(historyPath, 1);
+    if (history["version"].toInt() == 1) {
+        // The history page may be opening the file at the same moment.
+        const auto file = StateFile::open(historyPath, 1, 0, 1000);
         if (file.status == StateFile::Status::Missing && !file.save(history))
             notice = u"Spool could not recover its saved data."_s;
     }
@@ -250,7 +255,8 @@ bool StateCopy::save(const QSqlDatabase& database, Save mode)
     if (selectedTracks && !selections.isEmpty())
         copy.insert(Tracks, QString::fromUtf8(QJsonDocument(selections).toJson(QJsonDocument::Compact)));
     const auto file = StateFile::read(historyPath, 1);
-    if (file.status != StateFile::Status::Missing)
+    // An unreadable file says nothing about the last good history.
+    if (file.status == StateFile::Status::Ready)
         history = file.root;
     if (history["version"].toInt() == 1) {
         QJsonArray entries;
@@ -262,6 +268,9 @@ bool StateCopy::save(const QSqlDatabase& database, Save mode)
             for (const auto field : { "accountId", "itemId", "title", "series", "episode", "artworkId", "artworkTag",
                      "positionTicks", "durationTicks", "completed", "watchedAt" })
                 saved.insert(field, row.value(field));
+            // Some sources use a picture's address, which can hold a personal key.
+            if (saved.value("artworkTag").toString().contains("://"))
+                saved.remove("artworkTag");
             entries.append(saved);
         }
         history = { { "version", 1 }, { "entries", entries } };
@@ -280,6 +289,7 @@ bool StateCopy::save(const QSqlDatabase& database, Save mode)
     };
     // The defaults domain can fill before we reach MaxCopy. Retry smaller
     // snapshots there too, keeping pending plays and accounts until last.
+    const auto marker = rows[Marker].toString();
     for (int tier = 0; valid && tier < 5; ++tier) {
         if (tier == 1 && copy.take(Tracks).isUndefined())
             continue;
@@ -299,7 +309,8 @@ bool StateCopy::save(const QSqlDatabase& database, Save mode)
         const auto data = "S1"_ba + hash + compressed;
         if (data.size() > MaxCopy)
             continue;
-        if (rows[Marker].toString() == QString::fromLatin1(hash.toHex()))
+        // After a refused write only the store knows whether it still holds this copy.
+        if (marker == QString::fromLatin1(hash.toHex()) && (rows.contains(Marker) || store->read() == data))
             return true;
         if (store->write(data))
             return mark(QString::fromLatin1(hash.toHex())) && tier == 0;

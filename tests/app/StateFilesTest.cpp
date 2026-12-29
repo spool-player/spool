@@ -923,6 +923,7 @@ const auto httpVersion = u"playback/streamingHttpVersion"_s;
 struct MemoryCopy final : StateCopyStore {
     QByteArray data;
     int writes = 0;
+    int accepted = 0;
     qsizetype limit = 256 * 1024;
     bool failSave = false;
     bool failClear = false;
@@ -939,6 +940,7 @@ struct MemoryCopy final : StateCopyStore {
         if (bytes.isEmpty() ? failClear : failSave || bytes.size() > limit)
             return false;
         data = bytes;
+        ++accepted;
         return true;
     }
 };
@@ -1198,6 +1200,56 @@ void purgedState(const QString& directory, const std::shared_ptr<StateCopyStore>
                 && db.savedNow(ledgerKey)->contains("intent"),
             "large history cannot crowd out accounts or pending work");
     }
+    const auto start = [&](const std::function<void(DatabaseManager&, WatchHistoryModel&)>& use) {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        QCoro::waitFor(db.loadDeviceIdAsync());
+        WatchHistoryModel history(historyPath);
+        history.setAccounts({ account }, { account });
+        QObject::connect(&history, &WatchHistoryModel::saved, &db, &DatabaseManager::historySaved);
+        use(db, history);
+        db.flush();
+    };
+    const SeriesTrackScope silent { account, "0123abcd:no-subtitles" };
+    purge();
+    fake->data = original;
+    start([&](DatabaseManager& db, WatchHistoryModel&) {
+        db.saveSeriesTrackPreference(silent, TrackKind::Subtitle, SeriesTrackPreference {});
+    });
+    purge();
+    start([&](DatabaseManager& db, WatchHistoryModel& history) {
+        require(db.unsavedReason().isEmpty() && db.savedNow(accounts)->contains(account)
+                && QCoro::waitFor(db.loadSeriesTrackPreferences(silent)).subtitle == SeriesTrackPreference {},
+            "subtitles turned off for a series survive a purge with the account");
+        auto item = film();
+        item.posterTag = u"https://art.example/personal-key/poster.jpg"_s;
+        history.record(account, item, 9'000'000'000, 36'000'000'000, false);
+    });
+    write(historyPath, "broken");
+    start([&](DatabaseManager&, WatchHistoryModel& history) {
+        require(history.resumePosition(account, film().id) == 9'000'000'000, "a damaged history returns from the copy");
+        require(field(history, 0, WatchHistoryModel::ArtworkRole).toMap().value("posterTag").toString().isEmpty(),
+            "a picture address, which can hold a personal key, never enters the copy");
+    });
+    // A preferences domain without room for the history, start after start.
+    fake->limit = fake->data.size() * 3 / 4;
+    start([&](DatabaseManager& db, WatchHistoryModel&) { db.saveSetting(key, "red"); });
+    const auto smaller = fake->data;
+    const auto written = fake->accepted;
+    start([](DatabaseManager&, WatchHistoryModel&) { });
+    require(fake->data == smaller && fake->accepted == written, "an unchanged smaller copy is not written again");
+    fake->limit = 256 * 1024;
+    start([&](DatabaseManager& db, WatchHistoryModel& history) {
+        require(history.hasHistory(), "there is history to bring back");
+        db.flush();
+        fake->failSave = fake->failClear = true;
+        remove(db);
+    });
+    fake->failSave = fake->failClear = false;
+    require(QFile::remove(historyPath), "only the removed viewer's history is evicted");
+    start([](DatabaseManager&, WatchHistoryModel& history) {
+        require(!history.hasHistory(), "a copy from before a removal does not bring the history back");
+    });
     copyFailures(directory, original);
     for (auto bad : { original.first(original.size() - 1), original + "x", original + QByteArray(256 * 1024, 'x') }) {
         purge();

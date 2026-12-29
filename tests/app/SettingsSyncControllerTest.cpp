@@ -8,6 +8,7 @@
 #include "app/SettingsSchema.h"
 #include "app/SettingsSyncDocument.h"
 #include "cache/DatabaseManager.h"
+#include "cache/StateCopy.h"
 #include "platform/DeviceIdentity.h"
 #include "player/PlayerController.h"
 #include "provider/ProviderRegistry.h"
@@ -113,11 +114,13 @@ struct Replica {
     std::unique_ptr<SettingsController> settings;
     std::unique_ptr<SettingsSyncController> sync;
     int cycles = 0;
-    Replica(Server& server, const QString& name, const QByteArray& deviceId = {}, PlayerController *player = nullptr)
+    Replica(Server& server, const QString& name, const QByteArray& deviceId = {}, PlayerController *player = nullptr,
+        std::shared_ptr<StateCopyStore> copy = {})
     {
         const auto replicaDirectory = server.directory.filePath(name);
         require(QDir().mkpath(replicaDirectory), "replica directory");
-        require(database.initialize(QDir(replicaDirectory).filePath("cache.sqlite")), "replica database");
+        require(
+            database.initialize(QDir(replicaDirectory).filePath("cache.sqlite"), std::move(copy)), "replica database");
         settings = std::make_unique<SettingsController>(&database, player, nullptr);
         sync = std::make_unique<SettingsSyncController>(
             settings.get(), &database, server.registry.get(), nullptr, deviceId);
@@ -601,6 +604,58 @@ void reselectWhilePausing()
         }
     }
     require(preserved, "a fresh choice while excluded still counts when it matches the last acknowledged value");
+}
+
+void evictionReturnsAnOldEdit()
+{
+    struct Copy final : StateCopyStore {
+        QByteArray data;
+        QByteArray read() override
+        {
+            return data;
+        }
+        bool write(const QByteArray& bytes) override
+        {
+            data = bytes;
+            return true;
+        }
+    };
+    Server server;
+    const auto account = server.add("evicted");
+    const auto details = QStringLiteral("theme/technicalMetadata");
+    const auto language = QStringLiteral("audio/language");
+    const auto french = QLocale::languageToCode(QLocale::French, QLocale::ISO639Part2);
+    const auto german = QLocale::languageToCode(QLocale::German, QLocale::ISO639Part2);
+    const auto store = std::make_shared<Copy>();
+    QByteArray waiting;
+    {
+        Replica first(server, "before", {}, nullptr, store);
+        first.start();
+        QCoro::waitFor(first.database.saveSettings({ { QString(ProviderAccountsKey),
+            QStringLiteral(R"({"format":2,"accounts":[{"id":"%1"}]})").arg(account) } }));
+        first.edit(details, "Hidden");
+        first.edit(language, french);
+        first.database.flush();
+        waiting = store->data;
+        first.cycle();
+        require(remoteValue(server.stats(account), details) == "Hidden"
+                && server.stats(account).value("native").toMap().value("audioLanguage") == french,
+            "both edits are confirmed after the copy was made");
+    }
+    Replica other(server, "other");
+    other.start();
+    other.edit(details, "On details only");
+    other.edit(language, german);
+    other.cycle();
+    store->data = waiting;
+    Replica restored(server, "after", {}, nullptr, store);
+    restored.start();
+    restored.cycle();
+    require(restored.ledger().value("keys").toMap().contains(details), "the copy brought the edits back");
+    require(remoteValue(server.stats(account), details) == "On details only",
+        "a returned document edit loses to the newer one");
+    require(server.stats(account).value("native").toMap().value("audioLanguage") == german,
+        "a returned provider preference does not undo a newer choice unasked");
 }
 
 // Stands in for a catalogue that spells one choice another way.
@@ -1892,6 +1947,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     ownUploadBeforePause();
     reselectWhilePausing();
     conflictsAfterSyncPause();
+    evictionReturnsAnOldEdit();
     optOutSourceAndRestart();
     invalidLocalState();
     removalDuringLoad();

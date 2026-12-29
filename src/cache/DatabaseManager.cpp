@@ -1,6 +1,7 @@
 #include "DatabaseManager.h"
 #include "StateCopy.h"
 
+#include "../common/StateFile.h"
 #include "../common/StorageSpace.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/CredentialStore.h"
@@ -171,7 +172,7 @@ public:
             // Even a healthy database must leave a newer copy alone.
             if (store && !missing) {
                 const auto marker = value(QStringLiteral("state/tvCopy")).toString();
-                if (!marker.isEmpty() && !QFileInfo::exists(m_copy.historyPath))
+                if (!marker.isEmpty() && StateFile::read(m_copy.historyPath, 1).status != StateFile::Status::Ready)
                     m_copy.read(m_recoveryNotice, marker);
                 else
                     m_copy.readHeader(m_recoveryNotice);
