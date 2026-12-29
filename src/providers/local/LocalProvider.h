@@ -142,6 +142,7 @@ private:
         QJsonObject states;
         QStringList missing;
         qsizetype skipped = 0;
+        QString resolvedRoot;
         QByteArray device;
         bool network = false;
         bool unchanged = false;

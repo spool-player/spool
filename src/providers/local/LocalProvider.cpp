@@ -466,6 +466,7 @@ void LocalProvider::finishScan(const QString& root)
     bool changed = false;
     if (!result.unchanged) {
         if (m_scans.size() == 1) {
+            scan.snapshot.resolvedRoot = result.resolvedRoot;
             scan.snapshot.device = result.device;
             scan.snapshot.network = result.network;
             changed = setRecords(std::move(result));
@@ -794,6 +795,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
             result.missing.append(folder);
             continue;
         }
+        result.resolvedRoot = mediaPath(QFileInfo(folder)).path;
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
         // Qt silently drops entries it cannot decode. Keep the directory
         // bytes until we know the media path can make a round trip.
@@ -1483,7 +1485,11 @@ bool LocalProvider::allowsLocalArtwork(const QUrl& url) const
                 downloadedPaths.push_back(entry.path);
         }
     }
-    return isLocalArtworkAllowedForRoots(url, m_roots, downloadedPaths);
+    QStringList roots;
+    for (const auto& scan : m_scans)
+        if (!scan.snapshot.resolvedRoot.isEmpty())
+            roots.append(scan.snapshot.resolvedRoot);
+    return isLocalArtworkAllowedForRoots(url, roots, downloadedPaths);
 }
 
 PlaybackSession LocalProvider::playbackSession(const QString& itemId, qint64 positionTicks) const

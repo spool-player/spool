@@ -937,6 +937,18 @@ SPOOL_TEST_MAIN("local-provider")
         waitUntil([&] { return hasTitle(rows(), "New"); }, "poll picks up remote changes without a watch");
         require(probes == 2, "one scan per poll");
     }
+#ifdef Q_OS_UNIX
+    {
+        const auto link = combined.filePath("link");
+        require(QFile::link(combined.filePath("one"), link), "link media folder");
+        LocalProvider linked("linked", { link });
+        linked.scan();
+        ArtworkSource::ImageRequest request;
+        request.itemId = QCoro::waitFor(linked.fetchLatestItems()).front().id;
+        request.imageType = "Primary";
+        require(linked.allowsLocalArtwork(QUrl(linked.imageUrl(request))), "allow pictures through linked root");
+    }
+#endif
     LocalProvider multi(
         "combined", { combined.filePath("one"), combined.filePath("two"), combined.filePath("one/nested") });
     multi.scan();
