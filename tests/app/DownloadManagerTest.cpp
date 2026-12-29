@@ -43,6 +43,9 @@
 #include <memory>
 #include <mpv/client.h>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #ifdef Q_OS_LINUX
 #include <sys/inotify.h>
 #include <unistd.h>
@@ -66,7 +69,22 @@ QStringList downloadFiles(const QString& root, const QStringList& filter = {})
 QByteArray readFile(const QString& path)
 {
     QFile file(path);
-    require(file.open(QIODevice::ReadOnly), "media file opens");
+    if (!file.open(QIODevice::ReadOnly)) {
+#ifdef Q_OS_WIN
+        const auto code = GetLastError();
+#endif
+        QString message = QStringLiteral("Cannot open '%1': %2").arg(path, file.errorString());
+#ifdef Q_OS_WIN
+        message += QStringLiteral(" (GetLastError %1)").arg(code);
+#endif
+        if (!path.isEmpty()) {
+            const auto folder = QFileInfo(path).dir();
+            const auto entries
+                = folder.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+            message += QStringLiteral("; folder contains [%1]").arg(entries.join(", "));
+        }
+        require(false, qPrintable(message));
+    }
     return file.readAll();
 }
 void decodeOffline(const QString& url)
@@ -919,10 +937,14 @@ export function createSource(config, sourceHost) {
             const QString part = manifestRow(id).value("temporary").toString();
             require(QDir().mkdir(finalPath), "block publication while the movie is downloading");
             const bool transient = name.endsWith("transient");
-            if (transient)
+            if (transient) {
                 waitUntil([&] { return manifestRow(id).value("readyToPublish").toBool(); },
                     "a finished file is marked before the rename");
-            else
+                // The marker precedes the worker's move. Keep the destination blocked until
+                // that attempt returns, so opening the part cannot race MoveFile on Windows.
+                require(QThreadPool::globalInstance()->waitForDone(SpoolTests::kHangGuardMs),
+                    "the first publication attempt finishes");
+            } else
                 waitUntil([&] { return downloads->statusFor(film).value("state") == "failed"; },
                     "a persistent conflict offers Try again");
             require(manifestRow(id).value("temporary") == part && QFileInfo(part).isFile() && readFile(part) == media,
