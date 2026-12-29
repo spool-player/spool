@@ -320,6 +320,8 @@ namespace {
                         field(person, "role"), field(person, "imageTag") });
                 }
             }
+            const QJSValue count = row.property(QStringLiteral("versionCount"));
+            media.versionCount = absent(count) ? -1 : smallInteger(count);
             const QJSValue variants = row.property(QStringLiteral("variants"));
             if (!absent(variants)) {
                 const quint32 length = arrayLength(variants, 64);

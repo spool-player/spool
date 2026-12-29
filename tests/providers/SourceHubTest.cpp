@@ -1153,6 +1153,14 @@ SPOOL_TEST_MAIN("source-hub")
         identityHub.loadVersionChoices({});
         require(identityHub.versions(episode).first() == 0, "without a choice the best picture wins");
         identityHub.loadVersionChoices(saved);
+        auto unlisted = episode;
+        unlisted.itemType = "Episode";
+        unlisted.mediaSources.clear();
+        unlisted.seriesId.clear();
+        require(identityHub.needsVersionDetails(unlisted), "look up the saved title even when no count is known");
+        unlisted.id = identityHub.scoped(first, "next");
+        unlisted.seriesId = episode.seriesId;
+        require(identityHub.needsVersionDetails(unlisted), "look up the series choice on the next episode too");
         require(identityHub.versions(episode).first() == 1 && identityHub.versions(episode, true).first() == 0,
             "a file picked before restart wins over Automatic");
         episode.id = identityHub.scoped(first, QStringLiteral("next"));
@@ -1163,6 +1171,7 @@ SPOOL_TEST_MAIN("source-hub")
         episode.mediaSources[1].streams[0].height = 800;
         require(identityHub.versions(episode).first() == 1, "the next episode follows the edition, not the file id");
         identityHub.chooseVersion(episode, -1, &identityDatabase);
+        require(!identityHub.needsVersionDetails(unlisted), "Automatic leaves unknown rows free to play at once");
         require(identityHub.versions(episode).first() == 0, "Automatic clears the series choice");
         identityHub.setDisplayLimits({ 1920, 1080 }, false);
         require(identityHub.versions(episode).first() == 1, "the screen limits the picture");

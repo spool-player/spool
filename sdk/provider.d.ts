@@ -226,6 +226,9 @@ export interface Item {
     externalIds?: Record<string, string>;
     links?: { name: string; url: string }[];
     people?: { id: string; name: string; type?: string; role?: string; imageTag?: string }[];
+    /** Number of playable files when a list omits variants. Omit if unknown.
+     *  A count above one lets the host request the versions before playback. */
+    versionCount?: number;
     variants?: Variant[];
     /** False when this source only describes the title and has nothing to play for it, such as a
      *  catalogue entry with no stream source behind it. Absent or true: playable. Search shows a

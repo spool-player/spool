@@ -1411,13 +1411,12 @@ bool SourceHub::needsVersionDetails(const MovieItem& item) const
     if (!item.mediaSources.isEmpty() || (item.itemType != "Movie" && item.itemType != "Episode"))
         return false;
     const auto account = accountOf(item.id);
-    const auto *provider = source(account);
-    if (!provider || onDevice(account))
+    if (onDevice(account))
         return false;
-    // Sources with their own picker do not advertise quality negotiation.
+    // An unknown count leaves the server free to resolve immediately, unless
+    // the viewer already chose a file here or an edition for this series.
     const auto choices = m_versionChoices.value(account).toMap();
-    return provider->capabilities().testFlag(Provider::StreamQuality) || choices.contains(item.id)
-        || choices.contains(item.seriesId);
+    return item.versionCount > 1 || choices.contains(item.id) || choices.contains(item.seriesId);
 }
 
 int SourceHub::pickedVersion(const MovieItem& item) const

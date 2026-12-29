@@ -173,7 +173,7 @@ export function createSource(configuration, host) {
         .map(stream => stream.index === 3 && mode.marks ? Object.assign({[mode.marks]: true}, stream) : stream)
         .concat(mode.text ? [Object.assign({url: configuration.text}, textFile)] : []);
     const episode = (id, listed) => ({id: id, title: id, type: 'Episode', seriesId: 'series', season: 1,
-        episode: id === 'episode' ? 1 : 2, runtimeTicks: runtime,
+        episode: id === 'episode' ? 1 : 2, runtimeTicks: runtime, versionCount: mode.count,
         variants: mode.versions ? [
             {id: 'large-' + id, label: 'UHD', runtimeTicks: runtime,
                 streams: [{index: 0, type: 'Video', codec: 'hevc', height: 2160, rangeType: 'HDR10'}]},
@@ -209,7 +209,10 @@ export function createSource(configuration, host) {
             const item = args.itemId.startsWith('episode') ? episode(args.itemId, !mode.bare) : film();
             return detailsWait ? new Promise(done => waitingDetails.push(() => done({item: item}))) : {item: item};
         },
-        items(args) { return {items: args.ids.map(id => episode(id, true)), exhausted: true}; },
+        items(args) {
+            return {items: args.ids.map(id => mode.movieRow
+                ? Object.assign(film(), {variants: [], versionCount: mode.count}) : episode(id, true)), exhausted: true};
+        },
         holdDetails(args) {
             detailsWait = Boolean(args.holding);
             if (!detailsWait) waitingDetails.splice(0).forEach(done => done());
@@ -1169,6 +1172,34 @@ void startRequests(Fixture& f)
     play("Episode", false, false, 0);
     provider->setCapabilities(flags | Provider::StreamQuality);
     play("Movie", false, false, 1);
+    for (const int count : { 0, 1, 2 }) {
+        QVariantMap mode { { "movieRow", true } };
+        if (count)
+            mode.insert("count", count);
+        c.answer(mode);
+        const auto movies = QCoro::waitFor(f.hub->fetchItemsByIds({ f.hub->scoped(f.first, "a") }));
+        require(movies.size() == 1 && movies.front().mediaSources.isEmpty(), "a list row omits the files");
+        require(f.hub->needsVersionDetails(movies.front()) == (count > 1),
+            "only a known choice of files can delay playback");
+        MovieGridModel model { nullptr };
+        model.setMovies(movies);
+        for (bool hold : { false, true }) {
+            const auto before = stats();
+            f.configure(f.first, "holdDetails", { { "holding", hold } });
+            f.opens([&] { f.app->playFromModel(&model, 0, false); }, "the film opens even with details held");
+            const auto after = stats();
+            require(after.value("detailCount").toInt() == before.value("detailCount").toInt() + 1,
+                "the film asks once for details, including credits");
+            const auto log = after.value("log").toList();
+            require(log.size() == before.value("log").toList().size() + 1
+                    && log.last().toMap().value("variantId").toString().isEmpty() == (hold || count < 2),
+                "only timely details for a known multi-file row name a file");
+            f.configure(f.first, "holdDetails", { { "holding", false } });
+            c.settles("late film details leave the stream alone");
+            require(f.resolves(f.first).size() == log.size(), "late film details do not trigger a second resolve");
+            c.stop();
+        }
+    }
     play("Movie", true, true, 0);
     play("Episode", true, false, 0);
     play("Audio", false, false, 0);
@@ -1179,18 +1210,15 @@ void startRequests(Fixture& f)
 void fileChoices(Fixture& f)
 {
     Converted c(f);
-    auto *provider = static_cast<PortableProvider *>(f.hub->source(f.first));
-    const auto flags = provider->capabilities();
-    for (bool quality : { false, true }) {
-        provider->setCapabilities(quality ? flags | Provider::StreamQuality : flags);
-        c.answer({ { "unlisted", true }, { "bare", true } });
+    for (const int count : { 0, 2 }) {
+        c.answer({ { "unlisted", true }, { "bare", true }, { "count", count } });
         c.play(c.episode);
         c.settles("an episode with no listed files plays");
         f.configure(f.first, "holdDetails", { { "holding", true } });
         const auto before = f.resolves(f.first).size();
         f.opens([&] { f.app->playQueueNext(); }, "a queued episode starts even with details held");
         const auto held = QCoro::waitFor(f.hub->call(f.first, "holdDetails", { { "holding", true } }));
-        require(held.value("held").toInt() == (quality ? 1 : 0), "only a source with versions gets a lookup");
+        require(held.value("held").toInt() == (count > 1 ? 1 : 0), "only a known multi-file episode gets a lookup");
         f.configure(f.first, "holdDetails", { { "holding", false } });
         c.settles("a late details reply leaves playback alone");
         const auto log = f.resolves(f.first);
@@ -1198,7 +1226,6 @@ void fileChoices(Fixture& f)
             "the server's default file plays once");
         c.stop();
     }
-    provider->setCapabilities(flags);
     auto& origin = f.origin;
     QByteArray status;
     const auto listener = QObject::connect(&origin, &QTcpServer::newConnection, &origin, [&] {

@@ -332,6 +332,7 @@ public:
     QString endDate;
     QString status;
     QList<PersonItem> people;
+    int versionCount = -1; // A listing can give the number of files without listing them.
     QList<MediaSourceInfo> mediaSources;
     QList<ExternalUrlInfo> externalUrls;
     // Live TV. A TvChannel carries its number and what is airing on it; a
