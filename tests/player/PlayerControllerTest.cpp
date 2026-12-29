@@ -5810,6 +5810,18 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+    {
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
+        auto media = audioSession(directory.path(), QStringLiteral("speed-kind"), 60);
+        for (const auto kind : { "Movie", "AudioBook", "Audio", "Audio", "Movie" }) {
+            media.itemType = QString::fromLatin1(kind);
+            media.itemId += "x";
+            player.play(media, true);
+            require(player.playbackSpeed() == 1.0, "different playback kinds and each new song start at normal speed");
+            player.setPlaybackSpeed(1.5);
+        }
+    }
     PlayerControllerTestAccess::folderScan(window, directory.filePath("film.mkv"));
     untrustedFilm(directory.path(), window);
     PlayerControllerTestAccess::interruptedAudio(window);
