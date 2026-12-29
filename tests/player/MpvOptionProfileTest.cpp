@@ -494,7 +494,9 @@ void neighbouringSubtitles()
             "initialize headless player for neighbouring subtitles");
         PlaybackSession session;
         session.url = QUrl::fromLocalFile(film).toString();
-        const auto options = MpvOptionProfile::loadFileOptions(session);
+        auto options = MpvOptionProfile::loadFileOptions(session);
+        if (MpvOptionProfile::onlyVideoInFolder(film))
+            options += ",sub-auto=all";
         const auto path = film.toUtf8();
         const char *load[] = { "loadfile", path.constData(), "replace", "-1", options.constData(), nullptr };
         require(mpv_command(handle, load) >= 0, "open film");
@@ -516,6 +518,8 @@ void neighbouringSubtitles()
     check("Film", "Another", { "Another.srt", "Film.en.forced.srt" }, { "Film.en.forced.srt" });
     check("Фильм [01]", "Фильм [02]", { "Фильм [01].ru.srt", "Фильм [02].srt" }, { "Фильм [01].ru.srt" });
     check("Film", {}, { "English.srt" }, { "English.srt" });
+    for (const auto& extra : { "sample", "Film-trailer", "Film-featurette", "Film-behindthescenes" })
+        check("Film", extra, { "English.srt" }, { "English.srt" });
 }
 
 SPOOL_TEST_MAIN("mpv-option-profile")

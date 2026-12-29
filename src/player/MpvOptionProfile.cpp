@@ -1,11 +1,13 @@
 #include "MpvOptionProfile.h"
 
+#include <QDeadlineTimer>
 #include <QDebug>
 #include <QDirListing>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
 #include <QMimeDatabase>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QUrl>
 #include <QtGlobal>
@@ -464,6 +466,7 @@ void MpvOptionProfile::guardReplayGain(mpv_handle *handle)
 
 bool MpvOptionProfile::onlyVideoInFolder(const QString& path)
 {
+    const QDeadlineTimer deadline(300);
     const QFileInfo film(path);
     const QMimeDatabase types;
     const auto video = [&](const QString& name) {
@@ -472,19 +475,25 @@ bool MpvOptionProfile::onlyVideoInFolder(const QString& path)
     };
     if (!video(film.fileName()))
         return false;
+    static const QRegularExpression extra(
+        QStringLiteral(
+            R"((?:^sample|[ ._-]sample|-(?:trailer|featurette|behindthescenes|deletedscene|interview|short|extra|other|scene))\.[^.]+$)"),
+        QRegularExpression::CaseInsensitiveOption);
     bool found = false;
     for (const auto& entry : QDirListing(
              film.absolutePath(), QDirListing::IteratorFlag::FilesOnly | QDirListing::IteratorFlag::IncludeHidden)) {
+        if (deadline.hasExpired())
+            return false;
         const auto name = entry.fileName();
         if (name == film.fileName())
             found = true;
-        else if (video(name))
+        else if (video(name) && !extra.match(name).hasMatch())
             return false;
     }
     return found;
 }
 
-QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session, bool userConfig)
+QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
 {
     QByteArrayList options;
     // Jellyfin's HLS master manifest is a non-seekable HTTP response. Tell
@@ -500,9 +509,6 @@ QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session, boo
     // A downloaded file has nothing to wait for. A one-letter scheme is a
     // Windows drive.
     const QUrl url(session.url);
-    if (!userConfig && (url.isLocalFile() || url.scheme().size() < 2)
-        && onlyVideoInFolder(url.isLocalFile() ? url.toLocalFile() : session.url))
-        options.append(QByteArrayLiteral("sub-auto=all"));
     if (url.isLocalFile() || url.scheme() == QLatin1String("content") || url.scheme().size() < 2)
         options.append(QByteArrayLiteral("cache-pause=no"));
     return options.join(',');

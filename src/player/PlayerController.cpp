@@ -2532,7 +2532,7 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
             return failLoad(tr("mpv could not open the local playlist or files."));
         return sendPlaylistEdit();
     }
-    QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session, usesUserMpvConfig());
+    QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
     m_levelling = MpvOptionProfile::levelling(
         m_volumeLevelling, m_mediaKind == QLatin1String("audio"), session.albumInOrder, session.loudness);
     if (m_levelling.source != MpvOptionProfile::Levelling::Off) {
@@ -2551,10 +2551,22 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
 
 void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByteArrayList)> submit)
 {
-    if (command.first() != "loadfile" || (m_adoptedMpvMetadata && m_adoptedMpvMetadata->explicitProxy)
-        || !isHttpUrl(QString::fromUtf8(command.at(1))))
+    if (command.first() != "loadfile")
         return submit(std::move(command));
-    const QUrl url = QUrl::fromEncoded(command.at(1));
+    const auto path = QString::fromUtf8(command.at(1));
+    const bool local = !usesUserMpvConfig() && !namesAudio(path) && QUrl(path).scheme().size() < 2
+        && (!m_localPlaylist || !m_playlistEdits.first().file.lent);
+    if (!local && ((m_adoptedMpvMetadata && m_adoptedMpvMetadata->explicitProxy) || !isHttpUrl(path)))
+        return submit(std::move(command));
+    const auto addOption = [](QByteArrayList& args, const QByteArray& option) {
+        if (args.size() == 3)
+            args.append("-1");
+        if (args.size() == 4)
+            args.append(QByteArray());
+        if (!args.last().isEmpty())
+            args.last() += ',';
+        args.last() += option;
+    };
     const auto current = [this, generation = m_playGeneration] {
         return generation == m_playGeneration && m_sessionActive && m_mpvLifecycle.handle();
     };
@@ -2573,9 +2585,29 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
         if (current())
             submit(command);
     });
+    if (local) {
+        // A network folder may never answer. Keep fuzzy matching on timeout.
+        deadline->start(300);
+        auto *scan = new QFutureWatcher<bool>(deadline);
+        connect(scan, &QFutureWatcherBase::finished, deadline,
+            [scan, deadline, current, addOption, command = std::move(command), submit = std::move(submit)]() mutable {
+                if (!deadline->isActive())
+                    return;
+                deadline->stop();
+                deadline->deleteLater();
+                if (!current())
+                    return;
+                if (scan->result())
+                    addOption(command, "sub-auto=all");
+                submit(std::move(command));
+            });
+        scan->setFuture(Async::background([path] { return MpvOptionProfile::onlyVideoInFolder(path); }));
+        return;
+    }
     deadline->start(HomeNetwork::proxyWaitMs);
+    const QUrl url = QUrl::fromEncoded(command.at(1));
     HomeNetwork::playbackProxy(url, deadline,
-        [this, deadline, current, reject, command = std::move(command), submit = std::move(submit)](
+        [this, deadline, current, reject, addOption, command = std::move(command), submit = std::move(submit)](
             const QNetworkProxy& proxy) mutable {
             if (!deadline->isActive())
                 return;
@@ -2595,13 +2627,7 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
                     return reject(tr("Playback needs an HTTP or SOCKS5 proxy that does not require a password."));
                 }
                 // Keep the option on this entry. A playlist may mix direct and proxied files.
-                if (command.size() == 3)
-                    command.append("-1");
-                if (command.size() == 4)
-                    command.append(QByteArray());
-                if (!command.last().isEmpty())
-                    command.last() += ',';
-                command.last() += "http-proxy=" + endpoint.toEncoded();
+                addOption(command, "http-proxy=" + endpoint.toEncoded());
                 m_usingSystemProxy = true;
             }
             submit(std::move(command));
@@ -2715,9 +2741,6 @@ void PlayerController::loadLocalFiles(const QList<LocalFile>& files, std::option
                 && (suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8")
                     || suffix == QStringLiteral("pls"));
         }
-        if (!usesUserMpvConfig() && url.isLocalFile() && !entry.lent
-            && MpvOptionProfile::onlyVideoInFolder(url.toLocalFile()))
-            options.append("sub-auto=all");
         // mpv advances on its own. Resume and levelling must belong to the entry.
         if (!playlist && startSeconds >= 0.001)
             options.append("start=" + QByteArray::number(startSeconds, 'f', 3));

@@ -5350,6 +5350,13 @@ void filmStartsWithItsSubtitle()
     waitUntil([&] { return player.fileLoaded() && player.subtitleTracks().size() == 2; }, "the film has a subtitle");
     waitUntil([&] { return player.selectedSubtitleIndex() == 1; }, "mpv selects the only subtitle by itself");
     player.stop();
+    require(QFile::rename(films.filePath("film.srt"), films.filePath("English.srt"))
+            && QFile::copy(film, films.filePath("film-trailer.mkv")),
+        "put an untagged subtitle beside a trailer");
+    player.playLocalFiles({ QUrl::fromLocalFile(film) });
+    waitUntil([&] { return player.fileLoaded() && player.subtitleTracks().size() == 2; },
+        "the local playlist finds the subtitle next to the only feature");
+    player.stop();
 }
 
 // A film with English sound and two subtitles, German and English.
