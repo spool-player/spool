@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFuture>
 #include <QHostInfo>
 #include <QList>
 #include <QUrl>
@@ -17,16 +18,14 @@ bool localHost(const QUrl& url);
 // Unknown: the name could not be looked up.
 enum class Place { Elsewhere, Home, Unknown };
 
-// Where the host leads. Looked up at most once a minute, so that a page of
-// pictures costs one lookup: Qt keeps no answers, and each connection makes its
-// own after this one. A name whose answer changes in between is not caught, as
-// Qt does not tell which address a reply came from. A name that a proxy will
-// look up is never asked for here; it counts as Elsewhere.
-// Answers at once when nothing has to be looked up, else on context's thread.
-void locate(const QUrl& url, QObject *context, std::function<void(Place)> found);
+// Concurrent callers share a lookup. A proxy resolves its own names.
+// The connection still resolves again, so the answer can change in between.
+QFuture<Place> locate(const QUrl& url);
+void networkChanged();
 
 // The servers the viewer's accounts were allowed one by one, from any thread.
 void setApprovedServers(const QList<QUrl>& servers);
+bool needsCheck(const QUrl& url);
 
 // Whether a picture may be asked for at an address someone else named, or a
 // redirect `from` elsewhere be followed there. Not into the home network by

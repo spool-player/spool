@@ -48,10 +48,9 @@ void answerNames()
 
 Place place(const QString& url)
 {
-    std::optional<Place> result;
-    HomeNetwork::locate(QUrl(url), qApp, [&](Place found) { result = found; });
-    SpoolTests::waitUntil([&] { return result.has_value(); }, "a name is placed");
-    return *result;
+    const auto result = HomeNetwork::locate(QUrl(url));
+    SpoolTests::waitUntil([&] { return result.isFinished(); }, "a name is placed");
+    return result.result();
 }
 
 bool mayFetch(const QString& url, const QString& from = {})
@@ -116,6 +115,12 @@ try {
     require(place("http://gone.test/x") == Place::Unknown, "a name nobody knows leads nowhere known");
 
     asked.clear();
+    const QUrl local(QStringLiteral("http://Media.LOCAL.:8096/"));
+    require(HomeNetwork::localHost(local) && place(local.toString()) == Place::Home,
+        "a local name is independent of case, the final dot and the port");
+    const QUrl mapped(QStringLiteral("http://[::ffff:10.0.0.7]/"));
+    require(HomeNetwork::localHost(mapped) && place(mapped.toString()) == Place::Home,
+        "a mapped address has the same place by name and in writing");
     require(place("http://192.168.1.1/x") == Place::Home && place("http://nas.local/x") == Place::Home
             && place("http://[64:ff9b::a00:7]/x") == Place::Home && place("http://203.0.113.7/x") == Place::Elsewhere
             && asked.isEmpty(),
@@ -155,6 +160,42 @@ try {
     require(follows("http://films.test/a", "http://nas.home.test:8096/a"), "and anyone to the viewer's own server");
 
     asked.clear();
+    answerNames();
+    for (int i = 0; i < 12; ++i)
+        require(!mayFetch("http://missing.test/poster"), "a failed lookup sends no request");
+    require(asked.size() == 1, "one failure covers the whole row");
+
+    // The old network can still answer after the new one is in use.
+    std::function<void(const QHostInfo&)> late;
+    HomeNetwork::setLookup([&](const QString&, QObject *, auto found) { late = std::move(found); });
+    const auto previous = HomeNetwork::locate(QUrl("http://films.test"));
+    const auto oldAnswer = late;
+    HomeNetwork::networkChanged();
+    require(previous.isFinished() && previous.result() == Place::Unknown,
+        "the network change releases callers waiting on the old network");
+    const auto current = HomeNetwork::locate(QUrl("http://films.test"));
+    QHostInfo reply;
+    reply.setAddresses({ QHostAddress::LocalHost });
+    oldAnswer(reply);
+    require(!current.isFinished(), "a fresh lookup is needed on this network");
+    reply.setAddresses({ QHostAddress(QStringLiteral("203.0.113.7")) });
+    late(reply);
+    require(current.isFinished() && current.result() == Place::Elsewhere, "only the new network answers");
+
+    int started = 0;
+    int finished = 0;
+    HomeNetwork::setLookup([&](const QString&, QObject *, auto) { ++started; });
+    for (int i = 0; i < 12; ++i)
+        HomeNetwork::mayFetch(QUrl("http://silent.test/poster"), &app, [&](bool may) {
+            if (!may)
+                ++finished;
+        });
+    SpoolTests::waitUntil([&] { return finished == 12; }, "a silent name service releases every tile");
+    require(started == 1 && !mayFetch("http://silent.test/retry") && started == 1,
+        "the row shares a lookup and its timeout");
+    answerNames();
+    asked.clear();
+
     QNetworkProxy::setApplicationProxy({ QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), 9 });
     require(mayFetch("http://films.test/a.png") && mayFetch("http://router.evil.test/a.png")
             && place("http://films.test/a") == Place::Elsewhere && asked.isEmpty(),

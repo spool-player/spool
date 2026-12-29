@@ -2020,12 +2020,17 @@ export function createSource(config, sourceHost) {
     QHash<QString, QString> names { { "films.outside.test", "203.0.113.7" }, { "films.evil.test", "192.168.1.1" },
         { "addon.outside.test", "203.0.113.8" }, { "nas.home.test", "192.168.1.20" } };
     QStringList lookups;
+    bool parallel = false;
     HomeNetwork::setLookup([&](const QString& name, QObject *context, std::function<void(const QHostInfo&)> found) {
         lookups.append(name);
         QHostInfo info;
         if (names.contains(name))
             info.setAddresses({ QHostAddress(names.value(name)) });
-        QTimer::singleShot(0, context, [found, info] { found(info); });
+        QTimer::singleShot(0, context, [&, name, found, info] {
+            if (name == "films.evil.test")
+                parallel = lookups.contains("addon.outside.test");
+            found(info);
+        });
     });
     const auto answer = [&](bool approved) {
         registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), approved);
@@ -2041,6 +2046,7 @@ export function createSource(config, sourceHost) {
     const auto stolen = play(finn, QStringLiteral("http://films.evil.test/reboot"));
     require(stolen->settled && stolen->error == "origin_denied" && registry.networkConsent().isEmpty(),
         "a name leading home is refused like the address it stands for");
+    require(parallel, "the film and the account server are looked up together");
     const auto outside = play(finn, QStringLiteral("http://films.outside.test/film.mp4"));
     require(!outside->settled && !registry.networkConsent().value("leadsHome").toBool(),
         "a public plain-HTTP host is asked about as before");
@@ -2089,6 +2095,12 @@ export function createSource(config, sourceHost) {
             && lookups == QStringList { "nas.home.test" },
         "an account at home by name is asked about another device there, whose name is known by now");
     refuse(second);
+    lookups.clear();
+    registry.networkChanged(true);
+    picture.reset();
+    HomeNetwork::mayFetch(QUrl("http://films.evil.test/poster"), &app, [&](bool may) { picture = may; });
+    waitUntil([&] { return picture.has_value(); }, "a picture on the new network settles");
+    require(!*picture && lookups.size() == 1, "a new network forgets the previous answer");
     registry.removeAccount(finn);
     registry.removeAccount(gwen);
     waitUntil([&] { return !find(registry, QStringLiteral("Finn")) && !find(registry, QStringLiteral("Gwen")); },

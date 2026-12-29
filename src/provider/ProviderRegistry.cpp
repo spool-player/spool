@@ -405,25 +405,6 @@ namespace {
         return origin;
     }
 
-    // Where a name leads, for a question about it. A slow name service does not
-    // hold the question up for longer than a viewer would wait.
-    QCoro::Task<HomeNetwork::Place> placeOf(QUrl url)
-    {
-        auto promise = std::make_shared<QPromise<HomeNetwork::Place>>();
-        promise->start();
-        auto future = promise->future();
-        const auto settle = [promise](HomeNetwork::Place place) {
-            if (promise->future().isFinished())
-                return;
-            promise->addResult(place);
-            promise->finish();
-        };
-        HomeNetwork::locate(url, qApp, settle);
-        if (!future.isFinished())
-            QTimer::singleShot(5000, qApp, [settle] { settle(HomeNetwork::Place::Unknown); });
-        co_return co_await qCoro(future).result();
-    }
-
     QJsonObject toJson(const ProviderAccount& account)
     {
         QJsonArray origins;
@@ -1300,6 +1281,7 @@ QCoro::Task<void> ProviderRegistry::restore()
 
 void ProviderRegistry::networkChanged(bool connected)
 {
+    HomeNetwork::networkChanged();
     if (connected) {
         m_loss.stop();
         setConnection(Connection::Connected);
@@ -3538,14 +3520,20 @@ QCoro::Task<void> ProviderRegistry::requestMediaOrigin(QString accountId, QUrl u
     if (origin.scheme() == QStringLiteral("http") && !HomeNetwork::localHost(origin) && !m_ownPlayerConfiguration) {
         const quint64 generation = running->generation;
         const quint64 revision = running->networkRevision;
-        const QList<QUrl> origins = running->origins;
         const QPointer<ProviderRegistry> guard(this);
-        place = co_await placeOf(origin);
-        for (const QUrl& approved : origins) {
+        auto film = HomeNetwork::locate(origin);
+        QList<QFuture<HomeNetwork::Place>> servers;
+        if (!lan) {
+            for (const QUrl& approved : running->origins) {
+                if (approved.toString() != QStringLiteral("*") && grantedDomain(approved).isEmpty())
+                    servers.append(HomeNetwork::locate(approved));
+            }
+        }
+        place = co_await qCoro(film).result();
+        for (auto& server : servers) {
             if (lan || place != HomeNetwork::Place::Home)
                 break;
-            if (approved.toString() != QStringLiteral("*") && grantedDomain(approved).isEmpty())
-                lan = co_await placeOf(approved) == HomeNetwork::Place::Home;
+            lan = co_await qCoro(server).result() == HomeNetwork::Place::Home;
         }
         if (!guard || m_running.value(accountId).generation != generation
             || m_running.value(accountId).networkRevision != revision)
@@ -3580,7 +3568,8 @@ QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(
     const QString kind = grantedDomain(origin).isEmpty() ? QStringLiteral("origin") : QStringLiteral("domain");
     if (!place && origin.scheme() == QStringLiteral("http") && !HomeNetwork::localHost(origin)
         && !m_ownPlayerConfiguration) {
-        place = co_await placeOf(origin);
+        auto host = HomeNetwork::locate(origin);
+        place = co_await qCoro(host).result();
         if (!guard || m_running.value(accountId).generation != generation
             || m_running.value(accountId).networkRevision != revision)
             throw std::runtime_error("source_changed");
