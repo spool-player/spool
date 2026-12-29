@@ -72,6 +72,14 @@ Item {
         return overlay.dp(value)
     }
 
+    function covers(label) {
+        if (thumbnail || !localHovering || !visible)
+            return false
+        const corner = mapToItem(label, bubble.x + captionPill.x, captionPill.y)
+        return corner.x < label.width && corner.x + captionPill.width > 0 && corner.y < label.height && corner.y
+                + captionPill.height > 0
+    }
+
     function sourceCrop() {
         return ready ? Qt.rect(-trickplayData.offsetX, -trickplayData.offsetY, trickplayData.width,
                                trickplayData.height) : Qt.rect(0, 0, 0, 0)
@@ -80,12 +88,15 @@ Item {
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.bottom: parent.bottom
-    anchors.bottomMargin: !thumbnail && timeline ? parent.height - timeline.mapToItem(parent, 0, 0).y : dp(200)
-    height: thumbnail ? displayHeight : captionPill.height + dp(8)
+    anchors.bottomMargin: visible && !thumbnail && timeline ? parent.height - timeline.mapToItem(parent, 0,
+                                                                                                 timeline.trackTop).y
+                                                              + dp(6) : dp(200)
+    height: thumbnail ? displayHeight : captionPill.height
     visible: active || (localHovering && overlay.controlsVisible && overlay.hasPlayer)
     z: 22
 
     Item {
+        id: bubble
         visible: root.thumbnail || root.localHovering
         readonly property real imageWidth: root.thumbnail ? root.displayWidth : captionText.implicitWidth + root.dp(36)
         readonly property real imageHeight: root.height
@@ -120,7 +131,7 @@ Item {
                 objectName: "trickplayCaptionPill"
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: root.dp(8)
+                anchors.bottomMargin: root.thumbnail ? root.dp(8) : 0
                 width: Math.min(parent.width - root.dp(16), captionText.implicitWidth + root.dp(20))
                 height: Math.ceil(captionText.implicitHeight) + root.dp(8)
                 radius: height / 2

@@ -297,6 +297,7 @@ Item {
     }
 
     PlayerTrickplayPreview {
+        id: hoverPreviewItem
         timeline: seekBar
         overlay: root.overlay
     }
@@ -568,6 +569,7 @@ Item {
 
             PlayerSeekBar {
                 id: seekBar
+                hoverPreview: hoverPreviewItem
                 compact: hud.tightDropdown
                 overlay: root.overlay
             }
