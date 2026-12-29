@@ -5,6 +5,7 @@
 #include "../provider/ArtworkSource.h"
 #include "../provider/DownloadSource.h"
 #include "DownloadVolume.h"
+#include <QFuture>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -175,8 +176,17 @@ signals:
 private:
     struct Job;
     QCoro::Task<void> prepare(std::shared_ptr<Job> job, int generation);
-    void startQueued();
-    QString volumeIdentity(QString folder) const;
+    void startQueued(const QString& checkedFolder = {});
+    struct Mount {
+        QString mountPoint;
+        bool connected = true;
+        bool writable = true;
+        QHash<QString, qint64> partSizes;
+    };
+    QFuture<Mount> inspectMount(const QString& folder, bool choose = false) const;
+    QCoro::Task<void> selectFolder(QString path);
+    QCoro::Task<void> refreshDrive(QString folder);
+    bool needsProbe(const QString& folder) const;
     bool driveConnected(const QString& folder);
     void waitForDrive(const QString& folder);
     void stop(const std::shared_ptr<Job>& job);
@@ -273,7 +283,10 @@ private:
     // Runs until this window owns the transfers and its last change is saved.
     QTimer *m_tryAgain;
     QJsonObject m_saved;
-    QJsonObject m_volumes;
+    QJsonObject m_mounts;
+    QSet<QString> m_checkingDrives;
+    QSet<QString> m_away;
+    QString m_selecting;
     // The last save has to wait for another window.
     bool m_busy = false;
     QString m_destination;
@@ -291,7 +304,7 @@ private:
     DocumentLookup m_findDocuments;
     VolumeLookup m_volume;
     int m_lookupTimeoutMs;
-    QSet<QString> m_missingDrives;
+    QHash<QString, QTimer *> m_missingDrives;
     QSet<QString> m_fetchingPictures;
     QHash<QString, MovieItem> m_shows;
     QHash<QString, std::shared_ptr<Job>> m_jobs;

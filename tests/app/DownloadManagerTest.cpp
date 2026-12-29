@@ -30,6 +30,7 @@
 #include <QQmlEngine>
 #include <QSemaphore>
 #include <QSet>
+#include <QStorageInfo>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -385,6 +386,8 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
     require(downloads->statusFor(linked).value("missing") == "drive", "a link that leads nowhere is a disk away");
     require(QDir().rename(elsewhere + "-out", elsewhere), "the other disk returns");
     downloads->open();
+    waitUntil(
+        [&] { return downloads->statusFor(linked).value("missing").toString().isEmpty(); }, "linked disk returns");
     downloads->remove(id(linked));
     require(QFileInfo(movies).isSymLink() && downloadFiles(elsewhere).isEmpty() && QFile::remove(movies),
         "the link stays the viewer's");
@@ -858,16 +861,113 @@ export function createSource(config, sourceHost) {
             episodes.remove(row.toMap().value("id").toString());
     }
     titledDownloads(hub, account, root);
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    {
+        // A second mount is available on ordinary Linux test hosts, and in
+        // the private namespace used for the removable-drive check.
+        QTemporaryDir drive("/dev/shm/spool-XXXXXX");
+        if (drive.isValid() && QStorageInfo(drive.path()).rootPath() != QStorageInfo(root.path()).rootPath()) {
+            const auto ledger = root.filePath("link-ledger");
+            const auto link = root.filePath("linked-films");
+            const auto target = drive.filePath("Films");
+            const auto film = hub.scoped(account, "linked-drive");
+            require(QDir().mkdir(target) && QFile::link(target, link), "link directly to a folder on another mount");
+            {
+                DownloadManager manager(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
+                manager.setDestination(QUrl::fromLocalFile(link));
+                waitUntil([&] { return manager.destination() == link; }, "choose the link");
+                const auto saved = QJsonDocument::fromJson(readFile(ledger + "/downloads.json")).object();
+                require(saved.value("mounts").toObject().value(link) == QStorageInfo(target).rootPath(),
+                    "remember the link target's mount, not the link's parent");
+            }
+            require(QDir().rmdir(target), "leave a dangling folder link");
+            DownloadManager manager(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
+            manager.start(film, hub.downloadOptions(film).front().toMap());
+            waitUntil([&] { return manager.statusFor(film).value("waiting") == "drive"; }, "dangling link waits");
+            require(!QFileInfo::exists(target) && QFileInfo(link).isSymLink(), "never replace a dangling link");
+            require(QDir().mkdir(target), "return the empty folder");
+            for (auto *timer : manager.findChildren<QTimer *>())
+                if (timer->isActive() && timer->interval() == 3000 && !timer->isSingleShot())
+                    require(QMetaObject::invokeMethod(timer, "timeout"), "check returned folder link");
+            waitUntil([&] { return manager.statusFor(film).value("state") == "complete"; }, "empty target returns");
+            require(!downloadFiles(target).isEmpty(), "the film reached the linked drive");
+        }
+    }
+#endif
+
+    if (!DownloadManager::mobile()) {
+        static QString mount;
+        static int disk;
+        const auto volume = [](const QString&) {
+            DownloadVolume result { true, disk ? "exfat" : "vfat" };
+            result.mountPoint = mount;
+            return result;
+        };
+        for (const bool home : { false, true }) {
+            const auto folder = root.filePath(home ? "home" : "external");
+            const auto ledger = folder + "-list";
+            const auto films = folder + "/Films";
+            const auto film = hub.scoped(account, home ? "new-home" : "new-drive");
+            mount = home ? "/" : folder;
+            disk = 0;
+            {
+                DownloadManager manager(
+                    &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+                manager.setDestination(QUrl::fromLocalFile(films));
+                waitUntil([&] { return manager.destination() == films; }, "choose an empty folder");
+            }
+            mount = folder;
+            disk = 1;
+            DownloadManager manager(
+                &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+            manager.start(film, hub.downloadOptions(film).front().toMap());
+            waitUntil(
+                [&] {
+                    const auto row = manager.statusFor(film);
+                    return row.value("waiting") == "drive" || row.value("state") == "complete";
+                },
+                "check empty folder after reboot");
+            require(manager.statusFor(film).value("state") == "complete",
+                home ? "home gained its own partition" : "same mount point survives a changed device number");
+            if (!home) {
+                require(QDir().rename(folder, folder + "-away") && QDir().mkdir(folder), "expose an empty directory");
+                mount = "/";
+                const auto pending = hub.scoped(account, "empty-drive");
+                manager.start(pending, hub.downloadOptions(pending).front().toMap());
+                waitUntil(
+                    [&] { return manager.statusFor(pending).value("waiting") == "drive"; }, "missing mount waits");
+                require(QDir(folder).isEmpty(), "do not create a folder on the shorter mount");
+                manager.pause(manager.statusFor(pending).value("id").toString());
+                bool stopped = false;
+                for (auto *timer : manager.findChildren<QTimer *>()) {
+                    if (timer->isActive() && timer->interval() == 3000 && !timer->isSingleShot()) {
+                        require(QMetaObject::invokeMethod(timer, "timeout"), "tick with no more waiting transfers");
+                        stopped = !timer->isActive();
+                    }
+                }
+                require(stopped, "the drive timer stops when its last transfer leaves the queue");
+            }
+        }
+    }
     if (!DownloadManager::mobile()) {
         const auto ledger = root.filePath("share-ledger");
         const auto share = root.filePath("share");
         const auto films = share + "/Films";
         const auto film = hub.scoped(account, "resume-share");
         const auto done = hub.scoped(account, "share-complete");
-        static QString device = "mounted";
+        static std::atomic_int device;
+        static QSemaphore probing, answer;
+        device = 0;
         const auto volume = [](const QString&) {
+            if (device == 3) {
+                require(QThread::currentThread() != QCoreApplication::instance()->thread(), "probe off the UI thread");
+                probing.release();
+                answer.acquire();
+            }
             DownloadVolume result { true, "nfs" };
-            result.identity = device;
+            const auto disk = device.load();
+            result.mountPoint = disk == 0 ? "/share" : disk == 1 ? "/" : "/new-share";
             return result;
         };
         QString id;
@@ -876,6 +976,7 @@ export function createSource(config, sourceHost) {
             DownloadManager manager(
                 &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
             manager.setDestination(QUrl::fromLocalFile(films));
+            waitUntil([&] { return manager.destination() == films; }, "choose share");
             manager.start(done, hub.downloadOptions(done).front().toMap());
             waitUntil([&] { return manager.statusFor(done).value("state") == "complete"; }, "film on share");
             manager.start(film, hub.downloadOptions(film).front().toMap());
@@ -885,9 +986,10 @@ export function createSource(config, sourceHost) {
             bytes = manager.statusFor(film).value("received").toLongLong();
         }
         require(QDir().rename(share, share + "-away") && QDir().mkdir(share), "expose writable mount point");
-        device = "system";
+        device = 1;
         DownloadManager manager(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
         manager.resume(id);
+        waitUntil([&] { return manager.statusFor(film).value("waiting") == "drive"; }, "check disconnected share");
         require(manager.statusFor(film).value("waiting") == "drive"
                 && manager.statusFor(film).value("received").toLongLong() == bytes,
             "an unmounted share keeps the saved offset and waits");
@@ -898,11 +1000,21 @@ export function createSource(config, sourceHost) {
         require(QDir().mkpath(films + "/unrelated"), "unrelated folder on system disk");
         manager.open();
         require(manager.statusFor(done).value("missing") == "drive", "a different drive cannot prove deletion");
-        require(QDir().rename(share, share + "-system") && QDir().rename(share + "-away", share), "return share");
-        device = "remounted";
+        QTimer *poll = nullptr;
         for (auto *timer : manager.findChildren<QTimer *>())
             if (timer->isActive() && timer->interval() == 3000 && !timer->isSingleShot())
-                require(QMetaObject::invokeMethod(timer, "timeout"), "check remounted share");
+                poll = timer;
+        require(poll, "one timer for the missing mount");
+        device = 3;
+        require(QMetaObject::invokeMethod(poll, "timeout"), "start a stalled automount probe");
+        waitUntil([&] { return probing.available() == 1; }, "probe starts without blocking the event loop");
+        for (int tick = 0; tick < 21; ++tick)
+            require(QMetaObject::invokeMethod(poll, "timeout"), "tick while the mount is asleep");
+        require(probing.available() == 1 && poll->isActive() && manager.statusFor(film).value("waiting") == "drive",
+            "a stalled mount keeps one probe and waits past one minute");
+        require(QDir().rename(share, share + "-system") && QDir().rename(share + "-away", share), "return share");
+        device = 2;
+        answer.release();
         waitUntil(
             [&] {
                 return manager.statusFor(film).value("state") == "complete"
@@ -912,6 +1024,8 @@ export function createSource(config, sourceHost) {
         require(requests["/resume-share.mp4"].last().value("range").toByteArray()
                 == "bytes=" + QByteArray::number(bytes) + '-',
             "share resumes from saved bytes");
+        const auto saved = QJsonDocument::fromJson(readFile(ledger + "/downloads.json")).object();
+        require(saved.value("mounts").toObject().value(films) == "/new-share", "learn the moved mount from own files");
     }
     queueRequests.clear();
     {
@@ -922,10 +1036,12 @@ export function createSource(config, sourceHost) {
         DownloadManager manager(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
         if (!DownloadManager::mobile()) {
             manager.setDestination(QUrl::fromLocalFile(usb));
+            waitUntil([&] { return manager.problem().contains("Plug in"); }, "check absent USB");
             require(!QFileInfo::exists(usb) && manager.problem().contains("Plug in"),
                 "choosing an unplugged drive never creates a local folder");
             connected = true;
             manager.setDestination(QUrl::fromLocalFile(usb));
+            waitUntil([&] { return manager.destination() == usb; }, "choose USB drive");
             require(QDir().rmdir(usb), "disconnect the selected drive");
             connected = false;
             const auto film = hub.scoped(account, "resume-usb");
@@ -1048,6 +1164,7 @@ export function createSource(config, sourceHost) {
             DownloadManager chosen(
                 &hub, root.filePath("private"), nullptr, nullptr, DownloadManager::Storage::Selectable);
             chosen.setDestination(QUrl::fromLocalFile(parent + "/Videos/Spool"));
+            waitUntil([&] { return chosen.destination() == parent + "/Videos/Spool"; }, "choose public parent");
             require(mode(parent) == 0777 && mode(parent + "/Videos") == 0750 && mode(parent + "/Videos/Spool") == 0750
                     && mode(root.filePath("private")) == 0700,
                 "create download folders within the session mask");
@@ -1392,9 +1509,14 @@ export function createSource(config, sourceHost) {
             "interrupted ledger fixture writes");
         interruptedFile.close();
         downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
+        // Hold admission while the saved mount is checked off the UI thread.
+        downloads->setMetered(true);
+        waitUntil([&] { return downloads->statusFor(item).value("received").toLongLong() == restartOffset; },
+            "read the restored part size");
         require(downloads->statusFor(item).value("state") == "queued"
                 && downloads->statusFor(item).value("received").toLongLong() == restartOffset,
             "restart queues an interrupted transfer again using the actual file length");
+        downloads->setMetered(false);
         require(completedBytes(item) == media
                 && requests["/resume-restart.mp4"].back().value("range").toByteArray()
                     == "bytes=" + QByteArray::number(restartOffset) + '-',
@@ -1468,6 +1590,8 @@ export function createSource(config, sourceHost) {
         });
         require(manifestRow(closingId).value("state") == "paused", "a pause just before closing is saved");
         downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
+        waitUntil([&] { return downloads->statusFor(item).value("missing").toString().isEmpty(); },
+            "check the paused part before removing it");
         downloads->cancel(closingId);
         downloads->remove(closingId);
 
@@ -2130,6 +2254,9 @@ export function createSource(config, sourceHost) {
                 },
                 "destruction in a transfer observer aborts the reply and releases the negotiation");
             DownloadManager restored(&hub, retiredLedger, nullptr, nullptr, DownloadManager::localStorage());
+            restored.setMetered(true);
+            waitUntil([&] { return restored.statusFor(item).value("received").toLongLong() == 64; },
+                "read the interrupted part");
             const auto status = restored.statusFor(item);
             require(retiredReleases == 1 && status.value("state") == "queued"
                     && status.value("received").toLongLong() == 64 && restored.libraryFiles().isEmpty(),
@@ -2485,6 +2612,7 @@ export function createSource(config, sourceHost) {
         DownloadManager restarted(&hub, root.filePath("ledger"), nullptr, nullptr, DownloadManager::localStorage());
         require(restarted.statusFor(movie).value("state").toString() == "complete",
             "completed download persists across restart without the account");
+        waitUntil([&] { return !restarted.offlineItemId(completedId).isEmpty(); }, "restore the finished film's mount");
         const QString offline = restarted.offlineItemId(completedId);
         {
             LocalProvider local(
@@ -2550,14 +2678,14 @@ export function createSource(config, sourceHost) {
             };
             {
                 DownloadManager first(&hub, relinkedLedger, nullptr, nullptr, DownloadManager::Storage::Selectable);
+                waitUntil([&] { return !first.offlineItemId(completedId).isEmpty(); }, "check first link target");
                 require(playableOffline(first), "offline id resolves through the symlinked folder");
                 // Anything the first launch records must not pin its target.
                 first.setDestination(QUrl::fromLocalFile(destination));
             }
             require(QFile::remove(link) && QFile::link(secondTarget, link), "download folder link moves");
             DownloadManager second(&hub, relinkedLedger, nullptr, nullptr, DownloadManager::Storage::Selectable);
-            // Let the launch's background resolve land before the play.
-            SpoolTests::turn(200);
+            waitUntil([&] { return !second.offlineItemId(completedId).isEmpty(); }, "check new link target");
             require(playableOffline(second), "a later launch keys offline media by the folder's current target");
         }
 #endif
