@@ -9,6 +9,7 @@
 #include "ScriptBridge.h"
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSize>
 
 #include <QCborArray>
 #include <QDateTime>
@@ -464,9 +465,10 @@ public:
         // A caller without a track negotiation may still supply the full list.
         if (item.mediaSources.size() > 1) {
             const auto file = item.mediaSources.at(m_hub->versions(item).first());
+            const auto resumeRuntime = m_hub->resumeRuntime(item);
             item.mediaSources = { file };
             if (file.runtimeTicks > 0) {
-                if (!SourceRanking::sameRuntime(item.runtimeTicks, file.runtimeTicks))
+                if (!SourceRanking::sameRuntime(resumeRuntime, file.runtimeTicks))
                     item.resumeTicks = 0;
                 item.runtimeTicks = file.runtimeTicks;
             }
@@ -1395,16 +1397,38 @@ void SourceHub::loadVersionChoices(const QString& saved)
     m_versionChoices = QJsonDocument::fromJson(saved.toUtf8()).object().toVariantMap();
 }
 
+qint64 SourceHub::resumeRuntime(const MovieItem& item) const
+{
+    const auto id = m_versionChoices.value(accountOf(item.id)).toMap().value(item.id).toString();
+    for (const auto& file : item.mediaSources)
+        if (!id.isEmpty() && file.id == id && file.runtimeTicks > 0)
+            return file.runtimeTicks;
+    return item.runtimeTicks;
+}
+
+bool SourceHub::needsVersionDetails(const MovieItem& item) const
+{
+    if (!item.mediaSources.isEmpty() || (item.itemType != "Movie" && item.itemType != "Episode"))
+        return false;
+    const auto account = accountOf(item.id);
+    const auto *provider = source(account);
+    if (!provider || onDevice(account))
+        return false;
+    // Sources with their own picker do not advertise quality negotiation.
+    const auto choices = m_versionChoices.value(account).toMap();
+    return provider->capabilities().testFlag(Provider::StreamQuality) || choices.contains(item.id)
+        || choices.contains(item.seriesId);
+}
+
 int SourceHub::pickedVersion(const MovieItem& item) const
 {
     const auto choices = m_versionChoices.value(accountOf(item.id)).toMap();
     const QString id = choices.value(item.id).toString();
-    const QString edition = choices.value(item.seriesId).toString();
-    for (int i = 0; i < item.mediaSources.size(); ++i) {
-        if (!id.isEmpty() ? item.mediaSources.at(i).id == id
-                          : !edition.isEmpty() && edition == SourceRanking::edition(item, i))
+    if (id.isEmpty())
+        return SourceRanking::matchingEdition(item, choices.value(item.seriesId).toString());
+    for (int i = 0; i < item.mediaSources.size(); ++i)
+        if (item.mediaSources.at(i).id == id)
             return i;
-    }
     return -1;
 }
 
@@ -1439,10 +1463,14 @@ void SourceHub::chooseVersion(const MovieItem& item, int index, DatabaseManager 
     emit sourceRanksChanged();
 }
 
-void SourceHub::setDisplayLimits(int height, bool hdr)
+void SourceHub::setDisplayLimits(QSize pixels, bool hdr)
 {
+    const int height = pixels.isEmpty() ? 0 : qRound(std::max(pixels.width(), pixels.height()) * 9.0 / 16);
+    if (height == m_screenHeight && hdr == m_hdr)
+        return;
     m_screenHeight = height;
     m_hdr = hdr;
+    emit sourceRanksChanged();
 }
 
 QList<int> SourceHub::versions(const MovieItem& item, bool automatic) const
@@ -1455,11 +1483,10 @@ QList<int> SourceHub::versions(const MovieItem& item, bool automatic) const
     qint64 bitrate = m_bitrate > 0 ? m_bitrate : preferences.value(QStringLiteral("preferredMaxBitrate")).toLongLong();
     if (bitrate <= 0 && entry.minimumBitrate <= entry.measuredBitrate)
         bitrate = entry.measuredBitrate * 3 / 4;
-    int height = m_height > 0 ? m_height : preferences.value(QStringLiteral("preferredMaxHeight")).toInt();
-    if (m_screenHeight > 0 && (height <= 0 || height > m_screenHeight))
-        height = m_screenHeight;
-    return SourceRanking::versions(
-        item, { m_videoCodecs, m_restrictVideoCodecs, bitrate, height, m_hdr }, automatic ? -1 : pickedVersion(item));
+    const int height = m_height > 0 ? m_height : preferences.value(QStringLiteral("preferredMaxHeight")).toInt();
+    return SourceRanking::versions(item,
+        { m_videoCodecs, m_restrictVideoCodecs, bitrate, m_screenHeight, m_hdr, height },
+        automatic ? -1 : pickedVersion(item));
 }
 
 void SourceHub::setVideoCodecs(QStringList codecs, bool restrict)

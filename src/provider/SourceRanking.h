@@ -46,9 +46,11 @@ namespace SourceRanking {
         qint64 bitrate = 0;
         int height = 0;
         bool hdr = true;
+        int maxHeight = 0; // Explicit quality limit, independent of the screen.
     };
     // Indices into the original list. Only the selected cut may be retried.
     QList<int> versions(const MovieItem& item, const Limits& limits, int picked = -1);
+    int matchingEdition(const MovieItem& item, const QString& saved);
     QString edition(const MovieItem& item, int index);
     QString normalizedCodec(const QString& codec);
     // `codecs` is the device's decoder list; it only applies when `restrict`.

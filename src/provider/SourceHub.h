@@ -160,9 +160,11 @@ public:
     QCoro::Task<QVariantMap> call(QString accountId, QString operation, QVariantMap arguments = {});
     void loadVersionChoices(const QString& saved);
     void chooseVersion(const MovieItem& item, int index, DatabaseManager *database);
+    qint64 resumeRuntime(const MovieItem& item) const;
+    bool needsVersionDetails(const MovieItem& item) const;
     int pickedVersion(const MovieItem& item) const;
     bool onDevice(const QString& accountId) const;
-    void setDisplayLimits(int height, bool hdr);
+    void setDisplayLimits(QSize pixels, bool hdr);
     QList<int> versions(const MovieItem& item, bool automatic = false) const;
     void setVideoCodecs(QStringList codecs, bool restrict);
     // Home has its own query scope; it never changes enabled accounts or

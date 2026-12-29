@@ -25,6 +25,7 @@
 #include <QFile>
 #include <QJsonObject>
 #include <QPersistentModelIndex>
+#include <QSize>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -1143,6 +1144,10 @@ SPOOL_TEST_MAIN("source-hub")
 
         auto episode = QCoro::waitFor(identityHub.fetchItemDetails(quick, QStringLiteral("choice")));
         episode.seriesId = identityHub.scoped(first, QStringLiteral("show"));
+        episode.mediaSources[0].name = "Show - S01E01 - UHD";
+        episode.mediaSources[1].name = "Show - S01E01 - HD";
+        episode.mediaSources[1].streams[0].width = 1920;
+        episode.mediaSources[1].streams[0].height = 1080;
         identityHub.chooseVersion(episode, 1, &identityDatabase);
         const auto saved = QCoro::waitFor(identityDatabase.loadSettingAsync(QString(VersionChoicesKey)));
         identityHub.loadVersionChoices({});
@@ -1152,12 +1157,21 @@ SPOOL_TEST_MAIN("source-hub")
             "a file picked before restart wins over Automatic");
         episode.id = identityHub.scoped(first, QStringLiteral("next"));
         episode.mediaSources[1].id = QStringLiteral("different-file");
+        episode.mediaSources[0].name = "Show - S01E02 - UHD";
+        episode.mediaSources[1].name = "Show - S01E02 - HD";
+        episode.mediaSources[1].streams[0].width = 1916;
+        episode.mediaSources[1].streams[0].height = 800;
         require(identityHub.versions(episode).first() == 1, "the next episode follows the edition, not the file id");
         identityHub.chooseVersion(episode, -1, &identityDatabase);
         require(identityHub.versions(episode).first() == 0, "Automatic clears the series choice");
-        identityHub.setDisplayLimits(1080, false);
+        identityHub.setDisplayLimits({ 1920, 1080 }, false);
         require(identityHub.versions(episode).first() == 1, "the screen limits the picture");
-        identityHub.setDisplayLimits(0, true);
+        identityHub.setDisplayLimits({ 1080, 1920 }, true);
+        require(identityHub.versions(episode).first() == 1, "turning a screen cannot make it a 4K screen");
+        identityHub.setDisplayLimits({ 1440, 2560 }, true);
+        require(identityHub.versions(episode).first() == 0, "a wider panel can take one step above 1440");
+        identityHub.setDisplayLimits({}, true);
+        require(identityHub.versions(episode).first() == 0, "an unknown video plane leaves HDR and 4K possible");
 
         // A downloaded copy merges by title and year. It is on this device:
         // named, never offline, and ahead of the servers.

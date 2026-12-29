@@ -176,5 +176,56 @@ SPOOL_TEST_MAIN("source-ranking")
     require(SourceRanking::versions(item, { .bitrate = 20000000 }) == QList<int>({ 2, 0 })
             && SourceRanking::versions(item, {}, 1) == QList<int>({ 1 }),
         "fallback never crosses cuts");
+    auto hd = item.mediaSources.last();
+    hd.streams[0].videoRangeType = "SDR";
+    hd.bitRate = 10000000;
+    auto wide = hd;
+    wide.streams[0].width = 3840;
+    wide.bitRate = 20000000;
+    item.mediaSources = { hd, wide };
+    require(
+        SourceRanking::versions(item, { .height = 1440 }).first() == 1, "one size above a 1440 screen plays directly");
+    require(
+        SourceRanking::versions(item, { .height = 1080 }).first() == 0, "two sizes above a screen lose to direct HD");
+    require(SourceRanking::versions(item, { .height = 1440, .maxHeight = 1080 }).first() == 0,
+        "an explicit limit is absolute");
+    item.mediaSources[1].streams[0].width = 2560;
+    require(SourceRanking::versions(item, { .height = 1080 }).first() == 1, "1440 is one size above HD");
+    item.mediaSources[1] = wide;
+    item.mediaSources[0].bitRate = 30000000;
+    require(SourceRanking::versions(item, { .bitrate = 25000000, .height = 1080 }).first() == 1,
+        "a small 4K file beats converting HD");
+    item.mediaSources = { hd, {} };
+    require(SourceRanking::versions(item, { .bitrate = 8000000 }).first() == 0, "unknown is no promise of fitting");
+    item.mediaSources = { hd, hd };
+    item.mediaSources[1].bitRate++;
+    require(SourceRanking::versions(item, {}).first() == 0, "equal pictures keep server order");
+    for (const auto name : { "3D HSBS", "Commentary", "Director's Cut", "Extended", "Unrated", "Theatrical" }) {
+        wide.name = name;
+        item.mediaSources = { hd, wide };
+        require(SourceRanking::versions(item, {}) == QList<int> { 0 }, "never switch to another presentation");
+        require(SourceRanking::versions(item, {}, 1).first() == 1, "the viewer can choose it");
+    }
+    wide.name = "UHD";
+    wide.path = "Show.S01E01.3D.mkv";
+    item.mediaSources = { hd, wide };
+    require(SourceRanking::versions(item, {}) == QList<int> { 0 }, "filename marks are considered too");
+    wide.path.clear();
+    wide.name = "Remastered";
+    item.mediaSources = { hd, wide };
+    require(SourceRanking::versions(item, {}).first() == 1, "remaster is not another edition");
+    Spool::MediaStreamInfo audio;
+    audio.type = "Audio";
+    audio.language = "eng";
+    item.mediaSources[0].streams.append(audio);
+    audio.language = "deu";
+    item.mediaSources[1].streams.append(audio);
+    require(SourceRanking::versions(item, {}) == QList<int> { 0 }, "a larger picture cannot lose an audio language");
+    wide.name = "DV P5";
+    wide.streams[0].videoRangeType = "DOVI";
+    item.mediaSources = { wide, wide };
+    item.mediaSources[1].name = "HDR10";
+    item.mediaSources[1].streams[0].videoRangeType = "HDR10";
+    require(SourceRanking::versions(item, {}).first() == 1, "prefer HDR10 to DV profile 5");
     return 0;
 }

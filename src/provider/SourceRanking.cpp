@@ -4,6 +4,8 @@
 #include "StreamQualityControl.h"
 
 #include <QCoreApplication>
+#include <QRegularExpression>
+#include <QSet>
 #include <algorithm>
 #include <cmath>
 #include <tuple>
@@ -94,12 +96,89 @@ void applyDetails(SourceCandidate& candidate, const MovieItem& details, int inde
         candidate.bitrate = candidate.sizeBytes * 8 / (runtime / kTicksPerSecond);
 }
 
+namespace {
+    // Cropping and encoder alignment can take a few pixels off either edge.
+    int pictureSize(int height)
+    {
+        for (const int size : { 2160, 1440, 1080, 720 })
+            if (height >= size * 98 / 100)
+                return size;
+        return height > 0 ? 480 : 0;
+    }
+
+    QSet<QString> languages(const MediaSourceInfo& source)
+    {
+        QSet<QString> result;
+        for (const auto& stream : source.streams) {
+            const auto language = stream.language.trimmed().toLower();
+            if (stream.type.compare("Audio", Qt::CaseInsensitive) == 0 && !language.isEmpty() && language != "und")
+                result.insert(language);
+        }
+        return result;
+    }
+
+    bool specialEdition(const MediaSourceInfo& source)
+    {
+        static const QRegularExpression special(
+            QStringLiteral(
+                R"((?:^|[^a-z0-9])(?:3d|[hf]?sbs|[hf]?ou|side.by.side|top.and.bottom|commentary|director['’]?s|extended|unrated|theatrical|uncut|alternate.cut|special.edition|final.cut)(?:$|[^a-z0-9]))"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (special.match(source.name).hasMatch() || special.match(source.path).hasMatch()
+            || special.match(source.videoType).hasMatch())
+            return true;
+        for (const auto& stream : source.streams) {
+            if ((stream.type == "Video" || (stream.type == "Audio" && stream.isDefault))
+                && (special.match(stream.title).hasMatch() || special.match(stream.displayTitle).hasMatch()))
+                return true;
+        }
+        return false;
+    }
+
+    bool profileFive(const MediaSourceInfo& source)
+    {
+        static const QRegularExpression profile(
+            QStringLiteral(R"((?:dv|dovi|dvh[1e]|dolby.vision)[ ._-]*(?:p(?:rofile)?[ ._-]*)?0?5\b)"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (profile.match(source.name).hasMatch() || profile.match(source.path).hasMatch())
+            return true;
+        for (const auto& stream : source.streams)
+            if (stream.type == "Video"
+                && (profile.match(stream.videoRangeType + " " + stream.profile).hasMatch()
+                    || profile.match(stream.displayTitle).hasMatch() || profile.match(stream.title).hasMatch()))
+                return true;
+        return false;
+    }
+}
+
 QString edition(const MovieItem& item, int index)
 {
     SourceCandidate file;
     applyDetails(file, item, index);
-    return QString::number(file.height) + (file.hdr.isEmpty() ? QStringLiteral("/sdr/") : QStringLiteral("/hdr/"))
-        + item.mediaSources.at(index).name;
+    const auto& name = item.mediaSources.at(index).name;
+    qsizetype prefix = name.size();
+    for (const auto& other : item.mediaSources) {
+        qsizetype n = 0;
+        while (n < prefix && n < other.name.size() && other.name[n] == name[n])
+            ++n;
+        prefix = n;
+    }
+    return QString::number(pictureSize(file.height)) + (file.hdr.isEmpty() ? "/sdr/" : "/hdr/")
+        + name.mid(prefix).trimmed().toCaseFolded();
+}
+
+int matchingEdition(const MovieItem& item, const QString& saved)
+{
+    if (saved.isEmpty())
+        return -1;
+    int match = -1;
+    for (int i = 0; i < item.mediaSources.size(); ++i) {
+        const auto candidate = edition(item, i);
+        if (candidate == saved)
+            return i;
+        if (match < 0 && candidate.section('/', 0, 1) == saved.section('/', 0, 1))
+            match = i;
+    }
+    return match;
 }
 
 QList<int> versions(const MovieItem& item, const Limits& limits, int picked)
@@ -107,25 +186,33 @@ QList<int> versions(const MovieItem& item, const Limits& limits, int picked)
     QList<int> order;
     if (item.mediaSources.isEmpty())
         return order;
+    const int base = std::max(0, picked);
+    const auto& first = item.mediaSources.at(base);
+    const auto audio = languages(first);
     SourceCandidate cut;
-    applyDetails(cut, item, std::max(0, picked));
-    QList<SourceCandidate> files;
+    applyDetails(cut, item, base);
+    const int screen = pictureSize(limits.height);
+    const int ceiling = screen >= 1440 ? 2160 : screen >= 1080 ? 1440 : screen >= 720 ? 1080 : 720;
+    using Key = std::tuple<bool, bool, bool, bool, int, qint64, bool, int, bool>;
+    QList<Key> keys;
     for (int i = 0; i < item.mediaSources.size(); ++i) {
+        const auto& source = item.mediaSources.at(i);
         SourceCandidate file;
         applyDetails(file, item, i);
-        files.append(file);
-        if (sameRuntime(cut.runtimeTicks, file.runtimeTicks))
+        const int size = pictureSize(file.height);
+        const int excess = limits.maxHeight > 0 ? std::max(0, file.height - limits.maxHeight) : 0;
+        const qint64 over = limits.bitrate > 0 ? std::max<qint64>(0, file.bitrate - limits.bitrate) : 0;
+        const bool unknown = (limits.bitrate > 0 && !file.bitrate) || ((limits.maxHeight || screen) && !size);
+        const bool converts = unknown || excess || over || (!limits.hdr && !file.hdr.isEmpty())
+            || !decodable(file.videoCodec, limits.codecs, limits.restrictCodecs);
+        keys.append(Key { i != picked, converts, unknown, screen && size > ceiling, excess, over, profileFive(source),
+            -size, file.hdr.isEmpty() });
+        if (i == base
+            || (sameRuntime(cut.runtimeTicks, file.runtimeTicks) && !specialEdition(source)
+                && languages(source).contains(audio)))
             order.append(i);
     }
-    const auto key = [&](int i) {
-        const auto& file = files.at(i);
-        const int excess = limits.height > 0 ? std::max(0, file.height - limits.height) : 0;
-        const qint64 over = limits.bitrate > 0 ? std::max<qint64>(0, file.bitrate - limits.bitrate) : 0;
-        const bool converts = excess || over || (!limits.hdr && !file.hdr.isEmpty())
-            || !decodable(file.videoCodec, limits.codecs, limits.restrictCodecs);
-        return std::tuple(i != picked, converts, excess, over, -file.height, file.hdr.isEmpty(), -file.bitrate);
-    };
-    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return key(a) < key(b); });
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return keys.at(a) < keys.at(b); });
     return order;
 }
 
