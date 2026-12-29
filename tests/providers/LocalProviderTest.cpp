@@ -97,6 +97,8 @@ void downloadedLibrary()
         QVariantMap meta { { "type", i < 4 ? "Episode" : "Audio" }, { "title", QString::number(6 - i) },
             { "seriesId", "account:show" }, { "seriesName", "Rain" }, { "seasonNumber", i == 3 ? 2 : 1 },
             { "episodeNumber", i }, { "album", "Sun" }, { "artist", "Cloud" }, { "albumId", "account:album" } };
+        if (i == 4)
+            meta.insert("resumeTicks", "900000000");
         files.append(QVariantMap { { "path", path }, { "downloadId", id }, { "metadata", meta } });
     }
     LocalProvider local("downloads", {}, nullptr, files, fixture.filePath("state"));
@@ -118,6 +120,10 @@ void downloadedLibrary()
         local.fetchBrowsePage(BrowseDescriptor::folderChildren(entries.back().id), 0, 30, {}, std::nullopt))
                       .items;
     require(tracks.size() == 2 && tracks.front().id == "4" && tracks.front().albumArtist == "Cloud", "album order");
+    QCoro::waitFor(local.setItemPlaybackPosition("5", 900000000));
+    require(!tracks.front().resumeTicks && !QCoro::waitFor(local.fetchItemDetails("5")).resumeTicks
+            && QCoro::waitFor(local.fetchResumeItems()).empty(),
+        "downloaded songs ignore imported and new positions");
     const auto seasonPage = QCoro::waitFor(
         local.fetchBrowsePage(BrowseDescriptor::seasonEpisodes(show, seasons.front().id), 1, 1, {}, std::nullopt));
     require(seasonPage.items.size() == 1 && seasonPage.items.front().id == "2", "season page uses episode order");
@@ -328,7 +334,7 @@ void persistentFoldersAndBrowsing()
         writeMedia(QDir(media).filePath(file));
     const auto library = BrowseDescriptor::library("local", "movies");
     QString alphaId;
-    QString bravoId;
+    QString videoId;
     {
         LocalProvider local("durable-folders", { media }, nullptr, {}, state);
         local.scan();
@@ -340,10 +346,10 @@ void persistentFoldersAndBrowsing()
                 && all.items[5].title == QString::fromUtf8("Éclair"),
             "title order matches alphabet buckets and folds accents");
         alphaId = all.items[1].id;
-        bravoId = all.items[3].id;
+        videoId = all.items[2].id;
         QCoro::waitFor(local.setItemFavorite(alphaId, true));
         QCoro::waitFor(local.setItemPlayed(alphaId, true));
-        const auto session = QCoro::waitFor(local.playback()->resolvePlayback(all.items[3], false));
+        const auto session = QCoro::waitFor(local.playback()->resolvePlayback(all.items[2], false));
         QCoro::waitFor(local.playback()->reportPlaybackProgress(session, 76543210, false, 1.0, 0, false));
         require(QCoro::waitFor(local.fetchLibraries())[0].name == "media",
             "a folder with a state store retains its folder name");
@@ -364,14 +370,15 @@ void persistentFoldersAndBrowsing()
             return QCoro::waitFor(local.fetchBrowsePage(library, start, limit, query, cursor));
         };
         const auto audio = browse({ { "includeItemTypes", QStringList { "Audio" } } });
-        require(audio.totalRecordCount == 1 && audio.items[0].id == bravoId, "audio filtering uses filtered totals");
+        require(audio.totalRecordCount == 1 && audio.items[0].id == all.items[3].id,
+            "audio filtering uses filtered totals");
         require(browse({ { "includeItemTypes", QVariantList { "Movie" } } }).totalRecordCount == 6,
             "video filtering accepts QML list values");
         require(browse({ { "filters", QStringList { "IsUnplayed" } } }).totalRecordCount == 6,
             "unwatched excludes played items");
         const auto favorites = browse({ { "filters", QStringList { "IsFavorite", "IsPlayed" } } });
         require(favorites.totalRecordCount == 1 && favorites.items[0].id == alphaId, "status filters intersect");
-        require(browse({ { "filters", QStringList { "IsResumable" } } }).items[0].id == bravoId,
+        require(browse({ { "filters", QStringList { "IsResumable" } } }).items[0].id == videoId,
             "resume filtering matches progress");
         require(browse({ { "filters", QStringList { "IsFavorite" } }, { "includeItemTypes", QStringList { "Audio" } } })
                     .items.empty(),
@@ -412,26 +419,26 @@ void persistentFoldersAndBrowsing()
         LocalProvider reloaded("durable-folders", { media }, nullptr, {}, state);
         reloaded.scan();
         const auto alpha = QCoro::waitFor(reloaded.fetchItemDetails(alphaId));
-        const auto bravo = QCoro::waitFor(reloaded.fetchItemDetails(bravoId));
+        const auto video = QCoro::waitFor(reloaded.fetchItemDetails(videoId));
         require(alpha.played && alpha.favorite && alpha.playCount == 1 && alpha.resumeTicks == 0,
             "folder watched, favorite and play count survive restart");
-        require(bravo.resumeTicks == 76543210 && !bravo.played, "folder progress survives restart");
-        require(QCoro::waitFor(reloaded.playback()->resolvePlayback(bravo, false)).startTimeTicks == bravo.resumeTicks,
+        require(video.resumeTicks == 76543210 && !video.played, "folder progress survives restart");
+        require(QCoro::waitFor(reloaded.playback()->resolvePlayback(video, false)).startTimeTicks == video.resumeTicks,
             "reloaded playback resumes at durable position");
     }
     {
         LocalProvider defaultStore("default-store", { media });
         defaultStore.scan();
-        QCoro::waitFor(defaultStore.setItemPlaybackPosition(bravoId, 12345));
+        QCoro::waitFor(defaultStore.setItemPlaybackPosition(videoId, 12345));
     }
     {
         LocalProvider defaultStore("default-store", { media });
         defaultStore.scan();
-        require(QCoro::waitFor(defaultStore.fetchItemDetails(bravoId)).resumeTicks == 12345,
+        require(QCoro::waitFor(defaultStore.fetchItemDetails(videoId)).resumeTicks == 12345,
             "folder accounts persist even without an explicit state path");
         LocalProvider otherAccount("separate-store", { media });
         otherAccount.scan();
-        require(QCoro::waitFor(otherAccount.fetchItemDetails(bravoId)).resumeTicks == 0,
+        require(QCoro::waitFor(otherAccount.fetchItemDetails(videoId)).resumeTicks == 0,
             "default state paths isolate different accounts over the same folders");
     }
 }
@@ -700,6 +707,23 @@ SPOOL_TEST_MAIN("local-provider")
     using namespace Spool;
 
     downloadedLibrary();
+    {
+        QTemporaryDir music;
+        require(QDir(music.path()).mkdir("other"), "second album folder");
+        for (const auto file : { "10 End.flac", "2 Intro.mp3", "2 Bridge.mp3", "other/3 Out.mp3", "1 Film.mp4" })
+            writeMedia(music.filePath(file));
+        Spool::LocalProvider local("folder-songs", { music.path() }, nullptr, {}, music.filePath("state"));
+        local.scan();
+        const auto song = QCoro::waitFor(local.searchItems("Intro")).at(0);
+        const auto tracks = QCoro::waitFor(
+            local.fetchBrowsePage(Spool::BrowseDescriptor::folderChildren(song.albumId), 0, 30, {}, std::nullopt))
+                                .items;
+        require(!song.albumId.isEmpty() && tracks.size() == 3 && tracks[0].title == "2 Bridge"
+                && tracks[1].id == song.id && tracks[2].title == "10 End",
+            "a search result brings only its folder's songs in numeric filename order");
+        QCoro::waitFor(local.setItemPlaybackPosition(song.id, 900000000));
+        require(!QCoro::waitFor(local.fetchItemDetails(song.id)).resumeTicks, "folder songs never resume");
+    }
     downloadedOrder();
     homeDoesNotWaitForFolders();
     savesWithoutAnEventLoop();

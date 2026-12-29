@@ -10,6 +10,7 @@
 #include "../../common/StorageSpace.h"
 #include "../../common/VariantUtils.h"
 #include "../../platform/PlatformPaths.h"
+#include <QCollator>
 #include <QCoroSignal>
 #include <QCryptographicHash>
 #include <QDir>
@@ -728,7 +729,8 @@ void LocalProvider::updateGroups()
 
 void LocalProvider::restoreState(MovieItem& item, const QJsonObject& state)
 {
-    item.resumeTicks = state.value(QStringLiteral("resumeTicks")).toString().toLongLong();
+    item.resumeTicks
+        = item.itemType == u"Audio" ? 0 : state.value(QStringLiteral("resumeTicks")).toString().toLongLong();
     item.datePlayed = state.value(QStringLiteral("datePlayed")).toString();
     item.played = state.value(QStringLiteral("played")).toBool();
     item.favorite = state.value(QStringLiteral("favorite")).toBool();
@@ -805,6 +807,9 @@ bool LocalProvider::StateWrites::save(const QString& stateRoot)
 LocalProvider::ScanResult LocalProvider::scanFolders(
     const QStringList& folders, const QVariantList& downloads, const QString& stateRoot, bool network)
 {
+    const auto groupId = [](const QString& key) {
+        return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
+    };
     ScanResult result;
     result.network = network;
     QSet<QString> seen;
@@ -902,8 +907,11 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
 #endif
                 record.modified = info.lastModified();
                 MovieItem& item = record.item;
-                item.id = QString::fromLatin1(
-                    QCryptographicHash::hash(media.key.toUtf8(), QCryptographicHash::Sha256).toHex());
+                item.id = groupId(media.key);
+                // A folder supplies the queue for a song without adding a
+                // container to the flat library.
+                if (!video)
+                    item.albumId = groupId(QStringLiteral("folder/") + info.absolutePath());
                 item.title = info.completeBaseName();
                 item.itemType = video ? QStringLiteral("Movie") : QStringLiteral("Audio");
                 item.path = record.path;
@@ -928,9 +936,6 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
 #endif
     }
     QHash<QString, Record> parents;
-    const auto groupId = [](const QString& key) {
-        return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
-    };
     for (const QVariant& value : downloads) {
         if (Async::driveStopping())
             return {};
@@ -961,7 +966,8 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         item.episodeNumberEnd = meta.value(QStringLiteral("episodeNumberEnd")).toInt();
         item.mediaFileId = meta.value(QStringLiteral("mediaFileId")).toString();
         item.runtimeTicks = meta.value(QStringLiteral("runtimeTicks")).toLongLong();
-        item.resumeTicks = meta.value(QStringLiteral("resumeTicks")).toLongLong();
+        if (item.itemType != u"Audio")
+            item.resumeTicks = meta.value(QStringLiteral("resumeTicks")).toLongLong();
         item.album = meta.value(QStringLiteral("album")).toString();
         item.albumArtist = meta.value(QStringLiteral("artist")).toString();
         record.pictureId = meta.value(QStringLiteral("pictureId")).toString();
@@ -1055,7 +1061,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
 
 QString LocalProvider::libraryScopeKey() const
 {
-    return QStringLiteral("local:6:") + m_roots.join(QLatin1Char('\n'));
+    return QStringLiteral("local:7:") + m_roots.join(QLatin1Char('\n'));
 }
 
 const LocalProvider::Record *LocalProvider::record(const QString& itemId) const
@@ -1147,8 +1153,7 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(BrowseDescriptor des
     if (wholeLibrary || descriptor.kind == BrowseKind::FolderChildren || descriptor.kind == BrowseKind::SeriesSeasons
         || descriptor.kind == BrowseKind::SeasonEpisodes) {
         const auto selected = wholeLibrary
-                || (descriptor.kind == BrowseKind::FolderChildren
-                    && (descriptor.id == QLatin1String(kLibraryId) || !m_roots.isEmpty()))
+                || (descriptor.kind == BrowseKind::FolderChildren && descriptor.id == QLatin1String(kLibraryId))
             ? browseRecords(queryOptions)
             : children(descriptor.id, descriptor.kind == BrowseKind::SeasonEpisodes && descriptor.seasonId.isEmpty());
         page.totalRecordCount = static_cast<int>(selected.size());
@@ -1178,6 +1183,17 @@ std::vector<const LocalProvider::Record *> LocalProvider::children(const QString
     std::vector<const Record *> rows;
     if (id.isEmpty())
         return rows;
+    if (!m_roots.isEmpty() && !allEpisodes) {
+        for (const auto& entry : m_records)
+            if (entry.item.albumId == id)
+                rows.push_back(&entry);
+        QCollator names { QLocale(QLocale::English) };
+        names.setNumericMode(true);
+        names.setCaseSensitivity(Qt::CaseInsensitive);
+        std::stable_sort(rows.begin(), rows.end(),
+            [&names](const Record *a, const Record *b) { return names.compare(a->item.title, b->item.title) < 0; });
+        return rows;
+    }
     for (const auto& entry : m_records) {
         if (allEpisodes ? entry.item.seriesId == id && entry.item.itemType == QStringLiteral("Episode")
                         : entry.parentId == id)
@@ -1448,6 +1464,8 @@ QCoro::Task<void> LocalProvider::setItemPlayed(QString itemId, bool played, qint
 QCoro::Task<void> LocalProvider::setItemPlaybackPosition(QString itemId, qint64 positionTicks)
 {
     if (Record *entry = record(itemId)) {
+        if (entry->item.itemType == u"Audio")
+            co_return;
         positionTicks = std::max<qint64>(0, positionTicks);
         if (positionTicks != entry->item.resumeTicks && positionTicks > 0)
             entry->item.datePlayed = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
