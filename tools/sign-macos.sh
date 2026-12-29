@@ -25,25 +25,20 @@ sort_nul_deepest_first() {
 }
 
 codesign_with_timestamp() {
-  local attempt output status message
+  local attempt output status
   for attempt in 1 2 3 4 5; do
-    if output="$(codesign "$@" 2>&1)"; then
-      return 0
-    else
-      status=$?
+    status=0
+    output="$(codesign "$@" 2>&1)" || status=$?
+    if [[ -n "$output" ]]; then
+      printf '%s\n' "${output//"$MACOS_SIGNING_IDENTITY"/<identity>}" >&2
     fi
-    # The final diagnostic can follow "replacing existing signature".
-    message="${output##*$'\n'}"
-    case "${message##*: }" in
-      "The timestamp service is not available."|"A timestamp was expected but was not found.")
-        printf '%s\n' "${message##*: }" >&2
-        ;;
-      *)
-        printf 'codesign failed for %s (exit %d)\n' "${!#}" "$status" >&2
-        return "$status"
-        ;;
+    if [[ "$status" == 0 || "$attempt" == 5 ]]; then
+      return "$status"
+    fi
+    case "$output" in
+      *"The timestamp service is not available."*|*"A timestamp was expected but was not found."*) ;;
+      *) return "$status" ;;
     esac
-    [[ "$attempt" != 5 ]] || return "$status"
     printf 'Retrying codesign in %d seconds (attempt %d/5)\n' \
       "$((attempt * 5))" "$attempt" >&2
     sleep "$((attempt * 5))"

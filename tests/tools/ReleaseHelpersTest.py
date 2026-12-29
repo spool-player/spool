@@ -75,6 +75,7 @@ fi
         missing = "A timestamp was expected but was not found."
         for error, failures, pauses, status in [
             (missing, 1, ["5"], 0),
+            (missing + "\nIn subcomponent: nested.bundle", 1, ["5"], 0),
             ("The timestamp service is not available.", 1, ["5"], 0),
             (missing, 5, ["5", "10", "15", "20"], 7),
             ("invalid certificate", 1, [], 7),
@@ -87,6 +88,8 @@ fi
                 result = self.run_command(["bash", ROOT / "tools/sign-macos.sh", target.name])
                 self.assertEqual(result.returncode, status)
                 self.assertNotIn("dummy", result.stdout + result.stderr)
+                self.assertEqual(result.stderr.count(error), failures)
+                self.assertEqual(result.stderr.count("<identity>"), len(pauses) + 1)
                 self.assertEqual(delays.read_text().splitlines(), pauses)
                 self.assertEqual(calls.read_text().splitlines(),
                                  ["sign"] * (len(pauses) + 1) + (["verify"] if not status else []))
