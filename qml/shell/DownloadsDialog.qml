@@ -46,8 +46,12 @@ OverlayDialog {
     readonly property bool tooLarge: severalEpisodes && root.downloads.freeBytes >= 0 && Number(episodes.bytes)
                                      > root.downloads.freeBytes
     readonly property string selectionTitle: String(root.downloads.selectionAbout.title || "")
-    readonly property var options: selecting && (!severalEpisodes || missingEpisodes > 0) ? root.sources.downloadOptions(itemId) :
-                                                                                            []
+    readonly property var options: {
+        if (!selecting || (severalEpisodes && missingEpisodes <= 0))
+            return []
+        const height = root.downloads.selectionAbout.videoHeight
+        return root.sources.downloadOptions(itemId).filter(option => !(height > 0 && option.maxHeight > height))
+    }
     readonly property var visibleJobs: itemId ? jobs.filter(job => job.itemId === itemId || job.id === itemStatus.id) :
                                                 jobs
     readonly property var selectedJob: visibleJobs.find(job => job.id === selectedJobId) || visibleJobs[0] || ({})
@@ -680,10 +684,9 @@ OverlayDialog {
             section: job && modelData.section === true
             label: root.folderBrowsing || root.selecting ? String(modelData.label) : String(headed && modelData.titleInSeries
                                                                                             || modelData.title)
-            detail: root.folderBrowsing ? "" : root.selecting ? modelData.mode === "original" ? qsTr("Original file") : qsTr(
-                                                                                                    "Converted by server") :
-                                                                                                root.statusText(
-                                                                                                    modelData)
+            detail: job ? root.statusText(modelData) : root.selecting && modelData.mode === "original" ? qsTr(
+                                                                                                             "Original file") :
+                                                                                                         ""
             detailLines: job ? 3 : 1
             iconName: root.folderBrowsing ? "folder" : job ? DownloadStatus.icon(modelData) : "download"
             // A finger leaves no focus behind, and the buttons below act on

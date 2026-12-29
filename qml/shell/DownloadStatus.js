@@ -8,7 +8,10 @@
 function about(item) {
     if (!item)
         return {}
+    const source = (item.mediaSources || []).find(source => source.streams?.length)
+    const video = source && source.streams.find(stream => stream.type === "Video")
     return {
+        "videoHeight": video ? Number(video.height) : 0,
         "title": String(item.title || ""),
         "type": String(item.itemType || ""),
         "year": Number(item.year || 0),

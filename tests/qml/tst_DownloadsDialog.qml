@@ -444,6 +444,33 @@ TestCase {
         verify(findChild(dialog, "removeDownloadButton").visible)
     }
 
+    function test_downloadSizes() {
+        downloads.selectionItemId = "film"
+        sources.versions = [
+                    {
+                        label: "Original",
+                        mode: "original"
+                    },
+                    {
+                        label: "SD",
+                        mode: "transcoded",
+                        maxHeight: 480
+                    },
+                    {
+                        label: "HD",
+                        mode: "transcoded",
+                        maxHeight: 720
+                    }
+                ]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        tryVerify(() => dialog.options.length === 3)
+        downloads.selectionAbout = {
+            videoHeight: 480
+        }
+        tryVerify(() => dialog.options.length === 2)
+        compare(dialog.options[1].label, "SD")
+    }
+
     function test_firstDestination() {
         downloads.mobile = true
         downloads.askDestination = true
