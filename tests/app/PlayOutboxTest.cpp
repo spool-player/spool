@@ -254,7 +254,8 @@ export function createSource(config) {
             registry->useAccount(account);
             waitUntil([&] { return hub->source(account); }, "the account starts");
         }
-        downloads = std::make_unique<DownloadManager>(hub.get(), root);
+        downloads
+            = std::make_unique<DownloadManager>(hub.get(), root, nullptr, nullptr, DownloadManager::localStorage());
         offline = std::make_unique<LocalProvider>("spool-downloads", QStringList {}, nullptr, downloads->libraryFiles(),
             QDir(root).filePath("offline-state"));
         offline->scan();
