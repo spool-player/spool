@@ -811,7 +811,7 @@ jobs:
           test ! -f "$extracted/usr/libexec/secret-tool" || elf_args+=(--root usr/libexec/secret-tool)
           while IFS= read -r elf; do elf_args+=(--root "${elf#"$extracted/"}"); done \
             < <(find "$extracted/usr/lib" -type f -name 'libmpv.so.*' | sort)
-          for root in usr/plugins usr/qml; do
+          for root in usr/plugins usr/qml usr/lib/spa-0.2 usr/lib/pipewire-0.3; do
             test ! -d "$extracted/$root" || while IFS= read -r elf; do
               elf_args+=(--root "${elf#"$extracted/"}")
             done < <(find "$extracted/$root" -type f -name '*.so*' | sort)
@@ -822,6 +822,7 @@ jobs:
             elf_args+=(--allow-system "$soname")
           done
           python3 tools/package-audit.py "${elf_args[@]}"
+          bash tests/tools/AppImageRuntimeTest.sh "$extracted"
 
       # The same audited AppDir, extracted rather than mounted: a distro
       # package unpacks it once instead of starting the AppImage runtime and

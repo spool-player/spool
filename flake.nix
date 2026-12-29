@@ -821,6 +821,13 @@
         native-cache = cachedNativePackage cachedPkgs;
         native-qt-cache = cachedNativeQtPackage cachedPkgs;
       } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        appimage-test-tools = pkgs.symlinkJoin {
+          name = "appimage-test-tools";
+          paths = [ pkgs.bubblewrap pkgs.alsa-plugins ];
+        };
+        appimage-fcitx = pkgs.kdePackages.fcitx5-qt.override {
+          inherit (pkgs.spoolQt6) qtbase qtwayland wrapQtAppsHook;
+        };
         android-emulator = (androidEnvironment pkgs).emulator;
         android-tv-emulator = (androidEnvironment pkgs).tvEmulator;
         # Both native and android-journey need the full fixture encoder.
