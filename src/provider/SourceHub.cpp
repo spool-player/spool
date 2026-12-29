@@ -1844,9 +1844,14 @@ QString SourceHub::speedTestDescription() const
 {
     QStringList descriptions;
     for (Provider *provider : sources()) {
-        if (provider->capabilities().testFlag(Provider::SpeedTest))
-            descriptions.append(provider->displayName() + QStringLiteral(": ")
-                + speedDescription(m_entries.value(prefixOf(provider->id()))));
+        if (!provider->capabilities().testFlag(Provider::SpeedTest))
+            continue;
+        const auto& entry = m_entries.value(prefixOf(provider->id()));
+        if (entry.speedState == Entry::SpeedState::Failed && entry.measuredBitrate <= 0 && entry.minimumBitrate <= 0)
+            descriptions.append(
+                tr("Spool couldn’t measure the connection for %1. Try the test again.").arg(provider->displayName()));
+        else
+            descriptions.append(provider->displayName() + QStringLiteral(": ") + speedDescription(entry));
     }
     return descriptions.join(QLatin1Char('\n'));
 }
