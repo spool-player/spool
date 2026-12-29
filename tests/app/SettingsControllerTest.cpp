@@ -320,6 +320,11 @@ SPOOL_TEST_MAIN("settings-controller")
         "remote control reads the same before settings load");
     QCoro::waitFor(settings.loadLocalAsync());
     {
+        settings.setAudioLanguageIndex(1);
+        require(settings.audioLanguageIndex() == 1 && settings.value("audio/trackMode") == "Smart",
+            "choosing an audio language also selects Smart in settings");
+        settings.setAudioLanguageIndex(0);
+        settings.setValue("audio/trackMode", "Default");
         auto discarded = std::make_unique<SettingsController>(&database, nullptr, nullptr);
         auto loading = discarded->loadLocalAsync();
         discarded.reset();

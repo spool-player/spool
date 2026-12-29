@@ -1067,8 +1067,7 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const bool alwaysPlay = subtitleMode == QStringLiteral("Always");
     const bool smart = subtitleMode == QStringLiteral("Smart");
     const bool byMarks = choosesMarkedSubtitles(prefs);
-    const QString audioLanguage
-        = prefs.audioLanguage.trimmed().isEmpty() ? prefs.language.trimmed() : prefs.audioLanguage.trimmed();
+    const QString audioLanguage = prefs.audioLanguage.trimmed();
     const bool smartAudio = prefs.audioMode == QStringLiteral("Smart") && !audioLanguage.isEmpty();
     const auto style = subtitleTextStyle(prefs, hdrPlayback);
     const int bitmapSharpness = qBound(0, prefs.bitmapSharpnessPercent, 100);

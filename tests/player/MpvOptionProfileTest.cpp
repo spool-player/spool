@@ -471,6 +471,11 @@ void subtitlesKeepClearOfEdges()
 
 SPOOL_TEST_MAIN("mpv-option-profile")
 {
+    SubtitlePreferences sound;
+    sound.audioMode = QStringLiteral("Smart");
+    sound.language = QStringLiteral("eng");
+    require(valueFor(MpvOptionProfile::subtitleOptions(sound, true), "alang").isEmpty(),
+        "Smart without an audio language never requests a dub in the subtitle language");
     const auto share = QStringLiteral("//nas/share/film %23 #? 字.mkv");
     require(mpvPath(QUrl::fromLocalFile(share).toString()) == share,
         "mpv gets both leading slashes and literal filename characters");
