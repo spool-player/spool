@@ -144,7 +144,7 @@ struct DownloadManager::Job {
 
 bool DownloadManager::askDestination() const
 {
-    return mobile() && !platformCapabilities().isTV && !m_answered && m_jobs.isEmpty();
+    return mobile() && !m_television && !m_answered && m_jobs.isEmpty();
 }
 
 QString DownloadManager::folderLabel() const
@@ -199,9 +199,9 @@ namespace {
     }
 }
 
-bool DownloadManager::supported()
+bool DownloadManager::supported() const
 {
-    return !platformCapabilities().isTV || !televisionFolders().isEmpty();
+    return !m_television || !televisionFolders().isEmpty();
 }
 bool DownloadManager::mobile()
 {
@@ -211,7 +211,7 @@ bool DownloadManager::mobile()
     return false;
 #endif
 }
-DownloadManager::Storage DownloadManager::platformStorage()
+DownloadManager::Storage DownloadManager::localStorage()
 {
 #if defined(Q_OS_TVOS)
     return Storage::Purgeable;
@@ -221,9 +221,9 @@ DownloadManager::Storage DownloadManager::platformStorage()
     return Storage::Selectable;
 #endif
 }
-QString DownloadManager::defaultDestination()
+QString DownloadManager::defaultDestination() const
 {
-    if (platformCapabilities().isTV)
+    if (m_television)
         return televisionFolders().value(0);
     const QString configured = qEnvironmentVariable("SPOOL_DATA_HOME");
     if (!configured.isEmpty())
@@ -240,10 +240,10 @@ QString DownloadManager::defaultDestination()
         root = appStorageLocation(QStandardPaths::AppDataLocation);
     return QDir(root).filePath(mobile() ? QStringLiteral("downloads") : QStringLiteral("Spool"));
 }
-QVariantList DownloadManager::destinationChoices()
+QVariantList DownloadManager::destinationChoices() const
 {
     QVariantList choices;
-    if (platformCapabilities().isTV)
+    if (m_television)
         return choices;
 #if defined(Q_OS_ANDROID)
     choices.push_back(QVariantMap { { QStringLiteral("label"), tr("Internal app storage") },
@@ -304,7 +304,7 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     : QObject(parent)
     , m_sources(sources)
     , m_dataRoot(std::move(dataRoot))
-    , m_storage(storage)
+    , m_storage(storage == Storage::Platform ? localStorage() : storage)
     , m_transfers(QDir(m_dataRoot).filePath(QStringLiteral("transfers.lock")))
     , m_network(new QNetworkAccessManager(this))
     , m_androidStorage(new AndroidDownloadStorage(this))
@@ -318,7 +318,7 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     m_progressTimer->setSingleShot(true);
     m_progressTimer->setInterval(progressIntervalMs);
     connect(m_progressTimer, &QTimer::timeout, this, &DownloadManager::notifyChanged);
-    m_television = platformCapabilities().isTV;
+    m_television = storage == Storage::Platform && platformCapabilities().isTV;
     m_destination = defaultDestination();
 #if defined(SPOOL_WEBOS) || defined(Q_OS_ANDROID)
     if (m_television) {
@@ -2842,7 +2842,7 @@ void DownloadManager::restore()
         && (QFileInfo(savedDestination).isAbsolute() || AndroidDownloadStorage::isTree(QUrl(savedDestination))))
         m_destination = savedDestination;
     // The sandbox can move between launches. Each job keeps its own choice.
-    const auto relocated = [](const QString& old) {
+    const auto relocated = [this](const QString& old) {
 #if defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
         if (old.endsWith(QStringLiteral("/Documents")))
             return QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);

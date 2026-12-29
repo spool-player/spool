@@ -309,7 +309,7 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
     using namespace Spool;
     const QString ledger = root.filePath("titled-ledger");
     const QString movies = root.filePath("downloads/Movies");
-    auto downloads = std::make_unique<DownloadManager>(&hub, ledger);
+    auto downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
     const auto fetch = [&](const char *name, bool converted = false) {
         const QString item = hub.scoped(account, QString::fromLatin1(name));
         downloads->start(item, hub.downloadOptions(item).at(converted ? 1 : 0).toMap());
@@ -340,7 +340,7 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
     completes(other);
     require(QDir(movies + "/Offline resume-titled").removeRecursively(), "the viewer deletes the film's folder");
     downloads.reset();
-    downloads = std::make_unique<DownloadManager>(&hub, ledger);
+    downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
     require(downloads->statusFor(film).value("missing") == "file", "a deleted folder is no unplugged drive");
     downloads->retry(id(film));
     completes(film);
@@ -362,7 +362,7 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
         "a linked folder of the viewer takes the film");
     require(QDir().rename(elsewhere, elsewhere + "-out"), "the other disk goes away");
     downloads.reset();
-    downloads = std::make_unique<DownloadManager>(&hub, ledger);
+    downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
     require(downloads->statusFor(linked).value("missing") == "drive", "a link that leads nowhere is a disk away");
     require(QDir().rename(elsewhere + "-out", elsewhere), "the other disk returns");
     downloads->open();
@@ -745,7 +745,8 @@ export function createSource(config, sourceHost) {
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Private);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Purgeable);
     {
-        DownloadManager episodes(&hub, root.filePath("late-episodes"));
+        DownloadManager episodes(
+            &hub, root.filePath("late-episodes"), nullptr, nullptr, DownloadManager::localStorage());
         for (const auto& raw : { "late-episode-1", "late-episode-2" }) {
             const auto episode = hub.scoped(account, raw);
             episodes.start(episode, hub.downloadOptions(episode).front().toMap());
@@ -840,7 +841,8 @@ export function createSource(config, sourceHost) {
     QString completedPath;
     {
         const QString ledger = root.filePath("resume-ledger");
-        auto downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        auto downloads
+            = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
         auto start = [&](const QByteArray& name) {
             const QString item = hub.scoped(account, QString::fromLatin1(name));
             downloads->start(item, hub.downloadOptions(item).front().toMap());
@@ -925,7 +927,8 @@ export function createSource(config, sourceHost) {
                 downloads.reset();
                 require(QFile::rename(part, finalPath) && QDir().rename(destination, destination + "-out"),
                     "disconnect after the rename and before saving the list");
-                downloads = std::make_unique<DownloadManager>(&hub, ledger);
+                downloads = std::make_unique<DownloadManager>(
+                    &hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
                 waitUntil([&] { return downloads->statusFor(film).value("state") == "failed"; },
                     "the renamed movie is unavailable at the next start");
                 require(QDir().rename(destination + "-out", destination), "reconnect the drive with the renamed film");
@@ -942,7 +945,8 @@ export function createSource(config, sourceHost) {
             }
             if (name.endsWith("restart")) {
                 downloads.reset();
-                downloads = std::make_unique<DownloadManager>(&hub, ledger);
+                downloads = std::make_unique<DownloadManager>(
+                    &hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
             } else if (!transient) {
                 downloads->retry(id);
                 if (name.endsWith("renamed")) {
@@ -1002,7 +1006,7 @@ export function createSource(config, sourceHost) {
                 && readFile(lockedRow.value("temporary").toString()) == media,
             "an Android rename failure keeps the complete document");
         downloads.reset();
-        downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
         require(completedBytes(locked) == media && requests["/resume-locked.mp4"].size() == 1,
             "a restart publishes an Android document with no second transfer");
 
@@ -1046,7 +1050,8 @@ export function createSource(config, sourceHost) {
             // The file-backed provider hides the document while the card is out.
             const auto hidden = AndroidDownloadStorage::renameFile(part, "away-" + id);
             require(!hidden.isEmpty(), "disconnect the card");
-            downloads = std::make_unique<DownloadManager>(&hub, ledger);
+            downloads
+                = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
             ended(film);
             require(stateOf(film) == "failed" && manifestRow(id).value("temporary") == row.value("temporary"),
                 "the missing card keeps the saved document address");
@@ -1105,7 +1110,8 @@ export function createSource(config, sourceHost) {
         queueRequests.clear();
 
         {
-            DownloadManager denied(&hub, root.filePath("refused-deletion"));
+            DownloadManager denied(
+                &hub, root.filePath("refused-deletion"), nullptr, nullptr, DownloadManager::localStorage());
             denied.setDestination(QUrl("content://com.sachk.spool.tests.downloads/tree/denied"));
             const auto film = hub.scoped(account, "resume-denied");
             denied.start(film, hub.downloadOptions(film).front().toMap());
@@ -1190,7 +1196,7 @@ export function createSource(config, sourceHost) {
                 && interruptedFile.write(QJsonDocument(interruptedManifest).toJson()) > 0,
             "interrupted ledger fixture writes");
         interruptedFile.close();
-        downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
         require(downloads->statusFor(item).value("state") == "queued"
                 && downloads->statusFor(item).value("received").toLongLong() == restartOffset,
             "restart queues an interrupted transfer again using the actual file length");
@@ -1207,7 +1213,7 @@ export function createSource(config, sourceHost) {
         // A removable download folder may mount after Spool starts.
         const QString detached = root.filePath("detached-downloads");
         require(QDir().rename(destination, detached), "download folder detaches before restart");
-        downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
         require(downloads->statusFor(item).value("state") == "paused", "a part unreadable at startup stays paused");
         require(QDir().rename(detached, destination), "download folder returns");
         downloads->resume(detachedId);
@@ -1266,7 +1272,7 @@ export function createSource(config, sourceHost) {
             downloads.reset();
         });
         require(manifestRow(closingId).value("state") == "paused", "a pause just before closing is saved");
-        downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
         downloads->cancel(closingId);
         downloads->remove(closingId);
 
@@ -1377,7 +1383,7 @@ export function createSource(config, sourceHost) {
         for (const bool newer : { true, false }) {
             const QString unsavedLedger = root.filePath(newer ? "newer-ledger" : "unreadable-ledger");
             const QString listPath = QDir(unsavedLedger).filePath("downloads.json");
-            DownloadManager unsaved(&hub, unsavedLedger);
+            DownloadManager unsaved(&hub, unsavedLedger, nullptr, nullptr, DownloadManager::localStorage());
             unsaved.setDestination(QUrl::fromLocalFile(destination));
             QList<bool> toastErrors;
             QObject::connect(&unsaved, &DownloadManager::toastRequested, &unsaved,
@@ -1407,7 +1413,7 @@ export function createSource(config, sourceHost) {
                 require(QDir().rmdir(listPath), "the download list is free again");
                 // Saves on every platform; a phone has no folder to choose.
                 unsaved.resetDestination();
-                DownloadManager restarted(&hub, unsavedLedger);
+                DownloadManager restarted(&hub, unsavedLedger, nullptr, nullptr, DownloadManager::localStorage());
                 require(restarted.statusFor(item).value("state") == "complete",
                     "the next save lists the finished download");
             }
@@ -1421,7 +1427,7 @@ export function createSource(config, sourceHost) {
         const auto resume = hub.scoped(account, "queue-reopen");
         const auto cancel = hub.scoped(account, "queue-cancel");
         {
-            DownloadManager first(&hub, ledger);
+            DownloadManager first(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
             for (const auto& item : { resume, cancel })
                 first.start(item, hub.downloadOptions(item).front().toMap());
             waitUntil(
@@ -1438,7 +1444,7 @@ export function createSource(config, sourceHost) {
         restored.setInstallDirectory(root.filePath("providers"));
         restored.loadModules();
         SourceHub restarted(&restored);
-        DownloadManager downloads(&restarted, ledger);
+        DownloadManager downloads(&restarted, ledger, nullptr, nullptr, DownloadManager::localStorage());
         QCoro::waitFor(restored.restore());
         require(restored.phase(account) == AccountPhase::Failed && !restarted.source(account),
             "the saved account could not open while offline");
@@ -1462,7 +1468,8 @@ export function createSource(config, sourceHost) {
     // A server that goes away holds the queue, and everything finishes once it
     // is back. A full disk stops what has not started.
     {
-        DownloadManager downloads(&hub, root.filePath("away-ledger"));
+        DownloadManager downloads(
+            &hub, root.filePath("away-ledger"), nullptr, nullptr, DownloadManager::localStorage());
         downloads.setDestination(QUrl::fromLocalFile(destination));
         QStringList toasts;
         QObject::connect(&downloads, &DownloadManager::toastRequested, &downloads,
@@ -1593,14 +1600,14 @@ export function createSource(config, sourceHost) {
         const QString restartFolder = root.filePath("restart-ledger");
         const QString item = hub.scoped(account, "queue-restart");
         {
-            DownloadManager downloads(&hub, restartFolder);
+            DownloadManager downloads(&hub, restartFolder, nullptr, nullptr, DownloadManager::localStorage());
             downloads.setDestination(QUrl::fromLocalFile(destination));
             downloads.start(item, hub.downloadOptions(item).front().toMap());
             waitUntil([&] { return downloads.statusFor(item).value("received").toLongLong() == 64; },
                 "a transfer runs when Spool closes");
         }
         const qsizetype asked = requests["/queue-restart.mp4"].size();
-        DownloadManager downloads(&hub, restartFolder);
+        DownloadManager downloads(&hub, restartFolder, nullptr, nullptr, DownloadManager::localStorage());
         downloads.setMetered(true);
         QEventLoop settled;
         QTimer::singleShot(300, &settled, &QEventLoop::quit);
@@ -1613,7 +1620,8 @@ export function createSource(config, sourceHost) {
     }
     // A failed download that turns out to be here already takes its part along.
     {
-        DownloadManager downloads(&hub, root.filePath("fold-ledger"));
+        DownloadManager downloads(
+            &hub, root.filePath("fold-ledger"), nullptr, nullptr, DownloadManager::localStorage());
         downloads.setDestination(QUrl::fromLocalFile(destination));
         const QString item = hub.scoped(account, "resume-fold");
         const auto options = hub.downloadOptions(item);
@@ -1647,7 +1655,7 @@ export function createSource(config, sourceHost) {
     // list called off or tidied in one save.
     {
         const QString listFolder = root.filePath("list-ledger");
-        DownloadManager downloads(&hub, listFolder);
+        DownloadManager downloads(&hub, listFolder, nullptr, nullptr, DownloadManager::localStorage());
         downloads.setDestination(QUrl::fromLocalFile(destination));
         const auto begin = [&](const QString& name) {
             const QString item = hub.scoped(account, name);
@@ -1692,7 +1700,7 @@ export function createSource(config, sourceHost) {
     // A whole series is asked for once and ends with one message.
     {
         const QString showLedger = root.filePath("show-ledger");
-        DownloadManager downloads(&hub, showLedger);
+        DownloadManager downloads(&hub, showLedger, nullptr, nullptr, DownloadManager::localStorage());
         downloads.setDestination(QUrl::fromLocalFile(destination));
         QStringList announced;
         QStringList toasts;
@@ -1782,7 +1790,7 @@ export function createSource(config, sourceHost) {
     const int resumableRequests = authenticated;
     {
         QList<bool> toastErrors;
-        DownloadManager downloads(&hub, root.filePath("ledger"));
+        DownloadManager downloads(&hub, root.filePath("ledger"), nullptr, nullptr, DownloadManager::localStorage());
         QObject::connect(&downloads, &DownloadManager::toastRequested,
             [&](const QString&, bool isError) { toastErrors.append(isError); });
         downloads.setDestination(QUrl::fromLocalFile(destination));
@@ -1912,7 +1920,8 @@ export function createSource(config, sourceHost) {
         {
             const QString item = SourceHub::scoped(account, QStringLiteral("queue-retired-transfer"));
             const QString retiredLedger = root.filePath("retired-ledger");
-            auto discarded = std::make_unique<DownloadManager>(&hub, retiredLedger);
+            auto discarded = std::make_unique<DownloadManager>(
+                &hub, retiredLedger, nullptr, nullptr, DownloadManager::localStorage());
             discarded->setDestination(QUrl::fromLocalFile(destination));
             discarded->setEnabled(true);
             QObject::connect(discarded.get(), &DownloadManager::changed, &app, [&] {
@@ -1925,7 +1934,7 @@ export function createSource(config, sourceHost) {
                     return !discarded && retiredReleases > 0 && !queuedSockets.value("/queue-retired-transfer.mp4");
                 },
                 "destruction in a transfer observer aborts the reply and releases the negotiation");
-            DownloadManager restored(&hub, retiredLedger);
+            DownloadManager restored(&hub, retiredLedger, nullptr, nullptr, DownloadManager::localStorage());
             const auto status = restored.statusFor(item);
             require(retiredReleases == 1 && status.value("state") == "queued"
                     && status.value("received").toLongLong() == 64 && restored.libraryFiles().isEmpty(),
@@ -2053,7 +2062,7 @@ export function createSource(config, sourceHost) {
                             > 0,
                     "legacy download ledger");
             }
-            DownloadManager legacy(&hub, legacyLedger);
+            DownloadManager legacy(&hub, legacyLedger, nullptr, nullptr, DownloadManager::localStorage());
             legacy.setEnabled(true);
             require(legacy.statusFor(multiEp1, { multiEp1, multiEp2 }).value("id").toString() == legacyJobId,
                 "a multi-episode row finds its file's download made before file IDs existed");
@@ -2278,7 +2287,7 @@ export function createSource(config, sourceHost) {
     require(!hub.canDownloadInBrowser(hub.scoped(legacy, "movie")), "older source has no browser entry");
     server.close();
     {
-        DownloadManager restarted(&hub, root.filePath("ledger"));
+        DownloadManager restarted(&hub, root.filePath("ledger"), nullptr, nullptr, DownloadManager::localStorage());
         require(restarted.statusFor(movie).value("state").toString() == "complete",
             "completed download persists across restart without the account");
         const QString offline = restarted.offlineItemId(completedId);
