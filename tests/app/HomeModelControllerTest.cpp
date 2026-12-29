@@ -669,6 +669,9 @@ void testPlaybackReconciliation()
     LibraryPrefetchController prefetch(&catalog, &ledger);
     LibraryListModel libraries;
     HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+    for (const auto type : { "Audio", "Trailer", "MusicVideo" })
+        home.upsertResumeItem(movie("skip", type), 90 * 10'000'000LL);
+    require(home.resumeItems()->count() == 0, "songs and promotional clips never create local Continue Watching rows");
     auto completed = movie("episode-1", "Episode");
     completed.seriesId = QStringLiteral("series");
     auto successor = completed;
