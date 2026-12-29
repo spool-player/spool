@@ -6,6 +6,7 @@
 #include "platform/CredentialStore.h"
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformApplicationServices.h"
+#include "platform/ScreenSaverInhibitor.h"
 #include "player/PlayQueueController.h"
 #include "player/PlayerController.h"
 #include <QByteArray>
@@ -24,6 +25,23 @@ int main(int argc, char **argv)
     if (argc != 2)
         return 2;
     const QByteArray test(argv[1]);
+    if (test == "screen") {
+        QGuiApplication app(argc, argv);
+        QWindow window;
+        window.show();
+        if (!QTest::qWaitForWindowExposed(&window))
+            return 2;
+        ScreenSaverInhibitor inhibitor;
+        for (int i = 0; i < 2; ++i) {
+            inhibitor.setInhibited(true);
+            if (!inhibitor.inhibited())
+                return 1;
+            inhibitor.setInhibited(false);
+            if (inhibitor.inhibited())
+                return 1;
+        }
+        return 0;
+    }
     if (test == "audio") {
         QGuiApplication app(argc, argv);
         NativeAppWindow window(QStringLiteral("test"));
