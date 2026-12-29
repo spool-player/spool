@@ -524,7 +524,7 @@ LocalProvider::ScanResult LocalProvider::combinedScan() const
     for (const auto& scan : m_scans) {
         const auto& part = scan.snapshot;
         result.missing += part.missing;
-        result.skipped += part.skipped;
+        result.skipped.unite(part.skipped);
 #ifndef Q_OS_WIN
         result.watchOverflow |= part.watchOverflow;
         result.watchPaths += part.watchPaths;
@@ -575,10 +575,10 @@ bool LocalProvider::setRecords(ScanResult result)
         notice = result.missing.size() == m_roots.size()
             ? tr("A selected media folder is unavailable.")
             : tr("Unavailable folders: %1").arg(result.missing.join(QStringLiteral(", ")));
-    if (result.skipped) {
+    if (!result.skipped.isEmpty()) {
         if (!notice.isEmpty())
             notice += QLatin1Char('\n');
-        notice += tr("Files skipped because their names aren’t UTF-8: %1").arg(result.skipped);
+        notice += tr("Files skipped because their names aren’t UTF-8: %1").arg(result.skipped.size());
     }
     if (m_folderNotice != notice) {
         m_folderNotice = notice;
@@ -867,7 +867,9 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
                     continue;
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
                 if (!QByteArrayView(raw).isValidUtf8()) {
-                    ++result.skipped;
+                    const auto relative = it->path().lexically_relative(folder.toStdString());
+                    const auto key = fs::path(result.resolvedRoot.toStdString()) / relative;
+                    result.skipped.insert(QByteArray::fromStdString(key.native()));
                     continue;
                 }
                 if (!info.isReadable())

@@ -145,7 +145,7 @@ private:
         std::vector<Record> records;
         QJsonObject states;
         QStringList missing;
-        qsizetype skipped = 0;
+        QSet<QByteArray> skipped;
         QString resolvedRoot;
         QByteArray device;
         bool network = false;

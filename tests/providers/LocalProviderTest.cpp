@@ -906,7 +906,14 @@ SPOOL_TEST_MAIN("local-provider")
         LocalProvider local("raw", { raw.path() }, nullptr, {}, combined.filePath("raw-state"));
         local.scan();
         const auto items = QCoro::waitFor(local.fetchLatestItems());
-        require(std::remove(bad.constData()) == 0, "remove raw fixture");
+        const auto nested = raw.filePath("nested");
+        require(QDir().mkdir(nested), "nested media root");
+        const auto moved = QFile::encodeName(nested) + "/Am\xe9lie.mkv";
+        require(std::rename(bad.constData(), moved.constData()) == 0, "move raw fixture");
+        LocalProvider overlap("overlap", { raw.path(), nested }, nullptr, {}, combined.filePath("overlap-state"));
+        overlap.scan();
+        require(overlap.folderNotice().endsWith("1"), "overlapping roots count each skipped path once");
+        require(std::remove(moved.constData()) == 0, "remove raw fixture");
         require(items.size() == 1 && items.front().title == QStringLiteral("电影") && local.folderNotice().contains("1")
                 && local.folderNotice().contains("UTF-8"),
             "skip and count unrepresentable file names");
