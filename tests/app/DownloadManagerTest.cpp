@@ -50,6 +50,7 @@
 #endif
 #ifdef Q_OS_LINUX
 #include <sys/inotify.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -437,6 +438,11 @@ SPOOL_TEST_MAIN("download-manager")
     // Mobile destinations must be an app-storage choice, not an arbitrary
     // directory. Use the real default under our isolated application data root.
     const QString destination = root.filePath("downloads");
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    umask(0077);
+    require(QDir().mkpath(destination) && chmod(QFile::encodeName(destination).constData(), 0750) == 0,
+        "choose a group-readable download folder");
+#endif
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", root.filePath("credentials").toUtf8());
     const QByteArray media = readFile(SpoolTests::fixturePath("tests/media/fixtures/remux-h264.mp4"));
     require(media.size() > 1024, "real finite media fixture exists");
@@ -931,6 +937,22 @@ export function createSource(config, sourceHost) {
             downloads->remove(idFor(item));
             return body;
         };
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+        {
+            const QString film = start("resume-shared");
+            waitUntil([&] { return downloads->statusFor(film).value("state") == "complete"; },
+                "movie in the shared directory completes");
+            const auto mode = [](const QString& path) {
+                struct stat info {};
+                return stat(QFile::encodeName(path).constData(), &info) == 0 ? info.st_mode & 0777 : 0;
+            };
+            const QFileInfo published(manifestRow(idFor(film)).value("path").toString());
+            require(mode(published.filePath()) == 0640 && mode(published.absolutePath()) == 0750
+                    && mode(destination + "/Movies") == 0750 && mode(QDir(ledger).filePath("downloads.json")) == 0600,
+                "publish only the movie and new folders with the chosen folder's sharing permissions");
+            downloads->remove(idFor(film));
+        }
+#endif
         {
             const QString folder = destination + "/Movies/Offline resume-collision";
             require(QDir().mkpath(folder), "create a user-owned movie folder");
