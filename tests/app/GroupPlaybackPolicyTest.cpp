@@ -1,3 +1,4 @@
+#include "TestWait.h"
 #include "app/GroupPlaybackController.h"
 
 #include "../providers/ProviderFixture.h"
@@ -10,9 +11,7 @@
 #include "provider/SourceHub.h"
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QTemporaryDir>
-#include <QThread>
 
 #include <cmath>
 #include <cstdlib>
@@ -32,12 +31,7 @@ bool near(double value, double expected, double tolerance = 0.001)
 
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer timeout;
-    timeout.start();
-    while (!condition() && timeout.elapsed() < 5000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
+    SpoolTests::waitForEvent(condition, 5000);
     require(condition(), message);
 }
 

@@ -1,5 +1,5 @@
 #include "../providers/ProviderFixture.h"
-#include "TestMain.h"
+#include "AppTest.h"
 #include "TestWait.h"
 #include "app/AppController.h"
 #include "app/ArtworkService.h"
@@ -15,11 +15,9 @@
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 
-#include <QDataStream>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
-#include <QGuiApplication>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -29,9 +27,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 
-#include <clocale>
 #include <functional>
-#include <iostream>
 #include <string_view>
 
 // A Play the viewer asked for that cannot start explains itself once, by
@@ -68,26 +64,19 @@ struct PlayProblemTestAccess {
 
 namespace {
 using SpoolTests::require;
+using SpoolTests::turn;
 using SpoolTests::waitUntil;
 
-bool writeSilentWav(const QString& path, int seconds)
+bool completeWav(const QString& path)
 {
-    constexpr quint32 rate = 8000;
-    const quint32 bytes = rate * 2 * quint32(seconds);
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly))
-        return false;
-    QDataStream out(&file);
-    out.setByteOrder(QDataStream::LittleEndian);
-    out.writeRawData("RIFF", 4);
-    out << quint32(36 + bytes);
-    out.writeRawData("WAVEfmt ", 8);
-    out << quint32(16) << quint16(1) << quint16(1) << rate << quint32(rate * 2) << quint16(2) << quint16(16);
-    out.writeRawData("data", 4);
-    out << bytes;
-    const QByteArray silence(int(bytes), '\0');
-    out.writeRawData(silence.constData(), int(silence.size()));
-    return out.status() == QDataStream::Ok;
+    // RIFF header and 120 seconds of 8 kHz mono PCM.
+    return QFileInfo(path).size() == 44 + 120 * 8000 * 2;
+}
+
+const QString& silentWav()
+{
+    static const QString path = QUrl(SpoolTests::silentAudio<120>().url).toLocalFile();
+    return path;
 }
 
 // As the shell does when another page takes the screen, and when a sign-in ends.
@@ -99,14 +88,6 @@ void leavePage(AppController& app)
 void signInEnds(AppController& app, const QString& accountId, bool signedIn)
 {
     app.playAfterSignIn(accountId, signedIn);
-}
-
-void turn(int milliseconds)
-{
-    QElapsedTimer elapsed;
-    elapsed.start();
-    while (elapsed.elapsed() < milliseconds)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 }
 
 // Two accounts with the same film, or three. `mode` decides how resolve
@@ -264,8 +245,13 @@ export function createSource(configuration, host) {
     }
 }
 )JS");
-        const QString installs = directory.filePath(QStringLiteral("providers"));
-        require(ProviderPackage::install(package, installs).has_value(), "fixture provider installs");
+        // Stream origins contain a per-case port in the manifest.
+        static const QTemporaryDir shared;
+        const auto& root = origins.isEmpty() ? shared : directory;
+        require(root.isValid(), "provider directory");
+        const QString installs = root.filePath(QStringLiteral("providers"));
+        if (!QDir(installs).exists())
+            require(ProviderPackage::install(package, installs).has_value(), "fixture provider installs");
         registry = std::make_unique<ProviderRegistry>(&database);
         registry->setInstallDirectory(installs);
         registry->loadModules();
@@ -273,11 +259,11 @@ export function createSource(configuration, host) {
         QCoro::waitFor(registry->restore());
         const auto add = [&](const char *key, const char *name, const char *copy, const char *mode,
                              const char *resume) {
-            const QString media = QLatin1String(key) + (languages ? QStringLiteral(".mka") : QStringLiteral(".wav"));
+            const QString media = languages ? QLatin1String(key) + QStringLiteral(".mka") : silentWav();
             require(languages ? QFile::copy(SpoolTests::fixturePath("tests/media/fixtures/two-languages.mka"),
                                     directory.filePath(media))
-                              : writeSilentWav(directory.filePath(media), 120),
-                "silent media writes");
+                              : completeWav(media),
+                "the media file is complete");
             const QString id = registry->finishSetup({},
                 { { QStringLiteral("module"), package.manifest.id }, { QStringLiteral("account"), QLatin1String(key) },
                     { QStringLiteral("group"), QLatin1String(key) }, { QStringLiteral("label"), QLatin1String(key) },
@@ -911,7 +897,7 @@ void theDialogGoesWhenSomethingElsePlays()
     require(!f.remembered(a).isEmpty(), "the title's page keeps the reason");
     f.app->stopPlayback();
     f.press([&] { f.app->playItemId(a); }, f.den, "the Play fails again");
-    f.app->playLocalFiles({ QUrl::fromLocalFile(f.directory.filePath(QStringLiteral("den.wav"))) });
+    f.app->playLocalFiles({ QUrl::fromLocalFile(silentWav()) });
     require(f.problem().isEmpty() && !f.remembered(a).isEmpty(), "so does a file opened from outside");
 }
 
@@ -1591,10 +1577,8 @@ struct StreamOrigin {
 void aStreamThatBreaksShowsTheDialog()
 {
     constexpr qint64 secondBytes = 8000 * 2;
-    QTemporaryDir mediaDir;
-    require(mediaDir.isValid(), "stream fixture dir");
-    const QString wavPath = mediaDir.filePath(QStringLiteral("film.wav"));
-    require(writeSilentWav(wavPath, 120), "stream fixture wav");
+    const QString& wavPath = silentWav();
+    require(completeWav(wavPath), "stream fixture wav");
     enum class Case { Vanished, Silent };
     for (const Case kind : { Case::Vanished, Case::Silent }) {
         StreamOrigin origin(wavPath);
@@ -1771,9 +1755,8 @@ bool saysTheStreamBroke(const Fixture& f, const QString& itemId)
 // on, whether they asked for it or the one before it ended.
 void theNextItemThatBreaksShowsTheDialog()
 {
-    QTemporaryDir media;
-    const QString wavPath = media.filePath(QStringLiteral("film.wav"));
-    require(writeSilentWav(wavPath, 120), "next item wav");
+    const QString& wavPath = silentWav();
+    require(completeWav(wavPath), "next item wav");
     enum class By { Next, End, EndMidFilm };
     for (const By by : { By::Next, By::End, By::EndMidFilm }) {
         StreamOrigin first(wavPath), second(wavPath);
@@ -1841,9 +1824,8 @@ void theNextItemThatBreaksShowsTheDialog()
 // Next beyond the queue finds an episode of its own, and that one has failed.
 void nextBeyondTheQueueIsItsOwnEpisode()
 {
-    QTemporaryDir media;
-    const QString wavPath = media.filePath(QStringLiteral("film.wav"));
-    require(writeSilentWav(wavPath, 120), "episode wav");
+    const QString& wavPath = silentWav();
+    require(completeWav(wavPath), "episode wav");
     StreamOrigin first(wavPath), second(wavPath);
     first.send(first.body.size());
     Fixture f(false, false, false, { first.origin(), second.origin() });
@@ -1880,9 +1862,8 @@ void nextBeyondTheQueueIsItsOwnEpisode()
 // title: one answer either way, and none about the title before.
 void aRetryTakesWhatTheGroupHasNow()
 {
-    QTemporaryDir media;
-    const QString wavPath = media.filePath(QStringLiteral("film.wav"));
-    require(writeSilentWav(wavPath, 120), "group retry wav");
+    const QString& wavPath = silentWav();
+    require(completeWav(wavPath), "group retry wav");
     enum class Answer { Refused, ToldNo, Moved };
     for (const Answer answer : { Answer::Refused, Answer::ToldNo, Answer::Moved }) {
         StreamOrigin origin(wavPath);
@@ -1965,9 +1946,8 @@ void aStreamThatNeverOpensIsNoBadFile()
 // mini player, and what another device plays here, until somebody takes over.
 void nobodyWatchingGetsNoDialog()
 {
-    QTemporaryDir media;
-    const QString wavPath = media.filePath(QStringLiteral("song.wav"));
-    require(writeSilentWav(wavPath, 120), "unwatched wav");
+    const QString& wavPath = silentWav();
+    require(completeWav(wavPath), "unwatched wav");
     enum class Way { Minimized, Remote, RemoteThenNext, PressedMinimized };
     for (const Way way : { Way::Minimized, Way::Remote, Way::RemoteThenNext, Way::PressedMinimized }) {
         StreamOrigin first(wavPath), second(wavPath);
@@ -2025,9 +2005,8 @@ void nobodyWatchingGetsNoDialog()
 // whose stream is dead must say so although it stands still.
 void aDeadStreamDoesNotHoldTheGroup()
 {
-    QTemporaryDir media;
-    const QString wavPath = media.filePath(QStringLiteral("film.wav"));
-    require(writeSilentWav(wavPath, 120), "group wav");
+    const QString& wavPath = silentWav();
+    require(completeWav(wavPath), "group wav");
     enum class Held { Start, Seek, Pause, Other };
     for (const Held held : { Held::Start, Held::Seek, Held::Pause, Held::Other }) {
         StreamOrigin origin(wavPath);
@@ -2127,26 +2106,45 @@ void aDeadStreamDoesNotHoldTheGroup()
     }
 }
 
-} // namespace
-
-SPOOL_TEST_MAIN("play-problem")
+void playProblemStart(QGuiApplication&)
 {
-#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
-    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
-#endif
-    QGuiApplication application(argc, argv);
-    std::setlocale(LC_NUMERIC, "C");
-    void (*const cases[])() { postersWaitForPlay, onePressIsOneAnswer, historyStaysOnThisDevice,
-        theButtonPlaysTheCopyItNames, theOtherCopyResumesWhereTheViewerWas, everyCopyRefusesOnce,
-        theDialogGoesWhenSomethingElsePlays, containersExplainThemselves, onePlayAtATime,
-        aRefusedFilmKeepsItsExplanation, oneBrokenReadDoesNotRestartTheAccount, recoveryWaitsForTheDialog,
-        signingInGoesOnWithThePlay, everyFailureHasOneAnswer, leavingThePageCallsThePlayOff, aCalledOffPlaySaysNothing,
-        aPressUntilTheFirstPicture, aFailedSignInForgetsThePlay, aGroupPlaysFromItsOwnServer, oneMessageWhoeverAsked,
-        tryAgainRepeatsWhatWasRefused, theFixOutlivesLaterRefusals, aStreamThatBreaksShowsTheDialog,
-        theNextItemThatBreaksShowsTheDialog, nextBeyondTheQueueIsItsOwnEpisode, aRetryTakesWhatTheGroupHasNow,
-        aStreamThatNeverOpensIsNoBadFile, nobodyWatchingGetsNoDialog, aDeadStreamDoesNotHoldTheGroup };
-    for (const auto run : cases)
-        run();
-    std::cout << "play-problem: one explained answer per failed Play, kept until it no longer holds\n";
-    return 0;
+    postersWaitForPlay();
+    onePressIsOneAnswer();
+    historyStaysOnThisDevice();
+    theButtonPlaysTheCopyItNames();
+    theOtherCopyResumesWhereTheViewerWas();
+    everyCopyRefusesOnce();
+    theDialogGoesWhenSomethingElsePlays();
+    containersExplainThemselves();
+    onePlayAtATime();
+    aRefusedFilmKeepsItsExplanation();
+    oneBrokenReadDoesNotRestartTheAccount();
+    recoveryWaitsForTheDialog();
+    signingInGoesOnWithThePlay();
+    everyFailureHasOneAnswer();
+    leavingThePageCallsThePlayOff();
+    aCalledOffPlaySaysNothing();
+    aPressUntilTheFirstPicture();
+    aFailedSignInForgetsThePlay();
+    aGroupPlaysFromItsOwnServer();
 }
+
+void playProblemRecovery(QGuiApplication&)
+{
+    oneMessageWhoeverAsked();
+    tryAgainRepeatsWhatWasRefused();
+    theFixOutlivesLaterRefusals();
+    aStreamThatBreaksShowsTheDialog();
+    theNextItemThatBreaksShowsTheDialog();
+    nextBeyondTheQueueIsItsOwnEpisode();
+    aRetryTakesWhatTheGroupHasNow();
+    aStreamThatNeverOpensIsNoBadFile();
+    nobodyWatchingGetsNoDialog();
+    aDeadStreamDoesNotHoldTheGroup();
+}
+
+[[maybe_unused]] const bool playProblemStartRegistered
+    = SpoolTests::registerTest("play-problem-start", SpoolTests::runAppTest<playProblemStart>);
+[[maybe_unused]] const bool playProblemRecoveryRegistered
+    = SpoolTests::registerTest("play-problem-recovery", SpoolTests::runAppTest<playProblemRecovery>);
+} // namespace

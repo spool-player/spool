@@ -110,6 +110,12 @@ bool WatchHistoryModel::hasHistory() const
     return std::ranges::any_of(m_entries, [this](const Entry& entry) { return accountVisible(entry.accountId); });
 }
 
+void WatchHistoryModel::reload()
+{
+    if (m_entries.empty() && m_unsaved.empty() && !m_newer)
+        saveEdits();
+}
+
 void WatchHistoryModel::setAccounts(const QSet<QString>& retained, const QSet<QString>& visible)
 {
     m_retained = retained;
@@ -267,6 +273,8 @@ bool WatchHistoryModel::saveEdits(int waitMs)
         changed |= readable && change(entries);
     if (readable && (!changed || file.save(documentOf(entries)))) {
         m_unsaved.clear();
+        if (changed)
+            emit saved();
         m_saveFailed = false;
         show(std::move(entries));
         return true;

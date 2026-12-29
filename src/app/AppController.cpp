@@ -868,20 +868,21 @@ AppController::AppController(
 
 int AppController::claimInstanceSlot()
 {
-    // QLockFile only treats a lock as stale once its owner is gone, so the
-    // slot a running instance holds stays taken. A read-only data root leaves
-    // every attempt failing, which lands on the stored identity as before.
+#if defined(SPOOL_ANDROID) || defined(SPOOL_APPLE_MOBILE) || defined(SPOOL_WEBOS)
+    // These platforms run one app and may suspend it between launches.
+    return 0;
+#else
     constexpr int kMaxLocalInstances = 8;
     const QString dataRoot = persistentDataRoot();
     for (int slot = 0; slot < kMaxLocalInstances; ++slot) {
-        auto lock = std::make_unique<QLockFile>(QStringLiteral("%1/instance-%2.lock").arg(dataRoot).arg(slot));
-        if (lock->tryLock(0)) {
+        auto lock = std::make_unique<InstanceLock>(QStringLiteral("%1/instance-%2.lock").arg(dataRoot).arg(slot));
+        if (lock->take() == FileLock::State::Mine) {
             m_instanceLock = std::move(lock);
             return slot;
         }
     }
-    qWarning() << "app: no free instance slot; sharing the stored device identity";
-    return 0;
+    return -1;
+#endif
 }
 
 void AppController::initialize()
@@ -910,6 +911,11 @@ QCoro::Task<void> AppController::initializeAsync()
         setStartupError(tr("Spool couldn’t read your saved settings. Restart Spool to try again."));
         co_return;
     }
+#ifdef Q_OS_TVOS
+    // The database worker may have restored the file after this model opened.
+    m_watchHistory.reload();
+    connect(&m_watchHistory, &WatchHistoryModel::saved, m_database, &DatabaseManager::historySaved);
+#endif
     QString deviceId = std::move(startupState.deviceId);
     if (deviceId.isEmpty()) {
         deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -920,7 +926,10 @@ QCoro::Task<void> AppController::initializeAsync()
     // messages. Every extra instance gets its own, derived from the stored
     // one so the first is unchanged.
     const int instanceSlot = claimInstanceSlot();
-    if (instanceSlot > 0) {
+    if (instanceSlot < 0) {
+        // No free or lockable slot. Keep this identity private to the window.
+        deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    } else if (instanceSlot > 0) {
         deviceId += QStringLiteral("-%1").arg(instanceSlot + 1);
         qInfo() << "app: another instance holds the stored device identity; running as instance" << instanceSlot + 1;
     }

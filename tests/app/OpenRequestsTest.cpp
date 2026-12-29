@@ -1,11 +1,11 @@
 #include "app/OpenRequests.h"
+#include "TestWait.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QFileOpenEvent>
 #include <QTemporaryDir>
@@ -18,10 +18,7 @@ using SpoolTests::require;
 
 void waitFor(const int& count, int expected, const char *message)
 {
-    QElapsedTimer deadline;
-    deadline.start();
-    while (count < expected && deadline.elapsed() < 5000)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    SpoolTests::waitForEvent([&] { return count >= expected; }, 5000);
     require(count == expected, message);
 }
 

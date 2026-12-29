@@ -1,6 +1,7 @@
 #include "automation/LocalCommandServer.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/AppController.h"
 #include "app/ArtworkService.h"
 #include "app/HomeModelController.h"
@@ -18,7 +19,6 @@
 
 #include <QDataStream>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -34,7 +34,6 @@
 #include <QSettings>
 #include <QTcpSocket>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QTimer>
 
 #include <algorithm>
@@ -164,12 +163,7 @@ bool writeSilentWav(const QString& path, int seconds)
 
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer deadline;
-    deadline.start();
-    while (!condition() && deadline.elapsed() < 5000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
+    SpoolTests::waitForCondition(condition, 5000);
     require(condition(), message);
 }
 
@@ -913,7 +907,10 @@ SPOOL_TEST_MAIN("local-command-server")
     const QString descriptorPath = QDir(directory).filePath("command-unit.json");
 #ifdef Q_OS_UNIX
     {
-        // As on a full disk: files can be made, but nothing written to them.
+        // The file size limit applies to every thread. Let the database
+        // worker finish creating its files before simulating a full disk.
+        QCoro::waitFor(database.loadDeviceIdAsync());
+        require(database.unsavedReason().isEmpty(), "the command database can save before the disk fills");
         std::signal(SIGXFSZ, SIG_IGN);
         rlimit before {};
         getrlimit(RLIMIT_FSIZE, &before);
@@ -921,8 +918,8 @@ SPOOL_TEST_MAIN("local-command-server")
         setrlimit(RLIMIT_FSIZE, &none);
         const bool started = server.start("command-unit", &error);
         setrlimit(RLIMIT_FSIZE, &before);
-        require(!started && error.contains("could not be written"),
-            "a lock file that cannot be written is not another instance");
+        require(!started && error.contains("Cannot publish instance discovery"),
+            "an empty lock needs no write, but a full disk prevents publishing the descriptor");
     }
 #endif
     require(server.start("command-unit", &error), "real command server starts");

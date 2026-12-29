@@ -84,6 +84,7 @@ struct PlaybackSourceSwitchTestAccess {
 namespace {
 using Access = PlaybackSourceSwitchTestAccess;
 using SpoolTests::require;
+using SpoolTests::turn;
 using SpoolTests::waitUntil;
 
 bool writeSilentWav(const QString& path, int seconds)
@@ -104,14 +105,6 @@ bool writeSilentWav(const QString& path, int seconds)
     const QByteArray silence(int(bytes), '\0');
     out.writeRawData(silence.constData(), int(silence.size()));
     return out.status() == QDataStream::Ok;
-}
-
-void turn(int milliseconds)
-{
-    QElapsedTimer elapsed;
-    elapsed.start();
-    while (elapsed.elapsed() < milliseconds)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 }
 
 // Two servers with the same film. Each plays a silent file of its own and

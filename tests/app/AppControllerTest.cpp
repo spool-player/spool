@@ -2,9 +2,8 @@
 // with, what a remote "add to queue" leaves alone, and when item changes make
 // the library grid fetch again.
 #include "app/AppController.h"
-#include "../player/AudioSession.h"
 #include "../providers/ProviderFixture.h"
-#include "TestMain.h"
+#include "AppTest.h"
 #include "TestWait.h"
 #include "app/BrowseSessionController.h"
 #include "app/ContentModelController.h"
@@ -24,9 +23,9 @@
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -40,7 +39,6 @@
 #include <QThreadPool>
 
 #include <algorithm>
-#include <clocale>
 #include <functional>
 #include <iostream>
 #include <mpv/client.h>
@@ -77,6 +75,7 @@ struct AppControllerTestAccess {
 
 namespace {
 using SpoolTests::require;
+using SpoolTests::turn;
 using SpoolTests::waitUntil;
 
 class Fixture {
@@ -93,7 +92,10 @@ public:
     QString account;
     int errorToasts = 0;
 
-    explicit Fixture(bool reporting = true, bool secondSource = false, const QString& origin = {})
+    enum class Install { Shared, Private };
+
+    explicit Fixture(
+        Install install = Install::Shared, bool reporting = true, bool secondSource = false, const QString& origin = {})
     {
         require(directory.isValid(), "fixture directory");
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -298,8 +300,13 @@ export function createSource(configuration, sourceHost) {
 )JS");
         if (!reporting)
             package.files[QStringLiteral("logic/provider.mjs")].replace("reporting: true", "reporting: false");
-        const QString installs = directory.filePath(QStringLiteral("providers"));
-        require(ProviderPackage::install(package, installs).has_value(), "fixture provider installs");
+        // Updates, uninstalls and non-default manifests need a private provider tree.
+        static const QTemporaryDir shared;
+        const auto& root = install == Install::Shared ? shared : directory;
+        require(root.isValid(), "provider directory");
+        const QString installs = root.filePath(QStringLiteral("providers"));
+        if (!QDir(installs).exists())
+            require(ProviderPackage::install(package, installs).has_value(), "fixture provider installs");
         const auto other = ProviderFixture::package(QStringLiteral("fixture.other"));
         if (secondSource)
             require(ProviderPackage::install(other, installs).has_value(), "second fixture provider installs");
@@ -449,7 +456,7 @@ export function createSource(configuration, sourceHost) {
     QString enableAudio()
     {
         app->settings()->setValue("playback/threadedStreaming", false);
-        const auto audio = SpoolTests::audioSession(directory.path(), "silent", 60);
+        const auto audio = SpoolTests::silentAudio<60>();
         setMedia(audio.url);
         configureSilentPlayback();
         return audio.url;
@@ -466,7 +473,7 @@ export function createSource(configuration, sourceHost) {
     void play(double from = 10, const QString& type = QStringLiteral("Audio"))
     {
         configureSilentPlayback();
-        auto session = SpoolTests::audioSession(directory.path(), QStringLiteral("audio"), 60);
+        auto session = SpoolTests::silentAudio<60>();
         session.itemId = scoped(QStringLiteral("m1"));
         session.itemType = type;
         // Sound alone needs no surface to play on.
@@ -555,14 +562,6 @@ export function createSource(configuration, sourceHost) {
         });
     }
 };
-
-void turn(int milliseconds)
-{
-    QElapsedTimer elapsed;
-    elapsed.start();
-    while (elapsed.elapsed() < milliseconds)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-}
 
 void remoteShuffleKeepsPositionWithItsItem()
 {
@@ -1269,7 +1268,7 @@ void backCallsOffAPlayUntilItsFirstPicture()
     QTcpServer origin;
     require(origin.listen(QHostAddress::LocalHost), "the slow server listens");
     const QString address = QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort());
-    Fixture f(true, false, address);
+    Fixture f(Fixture::Install::Private, true, false, address);
     QFile audio(QUrl(f.enableAudio()).toLocalFile());
     require(audio.open(QIODevice::ReadOnly), "the audio reads");
     const QByteArray body = audio.readAll();
@@ -1618,7 +1617,7 @@ void largeChangesAreBounded()
 // account's own source has answered for the item.
 void keptStateStaysWithItsAccount()
 {
-    Fixture f(true, true);
+    Fixture f(Fixture::Install::Private, true, true);
     const QString id = f.scoped("m1");
     const MovieItem movie = f.movies(2).back();
     f.app->itemState()->setFavorite(id, true);
@@ -1694,7 +1693,7 @@ void firstAnswerCountsEverywhere()
 // An answer asked for before a change arrives with it.
 void answersCarryLaterChanges()
 {
-    Fixture f(true, true);
+    Fixture f(Fixture::Install::Private, true, true);
     const auto other = [&] {
         for (Provider *source : f.hub->sources())
             if (source->id() != f.account)
@@ -1798,7 +1797,7 @@ void searchShowsWhatChangedMeanwhile()
 
 void searchGridFollowsAccounts()
 {
-    Fixture f(true, true);
+    Fixture f(Fixture::Install::Private, true, true);
     waitUntil([&] { return f.app->libraries()->rowCount() == 2; }, "both libraries have opened");
     QCoro::waitFor(f.hub->call(f.account, "expire", { { "enabled", true } }));
     f.app->openSearchKind("Movie 5", "movies", "Movies");
@@ -2207,7 +2206,7 @@ void queueWaitsForSignIn()
 
 void watchedWriteSurvivesRestart(bool update)
 {
-    Fixture f;
+    Fixture f(Fixture::Install::Private);
     f.hold("played:m1");
     f.app->itemState()->setPlayed(f.scoped("m1"), true);
     waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "the old instance has not acknowledged the mark");
@@ -2394,7 +2393,7 @@ void failedRemovalKeepsViewer()
 
 void uninstallForgetsQueue()
 {
-    Fixture f;
+    Fixture f(Fixture::Install::Private);
     f.app->playQueue()->playNow(f.movies(2), 0);
     f.app->playQueue()->flushPersistence();
     f.hold("played:m1");
@@ -2447,7 +2446,7 @@ void filteredFirstPage()
 
 void confirmEmptyLibraries()
 {
-    Fixture f(true, true);
+    Fixture f(Fixture::Install::Private, true, true);
     auto *libraries = f.app->libraries();
     waitUntil([&] { return libraries->rowCount() == 2 && !f.app->home()->loading(); }, "both accounts have libraries");
     const auto refresh = [&](const QString& state) {
@@ -2500,7 +2499,7 @@ void failedFeedPreservesState()
 void sourceHiddenFromHomeStillReconciles()
 {
     // Home never hides its only source.
-    Fixture f(true, true);
+    Fixture f(Fixture::Install::Private, true, true);
     f.position(100'000'000);
     auto item = f.movies(2).at(1);
     require(f.app->home()->setProviderShown(QStringLiteral("fixture.app-controller"), false), "the source is hidden");
@@ -2548,7 +2547,7 @@ void editAfterFailedStop()
 
 void stopAcceptance(bool reporting)
 {
-    Fixture f(reporting);
+    Fixture f(Fixture::Install::Private, reporting);
     auto item = f.movies(2).at(1);
     f.play();
     f.hold("stop:m1");
@@ -2573,7 +2572,7 @@ void stopAcceptance(bool reporting)
 // takes its place never saw that play begin.
 void stopOutlivesItsSource(bool watched)
 {
-    Fixture f;
+    Fixture f(Fixture::Install::Private);
     f.player->setWatchedThresholdPercent(50);
     f.playThroughUpdate(watched ? 40 : 10);
     MovieItem item = f.movies(2).at(1);
@@ -2608,7 +2607,7 @@ void stopOutlivesItsSource(bool watched)
 void lostStopGivesWay()
 {
     const auto check = [](const char *rule, const std::function<void(Fixture&)>& newer, const QStringList& told = {}) {
-        Fixture f;
+        Fixture f(Fixture::Install::Private);
         f.playThroughUpdate();
         f.hold("items:m1");
         f.player->stop();
@@ -2647,7 +2646,7 @@ void lostStopWaits()
         emit f.hub->accountChanged({ f.account, AccountPhase::Running, AccountPhase::Starting, AccountData::Hold });
     };
     {
-        Fixture f;
+        Fixture f(Fixture::Install::Private);
         f.playThroughUpdate();
         f.hold("favorite:m1");
         f.app->itemState()->setFavorite(f.scoped("m1"), true);
@@ -2660,7 +2659,7 @@ void lostStopWaits()
         require(positions(f).isEmpty(), "a stop cannot wait behind an edit and then undo a replay");
     }
     for (const bool changed : { false, true }) {
-        Fixture f;
+        Fixture f(Fixture::Install::Private);
         f.playThroughUpdate();
         pause(f);
         f.player->stop();
@@ -2674,7 +2673,7 @@ void lostStopWaits()
         require(positions(f).size() == (changed ? 0 : 1), "and is told unless another device was there first");
     }
     {
-        Fixture f;
+        Fixture f(Fixture::Install::Private);
         f.playThroughUpdate();
         f.hold("items:m1");
         f.player->stop();
@@ -2688,7 +2687,7 @@ void lostStopWaits()
         require(positions(f).isEmpty(), "an answer from before a pause is too old to act on");
     }
     {
-        Fixture f;
+        Fixture f(Fixture::Install::Private);
         f.playThroughUpdate();
         pause(f);
         f.player->stop();
@@ -2699,7 +2698,7 @@ void lostStopWaits()
         require(positions(f).isEmpty(), "nothing is left to say for an account that was removed");
     }
     {
-        Fixture f;
+        Fixture f(Fixture::Install::Private);
         f.playThroughUpdate();
         f.hold("position:m1");
         f.player->stop();
@@ -2729,7 +2728,7 @@ void previewPressureDuringPlayback()
 // The server has the stop, but its answer never came.
 void refusedStopIsNotRepeated()
 {
-    Fixture f;
+    Fixture f(Fixture::Install::Private);
     f.answerReports({ { "keeps", true }, { "refuses", "stop" } });
     f.play(20, "Movie");
     f.player->setPaused(true); // So the stop repeats what was told before.
@@ -2824,7 +2823,7 @@ void groupKeepsItsQueue()
 
 void removalStopsOwnedPlayback()
 {
-    Fixture f;
+    Fixture f(Fixture::Install::Private);
     f.play();
     f.app->setSleepTimerMinutes(5);
     f.leaves("another-account", AccountData::Forget);
@@ -2836,7 +2835,7 @@ void removalStopsOwnedPlayback()
 void lifecycle(QGuiApplication& application)
 {
     {
-        Fixture f;
+        Fixture f(Fixture::Install::Private);
         f.playThroughUpdate();
         // The first sample after the seek can already be past its target.
         const double landed = *f.player->sampledPositionSeconds();
@@ -3230,15 +3229,8 @@ void groupOwnsPlaybackRetry()
         "group interruptions show a plain error without a local retry");
 }
 
-} // namespace
-
-SPOOL_TEST_MAIN("app-controller")
+void appBrowseAndQueue(QGuiApplication&)
 {
-#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
-    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
-#endif
-    QGuiApplication application(argc, argv);
-    std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
     {
         Fixture f;
         auto db = QSqlDatabase::addDatabase("QSQLITE", "startup-read");
@@ -3284,21 +3276,6 @@ SPOOL_TEST_MAIN("app-controller")
     backCallsOffAPlayUntilItsFirstPicture();
     backLeavesTheCurrentStreamAlone();
     levelsForNowEndWithThePlayer();
-    sourceStatesReplaceFetches();
-    sourceStatesRefreshTheGridTheyDecide();
-    stateReachesEveryCopy();
-    largeChangesAreBounded();
-    keptStateStaysWithItsAccount();
-    firstAnswerCountsEverywhere();
-    answersCarryLaterChanges();
-    olderAnswersGetWhatWasAnnounced();
-    searchGridFollowsAccounts();
-    searchShowsWhatChangedMeanwhile();
-    homeSavesWhatWasAnnounced();
-    laterRowsGetWhatWasAnnounced();
-    continueWatchingWaitsWithWhatWasAnnounced();
-    reportAnswersReachTheCards();
-    staleSourcesAreReadOnceABurst();
     transferRepeatedTitle();
     transferAfterFailedNext();
     advancingSaysSo();
@@ -3319,6 +3296,33 @@ SPOOL_TEST_MAIN("app-controller")
     filteredFirstPage();
     failedFeedPreservesState();
     sourceHiddenFromHomeStillReconciles();
+}
+
+void appSourceState(QGuiApplication&)
+{
+    sourceStatesReplaceFetches();
+    sourceStatesRefreshTheGridTheyDecide();
+    stateReachesEveryCopy();
+    largeChangesAreBounded();
+}
+
+void appStateRefresh(QGuiApplication&)
+{
+    keptStateStaysWithItsAccount();
+    firstAnswerCountsEverywhere();
+    answersCarryLaterChanges();
+    olderAnswersGetWhatWasAnnounced();
+    searchGridFollowsAccounts();
+    searchShowsWhatChangedMeanwhile();
+    homeSavesWhatWasAnnounced();
+    laterRowsGetWhatWasAnnounced();
+    continueWatchingWaitsWithWhatWasAnnounced();
+    reportAnswersReachTheCards();
+    staleSourcesAreReadOnceABurst();
+}
+
+void appStopAndRetry(QGuiApplication& application)
+{
     stopAndEdit();
     editAfterFailedStop();
     stopAcceptance(true);
@@ -3342,6 +3346,14 @@ SPOOL_TEST_MAIN("app-controller")
     groupOwnsPlaybackRetry();
     removalStopsOwnedPlayback();
     lifecycle(application);
-    std::cout << "app-controller: shuffle, remote queueing, failed plays and browse refresh passed\n";
-    return 0;
 }
+
+[[maybe_unused]] const bool appBrowseAndQueueRegistered
+    = SpoolTests::registerTest("app-browse-and-queue", SpoolTests::runAppTest<appBrowseAndQueue>);
+[[maybe_unused]] const bool appSourceStateRegistered
+    = SpoolTests::registerTest("app-source-state", SpoolTests::runAppTest<appSourceState>);
+[[maybe_unused]] const bool appStateRefreshRegistered
+    = SpoolTests::registerTest("app-state-refresh", SpoolTests::runAppTest<appStateRefresh>);
+[[maybe_unused]] const bool appStopAndRetryRegistered
+    = SpoolTests::registerTest("app-stop-and-retry", SpoolTests::runAppTest<appStopAndRetry>);
+} // namespace

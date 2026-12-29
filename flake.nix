@@ -986,19 +986,18 @@
             else "build/linux-release/app";
           # One driver runs the complete traditional phase before real GUI e2e,
           # retaining both failures rather than excluding GPU consumers on Linux.
-          testJobs =
-            if pkgs.stdenv.hostPlatform.isDarwin
-            then "$(sysctl -n hw.ncpu)"
-            else "$(nproc)";
           nativeEnvironmentScrub = ''PATH=$(printf %s "$PATH" | tr ":" "\n" | grep -v webos-sdk | paste -sd:); export PATH; unset WEBOS_SDK_ROOT QT_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH'';
           testScript = pkgs.writeShellScript "spool-tests" ''
             set -euo pipefail
             ${nativeEnvironmentScrub}
             cd "$1"
             shift
-            workers="${testJobs}"
-            if (( workers > 32 )); then workers=32; fi
-            exec python3 tools/run-tests.py --build-dir ${appBuildDir} --workers "$workers" "$@"
+            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+              workers="$(sysctl -n hw.ncpu)"
+              if (( workers > 32 )); then workers=32; fi
+              set -- --workers "$workers" "$@"
+            ''}
+            exec python3 tools/run-tests.py --build-dir ${appBuildDir} "$@"
           '';
           # Development apps resolve the checkout, optionally build the
           # selected native variant, then launch it inside the #native shell.

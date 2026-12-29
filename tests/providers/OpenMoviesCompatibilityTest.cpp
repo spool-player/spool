@@ -1,6 +1,7 @@
 #include "ProviderCompatibilityVideo.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "provider/PlaybackSource.h"
 #include "provider/ProviderRegistry.h"
@@ -13,7 +14,6 @@
 #include <QSslCertificate>
 #include <QSslConfiguration>
 #include <QTemporaryDir>
-#include <QThread>
 
 using namespace Spool;
 using SpoolTests::require;
@@ -53,12 +53,7 @@ SPOOL_TEST_MAIN("open-movies-provider")
     QObject::connect(&registry, &ProviderRegistry::accountAdded, &registry, [&](const QString& id) { accountId = id; });
     require(
         !registry.beginSetup(QStringLiteral("example.open-movies")), "the public archive needs no account credentials");
-    QElapsedTimer timeout;
-    timeout.start();
-    while (accountId.isEmpty() && timeout.elapsed() < 10000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        QThread::msleep(2);
-    }
+    SpoolTests::waitForEvent([&] { return !accountId.isEmpty(); }, 10000);
     require(!accountId.isEmpty() && hub.source(accountId) && hub.source(accountId)->ready(),
         "activate the credential-free archive");
     const auto libraries = QCoro::waitFor(hub.fetchLibraries());

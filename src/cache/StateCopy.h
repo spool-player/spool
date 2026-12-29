@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QString>
 #include <QVariantMap>
 
@@ -26,11 +28,15 @@ struct StateCopy {
 
     std::shared_ptr<StateCopyStore> store;
     QByteArray immediateDigest;
+    QString historyPath;
+    QJsonObject history;
+    QJsonArray tracks;
     bool playing = false;
     bool warned = false;
 
     QByteArray readHeader(QString& notice);
-    QVariantMap read(QString& notice);
+    QVariantMap read(QString& notice, const QString& expected = {});
+    bool restoreTracks(const QSqlDatabase& database) const;
     bool save(const QSqlDatabase& database, Save mode);
 };
 

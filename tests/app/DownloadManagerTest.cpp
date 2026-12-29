@@ -52,12 +52,7 @@ namespace {
 using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!condition() && timer.elapsed() < 10000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
+    SpoolTests::waitForCondition(condition);
     require(condition(), message);
 }
 QStringList downloadFiles(const QString& root, const QStringList& filter = {})
@@ -2368,10 +2363,7 @@ export function createSource(config, sourceHost) {
             require(QFile::remove(link) && QFile::link(secondTarget, link), "download folder link moves");
             DownloadManager second(&hub, relinkedLedger, nullptr, nullptr, DownloadManager::Storage::Selectable);
             // Let the launch's background resolve land before the play.
-            QElapsedTimer settle;
-            settle.start();
-            while (settle.elapsed() < 200)
-                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            SpoolTests::turn(200);
             require(playableOffline(second), "a later launch keys offline media by the folder's current target");
         }
 #endif

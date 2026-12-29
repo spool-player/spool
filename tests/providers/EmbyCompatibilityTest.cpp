@@ -1,6 +1,7 @@
 #include "ProviderCompatibilityVideo.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "provider/PlaybackSource.h"
 #include "provider/ProviderRegistry.h"
@@ -8,9 +9,7 @@
 #include "provider/SourceHub.h"
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QTemporaryDir>
-#include <QThread>
 
 using namespace Spool;
 using SpoolTests::require;
@@ -70,12 +69,7 @@ SPOOL_TEST_MAIN("emby-provider-compatibility")
     QString accountId;
     QObject::connect(&registry, &ProviderRegistry::accountAdded, &registry, [&](const QString& id) { accountId = id; });
     setup->complete(authenticate(true));
-    QElapsedTimer timeout;
-    timeout.start();
-    while ((!hub.source(accountId) || !hub.source(accountId)->ready()) && timeout.elapsed() < 10000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        QThread::msleep(2);
-    }
+    SpoolTests::waitForEvent([&] { return hub.source(accountId) && hub.source(accountId)->ready(); }, 10000);
     require(!accountId.isEmpty() && hub.source(accountId) && hub.source(accountId)->ready(),
         "activate the local Emby identity");
 

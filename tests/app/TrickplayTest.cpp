@@ -1,11 +1,11 @@
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/TrickplayDecoder.h"
 #include "app/TrickplayService.h"
 
 #include <QBuffer>
 #include <QElapsedTimer>
-#include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImageReader>
@@ -15,7 +15,6 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
-#include <QTimer>
 #include <QtEndian>
 #include <cstdlib>
 #include <iostream>
@@ -33,20 +32,7 @@ namespace {
 using SpoolTests::require;
 template <typename Predicate> void waitUntil(Predicate predicate, const char *message = "native preview did not finish")
 {
-    if (!predicate()) {
-        QEventLoop loop;
-        QTimer poll, timeout;
-        poll.setInterval(0);
-        timeout.setSingleShot(true);
-        QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
-            if (predicate())
-                loop.quit();
-        });
-        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-        poll.start();
-        timeout.start(10000);
-        loop.exec();
-    }
+    SpoolTests::waitForCondition(predicate, 10000);
     require(predicate(), message);
 }
 QByteArray jpeg(const QImage& image)

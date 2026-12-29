@@ -2165,9 +2165,7 @@ SPOOL_TEST_MAIN("provider-store")
             store.setForeground(false);
             store.setForeground(true);
             requested.clear();
-            QElapsedTimer quiet;
-            quiet.start();
-            waitUntil([&] { return quiet.elapsed() > 150; }, "a quiet moment passes");
+            SpoolTests::turn(151);
             require(requested.isEmpty(), "only when I check asks nothing in the background");
             store.setUpdatePolicy(QStringLiteral("ask"));
             waitUntil(
@@ -2221,9 +2219,7 @@ SPOOL_TEST_MAIN("provider-store")
             publish("official.json",
                 { release(official, QStringLiteral("1.5.0")), release(bundled, QStringLiteral("906.0.0")) });
             checkOnce(store, QStringLiteral("auto"));
-            QElapsedTimer quiet;
-            quiet.start();
-            waitUntil([&] { return quiet.elapsed() > 100; }, "a quiet moment passes");
+            SpoolTests::turn(101);
             require(version(bundled) == QStringLiteral("904.0.0") && offered(store, bundled).isEmpty()
                     && !logged(QStringLiteral("providers: %1 904.0.0: installing 906.0.0").arg(bundled)),
                 "it is neither offered nor installed");

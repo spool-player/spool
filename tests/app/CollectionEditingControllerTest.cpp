@@ -2,15 +2,14 @@
 #include "../providers/ProviderFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QTimer>
 #include <cstdlib>
 #include <functional>
@@ -21,12 +20,7 @@ namespace {
 using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message, int timeoutMs = 5000)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!condition() && timer.elapsed() < timeoutMs) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
+    SpoolTests::waitForEvent(condition, timeoutMs);
     require(condition(), message);
 }
 QStringList entryIds(const CollectionEditingController& editor)
