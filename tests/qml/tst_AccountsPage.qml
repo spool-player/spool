@@ -90,6 +90,7 @@ TestCase {
         useProfile("fold", true)
     }
     function cleanup() {
+        ThemeModule.Metrics.zoomPercent = 100
         page = null
     }
 
@@ -796,6 +797,12 @@ TestCase {
         verify(row.height > grid.itemAtIndex(2).height)
         verify(row.y + row.height <= grid.itemAtIndex(4).y)
         verify(detail.mapToItem(row, 0, detail.height).y <= row.height)
+        const card = detail.parent.parent
+        for (const zoom of [100, 120]) {
+            ThemeModule.Metrics.zoomPercent = zoom
+            tryVerify(() => !detail.truncated && card.height - detail.mapToItem(card, 0, detail.height).y
+                            >= ThemeModule.Metrics.scaled(12))
+        }
     }
 
     function test_welcomeFitsAPhone() {

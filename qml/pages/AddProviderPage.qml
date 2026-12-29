@@ -391,8 +391,6 @@ FocusScope {
                             id: content
                             anchors.fill: parent
                             anchors.margins: Metrics.scaled(tiles.rows ? 14 : 20)
-                            anchors.topMargin: Metrics.scaled(tiles.rows ? 8 : 20)
-                            anchors.bottomMargin: anchors.topMargin
                             columnSpacing: Metrics.scaled(tiles.rows ? 14 : 12)
                             rowSpacing: Metrics.scaled(tiles.rows ? 2 : 8)
 

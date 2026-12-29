@@ -468,6 +468,12 @@ TestCase {
             videoHeight: 480
         }
         tryVerify(() => dialog.options.length === 2)
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(0) && list.itemAtIndex(1))
+        compare(list.itemAtIndex(0).detail, "")
+        compare(list.itemAtIndex(0).Accessible.name, "Original")
+        compare(list.itemAtIndex(0).Accessible.description, "Original file")
+        compare(list.itemAtIndex(0).height, list.itemAtIndex(1).height)
         compare(dialog.options[1].label, "SD")
     }
 

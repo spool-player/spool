@@ -684,9 +684,7 @@ OverlayDialog {
             section: job && modelData.section === true
             label: root.folderBrowsing || root.selecting ? String(modelData.label) : String(headed && modelData.titleInSeries
                                                                                             || modelData.title)
-            detail: job ? root.statusText(modelData) : root.selecting && modelData.mode === "original" ? qsTr(
-                                                                                                             "Original file") :
-                                                                                                         ""
+            detail: job ? root.statusText(modelData) : ""
             detailLines: job ? 3 : 1
             iconName: root.folderBrowsing ? "folder" : job ? DownloadStatus.icon(modelData) : "download"
             // A finger leaves no focus behind, and the buttons below act on
@@ -695,6 +693,7 @@ OverlayDialog {
             selectionShown: Metrics.keyboardFocusActive ? highlighted : list.currentIndex === index && job &&
                                                           !root.rowMenus
             Accessible.name: section ? modelData.spoken : label
+            Accessible.description: root.selecting && modelData.mode === "original" ? qsTr("Original file") : detail
             // Crossing the list to reach a button must not change which title
             // the button is for.
             onHovered: if (!job)
