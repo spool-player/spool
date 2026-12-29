@@ -864,6 +864,8 @@ void HomeModelController::reconcilePlaybackRows(
     // successor, and answers that waited for the other shelves.
     auto kept = resume.begin();
     for (auto it = resume.begin(); it != resume.end(); ++it) {
+        if (it->itemType == u"Audio")
+            continue;
         if (m_ledger->overlay(*it, read) && !isMeaningfulResumePosition(it->resumeTicks, it->runtimeTicks))
             continue;
         if (kept != it)

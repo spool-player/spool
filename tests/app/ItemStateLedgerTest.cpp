@@ -28,6 +28,13 @@ MovieItem movie(const QString& id)
 void singleItem()
 {
     ItemStateLedger ledger;
+    auto song = movie("track");
+    song.itemType = "Audio";
+    song.resumeTicks = 30 * second;
+    ledger.overlay(song);
+    require(!song.resumeTicks, "an old song position is ignored on read");
+    setItemUserState(song, song.id, { .resumeTicks = 60 * second });
+    require(!song.resumeTicks, "source events cannot give songs a position");
     MovieItem item = movie("film");
     item.resumeTicks = 60 * second;
     const MovieItem fromSource = item;
