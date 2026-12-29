@@ -197,6 +197,11 @@ SPOOL_TEST_MAIN("source-ranking")
         "a small 4K file beats converting HD");
     item.mediaSources = { hd, {} };
     require(SourceRanking::versions(item, { .bitrate = 8000000 }).first() == 0, "unknown is no promise of fitting");
+    item.mediaSources = { hd, wide };
+    item.mediaSources[1].bitRate = 0;
+    item.mediaSources[1].size = 0;
+    require(SourceRanking::versions(item, { .bitrate = 15000000 }).first() == 0,
+        "a known direct file beats a larger picture with no rate under a limit");
     item.mediaSources = { hd, hd };
     item.mediaSources[1].bitRate++;
     require(SourceRanking::versions(item, {}).first() == 0, "equal pictures keep server order");

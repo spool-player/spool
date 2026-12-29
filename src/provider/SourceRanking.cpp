@@ -202,11 +202,12 @@ QList<int> versions(const MovieItem& item, const Limits& limits, int picked)
         const int size = pictureSize(file.height);
         const int excess = limits.maxHeight > 0 ? std::max(0, file.height - limits.maxHeight) : 0;
         const qint64 over = limits.bitrate > 0 ? std::max<qint64>(0, file.bitrate - limits.bitrate) : 0;
-        const bool unknown = (limits.bitrate > 0 && !file.bitrate) || ((limits.maxHeight || screen) && !size);
-        const bool converts = unknown || excess || over || (!limits.hdr && !file.hdr.isEmpty())
+        const bool unknownSize = (limits.bitrate || limits.maxHeight || screen) && !size;
+        const bool converts = unknownSize || (limits.bitrate && !file.bitrate) || excess || over
+            || (!limits.hdr && !file.hdr.isEmpty())
             || !decodable(file.videoCodec, limits.codecs, limits.restrictCodecs);
-        keys.append(Key { i != picked, converts, unknown, screen && size > ceiling, excess, over, profileFive(source),
-            -size, file.hdr.isEmpty() });
+        keys.append(Key { i != picked, converts, unknownSize, screen && size > ceiling, excess, over,
+            profileFive(source), -size, file.hdr.isEmpty() });
         if (i == base
             || (sameRuntime(cut.runtimeTicks, file.runtimeTicks) && !specialEdition(source)
                 && languages(source).contains(audio)))
