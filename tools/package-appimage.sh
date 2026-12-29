@@ -418,11 +418,17 @@ cp -f "$APP_ROOT/app/notices/OPEN_SOURCE_NOTICES.txt" "$APP_ROOT/LICENSE" \
   "$APPDIR/usr/share/spool/notices/"
 ln -s "usr/share/icons/hicolor/256x256/apps/com.sachk.spool.png" "$APPDIR/com.sachk.spool.png"
 ln -s "usr/share/applications/com.sachk.spool.desktop" "$APPDIR/com.sachk.spool.desktop"
+# Qt opens links through xdg-open, diagnostics can invoke gdb and spoolet
+# uses ssh. secret-tool is part of the bundle and keeps its environment.
+install -Dm755 "$APP_ROOT/tools/lib/appimage-host-command.sh" "$APPDIR/usr/libexec/host-command"
+for command in xdg-open gdb ssh; do
+  ln -s ../libexec/host-command "$APPDIR/usr/bin/$command"
+done
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/usr/bin/env bash
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$HERE/usr/libexec/host-command"
 export PATH="$HERE/usr/bin${PATH:+:$PATH}"
-unset QML2_IMPORT_PATH QML_IMPORT_PATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
 if [[ -d /run/opengl-driver/lib ]]; then
   export LD_LIBRARY_PATH="$HERE/usr/lib:/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 else
@@ -468,10 +474,10 @@ export SPA_PLUGIN_DIR="${SPA_PLUGIN_DIR-$HERE/usr/lib/spa-0.2}"
 export PIPEWIRE_MODULE_DIR="${PIPEWIRE_MODULE_DIR-$HERE/usr/lib/pipewire-0.3}"
 export PIPEWIRE_CONFIG_DIR="${PIPEWIRE_CONFIG_DIR-$HERE/usr/share/pipewire}"
 export XLOCALEDIR="${XLOCALEDIR-$HERE/usr/share/X11/locale}"
-export QT_PLUGIN_PATH="$HERE/usr/plugins"
-export QT_QPA_PLATFORM_PLUGIN_PATH="$HERE/usr/plugins/platforms"
-export QML2_IMPORT_PATH="$HERE/usr/qml"
-export QML_IMPORT_PATH="$HERE/usr/qml"
+export QT_PLUGIN_PATH="${QT_PLUGIN_PATH-$HERE/usr/plugins}"
+export QT_QPA_PLATFORM_PLUGIN_PATH="${QT_QPA_PLATFORM_PLUGIN_PATH-$HERE/usr/plugins/platforms}"
+export QML2_IMPORT_PATH="${QML2_IMPORT_PATH-$HERE/usr/qml}"
+export QML_IMPORT_PATH="${QML_IMPORT_PATH-$HERE/usr/qml}"
 # NixOS appimage-run's FHS container cannot initialize the host Wayland EGL
 # vendor stack reliably. XWayland uses GLX and avoids that mixed-driver path.
 if [[ ! -v QT_QPA_PLATFORM ]]; then
@@ -592,7 +598,7 @@ prime_linuxdeploy_qt_plugins
 unset EXTRA_PLATFORM_PLUGINS
 bundle_wayland_plugins
 prune_appdir
-# Resolve the plugin with its original RPATH before normalizing the bundle.
+# Keep the fcitx libraries searchable while normalizing plugin RPATHs.
 fcitx="$(nix build --no-link --print-out-paths "$APP_ROOT#appimage-fcitx")"
 cp "$fcitx/lib/qt-6/plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so" \
   "$APPDIR/usr/plugins/platforminputcontexts/"
