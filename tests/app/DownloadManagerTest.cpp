@@ -947,6 +947,21 @@ export function createSource(config, sourceHost) {
                     }
                 }
                 require(stopped, "the drive timer stops when its last transfer leaves the queue");
+                require(QDir().mkdir(films), "choose the underlying directory explicitly");
+                manager.setDestination(QUrl::fromLocalFile(films));
+                waitUntil(
+                    [&] {
+                        return QJsonDocument::fromJson(readFile(ledger + "/downloads.json"))
+                                   .object()
+                                   .value("mounts")
+                                   .toObject()
+                                   .value(films)
+                            == "/";
+                    },
+                    "explicit choice replaces old mount");
+                manager.resume(manager.statusFor(pending).value("id").toString());
+                waitUntil(
+                    [&] { return manager.statusFor(pending).value("state") == "complete"; }, "selected drive is back");
             }
         }
     }

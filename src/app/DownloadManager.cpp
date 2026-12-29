@@ -404,7 +404,9 @@ QFuture<DownloadManager::Mount> DownloadManager::inspectMount(const QString& fol
         // A more specific mount under the chosen one (e.g. a new home
         // partition) is fine. Keep the original mount as the boundary.
         const auto prefix = expected.endsWith(QLatin1Char('/')) ? expected : expected + QLatin1Char('/');
-        if (!expected.isEmpty() && (drive.mountPoint == expected || drive.mountPoint.startsWith(prefix))) {
+        if (choose && QFileInfo(folder).isDir()) {
+            // An explicit choice of an existing directory establishes a new boundary.
+        } else if (!expected.isEmpty() && (drive.mountPoint == expected || drive.mountPoint.startsWith(prefix))) {
             drive.mountPoint = expected;
         } else if (!choose || !expected.isEmpty()) {
             // A UUID part or a finished file at its recorded size identifies
@@ -2928,6 +2930,12 @@ QCoro::Task<void> DownloadManager::selectFolder(QString path)
         if (!persist()) {
             m_mounts = previousMounts;
             m_destination = previous;
+        } else {
+            m_away.remove(m_destination);
+            if (auto *timer = m_missingDrives.take(m_destination)) {
+                timer->stop();
+                timer->deleteLater();
+            }
         }
     }
     if (m_destination != path) {
