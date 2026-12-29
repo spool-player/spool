@@ -592,6 +592,11 @@ prime_linuxdeploy_qt_plugins
 unset EXTRA_PLATFORM_PLUGINS
 bundle_wayland_plugins
 prune_appdir
+# Resolve the plugin with its original RPATH before normalizing the bundle.
+fcitx="$(nix build --no-link --print-out-paths "$APP_ROOT#appimage-fcitx")"
+cp "$fcitx/lib/qt-6/plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so" \
+  "$APPDIR/usr/plugins/platforminputcontexts/"
+append_library_path "$fcitx/lib"
 set_appdir_rpaths
 copy_elf_deps
 set_appdir_rpaths
