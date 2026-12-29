@@ -1959,6 +1959,7 @@ export function createSource(config, sourceHost) {
             require(result->settled && result->error.isEmpty() && result->url == local
                     && registry.networkConsent().isEmpty(),
                 "a file on the device plays without an origin grant");
+            require(hub.playback()->mediaOrigin().isEmpty(), "a file on the device has no network origin for mpv");
         }
     }
     for (const QString& refused : { QStringLiteral("//nas/share/film.mkv"), QStringLiteral(R"(\\nas\share\film.mkv)"),
