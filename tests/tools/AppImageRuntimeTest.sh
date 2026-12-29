@@ -18,7 +18,10 @@ cp "$tools/lib/alsa-lib/libasound_module_pcm_pulse.so" plugins/
 cat >bin/xdg-open <<'HOST'
 #!/bin/bash
 [[ $PATH == /bin && $LD_LIBRARY_PATH == /viewer && $QT_PLUGIN_PATH == 'original path' &&
-   ! -v SPOOL_ELF_LOADER && ! -v SPA_PLUGIN_DIR && ! -v XLOCALEDIR && ! -v QT_QPA_PLATFORM ]]
+   $QT_QPA_PLATFORM_PLUGIN_PATH == 'original path' && $QML2_IMPORT_PATH == 'original path' &&
+   $QML_IMPORT_PATH == 'original path' && $SPA_PLUGIN_DIR == 'original path' &&
+   $PIPEWIRE_MODULE_DIR == 'original path' && $PIPEWIRE_CONFIG_DIR == 'original path' &&
+   ! -v SPOOL_ELF_LOADER && ! -v XLOCALEDIR && ! -v QT_QPA_PLATFORM ]]
 HOST
 chmod +x bin/xdg-open
 ln -s xdg-open bin/gdb
@@ -75,6 +78,13 @@ int main(int argc, char **argv)
             check(argv[i], equal(argv[i], "viewer"));
         return failed;
     }
+    check("QT_PLUGIN_PATH", equal("QT_PLUGIN_PATH", "/app/usr/plugins"));
+    check("QT_QPA_PLATFORM_PLUGIN_PATH", equal("QT_QPA_PLATFORM_PLUGIN_PATH", "/app/usr/plugins/platforms"));
+    check("QML_IMPORT_PATH", equal("QML_IMPORT_PATH", "/app/usr/qml"));
+    check("QML2_IMPORT_PATH", equal("QML2_IMPORT_PATH", "/app/usr/qml"));
+    check("SPA_PLUGIN_DIR", equal("SPA_PLUGIN_DIR", "/app/usr/lib/spa-0.2"));
+    check("PIPEWIRE_MODULE_DIR", equal("PIPEWIRE_MODULE_DIR", "/app/usr/lib/pipewire-0.3"));
+    check("PIPEWIRE_CONFIG_DIR", equal("PIPEWIRE_CONFIG_DIR", "/app/usr/share/pipewire"));
     void *vk = dlopen("libvulkan.so.1", RTLD_NOW);
     if (!vk)
         return 2;
@@ -142,9 +152,13 @@ sandbox=("$tools/bin/bwrap" --unshare-all --die-with-parent --clearenv --proc /p
   --ro-bind "$(pkg-config --variable=prefix alsa)/share/alsa" /usr/share/alsa
   --setenv PATH /bin --setenv HOME /tmp --setenv DISPLAY :99 --dir /tmp
   --setenv XDG_DATA_HOME /tmp/data --setenv SPOOL_CREDENTIAL_STORE_DIR /tmp/store
-  --setenv LD_LIBRARY_PATH /viewer --setenv QT_PLUGIN_PATH 'original path')
+  --setenv LD_LIBRARY_PATH /viewer)
+for key in QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH \
+           SPA_PLUGIN_DIR PIPEWIRE_MODULE_DIR PIPEWIRE_CONFIG_DIR; do
+  sandbox+=(--setenv "$key" 'original path')
+done
 keys=(QT_QPA_PLATFORM LIBVA_DRIVERS_PATH VDPAU_DRIVER_PATH ALSA_CONFIG_DIR ALSA_CONFIG_PATH ALSA_PLUGIN_DIR
-      SPA_PLUGIN_DIR PIPEWIRE_MODULE_DIR PIPEWIRE_CONFIG_DIR XLOCALEDIR QT_IM_MODULE QT_PLUGIN_PATH QML_IMPORT_PATH)
+      XLOCALEDIR QT_IM_MODULE)
 overrides=()
 for key in "${keys[@]}"; do overrides+=(--setenv "$key" viewer); done
 status=0

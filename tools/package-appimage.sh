@@ -471,14 +471,15 @@ for dir in /run/opengl-driver/lib /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib;
 done
 export ALSA_CONFIG_DIR="${ALSA_CONFIG_DIR-/usr/share/alsa}"
 export ALSA_CONFIG_PATH="${ALSA_CONFIG_PATH-$ALSA_CONFIG_DIR/alsa.conf}"
-export SPA_PLUGIN_DIR="${SPA_PLUGIN_DIR-$HERE/usr/lib/spa-0.2}"
-export PIPEWIRE_MODULE_DIR="${PIPEWIRE_MODULE_DIR-$HERE/usr/lib/pipewire-0.3}"
-export PIPEWIRE_CONFIG_DIR="${PIPEWIRE_CONFIG_DIR-$HERE/usr/share/pipewire}"
 export XLOCALEDIR="${XLOCALEDIR-$HERE/usr/share/X11/locale}"
-export QT_PLUGIN_PATH="${QT_PLUGIN_PATH-$HERE/usr/plugins}"
-export QT_QPA_PLATFORM_PLUGIN_PATH="${QT_QPA_PLATFORM_PLUGIN_PATH-$HERE/usr/plugins/platforms}"
-export QML2_IMPORT_PATH="${QML2_IMPORT_PATH-$HERE/usr/qml}"
-export QML_IMPORT_PATH="${QML_IMPORT_PATH-$HERE/usr/qml}"
+# The desktop session may export paths for different Qt and PipeWire builds.
+export SPA_PLUGIN_DIR="$HERE/usr/lib/spa-0.2"
+export PIPEWIRE_MODULE_DIR="$HERE/usr/lib/pipewire-0.3"
+export PIPEWIRE_CONFIG_DIR="$HERE/usr/share/pipewire"
+export QT_PLUGIN_PATH="$HERE/usr/plugins"
+export QT_QPA_PLATFORM_PLUGIN_PATH="$HERE/usr/plugins/platforms"
+export QML2_IMPORT_PATH="$HERE/usr/qml"
+export QML_IMPORT_PATH="$HERE/usr/qml"
 # NixOS appimage-run's FHS container cannot initialize the host Wayland EGL
 # vendor stack reliably. XWayland uses GLX and avoids that mixed-driver path.
 if [[ ! -v QT_QPA_PLATFORM ]]; then
