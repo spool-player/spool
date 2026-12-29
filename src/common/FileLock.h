@@ -3,6 +3,7 @@
 #include <QFile>
 
 #include <atomic>
+#include <optional>
 
 namespace Spool {
 
@@ -34,6 +35,18 @@ private:
 
     QFile m_file;
     bool m_mine = false;
+};
+
+// A lifetime lock. Keep the local claim even when the profile can lock:
+// a network volume may stop supporting locks between two launches.
+class InstanceLock {
+public:
+    explicit InstanceLock(const QString& path);
+    FileLock::State take();
+
+private:
+    std::optional<FileLock> m_local;
+    FileLock m_profile;
 };
 
 } // namespace Spool

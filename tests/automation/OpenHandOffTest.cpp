@@ -5,6 +5,7 @@
 #include "app/OpenRequests.h"
 #include "automation/LocalCommandServer.h"
 #include "automation/LocalControlProtocol.h"
+#include "common/FileLock.h"
 #include "platform/NativeAppWindow.h"
 
 #include <QDir>
@@ -12,7 +13,6 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonObject>
-#include <QLockFile>
 #include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QThread>
@@ -50,7 +50,7 @@ SPOOL_TEST_MAIN("open-hand-off")
     const auto launch = [&](const QList<QUrl>& urls, const QString& directory, std::chrono::milliseconds wait,
                             const std::function<void()>& meanwhile = {}) {
         HandOff outcome = HandOff::Unreachable;
-        std::unique_ptr<QLockFile> lock;
+        std::unique_ptr<InstanceLock> lock;
         const std::unique_ptr<QThread> second(
             QThread::create([&] { outcome = handOffOpenRequest(urls, directory, lock, wait); }));
         second->start();
@@ -71,7 +71,30 @@ SPOOL_TEST_MAIN("open-hand-off")
         QUrl(QStringLiteral("https://media.example/b.mkv?t=%2F")) };
     const QVariantList filmReceived { film.at(0), film.at(1) };
 
-    std::unique_ptr<QLockFile> first;
+    const auto leaveLock = [](const QString& path, const QByteArray& contents) {
+        QFile file(path);
+        require(file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size(), "leave a lock behind");
+    };
+    const QString runningPath = data.filePath(QStringLiteral("running.lock"));
+    for (const auto& contents : { QByteArray("2147483647\nspool\nprevious-host\n"),
+             QByteArray::number(QCoreApplication::applicationPid()) + "\nspool\nprevious-host\n", QByteArray(),
+             QByteArray("broken") }) {
+        leaveLock(runningPath, contents);
+        require(launch(film, data.path(), 0ms) == HandOff::OpenHere,
+            "a dead owner, reused PID or unreadable owner record cannot keep a film out");
+    }
+    require(QFile::remove(runningPath) && QDir().mkdir(runningPath), "make the profile lock unavailable");
+    {
+        std::unique_ptr<InstanceLock> owner;
+        require(handOffOpenRequest(film, data.path(), owner, 0ms) == HandOff::OpenHere && owner
+                && launch(film, data.path(), 0ms) == HandOff::Unreachable,
+            "a profile without a usable lock still admits exactly one player");
+        require(QDir().rmdir(runningPath), "restore the profile lock path");
+        require(launch(film, data.path(), 0ms) == HandOff::Unreachable,
+            "a folder that can lock again still has the same owner");
+    }
+
+    std::unique_ptr<InstanceLock> first;
     require(handOffOpenRequest(film, data.path(), first, 0ms) == HandOff::OpenHere && first,
         "the first launch on a data directory opens its own files");
     require(launch({}, data.path(), 0ms) == HandOff::OpenHere, "a launch with nothing to open still starts");
@@ -79,7 +102,9 @@ SPOOL_TEST_MAIN("open-hand-off")
         "an app that cannot be asked never gets a second player on its database");
 
     QString error;
-    require(launch(film, data.path(), 10s, [&] { require(server.start({}, &error), "command server starts"); })
+    const QDir registry(LocalControl::directory(&error));
+    leaveLock(registry.filePath(QStringLiteral("open-unit.lock")), "2147483647\nspool\nprevious-host\n");
+    require(launch(film, data.path(), 10s, [&] { require(server.start("open-unit", &error), "command server starts"); })
                 == HandOff::Delivered
             && settle(1) && received.last() == filmReceived,
         "a launch while the app still starts waits for it, and its files arrive once and unchanged");
@@ -100,7 +125,9 @@ SPOOL_TEST_MAIN("open-hand-off")
                 != HandOff::Delivered
             && launch(film, data.path(), 0ms) == HandOff::Delivered && settle(3) && received.last() == filmReceived,
         "a request too large to send leaves nothing behind for the next one");
-    const QDir registry(LocalControl::directory(&error));
+    LocalCommandServer duplicate(nullptr, nullptr, &window, nullptr, nullptr, &requests);
+    require(!duplicate.start("open-unit", &error) && error.contains("already in use"),
+        "a live command name stays reserved");
     const QJsonObject running
         = LocalControl::readDescriptor(registry.filePath(registry.entryList({ QStringLiteral("*.json") }).value(0)));
     for (const QJsonValue& bad : { QJsonValue(7), QJsonValue(QString()), QJsonValue(QStringLiteral("http://[")) }) {
@@ -128,10 +155,10 @@ SPOOL_TEST_MAIN("open-hand-off")
             "the command server is unpublished before shutdown can process events");
     });
     QObject::connect(&requests, &OpenRequests::arrived, &app, [&] { emit window.closeRequested(); });
-    const auto interrupted = launch(film, data.path(), 0ms);
-    require(interrupted != HandOff::Delivered && closing && requests.take().isEmpty(),
+    QObject::connect(&window, &NativeAppWindow::closeRequested, &app, [&] { first.reset(); });
+    const auto interrupted = launch(film, data.path(), 10s);
+    require(interrupted == HandOff::OpenHere && closing && requests.take().isEmpty(),
         "a launch gets no success until the shell has taken its files");
-    first.reset();
     require(launch(film, data.path(), 0ms) == HandOff::OpenHere, "a closed app does not receive files");
 
     // Not contention: the lock file cannot exist below a file.

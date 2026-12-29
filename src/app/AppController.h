@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../cache/DatabaseManager.h"
+#include "../common/FileLock.h"
 #include "../common/RequestGeneration.h"
 #include "../common/UserErrorFormatter.h"
 #include "../media/MediaTypes.h"
@@ -27,7 +28,6 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QJsonObject>
-#include <QLockFile>
 #include <QObject>
 #include <QSet>
 #include <QTimer>
@@ -708,7 +708,7 @@ private:
     int m_genericHeightOverride = 0;
     // Held for the process lifetime so a second local instance picks the next
     // slot and reports a device identity of its own.
-    std::unique_ptr<QLockFile> m_instanceLock;
+    std::unique_ptr<InstanceLock> m_instanceLock;
 };
 
 } // namespace Spool

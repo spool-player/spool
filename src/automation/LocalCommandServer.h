@@ -12,9 +12,9 @@
 #include <memory>
 
 class QIODevice;
-class QLockFile;
 
 namespace Spool {
+class InstanceLock;
 class AppController;
 class DownloadManager;
 class SourceHub;
@@ -72,7 +72,7 @@ private:
     QLocalServer m_server;
     QTcpServer m_tcpServer;
     QSet<QIODevice *> m_connections;
-    std::unique_ptr<QLockFile> m_lock;
+    std::unique_ptr<InstanceLock> m_lock;
     QString m_descriptorPath;
     QString m_instance;
     QString m_token;
