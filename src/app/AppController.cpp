@@ -1295,9 +1295,12 @@ void AppController::playRow(MovieGridModel *model, int index)
     const MovieItem item = model->movieAt(index);
     const bool ordered = modelIsOrderedList(model);
     const bool episode = item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty();
+    const bool collection = model == m_browse->items()
+        ? m_browse->descriptor().kind == BrowseKind::Playlist || m_browse->descriptor().kind == BrowseKind::BoxSet
+        : model == m_content->detailSeasons() && m_content->detailItem().itemType == QStringLiteral("BoxSet");
     if (item.itemType == QStringLiteral("Audio") && !item.albumId.isEmpty() && !ordered)
         playAlbumFrom(item);
-    else if (ordered && !episode && !isBrowseContainer(item))
+    else if (ordered && (!episode || collection) && !isBrowseContainer(item))
         playQueuedItems(model->movies(), index);
     else
         playQueuedItem(item);

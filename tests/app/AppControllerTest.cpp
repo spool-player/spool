@@ -3259,6 +3259,17 @@ void groupOwnsPlaybackRetry()
         "group interruptions show a plain error without a local retry");
 }
 
+void playlistEpisode()
+{
+    Fixture f;
+    f.set("m0", { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", 1 } });
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m1"); }, "the playlist opens");
+    f.app->playFromModel(f.app->browse()->items(), 0);
+    waitUntil([&] { return !f.busy(); }, "the episode play settles");
+    require(f.queue().size() == 20 && f.queue().at(1) == "m1", "an episode keeps its playlist successor");
+}
+
 void specialQueues()
 {
     Fixture f;
@@ -3296,6 +3307,7 @@ void appBrowseAndQueue(QGuiApplication&)
         QSqlDatabase::removeDatabase("startup-read");
     }
     specialQueues();
+    playlistEpisode();
     sleepTimerDeadlines();
     episodeDelays();
     minimizedQueueGap();
