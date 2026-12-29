@@ -528,6 +528,7 @@ void settle(ArtworkService& service, const ImageServer& server)
 void parallelPictures()
 {
     ImageServer server;
+    ImageServer probe;
     ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
     service.setDownloadLimit(12);
     for (int page = 0; page < 2; ++page) {
@@ -536,8 +537,19 @@ void parallelPictures()
         for (int i = 0; i < 24; ++i)
             urls << server.url(QString::number(page * 24 + i));
         const auto responses = request(service, urls);
-        SpoolTests::waitUntil([&] { return server.total() >= page * 24 + 12; }, "twelve simultaneous picture requests");
-        server.release();
+        for (int batch = 0; batch < 2; ++batch) {
+            SpoolTests::waitUntil([&] { return server.held() == 12; }, "twelve simultaneous picture requests");
+            // On loopback a complete reply can reach Qt before it returns from writing the GET.
+            // Qt can then try to read it twice and close the idle socket. A GET to another origin
+            // proves the same HTTP thread has finished writing all twelve.
+            probe.hold = true;
+            const auto check = request(service, { probe.url(QString::number(page * 2 + batch)) });
+            SpoolTests::waitUntil([&] { return probe.held() == 1; }, "the HTTP thread has sent the batch");
+            server.release();
+            server.hold = true;
+            probe.release();
+            require(finish(check).first().isEmpty(), "the probe arrives");
+        }
         require(finish(responses).count(QString()) == urls.size(), "both batches of pictures arrive");
         require(server.peak == 12 && server.connections == 12, "fixed downloads use and reuse twelve connections");
     }
