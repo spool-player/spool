@@ -366,6 +366,16 @@ public:
     {
         return !m_tail.isEmpty();
     }
+    void stop()
+    {
+        m_port = m_server.serverPort();
+        m_server.close();
+    }
+    void restart()
+    {
+        require(m_server.listen(QHostAddress::LocalHost, m_port), "image server restarts");
+    }
+    bool cut = false;
     int connections = 0;
     int peak = 0;
     bool hold = false;
@@ -400,6 +410,10 @@ private:
             name.chop(4);
             request.remove(0, end + 4);
             ++m_gets[name];
+            if (cut) {
+                socket->abort();
+                return;
+            }
             if (name.startsWith(QLatin1String("silent")))
                 m_silent.push_back(socket);
             else if (most && m_open >= most)
@@ -468,6 +482,7 @@ private:
         socket->flush();
     }
 
+    quint16 m_port = 0;
     int m_connectMs = 0;
     int m_open = 0;
     std::vector<QPointer<QTcpSocket>> m_silent;
@@ -621,6 +636,55 @@ void hangingServer()
     require(finish(others).count(QString()) == 3, "they arrive");
     service.cancelRequests();
     finish(waiting);
+}
+
+void interruptedPicture(bool cut)
+{
+    ImageServer server;
+    const QString url = server.url(QStringLiteral("poster"));
+    if (cut)
+        server.cut = true;
+    else
+        server.stop();
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    int attempts = 0;
+    QObject::connect(&service, &ArtworkService::fetchingChanged, &service, [&](bool active) {
+        if (!active && ++attempts == 1) {
+            if (cut)
+                server.cut = false;
+            else
+                server.restart();
+        }
+    });
+    require(
+        finish(request(service, { url, url })).count(QString()) == 2, "both tiles recover when the server comes back");
+    require(attempts == 2, "the tiles share one extra attempt");
+}
+
+void unreachableServer()
+{
+    ImageServer server;
+    QStringList urls;
+    for (int i = 0; i < 60; ++i)
+        urls << server.url(QString::number(i));
+    server.stop();
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    service.setDownloadLimit(1);
+    int attempts = 0;
+    QObject::connect(&service, &ArtworkService::fetchingChanged, &service, [&](bool active) {
+        if (active)
+            ++attempts;
+    });
+    require(finish(request(service, urls)).count(QString()) == 0, "the server stays down");
+    require(attempts == urls.size() + 1, "a dead server gets only one more connection for the whole page");
+
+    server.restart();
+    service.setOffline(true);
+    require(!finish(request(service, { urls.first() })).first().isEmpty() && server.total() == 0,
+        "offline artwork only looks in the cache");
+    service.setOffline(false);
+    require(finish(request(service, { urls.first() })).first().isEmpty() && server.total() == 1,
+        "a fresh request can reach the server again");
 }
 
 // A distant server that takes ten downloads at once is asked for 32 at first.
@@ -1104,6 +1168,9 @@ SPOOL_TEST_MAIN("artwork-service")
 {
     QCoreApplication app(argc, argv);
     strangersPictures(); // Leaves this device's servers approved.
+    interruptedPicture(true);
+    unreachableServer();
+    interruptedPicture(false);
     playbackBudget();
     renderCancellation();
     renderFairness();
