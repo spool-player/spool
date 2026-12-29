@@ -1746,28 +1746,54 @@ void hangingDisk()
     require(run.waiting() == QStringList { "m1" }, "the end did not wait until the write was given up");
 }
 
-void interruptedOffline()
+void interruptedOffline(bool paused)
 {
     QTemporaryDir directory;
     Server server;
+    QString owner, other;
     {
         Run run(directory, server);
         run.waitForSavedSignIn();
-        run.hub->setInUse([&] { return QStringList { run.account }; });
+        owner = run.account;
+        other = run.signIn(server, "b");
+        waitUntil([&] { return !CredentialStore::load(other).isEmpty(); }, "the second sign-in is saved");
+        run.hub->setInUse([&] { return QStringList { owner }; });
+        run.outbox().setHeld(true);
+        PlaybackSession film;
+        film.itemId = run.id("film");
+        film.itemType = "Movie";
+        film.runtimeTicks = server.runtime;
+        auto *reporter = run.player->reporter();
+        reporter->start(film, 1, 100, false);
+        waitUntil([&] { return server.dates.contains("start:film"); }, "the stream starts online");
+        server.away = true;
         run.registry->networkChanged(false);
-        require(run.registry->offline() && run.hub->source(run.account), "the active source stays offline");
-        emit run.player->reporter()->reached(run.at("film", 30, now()), 1, 0);
+        require(run.registry->offline() && run.hub->source(owner), "the active source stays offline");
+        reporter->reportProgress(30 * kSecond, false, 1, 100, false);
+        if (paused)
+            reporter->reportProgress(35 * kSecond, true, 1, 100, false, "pause");
         run.outbox().setHeld(false);
         run.outbox().send();
         waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "offline send finishes");
-        require(run.waiting() == QStringList { "film" } && server.writes.isEmpty(), "the interrupted play waits");
+        waitUntil([&] { return run.waiting() == QStringList { "film" }; }, "the interrupted play waits");
+        require(server.writes.isEmpty(), "no writes while offline");
+        // No Stop and no opportunity for an in-memory retry.
     }
     Run next(directory, server, true);
-    require(next.registry->offline() && !next.hub->source(next.account), "restart without a network");
+    require(next.registry->offline() && !next.hub->source(owner), "restart without a network");
     require(next.waiting() == QStringList { "film" } && server.writes.isEmpty(), "the checkpoint survives restart");
+    next.registry->setAccountEnabled(owner, false);
+    server.away = false;
     next.registry->networkChanged(true);
+    next.registry->useAccount(other);
+    waitUntil([&] { return next.hub->source(other) && !PlayOutboxTestAccess::sending(next.outbox()); },
+        "only the other account is available");
+    require(next.waiting() == QStringList { "film" } && server.writes.isEmpty(), "the place waits for its owner");
+    next.registry->useAccount(owner);
     waitUntil([&] { return next.waiting().isEmpty(); }, "the recovered play reaches the server");
-    require(server.writes == QStringList { "position:film" }, "the position arrives once");
+    require(server.items["film"].position == (paused ? 35 : 30) * kSecond
+            && server.writes == QStringList { "position:film" } && server.dates["start:film"].size() == 1,
+        "only the last position arrives, without another play");
 }
 
 void clockBehind()
@@ -1891,7 +1917,8 @@ void endedInBackground(QGuiApplication& application)
 void playOutboxReconnect(QGuiApplication&)
 {
     clockBehind();
-    interruptedOffline();
+    interruptedOffline(false);
+    interruptedOffline(true);
     interruptedStream();
     recoveredStream(false, false);
     recoveredStream(true, false);
