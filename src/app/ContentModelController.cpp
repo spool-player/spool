@@ -72,6 +72,7 @@ void ContentModelController::clearDetailRows()
 {
     m_detailRowsKey.clear();
     m_episodePlayLabel.clear();
+    m_detailNextCursor.reset();
     m_detailContextInitialIndex = 0;
     m_detailSeasons.clear();
     m_detailSeasonOptions.clear();
@@ -202,6 +203,7 @@ void ContentModelController::loadDetailRows(
             m_detailRowsGeneration, generation,
             [this, generation, itemId](const PagedMovieItems& page) {
                 qInfo() << "detail rows: box set children loaded" << itemId << page.items.size();
+                m_detailNextCursor = page.exhausted ? std::nullopt : page.nextCursor;
                 m_detailSeasons.setMovies(page.items);
                 m_prefetch->prefetchPosters(page.items);
                 emit detailRowsChanged();
@@ -215,6 +217,7 @@ void ContentModelController::loadDetailRows(
             m_detailRowsGeneration, generation,
             [this, generation, itemId](const PagedMovieItems& page) {
                 qInfo() << "detail rows: album tracks loaded" << itemId << page.items.size();
+                m_detailNextCursor = page.exhausted ? std::nullopt : page.nextCursor;
                 m_detailSeasons.setMovies(page.items);
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);

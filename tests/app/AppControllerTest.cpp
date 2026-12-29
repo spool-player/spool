@@ -29,6 +29,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSemaphore>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -144,7 +145,7 @@ export function createSource(configuration, sourceHost) {
         return gated(call, () => JSON.parse(answer));
     }
     const browses = [];
-    const remoteCommands = [];
+    const remoteCommands = [], queues = [];
     const played = [], positions = [], reports = [], starts = [], advances = [], resolved = [], asked = [];
     let answers = {};
     let offline = false;
@@ -157,7 +158,10 @@ export function createSource(configuration, sourceHost) {
     return {
         describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, segments: true, groupPlayback: true, search: true}}; },
         groupJoin() { return {}; },
-        groupSend() { return {}; },
+        groupSend(args) {
+            if (args.action === 'setQueue') queues.push(args.itemIds.length);
+            return {};
+        },
         clock() { return {received: Date.now(), sent: Date.now()}; },
         channels() { return asAsked('channels', () => ({items: [items['ch1']], exhausted: true})); },
         search(args) {
@@ -242,7 +246,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {queues, reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return gated('details:' + args.itemId, () => asAsked('details', () => ({item: items[args.itemId]}))); },
         played(args) {
@@ -3270,6 +3274,72 @@ void playlistEpisode()
     require(f.queue().size() == 20 && f.queue().at(1) == "m1", "an episode keeps its playlist successor");
 }
 
+void longPlaylist()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 305 } }));
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m5"); }, "the first page opens");
+    f.hold("browse");
+    f.app->playFromModel(f.app->browse()->items(), 5);
+    waitUntil([&] { return f.current() == "m5"; }, "the selected row starts before the next page arrives");
+    waitUntil([&] { return f.heldCalls("browse") == 1; }, "a background page is underway");
+    f.release("browse");
+    waitUntil([&] { return f.queue().size() == 305; }, "all pages reach the queue");
+    require(f.current() == "m5" && f.queue().at(100) == "m100" && f.queue().last() == "m304",
+        "background pages preserve order and the current row");
+    waitUntil([&] { return !f.busy(); }, "play settles");
+
+    f.hold("browse");
+    f.app->playModel(f.app->browse()->items(), true);
+    waitUntil([&] { return f.heldCalls("browse") == 1; }, "shuffle requests more rows");
+    const auto first = f.current();
+    f.release("browse");
+    waitUntil([&] { return f.queue().size() == 305; }, "shuffle fills the queue");
+    require(f.queue().first() == first && f.queue().indexOf("m304") >= 0
+            && f.queue().mid(1, 99).filter(QRegularExpression(QStringLiteral("^m[0-9]{3}$"))).size() > 0,
+        "shuffle keeps the current track and mixes new rows into the rest");
+    waitUntil([&] { return !f.busy(); }, "shuffle settles");
+
+    f.hold("browse");
+    f.app->playModel(f.app->browse()->items(), false);
+    waitUntil([&] { return f.heldCalls("browse") == 1; }, "another list starts to fill");
+    f.app->playQueue()->clear();
+    f.release("browse");
+    f.stats();
+    require(f.queue().isEmpty(), "a late page cannot repopulate a cleared queue");
+}
+
+void longGroupPlaylist()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 305 } }));
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m5"); }, "the playlist opens");
+    f.app->group()->joinGroup(f.scoped("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the group joins");
+    f.app->playFromModel(f.app->browse()->items(), 5);
+    waitUntil([&] { return !f.stats().value("queues").toList().isEmpty(); }, "the group receives the list");
+    const auto queues = f.stats().value("queues").toList();
+    require(queues.size() == 1 && queues.first().toInt() == 305, "one group command carries the entire playlist");
+}
+
+void lateAlbumTrack()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 305 } }));
+    f.set("m231", { { "type", "Audio" }, { "albumId", "album" } });
+    MovieGridModel shelf(f.ledger);
+    shelf.setMovies(QCoro::waitFor(f.hub->fetchItemsByIds({ f.scoped("m231") })));
+    f.hold("browse");
+    f.app->playFromModel(&shelf, 0);
+    waitUntil([&] { return f.current() == "m231"; }, "a late song starts without waiting for its album");
+    f.release("browse");
+    waitUntil([&] { return f.queue().size() == 305; }, "album pages around a late song join the queue");
+    require(f.app->playQueue()->currentIndex() == 231 && f.queue().at(232) == "m232",
+        "a song beyond the first two pages has the right neighbours");
+}
+
 void specialQueues()
 {
     Fixture f;
@@ -3308,6 +3378,9 @@ void appBrowseAndQueue(QGuiApplication&)
     }
     specialQueues();
     playlistEpisode();
+    longPlaylist();
+    longGroupPlaylist();
+    lateAlbumTrack();
     sleepTimerDeadlines();
     episodeDelays();
     minimizedQueueGap();

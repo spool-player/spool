@@ -199,6 +199,8 @@ public:
     bool addToQueue(const MovieItem& item);
     // Queue a whole season or series in one go, either next or at the end.
     bool addToQueue(const std::vector<MovieItem>& items, bool next);
+    // More of the same list, including earlier songs found after an album starts.
+    void extendList(const std::vector<MovieItem>& items, bool before = false);
     // `asking` is held for as long as the lookup is out.
     void enqueueEpisodeSuccessors(const MovieItem& episode, const std::shared_ptr<void>& asking = {});
     void cancelEpisodeSuccessors();
@@ -273,6 +275,8 @@ private:
     bool showsWaitingQueue() const;
     void saveWaitingQueue();
     // Playing on into the next episodes keeps what waits; the viewer's own choice does not.
+    enum class Insert { Next, Last, EarlierPage, LaterPage };
+    bool insertItems(const std::vector<MovieItem>& items, Insert where);
     bool replaceQueue(const std::vector<MovieItem>& items, int startIndex, bool userQueued, bool keepWaiting);
     bool rebuildWaitingQueue(const std::function<bool(const QString&)>& dropped = {});
     QJsonObject queueState() const;

@@ -252,6 +252,8 @@ bool AppController::beginAttempt(PlayAttempt attempt)
         attempt.asker = PlayAttempt::Asker::Device;
     // From the dialog the same start goes on, with what was chosen for it.
     const StreamChoice chosen = attempt.itemId == m_playProblemItem ? m_player->awaitedTracks() : StreamChoice {};
+    if (attempt.asker != PlayAttempt::Asker::Queue)
+        cancelListPages();
     const auto generation = cancelPendingPlaybackRequests(false, !attempt.afterEnd);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return false;

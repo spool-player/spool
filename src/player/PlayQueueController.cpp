@@ -1332,6 +1332,20 @@ bool PlayQueueController::addToQueue(const MovieItem& item)
 
 bool PlayQueueController::addToQueue(const std::vector<MovieItem>& items, bool next)
 {
+    return insertItems(items, next ? Insert::Next : Insert::Last);
+}
+
+void PlayQueueController::extendList(const std::vector<MovieItem>& items, bool before)
+{
+    if (!m_entries.empty())
+        insertItems(items, before ? Insert::EarlierPage : Insert::LaterPage);
+}
+
+bool PlayQueueController::insertItems(const std::vector<MovieItem>& items, Insert where)
+{
+    const bool next = where == Insert::Next;
+    const bool before = where == Insert::EarlierPage;
+    const bool userQueued = next || where == Insert::Last;
     std::vector<MovieItem> queueable;
     queueable.reserve(items.size());
     bool mergedIntoExisting = false;
@@ -1371,12 +1385,12 @@ bool PlayQueueController::addToQueue(const std::vector<MovieItem>& items, bool n
     const int previousCurrent = currentIndex();
     // A whole season queued next lands beside the playing row in the order it
     // was given, rather than reversed by inserting each one at the same anchor.
-    const int at = next ? (previousCurrent >= 0 ? previousCurrent + 1 : rowCount()) : rowCount();
+    const int at = before ? 0 : next ? previousCurrent + 1 : rowCount();
     const int added = static_cast<int>(queueable.size());
 
     beginInsertRows({}, at, at + added - 1);
     m_entries.insert(m_entries.begin() + at, queueable.begin(), queueable.end());
-    m_userQueued.insert(m_userQueued.begin() + at, static_cast<size_t>(added), true);
+    m_userQueued.insert(m_userQueued.begin() + at, static_cast<size_t>(added), userQueued);
     insertReportingIds(at, added);
     endInsertRows();
 
@@ -1384,12 +1398,22 @@ bool PlayQueueController::addToQueue(const std::vector<MovieItem>& items, bool n
         if (natural >= at)
             natural += added;
     }
-    const int insertOrderIndex = next ? (m_orderIndex >= 0 ? m_orderIndex + 1 : 0) : static_cast<int>(m_order.size());
-    std::vector<int> inserted(static_cast<size_t>(added));
-    std::iota(inserted.begin(), inserted.end(), at);
-    m_order.insert(m_order.begin() + insertOrderIndex, inserted.begin(), inserted.end());
-    if (m_orderIndex < 0)
-        m_orderIndex = insertOrderIndex;
+    if (!userQueued && m_shuffled) {
+        // Insert each new row uniformly into the unplayed suffix.
+        for (int i = 0; i < added; ++i) {
+            m_order.push_back(at + i);
+            const int slot = QRandomGenerator::global()->bounded(m_orderIndex + 1, int(m_order.size()));
+            std::swap(m_order.back(), m_order[size_t(slot)]);
+        }
+    } else {
+        const int position = before ? 0 : next ? m_orderIndex + 1 : int(m_order.size());
+        m_order.insert(m_order.begin() + position, size_t(added), 0);
+        std::iota(m_order.begin() + position, m_order.begin() + position + added, at);
+        if (before)
+            m_orderIndex += added;
+        if (m_orderIndex < 0)
+            m_orderIndex = position;
+    }
     emitQueueStateChanged(previousCurrent);
     return true;
 }

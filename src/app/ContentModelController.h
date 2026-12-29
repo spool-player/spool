@@ -86,6 +86,10 @@ public:
     {
         return m_detailItem;
     }
+    std::optional<QString> detailNextCursor() const
+    {
+        return m_detailNextCursor;
+    }
     MovieItem detailSeasonAt(int index) const
     {
         return m_detailSeasons.movieAt(index);
@@ -150,6 +154,7 @@ private:
     bool m_detailItemBusy = false;
     bool m_detailRowsBusy = false;
     bool m_changedWhileLoading = false;
+    std::optional<QString> m_detailNextCursor;
     QString m_episodePlayLabel;
     int m_detailContextInitialIndex = 0;
     RequestGeneration m_detailRowsGeneration;
