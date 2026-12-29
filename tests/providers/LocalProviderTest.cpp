@@ -920,6 +920,27 @@ SPOOL_TEST_MAIN("local-provider")
         require(QDir().mkdir(slow) && QDir().mkdir(fast), "two independent roots");
         writeMedia(fast + "/Local.mkv");
         writeMedia(slow + "/Remote.mkv");
+        LocalProvider previous("previous", { slow }, nullptr, {}, fixture.filePath("previous-state"));
+        previous.scan();
+        const auto savedId = QCoro::waitFor(previous.fetchLatestItems()).front().id;
+        {
+            QSemaphore slowWalk;
+            LocalProvider opening(
+                "opening", { slow, fast }, nullptr, {}, fixture.filePath("opening-state"), [&](const QString& path) {
+                    if (path != slow)
+                        return false;
+                    slowWalk.acquire();
+                    return true;
+                });
+            auto restored = opening.fetchItemsByIds({ savedId });
+            waitUntil(
+                [&] { return hasTitle(QCoro::waitFor(opening.fetchLatestItems()), "Local"); }, "first root arrives");
+            const bool waiting = !restored.isReady();
+            slowWalk.release();
+            const auto found = QCoro::waitFor(std::move(restored));
+            require(waiting && opening.ready() && found.size() == 1 && found.front().id == savedId,
+                "a saved queue entry waits for its own root");
+        }
         QSemaphore entered, release;
         std::atomic_int probes = 0;
         LocalProvider folders(
