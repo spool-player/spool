@@ -49,12 +49,13 @@ class DownloadManager final : public QObject {
     // What a download can still use in the download folder, or -1 if unknown.
     Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY changed)
 public:
-    enum class Storage { Selectable, Private, Purgeable };
-    static Storage platformStorage();
+    // Explicit storage models a local folder even on a television.
+    enum class Storage { Platform, Selectable, Private, Purgeable };
+    static Storage localStorage();
     using VolumeLookup = DownloadVolume (*)(const QString& path);
     using DocumentLookup = QHash<QString, QUrl> (*)(const QUrl& folder, const QStringList& names);
     DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustController *trust = nullptr,
-        QObject *parent = nullptr, Storage storage = platformStorage(), DocumentLookup lookup = nullptr,
+        QObject *parent = nullptr, Storage storage = Storage::Platform, DocumentLookup lookup = nullptr,
         VolumeLookup volume = nullptr, int lookupTimeoutMs = 30'000);
     ~DownloadManager() override;
     // Inventory rows are a snapshot of the last change: constructed once per
@@ -65,7 +66,7 @@ public:
         return m_destination;
     }
     QVariantList libraryFiles() const;
-    static bool supported();
+    bool supported() const;
     bool available() const
     {
         return !m_television || !m_destination.isEmpty();
@@ -89,7 +90,7 @@ public:
     {
         return !m_television && m_storage != Storage::Purgeable;
     }
-    static QVariantList destinationChoices();
+    QVariantList destinationChoices() const;
     bool opened() const
     {
         return m_opened;
@@ -259,7 +260,7 @@ private:
     std::shared_ptr<Job> liveJobFor(
         const QStringList& itemIds, const QString& mediaFileId, const QString& except) const;
     static void mergeFile(Job& job, const QStringList& itemIds, const QString& mediaFileId);
-    static QString defaultDestination();
+    QString defaultDestination() const;
     QPointer<SourceHub> m_sources;
     QString m_dataRoot;
     const Storage m_storage;

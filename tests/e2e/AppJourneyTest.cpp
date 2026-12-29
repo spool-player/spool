@@ -3116,48 +3116,78 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
 
         // Open and operate the real item-menu/download dialog; list is only an observer.
         fixturePhase = QStringLiteral("movie-download");
-        journey.activate(byItem(itemId, "libraryResultsGrid"), false, true);
-        journey.activate(byLabel("Download…"));
-        // Pointer hover can move the chooser's selection as it opens. Activate
-        // the actual Original row, never an assumed initial focus.
-        journey.activate(byLabel("Original", "downloadsList"));
-        QString jobId;
-        journey.await(
-            [&] {
-                const auto jobs = journey.command({ "downloads", "list" })["jobs"].toArray();
-                if (jobs.size() != 1)
-                    return false;
-                const auto job = jobs[0].toObject();
-                require(job["quality"] == "Original", "actual download chooser did not start the Original file");
-                if (job["failed"].toBool()) {
-                    bool captured = false;
-                    try {
-                        const QImage frame = journey.capture();
-                        QSaveFile file(root.filePath("download-failure.png"));
-                        captured = file.open(QIODevice::WriteOnly)
-                            && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
-                            && frame.save(&file, "PNG") && file.commit();
-                    } catch (const std::exception&) {
-                        // A missing diagnostic must not replace the observed failed job.
+        const bool phone = deviceKind == "ios" || (deviceKind == "android" && !television);
+        if (television) {
+            journey.activate(byItem(itemId, "libraryResultsGrid"), false, true);
+            journey.expect(byLabel("Play next", "contextMenuList"));
+            require(journey.find(byLabel("Download…"))["count"].toInt(-1) == 0,
+                "a television without a drive offered a download");
+            journey.command({ "key", "back" });
+        }
+        // Empty the list on a phone: the answer must outlive the last file.
+        const int downloads = television ? 0 : (phone ? 2 : 1);
+        for (int attempt = 0; attempt < downloads; ++attempt) {
+            const auto beforeDownload = fixture.mediaBytes;
+            journey.activate(byItem(itemId, "libraryResultsGrid"), false, true);
+            journey.activate(byLabel("Download…"));
+            // Pointer hover can move the chooser's selection as it opens. Activate
+            // the actual Original row, never an assumed initial focus.
+            journey.activate(byLabel("Original", "downloadsList"));
+            if (phone && attempt == 0)
+                journey.activate(byLabel("Keep in Spool", "downloadsQuestion"));
+            QString jobId;
+            journey.await(
+                [&] {
+                    const auto jobs = journey.command({ "downloads", "list" })["jobs"].toArray();
+                    if (jobs.size() != 1) {
+                        if (attempt)
+                            require(journey.find(byLabel("Keep in Spool", "downloadsQuestion"))["count"].toInt(-1) == 0,
+                                "the second download asked for a folder again");
+                        return false;
                     }
-                    throw std::runtime_error(
-                        QStringLiteral("real provider download failed (received=%1, total=%2, fixture_size=%3, "
-                                       "server_media_bytes=%4, failure_frame=%5)")
-                            .arg(job["received"].toInteger())
-                            .arg(job["total"].toInteger())
-                            .arg(fixture.mediaSize())
-                            .arg(fixture.mediaBytes)
-                            .arg(captured)
-                            .toStdString());
+                    const auto job = jobs[0].toObject();
+                    require(job["quality"] == "Original", "actual download chooser did not start the Original file");
+                    if (job["failed"].toBool()) {
+                        bool captured = false;
+                        try {
+                            const QImage frame = journey.capture();
+                            QSaveFile file(root.filePath("download-failure.png"));
+                            captured = file.open(QIODevice::WriteOnly)
+                                && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+                                && frame.save(&file, "PNG") && file.commit();
+                        } catch (const std::exception&) {
+                            // A missing diagnostic must not replace the observed failed job.
+                        }
+                        throw std::runtime_error(
+                            QStringLiteral("real provider download failed (received=%1, total=%2, fixture_size=%3, "
+                                           "server_media_bytes=%4, failure_frame=%5)")
+                                .arg(job["received"].toInteger())
+                                .arg(job["total"].toInteger())
+                                .arg(fixture.mediaSize())
+                                .arg(fixture.mediaBytes)
+                                .arg(captured)
+                                .toStdString());
+                    }
+                    jobId = job["id"].toString();
+                    return job["state"] == "complete" && job["received"].toInteger() == fixture.mediaSize();
+                },
+                "download did not finish with the exact independent server byte count", 60000);
+            require(!jobId.isEmpty() && fixture.mediaBytes - beforeDownload >= fixture.mediaSize(),
+                "download never fetched the fixture media");
+            journey.expect({ {}, {}, "Downloaded", "downloadsList", true });
+            if (phone && attempt == 0) {
+                if (journey.find(byObject("downloadRowMenuButton"))["inView"].toInt()) {
+                    journey.activate(byObject("downloadRowMenuButton"));
+                    journey.activate(byLabel("Delete downloaded file", "downloadActions"));
+                } else {
+                    journey.activate(byObject("removeDownloadButton"));
                 }
-                jobId = job["id"].toString();
-                return job["state"] == "complete" && job["received"].toInteger() == fixture.mediaSize();
-            },
-            "download did not finish with the exact independent server byte count", 60000);
-        require(
-            !jobId.isEmpty() && fixture.mediaBytes >= fixture.mediaSize(), "download never fetched the fixture media");
-        journey.expect({ {}, {}, "Downloaded", "downloadsList", true });
-        journey.command({ "key", "back" });
+                journey.activate(byLabel("Delete file", "downloadsQuestion"));
+                journey.await([&] { return journey.command({ "downloads", "list" })["jobs"].toArray().isEmpty(); },
+                    "deleting the saved movie did not empty the list");
+            }
+            journey.command({ "key", "back" });
+        }
 
         journey.command({ "navigate", "settings" });
         journey.awaitRoute("settings", "settings did not open");
@@ -3195,190 +3225,192 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.expect(byLabel("Turn on sync"));
         journey.command({ "key", "back" });
         journey.awaitRoute("settings", "Back from settings sync did not return to settings");
-        journey.activate(byLabel("Downloads", "shellRouteStack"), true);
-        // The Downloads action row: its summary says what it opens.
-        journey.activate({ {}, {}, "· Play downloads offline", "shellRouteStack", true }, true);
-        journey.expect(byLabel("Journey Film (2026)", "downloadsList"));
-        journey.expect({ {}, {}, "Downloaded", "downloadsList", true });
-        QString savedItemId;
-        journey.await(
-            [&] {
-                const auto libraries = journey.command({ "items", "libraries" })["items"].toArray();
-                for (const auto& value : libraries) {
-                    const auto library = value.toObject();
-                    if (library["title"] != "Downloads")
-                        continue;
-                    const auto files
-                        = journey.command({ "catalog", library["id"].toString(), "0", "1" })["items"].toArray();
-                    if (files.isEmpty())
-                        return false;
-                    const auto file = files[0].toObject();
-                    require(file["title"] == "Journey Film" && file["playable"].toBool(),
-                        "completed download was not published as the playable saved movie");
-                    savedItemId = file["id"].toString();
-                    return !savedItemId.isEmpty();
+        double stoppedPosition = 0;
+        if (!television) {
+            journey.activate(byLabel("Downloads", "shellRouteStack"), true);
+            // The Downloads action row: its summary says what it opens.
+            journey.activate({ {}, {}, "· Play downloads offline", "shellRouteStack", true }, true);
+            journey.expect(byLabel("Journey Film (2026)", "downloadsList"));
+            journey.expect({ {}, {}, "Downloaded", "downloadsList", true });
+            QString savedItemId;
+            journey.await(
+                [&] {
+                    const auto libraries = journey.command({ "items", "libraries" })["items"].toArray();
+                    for (const auto& value : libraries) {
+                        const auto library = value.toObject();
+                        if (library["title"] != "Downloads")
+                            continue;
+                        const auto files
+                            = journey.command({ "catalog", library["id"].toString(), "0", "1" })["items"].toArray();
+                        if (files.isEmpty())
+                            return false;
+                        const auto file = files[0].toObject();
+                        require(file["title"] == "Journey Film" && file["playable"].toBool(),
+                            "completed download was not published as the playable saved movie");
+                        savedItemId = file["id"].toString();
+                        return !savedItemId.isEmpty();
+                    }
+                    return false;
+                },
+                "download never appeared in the local catalogue");
+            // The app measures each account's connection speed once, in the
+            // background, after 5 s without playback or foreground loading. The
+            // journey is never that quiet, so that probe is still owed here, and a
+            // slow host reaches its 5 s inside the offline window: an
+            // authenticated /Playback/BitrateTest that saved-media playback never
+            // asked for. Run it now, while the server answers.
+            journey.command({ "speed-test" });
+            journey.await(
+                [&] {
+                    const auto accounts = journey.command({ "speed-test", "status" })["accounts"].toArray();
+                    return !accounts.isEmpty()
+                        && std::all_of(accounts.cbegin(), accounts.cend(), [](const QJsonValue& account) {
+                               return !account["pending"].toBool() && !account["running"].toBool();
+                           });
+                },
+                "the owed connection-speed probe did not finish before the server went offline");
+            // A library listing the provider turned away (its operation limit, a
+            // deadline) is retried in the background, and a download's source
+            // update also triggers a background browse refresh. Wait for Home,
+            // browse and every in-flight provider operation to settle before
+            // cutting off the server.
+            journey.await(
+                [&] {
+                    const auto current = journey.state();
+                    return current["libraryRetries"].toInt() == 0 && !current["homeLoading"].toBool()
+                        && !current["browseLoading"].toBool() && current["inFlightRequests"].toInt() == 0;
+                },
+                "background provider requests did not settle before the server went offline");
+            fixturePhase = QStringLiteral("movie-offline");
+            const qint64 offlineLogOffset = QFileInfo(root.filePath("app.stderr.log")).size();
+            bool movieOfflinePassed = false;
+            const auto retainOfflineLogOnFailure = qScopeGuard([&] {
+                if (!movieOfflinePassed && fixturePhase == QLatin1String("movie-offline"))
+                    retainOfflineWindowLog(root.path(), offlineLogOffset, fixture.origin());
+            });
+            // Every new authenticated request is unavailable, including playback
+            // negotiation, metadata and media. The pre-existing idle event socket
+            // cannot supply a playback plan or a stream.
+            fixture.setNewRequestsAvailable(false);
+            const int authenticatedBeforeOffline = fixture.authenticatedRequests;
+            const int negotiationsBeforeOffline = fixture.playbackNegotiations;
+            const int remoteRequests = fixture.mediaRequests;
+            // OK on the finished download's row plays it.
+            journey.await([&] { return journey.state()["focus"].toObject()["named"] == "downloadsList"; },
+                "the downloads list did not take the focus");
+            const auto offlineInput = journey.command({ "key", "ok" });
+            require(offlineInput["busy"].toBool() && !offlineInput["playback"].toObject()["active"].toBool(),
+                "offline activation must acknowledge the key before starting playback");
+            const auto savedPlayback = [&] {
+                const auto playback = journey.state(true)["playback"].toObject();
+                const int endReason = playback["mpvEndReason"].toInt(-1);
+                if (playback["failed"].toBool() || endReason >= 0) {
+                    throw std::runtime_error(QStringLiteral("saved movie ended early (failed=%1, reason=%2, error=%3)")
+                            .arg(playback["failed"].toBool())
+                            .arg(endReason)
+                            .arg(playback["mpvEndError"].toInt())
+                            .toStdString());
                 }
-                return false;
-            },
-            "download never appeared in the local catalogue");
-        // The app measures each account's connection speed once, in the
-        // background, after 5 s without playback or foreground loading. The
-        // journey is never that quiet, so that probe is still owed here, and a
-        // slow host reaches its 5 s inside the offline window: an
-        // authenticated /Playback/BitrateTest that saved-media playback never
-        // asked for. Run it now, while the server answers.
-        journey.command({ "speed-test" });
-        journey.await(
-            [&] {
-                const auto accounts = journey.command({ "speed-test", "status" })["accounts"].toArray();
-                return !accounts.isEmpty()
-                    && std::all_of(accounts.cbegin(), accounts.cend(), [](const QJsonValue& account) {
-                           return !account["pending"].toBool() && !account["running"].toBool();
-                       });
-            },
-            "the owed connection-speed probe did not finish before the server went offline");
-        // A library listing the provider turned away (its operation limit, a
-        // deadline) is retried in the background, and a download's source
-        // update also triggers a background browse refresh. Wait for Home,
-        // browse and every in-flight provider operation to settle before
-        // cutting off the server.
-        journey.await(
-            [&] {
-                const auto current = journey.state();
-                return current["libraryRetries"].toInt() == 0 && !current["homeLoading"].toBool()
-                    && !current["browseLoading"].toBool() && current["inFlightRequests"].toInt() == 0;
-            },
-            "background provider requests did not settle before the server went offline");
-        fixturePhase = QStringLiteral("movie-offline");
-        const qint64 offlineLogOffset = QFileInfo(root.filePath("app.stderr.log")).size();
-        bool movieOfflinePassed = false;
-        const auto retainOfflineLogOnFailure = qScopeGuard([&] {
-            if (!movieOfflinePassed && fixturePhase == QLatin1String("movie-offline"))
-                retainOfflineWindowLog(root.path(), offlineLogOffset, fixture.origin());
-        });
-        // Every new authenticated request is unavailable, including playback
-        // negotiation, metadata and media. The pre-existing idle event socket
-        // cannot supply a playback plan or a stream.
-        fixture.setNewRequestsAvailable(false);
-        const int authenticatedBeforeOffline = fixture.authenticatedRequests;
-        const int negotiationsBeforeOffline = fixture.playbackNegotiations;
-        const int remoteRequests = fixture.mediaRequests;
-        // OK on the finished download's row plays it.
-        journey.await([&] { return journey.state()["focus"].toObject()["named"] == "downloadsList"; },
-            "the downloads list did not take the focus");
-        const auto offlineInput = journey.command({ "key", "ok" });
-        require(offlineInput["busy"].toBool() && !offlineInput["playback"].toObject()["active"].toBool(),
-            "offline activation must acknowledge the key before starting playback");
-        const auto savedPlayback = [&] {
-            const auto playback = journey.state(true)["playback"].toObject();
-            const int endReason = playback["mpvEndReason"].toInt(-1);
-            if (playback["failed"].toBool() || endReason >= 0) {
-                throw std::runtime_error(QStringLiteral("saved movie ended early (failed=%1, reason=%2, error=%3)")
-                        .arg(playback["failed"].toBool())
-                        .arg(endReason)
-                        .arg(playback["mpvEndError"].toInt())
+                return playback;
+            };
+            const auto savedPlaybackCommand = [&](const QStringList& args) {
+                QJsonObject response;
+                try {
+                    journey.command(args, {}, true, {}, &response);
+                } catch (const std::exception&) {
+                    if (response["error"].toObject()["code"] == "no_playback")
+                        savedPlayback();
+                    throw;
+                }
+            };
+            journey.await(
+                [&] {
+                    const auto playback = savedPlayback();
+                    return playback["active"].toBool() && playback["title"] == "Journey Film";
+                },
+                "the Play offline action did not start the saved movie");
+            // Request pause during startup. The player carries the intent into
+            // loadfile if the renderer is still being prepared.
+            savedPlaybackCommand({ "pause" });
+            journey.await(
+                [&] {
+                    const auto playback = savedPlayback();
+                    return playback["active"].toBool() && playback["loaded"].toBool() && playback["ready"].toBool()
+                        && playback["paused"].toBool() && playback["embeddedVideo"].toBool()
+                        && playback["duration"].toDouble() > 29;
+                },
+                "saved movie did not become ready for exact paused-frame seeking");
+            savedPlaybackCommand({ "seek", "2" });
+            journey.await(
+                [&] {
+                    const auto playback = savedPlayback();
+                    const double position = playback["position"].toDouble();
+                    return playback["paused"].toBool() && position > 1.5 && position < 2.5
+                        && frameHasBands(journey.capture(true), 0);
+                },
+                "exact seek to 2 seconds did not render upright red-over-blue bands");
+            savedPlaybackCommand({ "seek", "14" });
+            journey.await(
+                [&] {
+                    const auto playback = savedPlayback();
+                    const double position = playback["position"].toDouble();
+                    return playback["paused"].toBool() && position > 13.5 && position < 14.5
+                        && frameHasBands(journey.capture(true), 1);
+                },
+                "exact seek to 14 seconds did not render upright green-over-blue bands");
+            savedPlaybackCommand({ "resume" });
+            journey.await(
+                [&] {
+                    const auto playback = savedPlayback();
+                    // The playing UI extrapolates beyond mpv's most recent
+                    // sample. Pause freezes that estimate back at the sample.
+                    return !playback["paused"].toBool() && playback["sampledPosition"].toDouble() > 14.5;
+                },
+                "real media clock did not progress after resume");
+            journey.pauseForObservation("saved movie did not pause after its clock advanced");
+            journey.await(
+                [&] {
+                    const auto playback = savedPlayback();
+                    const auto sampleAge = playback["positionSampleAgeMs"].toInteger(-1);
+                    stoppedPosition = playback["sampledPosition"].toDouble();
+                    return playback["paused"].toBool() && sampleAge >= 0
+                        && sampleAge <= playback["pauseRequestAgeMs"].toInteger(-1) && stoppedPosition > 14.5;
+                },
+                "saved movie did not report its advanced position after pause");
+            // As a download opens, Spool asks its server once what it holds of the
+            // title: without that, a play told later could undo a mark made on
+            // another device. The play itself needs no answer.
+            const int offlineRequests = fixture.authenticatedRequests - authenticatedBeforeOffline;
+            if (offlineRequests != 1 || !fixture.offlineRequests.value(0).contains(QLatin1String("/Items?"))) {
+                throw std::runtime_error(
+                    QStringLiteral("saved-media playback asked its unavailable provider for more than the item's state "
+                                   "(total=%1, eventReconnect=%2, progress=%3, preferences=%4): %5")
+                        .arg(offlineRequests)
+                        .arg(fixture.offlineSocketRequests)
+                        .arg(fixture.offlineProgressRequests)
+                        .arg(fixture.offlinePreferenceRequests)
+                        .arg(fixture.offlineRequests.join(QStringLiteral("; ")))
                         .toStdString());
             }
-            return playback;
-        };
-        const auto savedPlaybackCommand = [&](const QStringList& args) {
-            QJsonObject response;
-            try {
-                journey.command(args, {}, true, {}, &response);
-            } catch (const std::exception&) {
-                if (response["error"].toObject()["code"] == "no_playback")
-                    savedPlayback();
-                throw;
-            }
-        };
-        journey.await(
-            [&] {
-                const auto playback = savedPlayback();
-                return playback["active"].toBool() && playback["title"] == "Journey Film";
-            },
-            "the Play offline action did not start the saved movie");
-        // Request pause during startup. The player carries the intent into
-        // loadfile if the renderer is still being prepared.
-        savedPlaybackCommand({ "pause" });
-        journey.await(
-            [&] {
-                const auto playback = savedPlayback();
-                return playback["active"].toBool() && playback["loaded"].toBool() && playback["ready"].toBool()
-                    && playback["paused"].toBool() && playback["embeddedVideo"].toBool()
-                    && playback["duration"].toDouble() > 29;
-            },
-            "saved movie did not become ready for exact paused-frame seeking");
-        savedPlaybackCommand({ "seek", "2" });
-        journey.await(
-            [&] {
-                const auto playback = savedPlayback();
-                const double position = playback["position"].toDouble();
-                return playback["paused"].toBool() && position > 1.5 && position < 2.5
-                    && frameHasBands(journey.capture(true), 0);
-            },
-            "exact seek to 2 seconds did not render upright red-over-blue bands");
-        savedPlaybackCommand({ "seek", "14" });
-        journey.await(
-            [&] {
-                const auto playback = savedPlayback();
-                const double position = playback["position"].toDouble();
-                return playback["paused"].toBool() && position > 13.5 && position < 14.5
-                    && frameHasBands(journey.capture(true), 1);
-            },
-            "exact seek to 14 seconds did not render upright green-over-blue bands");
-        savedPlaybackCommand({ "resume" });
-        journey.await(
-            [&] {
-                const auto playback = savedPlayback();
-                // The playing UI extrapolates beyond mpv's most recent
-                // sample. Pause freezes that estimate back at the sample.
-                return !playback["paused"].toBool() && playback["sampledPosition"].toDouble() > 14.5;
-            },
-            "real media clock did not progress after resume");
-        journey.pauseForObservation("saved movie did not pause after its clock advanced");
-        double stoppedPosition = 0;
-        journey.await(
-            [&] {
-                const auto playback = savedPlayback();
-                const auto sampleAge = playback["positionSampleAgeMs"].toInteger(-1);
-                stoppedPosition = playback["sampledPosition"].toDouble();
-                return playback["paused"].toBool() && sampleAge >= 0
-                    && sampleAge <= playback["pauseRequestAgeMs"].toInteger(-1) && stoppedPosition > 14.5;
-            },
-            "saved movie did not report its advanced position after pause");
-        // As a download opens, Spool asks its server once what it holds of the
-        // title: without that, a play told later could undo a mark made on
-        // another device. The play itself needs no answer.
-        const int offlineRequests = fixture.authenticatedRequests - authenticatedBeforeOffline;
-        if (offlineRequests != 1 || !fixture.offlineRequests.value(0).contains(QLatin1String("/Items?"))) {
-            throw std::runtime_error(
-                QStringLiteral("saved-media playback asked its unavailable provider for more than the item's state "
-                               "(total=%1, eventReconnect=%2, progress=%3, preferences=%4): %5")
-                    .arg(offlineRequests)
-                    .arg(fixture.offlineSocketRequests)
-                    .arg(fixture.offlineProgressRequests)
-                    .arg(fixture.offlinePreferenceRequests)
-                    .arg(fixture.offlineRequests.join(QStringLiteral("; ")))
-                    .toStdString());
-        }
-        // From here on the play is over, and Spool may try to tell the server.
-        journey.command({ "stop" });
-        journey.await(
-            [&] { return !journey.state()["playback"].toObject()["active"].toBool(); }, "player did not stop");
-        journey.await(
-            [&] {
-                const auto savedItem = journey.command({ "item-state", savedItemId });
-                return !savedItem["played"].toBool()
-                    && std::abs(savedItem["positionSeconds"].toDouble() - stoppedPosition) < 0.5;
-            },
-            "stopping the movie did not save its paused position in the offline library");
-        require(fixture.playbackNegotiations == negotiationsBeforeOffline,
-            "saved-media playback renegotiated against the unavailable provider");
-        require(fixture.mediaRequests == remoteRequests,
-            "saved-media playback unexpectedly fetched the unavailable server");
-        movieOfflinePassed = true;
+            // From here on the play is over, and Spool may try to tell the server.
+            journey.command({ "stop" });
+            journey.await(
+                [&] { return !journey.state()["playback"].toObject()["active"].toBool(); }, "player did not stop");
+            journey.await(
+                [&] {
+                    const auto savedItem = journey.command({ "item-state", savedItemId });
+                    return !savedItem["played"].toBool()
+                        && std::abs(savedItem["positionSeconds"].toDouble() - stoppedPosition) < 0.5;
+                },
+                "stopping the movie did not save its paused position in the offline library");
+            require(fixture.playbackNegotiations == negotiationsBeforeOffline,
+                "saved-media playback renegotiated against the unavailable provider");
+            require(fixture.mediaRequests == remoteRequests,
+                "saved-media playback unexpectedly fetched the unavailable server");
+            movieOfflinePassed = true;
 
-        fixture.setNewRequestsAvailable(true);
+            fixture.setNewRequestsAvailable(true);
+        }
         // Release pre-stop details only after the server accepts the stop.
         // The stale snapshot must not roll back the app's newer position.
         fixturePhase = QStringLiteral("episode-initial");
@@ -3799,8 +3831,9 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         require(fixture.playedItems.contains("journey-episode"),
             "completed episode never persisted its watched state to the real provider");
         // A film that moved less than two seconds since counts as where it was.
-        if (fixture.savedPositions.size() != 1
-            || std::abs(double(fixture.savedPositions.front()) / 10'000'000 - stoppedPosition) > 2) {
+        if (!television
+            && (fixture.savedPositions.size() != 1
+                || std::abs(double(fixture.savedPositions.front()) / 10'000'000 - stoppedPosition) > 2)) {
             throw std::runtime_error(
                 QStringLiteral("the server that is back was not told once where the saved movie stopped "
                                "(times=%1, last_ticks=%2, stopped=%3)")
@@ -3818,9 +3851,8 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         leaveDuringDirectOutput();
         quitDuringPlayback();
         fixturePhase = QStringLiteral("complete");
-        std::cout << (emby ? "app-journey-emby" : "app-journey")
-                  << ": real login/filter/retained-details/settings/download/offline/online/repeat/sleep "
-                     "GPU journey completed\n";
+        std::cout << (emby ? "app-journey-emby" : "app-journey") << ": real login/filter/retained-details/settings/"
+                  << (television ? "no-drive/" : "download/offline/") << "online/repeat/sleep GPU journey completed\n";
         return 0;
     } catch (const std::exception& error) {
         if (root.isValid()) {
