@@ -1182,8 +1182,9 @@ not a Metal implementation fork or a change to users' default graphics backend.
 CI also selects documented `MVK_CONFIG_USE_MTLHEAP=0` direct Metal buffers;
 placement-heap-dependent image-view aliases are unavailable in that mode.
 These settings do not establish native-suite support on the hosted GPU: macOS
-release CI retains compilation, package audits, signing, and notarization behavior,
-but does not invoke the native suite or publish native phase receipts.
+release CI builds and audits both Mac packages. When signing is enabled, CI
+also attempts notarization. A failed attempt warns without blocking publication.
+The release notes identify each DMG that lacks a stapled ticket.
 The bounded Qt Cocoa patch retains explicit window-state requests during
 AppKit fullscreen entry and replays only the latest request after did-enter.
 Native titlebar entry is unchanged when no explicit request is pending.

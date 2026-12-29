@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
+import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -107,6 +109,55 @@ class NotarizeTest(unittest.TestCase):
         self.check_calls("auth", "submit", False)
         for status in ("Invalid", "Rejected"):
             self.check_calls(status, "submit info log", False)
+
+
+class ReleaseNotarizationTest(unittest.TestCase):
+    workflows = SCRIPT.parents[1] / ".github/workflows"
+
+    def test_warning_on_failed_outcome(self):
+        workflow = (self.workflows / "build-artifacts.yml").read_text()
+        steps = workflow.split("- name: Notarize and staple DMG")[1].split("- uses:")[0]
+        self.assertIn("continue-on-error: true", steps)
+        self.assertIn("id: notarize", steps)
+        warning = steps.split("steps.notarize.outcome == 'failure'")[1]
+        self.assertIn("::warning::", warning)
+        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', warning)
+
+    def test_ticket_notice(self):
+        tool = SCRIPT.with_name("dmg-ticket.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            arm = Path(tmp) / "Spool-macOS-arm64.dmg"
+            intel = Path(tmp) / "Spool-macOS-x86_64.dmg"
+
+            def write_image(path, slot):
+                signature = struct.pack(">IIIII", 0xfade0cc0, 28, 1, slot, 20) + bytes(8)
+                trailer = bytearray(512)
+                trailer[:4] = b"koly"
+                struct.pack_into(">QQ", trailer, 0x128, 32, len(signature))
+                path.write_bytes(bytes(32) + signature + trailer)
+
+            def notice():
+                return subprocess.check_output([sys.executable, tool, arm, intel], text=True)
+
+            write_image(arm, 0x10002)
+            write_image(intel, 0x10000)
+            output = notice()
+            self.assertIn(intel.name, output)
+            self.assertNotIn(arm.name, output)
+            self.assertIn("Apple has not checked", output)
+            self.assertIn("System Settings > Privacy & Security", output)
+            write_image(intel, 0x10002)
+            self.assertEqual(notice(), "")
+            arm.write_bytes(bytes(512))
+            self.assertIn(arm.name, notice())
+            write_image(intel, 0x10000)
+            both = notice()
+            self.assertIn(arm.name, both)
+            self.assertIn(intel.name, both)
+            self.assertEqual(len(both.splitlines()), 1)
+        workflow = (self.workflows / "release.yml").read_text()
+        self.assertIn("python3 tools/dmg-ticket.py release-assets/*.dmg", workflow)
+        self.assertNotIn("MACOS_SIGNED", workflow)
 
 
 if __name__ == "__main__":
