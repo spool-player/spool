@@ -636,6 +636,11 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent, std::function<
             m_settled.start(0);
     });
     connect(registry, &ProviderRegistry::accountChanged, this, &SourceHub::accountChanged);
+    connect(registry, &ProviderRegistry::accountChanged, this, [this](const AccountTransition& change) {
+        // Its source runs on until the removal is saved.
+        if (change.to == AccountPhase::Removing)
+            emit m_playback->mediaOriginsDropped();
+    });
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::removeSource);
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::sourceStopped);
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {

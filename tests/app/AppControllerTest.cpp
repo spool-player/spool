@@ -1026,7 +1026,7 @@ void removedAccountGetsNoEarlyConnection()
     f.app->content()->loadItemDetail(f.scoped("m1"));
     waitUntil([&] { return f.app->content()->detailItem().id == f.scoped("m1"); }, "movie details load");
     f.registry->removeAccount(f.account);
-    waitUntil([&] { return !f.registry->sourceRunning(f.account); }, "the account goes");
+    require(f.registry->removingAccount(f.account), "the removal is still being saved");
     gate.release();
     threads.setMaxThreadCount(limit);
     turn(1500);

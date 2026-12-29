@@ -2244,7 +2244,7 @@ QUrl ProviderRegistry::lastPlaybackOrigin(const QString& accountId) const
 {
     const QString key = m_networkEndpoints.value(accountId).toString();
     const auto running = m_running.constFind(accountId);
-    if (key.isEmpty() || running == m_running.cend() || running->draft || !running->provider)
+    if (key.isEmpty() || !sourceRunning(accountId) || running->draft)
         return {};
     for (const QUrl& approved : running->origins) {
         if (endpointKey(approved) == key)
