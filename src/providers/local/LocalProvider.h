@@ -14,6 +14,7 @@
 #include <QFutureWatcher>
 #include <QHash>
 #include <QJsonObject>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 
@@ -71,7 +72,7 @@ public:
     }
     bool ready() const override
     {
-        return true;
+        return m_roots.isEmpty() || m_pendingRoots.isEmpty();
     }
 
     // Blocking convenience for noninteractive callers; disk work still runs on a worker.
@@ -162,7 +163,7 @@ private:
     struct StateWrites;
     static void restoreState(MovieItem& item, const QJsonObject& state);
     // Watch and poll scans announce only real changes; explicit rescans always do.
-    QCoro::Task<bool> ensureScanned();
+    QCoro::Task<bool> ensureScanned(bool allRoots = false);
     std::vector<const Record *> children(const QString& parentId, bool allEpisodes = false) const;
     void startScan(bool announce, bool poll = false);
     void scanRoot(const QString& root, bool poll);
@@ -202,6 +203,8 @@ private:
 #endif
     QTimer m_rescanTimer;
     QTimer m_pollTimer;
+    QTimer m_initialDeadline;
+    QSet<QString> m_pendingRoots;
     QTimer m_saveTimer;
     std::function<bool(const QString&)> m_networkDrive;
     QHash<QString, FolderScan> m_scans;

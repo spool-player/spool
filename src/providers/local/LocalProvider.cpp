@@ -10,7 +10,7 @@
 #include "../../common/StorageSpace.h"
 #include "../../common/VariantUtils.h"
 #include "../../platform/PlatformPaths.h"
-#include <QCoroFuture>
+#include <QCoroSignal>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
@@ -235,6 +235,7 @@ LocalProvider::LocalProvider(QString accountId, QStringList libraryRoots, QObjec
     , m_stateRoot(std::move(stateRoot))
     , m_rescanTimer(this)
     , m_pollTimer(this)
+    , m_initialDeadline(this)
     , m_networkDrive(networkDrive ? std::move(networkDrive) : isNetworkDrive)
     , m_playback(new Playback(this))
 {
@@ -276,6 +277,19 @@ LocalProvider::LocalProvider(QString accountId, QStringList libraryRoots, QObjec
     connect(&m_filesystem, &QFileSystemWatcher::directoryChanged, this, [this] { m_rescanTimer.start(); });
     connect(&m_filesystem, &QFileSystemWatcher::fileChanged, this, [this] { m_rescanTimer.start(); });
 #endif
+    m_pendingRoots = QSet<QString>(m_roots.begin(), m_roots.end());
+    m_initialDeadline.setObjectName(QStringLiteral("initialFolderDeadline"));
+    m_initialDeadline.setSingleShot(true);
+    m_initialDeadline.setTimerType(Qt::PreciseTimer);
+    m_initialDeadline.setInterval(30000);
+    connect(&m_initialDeadline, &QTimer::timeout, this, [this] {
+        for (const auto& root : std::as_const(m_pendingRoots))
+            m_scans[root].snapshot.missing = { root };
+        m_pendingRoots.clear();
+        setRecords(combinedScan());
+        emit sessionStarted();
+        emit contentChanged({});
+    });
     m_pollTimer.setObjectName(QStringLiteral("folderPoll"));
     m_pollTimer.setInterval(30000);
     connect(&m_pollTimer, &QTimer::timeout, this, [this] { startScan(false, true); });
@@ -319,6 +333,7 @@ void LocalProvider::shutdown()
         return;
     m_rescanTimer.stop();
     m_pollTimer.stop();
+    m_initialDeadline.stop();
     m_saveTimer.stop();
 #ifdef Q_OS_WIN
     m_windowsWatches.clear();
@@ -392,6 +407,8 @@ void LocalProvider::startScan(bool announce, bool poll)
 {
     if (m_shutdown)
         return;
+    if (!m_scanStarted && !m_pendingRoots.isEmpty())
+        m_initialDeadline.start();
     m_scanStarted = true;
     if (!poll)
         m_rescanTimer.stop();
@@ -457,6 +474,9 @@ void LocalProvider::finishScan(const QString& root)
         return;
     auto result = watcher->result();
     const bool announce = std::exchange(scan.announce, false);
+    const bool readyNow = m_pendingRoots.remove(root) && m_pendingRoots.isEmpty();
+    if (readyNow)
+        m_initialDeadline.stop();
     bool changed = false;
     if (!result.unchanged) {
         if (m_scans.size() == 1) {
@@ -471,7 +491,9 @@ void LocalProvider::finishScan(const QString& root)
     }
     if (std::exchange(scan.pending, false) && (!scan.snapshot.network || announce))
         scanRoot(root, false);
-    if (changed || announce)
+    if (readyNow)
+        emit sessionStarted();
+    if (changed || announce || readyNow)
         emit contentChanged({});
 }
 
@@ -1098,7 +1120,7 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(BrowseDescriptor des
 
 QCoro::Task<MovieItem> LocalProvider::fetchItemDetails(QString itemId, QString)
 {
-    if (!co_await ensureScanned())
+    if (!co_await ensureScanned(!record(itemId)))
         co_return {};
     if (const Record *found = record(itemId))
         co_return found->item;
@@ -1287,31 +1309,21 @@ QCoro::Task<QVariantMap> LocalProvider::fetchLibraryFilterOptions(QString librar
                     { QStringLiteral("value"), QStringLiteral("Audio") } } } } };
 }
 
-QCoro::Task<bool> LocalProvider::ensureScanned()
+QCoro::Task<bool> LocalProvider::ensureScanned(bool allRoots)
 {
-    // Queue restoration can precede the first contentChanged notification.
-    // Await the background scan before deciding that saved local IDs are gone.
-    if (!m_initialScanApplied && !m_shutdown) {
-        if (!m_scanStarted)
-            startScan(false);
-        const QPointer<LocalProvider> guard(this);
-        if (m_scans.size() == 1) {
-            const auto root = m_scans.constBegin().key();
-            const QFuture<void> future = m_scans[root].watcher->future();
-            co_await future;
-            if (guard && !m_shutdown && !m_initialScanApplied && m_scans[root].watcher)
-                finishScan(root);
-        } else {
-            co_await qCoro(this, &Provider::contentChanged);
-        }
-        co_return guard && !m_shutdown;
-    }
-    co_return !m_shutdown;
+    if (!m_scanStarted && !m_shutdown)
+        startScan(false);
+    // Browse partial results immediately, but never prune an unknown saved ID
+    // until every root has answered or the initial deadline has expired.
+    const QPointer<LocalProvider> guard(this);
+    while (guard && !m_shutdown && (!m_initialScanApplied || (allRoots && !ready())))
+        co_await qCoro(this, &Provider::contentChanged);
+    co_return guard && !m_shutdown;
 }
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList itemIds)
 {
-    if (!co_await ensureScanned())
+    if (!co_await ensureScanned(std::ranges::any_of(itemIds, [this](const auto& id) { return !record(id); })))
         co_return {};
     std::vector<MovieItem> found;
     for (const QString& itemId : itemIds) {

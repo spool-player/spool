@@ -698,7 +698,7 @@ SPOOL_TEST_MAIN("local-provider")
     bool scanned = false;
     QObject::connect(&provider, &Provider::contentChanged, &app, [&scanned] { scanned = true; });
     require(provider.id() == QStringLiteral("local-account"), "the provider is named after its account");
-    require(provider.ready(), "a folder needs no sign-in");
+    require(provider.signedIn() && !provider.ready(), "a folder needs no sign-in while opening");
     require(provider.capabilities()
             == (Provider::Search | Provider::SearchItemTypes | Provider::UserItemState | Provider::PlaybackReporting),
         "a folder searches, remembers state and reports progress");
@@ -709,7 +709,7 @@ SPOOL_TEST_MAIN("local-provider")
 
     // The folder is walked off the GUI thread; the library is announced once known.
     SpoolTests::waitForEvent([&] { return scanned; }, 5000);
-    require(scanned, "the background scan announces the library");
+    require(scanned && provider.ready(), "the background scan announces the library");
 
     Catalog *catalog = provider.catalog();
     const auto libraries = QCoro::waitFor(catalog->fetchLibraries());
@@ -934,8 +934,18 @@ SPOOL_TEST_MAIN("local-provider")
         const auto rows = [&] { return QCoro::waitFor(folders.fetchLatestItems()); };
         waitUntil([&] { return entered.available() && hasTitle(rows(), "Local"); },
             "a stalled share does not hold up another folder");
+        auto lookup = folders.fetchItemsByIds({ "unknown" });
+        const bool held = !lookup.isReady() && !folders.ready();
+        auto *deadline = folders.findChild<QTimer *>("initialFolderDeadline");
+        require(deadline && deadline->isActive() && deadline->interval() == 30000
+                && QMetaObject::invokeMethod(deadline, "timeout"),
+            "expire the initial walk");
+        waitUntil([&] { return lookup.isReady(); }, "unknown IDs settle at the deadline");
+        require(folders.ready() && folders.folderNotice().contains(slow), "a hanging folder counts as missing");
         release.release();
+        require(held, "a slow root can still contain saved queue entries");
         waitUntil([&] { return hasTitle(rows(), "Remote"); }, "share joins the library");
+        require(folders.folderNotice().isEmpty(), "late answer clears missing notice");
         writeMedia(slow + "/New.mkv");
         auto *poll = folders.findChild<QTimer *>("folderPoll");
         require(poll && QMetaObject::invokeMethod(poll, "timeout"), "poll network root");
