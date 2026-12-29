@@ -157,6 +157,7 @@ TestCase {
                                                 nowMs: anchorMs
                                             })
         verify(guide)
+        compare(guide.clockTime(new Date(2026, 0, 1, 21, 45).getTime()), "21:45")
         const rows = findChild(guide, "liveTvGuideRows")
         const nowLine = findChild(guide, "liveTvNowLine")
         verify(rows && nowLine)

@@ -114,6 +114,10 @@ TestCase {
         playerDouble.trickplayAvailable = true
     }
 
+    function test_endTimeUsesShortSystemClock() {
+        verify(/^Ends at [0-9]{2}:[0-9]{2}$/.test(seekBar.endsAtText()))
+    }
+
     function test_timeBubbleAtTrackEnds() {
         seekBar.height = 76
         playerDouble.trickplayAvailable = false
