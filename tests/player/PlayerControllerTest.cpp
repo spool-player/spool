@@ -1112,6 +1112,11 @@ struct PlayerControllerTestAccess {
             "a stop before the start seek lands keeps the resume point and is not watched");
     }
 
+    static size_t segmentCount(const PlayerController& player)
+    {
+        return player.m_session.segments.size();
+    }
+
     static QByteArray mpvProperty(const PlayerController& player, const char *name)
     {
         auto *handle = player.m_mpvLifecycle.handle();
@@ -1510,6 +1515,16 @@ void mediaSegmentsFollowSettledPlayback(const QString& directory, NativeAppWindo
     player.setPaused(false);
     waitUntil([&] { return autoSeekStarted && !player.seeking(); }, "unpause automatically seeks through credits");
     require(player.activeSegmentType().isEmpty(), "automatic skip consumes the active offer");
+
+    // A restart that comes without markers keeps them. Another version of the
+    // film has its own, or none.
+    media.segments.clear();
+    player.play(media, true, true);
+    require(PlayerControllerTestAccess::segmentCount(player) == 4, "a restart keeps the markers");
+    media.mediaSourceId = QStringLiteral("directors-cut");
+    player.play(media, true, true);
+    require(
+        PlayerControllerTestAccess::segmentCount(player) == 0, "another version does not get the first one's markers");
     player.stop();
     player.teardownMpv();
 }

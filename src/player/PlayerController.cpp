@@ -2232,7 +2232,9 @@ void PlayerController::playSession(
         if (generation != m_playGeneration)
             return;
     }
-    auto previousSegments = sameItem ? std::move(m_session.segments) : std::vector<MediaSegment>();
+    // Another version of the film has markers of its own, or none.
+    auto previousSegments = sameItem && m_session.mediaSourceId == session.mediaSourceId ? std::move(m_session.segments)
+                                                                                         : std::vector<MediaSegment>();
     m_session = session;
     m_session.report.transition = restartingSession ? QStringLiteral("restart") : QString();
     if (m_session.segments.empty())
