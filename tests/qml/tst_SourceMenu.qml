@@ -80,6 +80,13 @@ TestCase {
         property real upNextRemainingSeconds: 0
         property string chosenQuality: "Original"
         property var versions: []
+        function versionInfo() {
+            return {
+                "sameCut": true,
+                "runtimeTicks": 60000000000,
+                "playActionLabel": "Resume"
+            }
+        }
         function versionRows() {
             return versions
         }
@@ -478,6 +485,44 @@ TestCase {
         press(Qt.Key_Down)
         page.activate()
         compare(plays, [["playItemId", "loft:film", true]])
+    }
+
+    function test_accountAndVersionSections() {
+        openPage(true)
+        app.versions = [
+                    {
+                        "name": "Automatic",
+                        "file": "",
+                        "selected": true
+                    },
+                    {
+                        "name": "A very long file name ending in 4K",
+                        "file": "wide"
+                    }
+                ]
+        try {
+            content.detailItem = Object.assign({}, content.detailItem, {
+                                                   "mediaSources": [
+                                                       {},
+                                                       {}
+                                                   ]
+                                               })
+            tryVerify(() => page.versions.length === 2)
+            compare(page.primaryLabel(), "Resume")
+            openMenu(false)
+            tryVerify(() => page.sourceEntries.some(entry => entry.section))
+            compare(page.sourceEntries.filter(entry => entry.section).length, 1)
+            compare(highlighted(), "den:film")
+            for (let i = 0; i < named.length; ++i)
+                press(Qt.Key_Down)
+            const list = page.sourcePickerList
+            tryVerify(() => list.currentItem && list.currentItem.label === "Automatic")
+            verify(list.currentItem.checked)
+            press(Qt.Key_Down)
+            tryVerify(() => list.currentItem && list.currentItem.labelElide === Text.ElideMiddle)
+        } finally {
+            app.versions = []
+        }
     }
 
     function test_playerVersion() {

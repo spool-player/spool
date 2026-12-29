@@ -154,15 +154,27 @@ FocusScope {
         void Settings.values
         return App.versionRows(pageItemId, false)
     }
-    readonly property var sourceEntries: sourceRows().concat(versions).map(function (row) {
-        return {
-            "itemId": row.itemId,
-            "file": row.file,
-            "selected": row.selected,
-            "label": row.name,
-            "detail": SourceChoices.detail(row)
-        }
-    })
+    readonly property bool mixedSources: chooseSource && versions.length > 0
+    readonly property var sourceEntries: sourceRows().concat(mixedSources ? [
+                                                                                {
+                                                                                    "section": true,
+                                                                                    "name": qsTr("Versions")
+                                                                                }
+                                                                            ] : [], versions).map(function (row) {
+                                                                                return {
+                                                                                    "itemId": row.itemId,
+                                                                                    "section": row.section === true,
+                                                                                    "labelElide": Text.ElideMiddle,
+                                                                                    "file": row.file,
+                                                                                    "selected": row.selected,
+                                                                                    "label": row.name,
+                                                                                    "detail": row.playing ? qsTr(
+                                                                                                                "Playing")
+                                                                                                            + " · " + row.quality :
+                                                                                                            SourceChoices.detail(
+                                                                                                                row)
+                                                                                }
+                                                                            })
 
     // The title's file on this device, or on its way here.
     readonly property var downloadJob: {
@@ -1851,7 +1863,8 @@ FocusScope {
             return Content.episodePlayLabel || qsTr("Play")
         if (versionDetails?.sameCut === false)
             return qsTr("Start from beginning")
-        return canPlayAlbum ? qsTr("Play album") : (item.playActionLabel || qsTr("Play"))
+        return canPlayAlbum ? qsTr("Play album") : (versionDetails?.playActionLabel || item.playActionLabel || qsTr(
+                                                        "Play"))
     }
 
     function runtimeText(ticks) {
@@ -3347,7 +3360,7 @@ FocusScope {
         model: root.sourceEntries
         currentIndex: root.sourcePickerIndex
         edgeEscapeItem: sourceAction
-        title: root.chooseSource ? qsTr("Play from") : qsTr("Choose version")
+        title: root.mixedSources ? qsTr("Accounts") : root.chooseSource ? qsTr("Play from") : qsTr("Choose version")
         // The copy preselected when the menu opened, wherever it moves to.
         checkedFor: function (entry) {
             return Boolean(entry) && (entry.file !== undefined ? entry.selected : entry.itemId

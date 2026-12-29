@@ -933,7 +933,9 @@ Item {
                             // Account for MenuRow's vertical pill insets.
                             return stepperVisible ? Math.max(target, root.dp(48)) + Metrics.scaled(8) : target
                         }
-                        labelElide: menuDialog.dropdown ? Text.ElideMiddle : Text.ElideRight
+                        labelElide: menuDialog.dropdown || root.overlay.menuKind === "version" ? Text.ElideMiddle :
+                                                                                                 Text.ElideRight
+
                         checked: root.overlay.menuItemSelected(index)
                         Accessible.role: Accessible.MenuItem
                         Accessible.name: {
