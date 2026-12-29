@@ -824,6 +824,10 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     // Queued, so a stop that settles at once still reaches a waiter.
     connect(&m_reporter, &PlaybackReporter::stopSettled, this, &PlayerController::playbackStopSettled,
         Qt::QueuedConnection);
+    connect(this, &PlayerController::playbackStopSettled, this, [this](quint64 reportId) {
+        if (m_liveStopReport == reportId)
+            m_liveStopReport = 0;
+    });
     connect(&m_reporter, &PlaybackReporter::stopAccepted, this, &PlayerController::playbackStopAccepted,
         Qt::QueuedConnection);
     connect(&m_reporter, &PlaybackReporter::endedBySource, this, [this](const QVariantMap& issue) {
@@ -3806,7 +3810,11 @@ bool PlayerController::readLanding()
 
 quint64 PlayerController::releaseLiveStream()
 {
-    if (!m_sessionActive || !m_session.live || m_localPlaylist || m_liveStreamReleased)
+    // A dropped stream already sent its stop before the app heard about
+    // the interruption. The next open still needs to wait for that tuner.
+    if (!m_sessionActive || m_liveStreamReleased)
+        return m_liveStopReport;
+    if (!m_session.live || m_localPlaylist)
         return 0;
     qInfo() << "player: releasing the live stream before the next channel";
     ++m_playGeneration;
@@ -3816,7 +3824,7 @@ quint64 PlayerController::releaseLiveStream()
     m_uiPositionTimer.stop();
     m_seekWatchdogTimer.stop();
     m_networkTimer.stop();
-    const quint64 reportId = m_reporter.stop(
+    m_liveStopReport = m_reporter.stop(
         playbackPositionTicks(m_positionTracker.confirmedPosition()), false, effectivePlaybackSpeed());
     // It may still wait for its core.
     m_mpvPreparationContinuation = {};
@@ -3824,7 +3832,7 @@ quint64 PlayerController::releaseLiveStream()
     // as the channel dropping.
     if (m_mpvLifecycle.handle())
         teardownMpv(MpvCore::Retirement::Replace);
-    return reportId;
+    return m_liveStopReport;
 }
 
 bool PlayerController::watchedOnStop(bool explicitStop, bool failed) const
@@ -4874,6 +4882,8 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     else if (m_localEntryId >= 0)
         emit localEntryEnded(QString::number(m_localEntryId), positionTicks, reachedEnd);
 
+    if (session.live && reportId)
+        m_liveStopReport = reportId;
     resetPlaybackUiState();
     restoreSessionMute();
     m_window->clearOverlay();

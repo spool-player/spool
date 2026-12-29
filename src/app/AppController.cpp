@@ -282,7 +282,7 @@ AppController::AppController(
             [this](const MovieItem& channel, bool pressed) { playChannel(channel, pressed); },
             // The channel presses came after whatever else is on its way.
             [this](const QString& from) {
-                if (!playbackStarting() || m_attempt->itemId == from)
+                if (!playbackStarting() || (m_attempt->itemId == from && !reconnectingLive()))
                     return;
                 cancelPendingPlaybackRequests();
                 m_group->press();
@@ -714,49 +714,12 @@ AppController::AppController(
                 m_retryPositionTicks = positionTicks;
             if (!m_activePlaybackLive)
                 prepareRetryAttempt(positionTicks);
-            // A dropped live stream is rejoined at once if it had been
-            // playing, and after a growing pause a few times if it keeps
-            // dropping straight away, so a dead tuner cannot spin forever.
-            int delayMs = 0;
-            if (m_activePlaybackLive && !inGroup()) {
-                m_liveReconnects = resumable ? 0 : m_liveReconnects + 1;
-                if (m_liveReconnects > kLiveReconnectAttempts) {
-                    m_liveReconnects = 0;
-                    streamFailed(tr("The channel stopped broadcasting. Try again in a moment."));
-                    return;
-                }
-                delayMs = m_liveReconnects * 2000;
-                resumable = true;
-            }
-            if (!resumable || inGroup()) {
+            if ((!resumable && !m_activePlaybackLive) || inGroup()) {
                 streamFailed(QStringLiteral("stream_broken"));
                 return;
             }
-            const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
-            setPlaybackTransition(true);
-            setPlaybackRetrying(true);
-            continueAttempt(QStringLiteral("Reconnecting…"));
-            auto reconnect = [this, resumeItem, retryMute, paused] {
-                Async::runScoped(
-                    this, startPlayback(resumeItem, paused, false, PlayStart::Rejoin, retryMute), []() {},
-                    [this](const std::exception_ptr& error) { startFailed(error); }, "interrupted playback resume");
-            };
-            if (delayMs == 0) {
-                reconnect();
-                return;
-            }
-            // Stop, Back or another play while it waits retires the attempt.
-            const RequestGeneration::Token current = m_playbackLoadGeneration.current();
-            QTimer::singleShot(delayMs, this, [this, itemId, reconnect, current] {
-                if (!m_playbackLoadGeneration.isCurrent(current))
-                    return;
-                if (m_activePlaybackItem.id != itemId || m_player->sessionActive() || inGroup()) {
-                    setPlaybackRetrying(false);
-                    endAttempt();
-                    return;
-                }
-                reconnect();
-            });
+            reconnectPlayback(
+                PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks), paused, retryMute, resumable);
         });
     // The device has just shown it cannot sustain the picture it was asked
     // for. Move down one rung and say so plainly; the setting persists, so
@@ -811,7 +774,7 @@ AppController::AppController(
     // The mini bar leaves the page and Stop usable until the attempt ends.
     m_playbackTransitionTimer.setSingleShot(true);
     connect(&m_playbackTransitionTimer, &QTimer::timeout, this, [this] {
-        if (m_playerMinimized && playbackStarting())
+        if ((m_playerMinimized || reconnectingLive()) && playbackStarting())
             m_playbackTransitionTimer.start(); // looks again
         else
             setPlaybackTransition(false);
@@ -2438,6 +2401,50 @@ void AppController::playQueueCurrent()
         []() {}, [this](const std::exception_ptr& error) { startFailed(error); }, "playback startup");
 }
 
+void AppController::reconnectPlayback(MovieItem item, bool paused, std::optional<bool> mute, bool immediate)
+{
+    // A stable stream earns an immediate rejoin. A refusal, timeout or
+    // another quick drop spends one of the same three delayed tries.
+    const bool live = m_activePlaybackLive;
+    if (live) {
+        if (m_liveTv->stepping())
+            return;
+        m_liveReconnects = immediate ? 0 : m_liveReconnects + 1;
+        if (m_liveReconnects > kLiveReconnectAttempts) {
+            streamFailed(tr("The channel stopped broadcasting. Try again in a moment."));
+            return;
+        }
+    }
+    setPlaybackTransition(true);
+    setPlaybackRetrying(true);
+    continueAttempt(tr("Reconnecting…"));
+    auto reconnect = [this, item, paused, mute, live] {
+        Async::runScoped(
+            this, startPlayback(item, paused, false, PlayStart::Rejoin, mute), []() {},
+            [this, item, paused, mute, live](const std::exception_ptr& error) {
+                if (live && !inGroup())
+                    reconnectPlayback(item, paused, mute, false);
+                else
+                    startFailed(error);
+            },
+            "interrupted playback resume");
+    };
+    if (immediate)
+        return reconnect();
+    // Stop, Back or another play while it waits retires the attempt.
+    const auto current = m_playbackLoadGeneration.current();
+    QTimer::singleShot(m_liveReconnects * 2000, this, [this, id = item.id, reconnect, current] {
+        if (!m_playbackLoadGeneration.isCurrent(current))
+            return;
+        if (m_activePlaybackItem.id != id || m_player->sessionActive() || inGroup()) {
+            setPlaybackRetrying(false);
+            endAttempt();
+            return;
+        }
+        reconnect();
+    });
+}
+
 QCoro::Task<void> AppController::releaseLiveStream()
 {
     if (!m_player)
@@ -2577,6 +2584,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     if (!forceTranscode)
         m_codecFallbackAttempted = false;
     if (start == PlayStart::Fresh) {
+        m_liveReconnects = 0;
         m_retryStart = PlayStart::Fresh;
         if (std::exchange(m_loweredForBuffering, false)) {
             m_quality->setOverride(0, 0);

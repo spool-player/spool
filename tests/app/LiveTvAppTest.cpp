@@ -30,6 +30,15 @@ struct LiveTvAppTestAccess {
         player.m_session.itemId = channel.id;
         player.m_session.live = true;
     }
+    static void ended(
+        AppController& app, PlayerController& player, const MovieItem& channel, const PlaybackSession& session)
+    {
+        playing(app, player, channel);
+        player.m_session = session;
+        player.m_reporter.hold(session);
+        player.stopProgressReporting(false, false);
+        emit player.playbackInterrupted(channel.id, 0, true, std::nullopt, false);
+    }
     static void dropped(AppController& app, PlayerController& player, const MovieItem& channel)
     {
         playing(app, player, channel);
@@ -79,6 +88,7 @@ public:
 export function createSource(configuration, host) {
     const now = Date.now();
     let resolves = 0;
+    let timeout = false;
     let sessions = 0;
     const log = [];
     const streams = new Map();
@@ -113,6 +123,10 @@ export function createSource(configuration, host) {
             log.push('open ' + args.itemId + (streams.size ? ' while a stream is open' : ''));
             if (items[args.itemId].type !== 'TvChannel')
                 throw new Error('playback_unavailable');
+            if (timeout) {
+                timeout = false;
+                throw new Error('operation_timeout');
+            }
             if (!(args.itemId in opening))
                 throw new Error('tuner_unavailable');
             return host.delay(opening[args.itemId]).then(function() {
@@ -121,11 +135,17 @@ export function createSource(configuration, host) {
                 return {url: 'https://live.invalid/' + args.itemId, live: true, playSessionId: playSessionId};
             });
         },
-        report(args) {
-            if (args.event === 'stop' && streams.delete(args.playSessionId))
-                log.push('close ' + args.itemId);
-            return {};
+        report(args, host) {
+            if (args.event !== 'stop')
+                return {};
+            return host.delay(700).then(function() {
+                if (streams.delete(args.playSessionId))
+                    log.push('close ' + args.itemId);
+                return {};
+            });
         },
+        timeoutOnce() { timeout = true; return {}; },
+        hold() { streams.set("held", "one"); return {}; },
         stats() { return {resolves: resolves, log: log, streams: streams.size}; }
     };
 }
@@ -241,21 +261,49 @@ void slowOpensAreNotCutOff(Fixture& f)
     waitUntil([&] { return !f.app->property("busy").toBool(); }, "the next channel's own failure ends");
 }
 
+void rejoinWaitsForStop(Fixture& f)
+{
+    const MovieItem one = f.item(f.live, "one");
+    QCoro::waitFor(f.hub->call(f.live, QStringLiteral("hold")));
+    PlaybackSession session;
+    session.itemId = one.id;
+    session.itemType = one.itemType;
+    session.live = true;
+    session.playSessionId = QStringLiteral("held");
+    const qsizetype from = f.log().size();
+    Access::ended(*f.app, *f.player, one, session);
+    waitUntil([&] { return f.log(from).size() >= 2; }, "the stop and the rejoin both arrive");
+    require(f.log(from) == QStringList { "close one", "open one" }, "rejoin waits for the old tuner");
+    f.app->stopPlayback();
+}
+
 // A dropped channel is rejoined after a pause, unless Stop or Back came in
 // the meantime: then nothing tunes, and no tuner is taken, after the user left.
 void reconnectHonoursStop(Fixture& f)
 {
     const MovieItem channel = f.item(f.live, "one");
     const int before = f.resolves();
+    QCoro::waitFor(f.hub->call(f.live, QStringLiteral("timeoutOnce")));
     Access::dropped(*f.app, *f.player, channel);
-    require(f.app->property("busy").toBool(), "the dropped channel says it is reconnecting");
+    require(f.app->property("busy").toBool() && f.app->reconnectingLive()
+            && f.app->property("busyText").toString() == AppController::tr("Reconnecting…"),
+        "the dropped channel says it is reconnecting");
     waitUntil([&] { return f.resolves() == before + 1; }, "a dropped channel is tuned again after a pause");
     waitUntil([&] { return !f.app->property("busy").toBool(); }, "the failed reconnect ends");
 
+    require(f.resolves() == before + 3, "timed out and refused live opens exhaust the same three tries as quick drops");
     Access::dropped(*f.app, *f.player, channel);
     f.player->stopWithReason(QStringLiteral("user"));
     turn(3000);
-    require(f.resolves() == before + 1, "after Stop, the pending reconnect gives up");
+    require(f.resolves() == before + 3, "after Stop, the pending reconnect gives up");
+
+    f.app->liveTv()->notePlaying(channel);
+    Access::dropped(*f.app, *f.player, channel);
+    f.remote("channelUp");
+    require(!f.app->reconnectingLive(), "a step cancels the rejoin immediately");
+    waitUntil([&] { return f.resolves() == before + 4; }, "the next channel is tried");
+    require(f.log().last() == "open two", "only the new channel opens after the step");
+    waitUntil([&] { return !f.app->property("busy").toBool(); }, "a manual tune still fails at once");
 }
 
 // A server's channel up or down changes a channel that is playing and
@@ -370,6 +418,7 @@ SPOOL_TEST_MAIN("live-tv-app")
     movieMidOpenClosesTheChannel(fixture);
     slowOpensAreNotCutOff(fixture);
     stopDropsGatheringPresses(fixture);
+    rejoinWaitsForStop(fixture);
     reconnectHonoursStop(fixture);
     remoteZapsOnlyLivePlayback(fixture);
     pressedChannelsExplainThemselves(fixture);

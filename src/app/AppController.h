@@ -76,6 +76,7 @@ class AppController final : public QObject {
     Q_PROPERTY(bool playbackTransition MEMBER m_playbackTransition NOTIFY playbackTransitionChanged)
     Q_PROPERTY(QString playbackRetryMessage READ playbackRetryMessage NOTIFY playbackRetryMessageChanged)
     Q_PROPERTY(bool playbackRetrying READ playbackRetrying NOTIFY playbackRetryingChanged)
+    Q_PROPERTY(bool reconnectingLive READ reconnectingLive NOTIFY playbackRetryingChanged)
     Q_PROPERTY(bool hasOneShotFiles READ hasOneShotFiles NOTIFY localFilesChanged)
     Q_PROPERTY(QString busyText MEMBER m_busyText NOTIFY busyChanged)
     Q_PROPERTY(QString errorText MEMBER m_errorText NOTIFY errorTextChanged)
@@ -238,6 +239,10 @@ public:
     bool playbackRetrying() const
     {
         return m_playbackRetrying;
+    }
+    bool reconnectingLive() const
+    {
+        return m_activePlaybackLive && m_playbackRetrying;
     }
     Q_INVOKABLE void stepLocalPlaybackQueue(int direction);
     Q_INVOKABLE void playQueueNext();
@@ -430,6 +435,7 @@ private:
     void beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
     void refreshBrowse();
     // Lets the playing live channel go and waits for its stream to close.
+    void reconnectPlayback(MovieItem item, bool paused, std::optional<bool> mute, bool immediate);
     QCoro::Task<void> releaseLiveStream();
     enum class PlayStart {
         Fresh, // a title, with the tracks its series remembers
