@@ -10,7 +10,6 @@
 #include "../../common/StorageSpace.h"
 #include "../../common/VariantUtils.h"
 #include "../../platform/PlatformPaths.h"
-#include <QCollator>
 #include <QCoroSignal>
 #include <QCryptographicHash>
 #include <QDir>
@@ -68,6 +67,38 @@ namespace {
         static const QSet<QString> suffixes { QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("ogg"),
             QStringLiteral("opus"), QStringLiteral("m4a"), QStringLiteral("wav"), QStringLiteral("aac") };
         return suffixes;
+    }
+
+    // Qt's POSIX collator has no numeric mode. Compare runs of digits by
+    // magnitude so that both "2 Intro" and "Track 2" precede track 10.
+    bool trackNameLess(QStringView a, QStringView b)
+    {
+        const auto number = [](QStringView& name) {
+            qsizetype length = 0;
+            while (length < name.size() && name[length].isDigit())
+                ++length;
+            auto digits = name.first(length);
+            name = name.sliced(length);
+            while (digits.startsWith(u'0'))
+                digits = digits.sliced(1);
+            return digits;
+        };
+        while (!a.isEmpty() && !b.isEmpty()) {
+            if (a.front().isDigit() && b.front().isDigit()) {
+                const auto left = number(a);
+                const auto right = number(b);
+                if (left.size() != right.size())
+                    return left.size() < right.size();
+                if (left != right)
+                    return left < right;
+                continue;
+            }
+            if (a.front().toCaseFolded() != b.front().toCaseFolded())
+                return a.front().toCaseFolded() < b.front().toCaseFolded();
+            a = a.sliced(1);
+            b = b.sliced(1);
+        }
+        return a.size() < b.size();
     }
 
     bool titleLess(const MovieItem& left, const MovieItem& right)
@@ -1187,11 +1218,8 @@ std::vector<const LocalProvider::Record *> LocalProvider::children(const QString
         for (const auto& entry : m_records)
             if (entry.item.albumId == id)
                 rows.push_back(&entry);
-        QCollator names { QLocale(QLocale::English) };
-        names.setNumericMode(true);
-        names.setCaseSensitivity(Qt::CaseInsensitive);
         std::stable_sort(rows.begin(), rows.end(),
-            [&names](const Record *a, const Record *b) { return names.compare(a->item.title, b->item.title) < 0; });
+            [](const Record *a, const Record *b) { return trackNameLess(a->item.title, b->item.title); });
         return rows;
     }
     for (const auto& entry : m_records) {
