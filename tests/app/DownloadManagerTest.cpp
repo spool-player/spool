@@ -735,6 +735,21 @@ export function createSource(config, sourceHost) {
         require(questions == 2 && opened == 3, "unsafe links never reach the browser");
     }
 #endif
+#ifdef Q_OS_TVOS
+    {
+        // televisionFolders() has no removable storage on tvOS.
+        DownloadManager downloads(&hub, root.path());
+        require(!DownloadManager::supported() && !downloads.available() && !downloads.canChooseFolder()
+                && !downloads.askDestination() && DownloadManager::destinationChoices().isEmpty(),
+            "Apple TV offers no download folder");
+        const auto options = hub.downloadOptions(movie);
+        require(!options.isEmpty(), "the source offers a movie to download");
+        downloads.start(movie, options.front().toMap());
+        require(downloads.empty() && !QFile::exists(root.filePath("downloads.json")),
+            "Apple TV refuses the transfer without creating a download list");
+        return 0;
+    }
+#endif
     reclaimedDownloads(hub, movie);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Selectable);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Private);
@@ -1563,10 +1578,18 @@ export function createSource(config, sourceHost) {
         downloads.clearFinished();
 
         toasts.clear();
+        // Hold the queue until both followers are in it. The oversized
+        // download can fail as soon as its provider replies.
+        downloads.setMetered(true);
         const QString running = begin("queue-away-3");
+        downloads.downloadNow(field(running, "id").toString());
         waitUntil([&] { return field(running, "received").toLongLong() == 64; }, "a transfer runs");
         const QString oversized = begin("resume-no-space");
         const QStringList behind { begin("queue-away-4"), begin("queue-away-5") };
+        require(field(oversized, "state") == "queued" && field(behind[0], "state") == "queued"
+                && field(behind[1], "state") == "queued",
+            "all three downloads wait before the space check");
+        downloads.setMetered(false);
         waitUntil([&] { return field(oversized, "state") == "failed"; }, "a download that cannot fit fails");
         require(field(running, "state") == "downloading" && field(behind[0], "state") == "paused"
                 && field(behind[1], "state") == "paused",

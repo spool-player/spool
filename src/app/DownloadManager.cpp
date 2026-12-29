@@ -1929,6 +1929,9 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
             || (job->plan.size > 0 && job->received != job->plan.size)
             || (job->responseEnd >= 0 && job->received != job->responseEnd + 1))
             finish(job, tr("The server returned an incomplete file. Resume to try again."), job->received > 0);
+        // The last buffered bytes can be the first write to hit ENOSPC.
+        else if (!job->file.flush())
+            writeFailed(job);
         else
             finish(job);
     });
@@ -2139,7 +2142,7 @@ void DownloadManager::stopForSpace(const std::shared_ptr<Job>& job, qint64 neede
         if (!guard)
             return;
     }
-    if (available < 0) {
+    if (available < 0 || needed == 0) {
         finish(job, tr("Not enough space in the download folder."), true, paused);
         return;
     }
@@ -2213,8 +2216,6 @@ void DownloadManager::finish(
     if (job->error.isEmpty() && !job->temporary.isEmpty()) {
         if (job->wrongContainer())
             job->error = tr("The provider did not offer an approved complete media file.");
-        if (!job->file.flush())
-            job->error = tr("Could not finish writing the media file.");
         job->file.close();
         if (job->file.error() != QFileDevice::NoError && job->error.isEmpty())
             job->error = tr("Could not close the downloaded media file safely.");
