@@ -67,7 +67,11 @@ public:
     qint64 lastTransferProgressMs() const;
     QString destination() const
     {
-        return m_destination;
+        return checkingDestination() ? m_selecting : m_destination;
+    }
+    bool checkingDestination() const
+    {
+        return !m_selecting.isEmpty();
     }
     QVariantList libraryFiles() const;
     bool supported() const;
@@ -187,6 +191,7 @@ private:
     };
     QFuture<Mount> inspectMount(const QString& folder, bool choose = false) const;
     QCoro::Task<void> selectFolder(QString path);
+    bool saveDestination(const QString& path);
     QCoro::Task<void> refreshDrive(QString folder);
     bool needsProbe(const QString& folder) const;
     bool driveConnected(const QString& folder);
@@ -289,6 +294,7 @@ private:
     QSet<QString> m_checkingDrives;
     QSet<QString> m_away;
     QString m_selecting;
+    QSet<QString> m_folderChecks;
     // The last save has to wait for another window.
     bool m_busy = false;
     QString m_destination;

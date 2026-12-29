@@ -876,7 +876,8 @@ export function createSource(config, sourceHost) {
             {
                 DownloadManager manager(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
                 manager.setDestination(QUrl::fromLocalFile(link));
-                waitUntil([&] { return manager.destination() == link; }, "choose the link");
+                waitUntil(
+                    [&] { return !manager.checkingDestination() && manager.destination() == link; }, "choose the link");
                 const auto saved = QJsonDocument::fromJson(readFile(ledger + "/downloads.json")).object();
                 require(saved.value("mounts").toObject().value(link) == QStorageInfo(target).rootPath(),
                     "remember the link target's mount, not the link's parent");
@@ -913,6 +914,45 @@ export function createSource(config, sourceHost) {
     }
 #endif
     if (!DownloadManager::mobile()) {
+        static QSemaphore gate;
+        static std::atomic_bool block;
+        static bool allow;
+        const auto volume = [](const QString&) {
+            if (block.exchange(false))
+                gate.acquire();
+            DownloadVolume result { allow, "ext4" };
+            result.mountPoint = "/";
+            return result;
+        };
+        for (const bool accept : { true, false }) {
+            allow = accept;
+            block = true;
+            const auto folder = root.filePath(accept ? "chosen" : "refused");
+            const auto item = hub.scoped(account, accept ? "chosen-now" : "refused-now");
+            DownloadManager manager(
+                &hub, folder + "-ledger", nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+            const auto previous = manager.destination();
+            const auto before = downloadFiles(previous);
+            manager.setDestination(QUrl::fromLocalFile(folder));
+            manager.start(item, hub.downloadOptions(item).front().toMap());
+            const bool shown = manager.destination() == folder && manager.freeBytes() == -1;
+            gate.release();
+            require(shown, "show the chosen folder while checking it");
+            waitUntil([&] { return manager.statusFor(item).value("state") == (accept ? "complete" : "failed"); },
+                "settle a download started during selection");
+            require(downloadFiles(previous) == before, "the previous destination receives nothing");
+            if (accept) {
+                const auto files = downloadFiles(folder, { "*.mp4" });
+                require(files.size() == 1 && readFile(QDir(folder).filePath(files.front())) == media,
+                    "download into chosen folder");
+            } else {
+                require(manager.destination() == previous && manager.problem().contains("Plug in")
+                        && !QFileInfo::exists(folder),
+                    "restore the previous choice and report refusal");
+            }
+        }
+    }
+    if (!DownloadManager::mobile()) {
         static QString mount;
         static int disk;
         const auto volume = [](const QString&) {
@@ -931,7 +971,8 @@ export function createSource(config, sourceHost) {
                 DownloadManager manager(
                     &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
                 manager.setDestination(QUrl::fromLocalFile(films));
-                waitUntil([&] { return manager.destination() == films; }, "choose an empty folder");
+                waitUntil([&] { return !manager.checkingDestination() && manager.destination() == films; },
+                    "choose an empty folder");
             }
             mount = folder;
             disk = 1;
@@ -1009,7 +1050,7 @@ export function createSource(config, sourceHost) {
             DownloadManager manager(
                 &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
             manager.setDestination(QUrl::fromLocalFile(films));
-            waitUntil([&] { return manager.destination() == films; }, "choose share");
+            waitUntil([&] { return !manager.checkingDestination() && manager.destination() == films; }, "choose share");
             manager.start(done, hub.downloadOptions(done).front().toMap());
             waitUntil([&] { return manager.statusFor(done).value("state") == "complete"; }, "film on share");
             manager.start(film, hub.downloadOptions(film).front().toMap());
@@ -1074,7 +1115,8 @@ export function createSource(config, sourceHost) {
                 "choosing an unplugged drive never creates a local folder");
             connected = true;
             manager.setDestination(QUrl::fromLocalFile(usb));
-            waitUntil([&] { return manager.destination() == usb; }, "choose USB drive");
+            waitUntil(
+                [&] { return !manager.checkingDestination() && manager.destination() == usb; }, "choose USB drive");
             require(QDir().rmdir(usb), "disconnect the selected drive");
             connected = false;
             const auto film = hub.scoped(account, "resume-usb");
@@ -1197,7 +1239,8 @@ export function createSource(config, sourceHost) {
             DownloadManager chosen(
                 &hub, root.filePath("private"), nullptr, nullptr, DownloadManager::Storage::Selectable);
             chosen.setDestination(QUrl::fromLocalFile(parent + "/Videos/Spool"));
-            waitUntil([&] { return chosen.destination() == parent + "/Videos/Spool"; }, "choose public parent");
+            waitUntil([&] { return !chosen.checkingDestination() && chosen.destination() == parent + "/Videos/Spool"; },
+                "choose public parent");
             require(mode(parent) == 0777 && mode(parent + "/Videos") == 0750 && mode(parent + "/Videos/Spool") == 0750
                     && mode(root.filePath("private")) == 0700,
                 "create download folders within the session mask");
