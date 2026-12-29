@@ -534,7 +534,8 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
          *  get no Latest row (playlists, livetv, boxsets, channels, folders) are not shown. Default 'library';
          *  any other value means 'library'. */
         placement?: 'library' | 'home' }[] }>;
-    browse?: Operation<PageArgs & { parentId?: string; collectionType?: string; recursive?: boolean; genre?: string;
+    browse?: Operation<PageArgs & { parentId?: string; parentType?: 'Playlist' | 'MusicArtist';
+        collectionType?: string; recursive?: boolean; genre?: string;
         studio?: string; sortBy?: SortBy; sortOrder?: 'Ascending' | 'Descending'; filters?: BrowseFilters }, Page>;
     items?: Operation<PageArgs & { ids: string[] }, Page>;
     /** With searchItemTypes, restrict to includeItemTypes then omit excludeItemTypes.

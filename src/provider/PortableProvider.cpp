@@ -854,6 +854,10 @@ QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(BrowseDescriptor 
     case BrowseKind::Playlist:
     case BrowseKind::ArtistAlbums:
         args.insert(QStringLiteral("parentId"), descriptor.id);
+        if (descriptor.kind == BrowseKind::Playlist)
+            args.insert(QStringLiteral("parentType"), QStringLiteral("Playlist"));
+        else if (descriptor.kind == BrowseKind::ArtistAlbums)
+            args.insert(QStringLiteral("parentType"), QStringLiteral("MusicArtist"));
         args.insert(QStringLiteral("recursive"), false);
         break;
     case BrowseKind::SeriesSeasons:
