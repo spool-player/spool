@@ -29,6 +29,13 @@ TestCase {
     }
     QtObject {
         id: app
+        function channelForProgramme(item) {
+            return {
+                movieId: item.channelId,
+                itemType: "TvChannel",
+                playable: true
+            }
+        }
         function playFromModel(model, index, fromStart) {
             testCase.calls.push(["playFromModel", model.name, index, fromStart])
         }
@@ -60,6 +67,9 @@ TestCase {
     }
     QtObject {
         id: sources
+        function userItemStateAvailable(id) {
+            return id === "channel"
+        }
         property bool canDownload: false
         property bool browserDownload: false
         property bool canEdit: false
@@ -165,6 +175,7 @@ TestCase {
         SurfaceFixture.install("Browse", browse)
         SurfaceFixture.install("Libraries", libraries)
         SurfaceFixture.install("App", app)
+        SurfaceFixture.install("LiveTv", app)
         SurfaceFixture.install("CollectionEditing", collectionEditing)
     }
     function init() {
@@ -796,6 +807,37 @@ TestCase {
         menu.context = {}
         menu.rebuildMenu()
         verify(!option("collectionEditor"))
+    }
+
+    function test_channelMenu() {
+        const programme = {
+            movieId: "show",
+            itemType: "TvProgram",
+            playable: true,
+            channelId: "channel"
+        }
+        list.rows = [programme]
+        open(programme, {
+                 model: list,
+                 source: "onNow"
+             })
+        compare(menu.menuOptions.map(o => o.action), ["play", "favorite"])
+        choose("favorite")
+        compare(Array.from(favoriteSpy.signalArguments[0]), ["channel", true])
+        open(programme, {
+                 model: list,
+                 source: "onNow"
+             })
+        choose("play")
+        compare(calls[0].slice(0, 3), ["playFromModel", "list", 0])
+        open({
+                 movieId: "readonly",
+                 itemType: "TvChannel",
+                 playable: true
+             }, {
+                 source: "liveChannels"
+             })
+        compare(menu.menuOptions.map(o => o.action), ["play"])
     }
 
     function test_nonActionableAndUnplayableItems() {

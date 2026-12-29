@@ -27,6 +27,7 @@ FocusScope {
     property bool actionsLoading: false
     property string actionsProblem: ""
     readonly property string containerId: String(context && context.containerId || "")
+    readonly property bool channelContext: context.source === "liveChannels" || context.source === "onNow"
     readonly property bool libraryContext: Boolean(context.library)
     property bool showingHiddenLibraries: false
     readonly property string entryId: String(context && context.entryId || RoutePolicy.entryIdFor(item))
@@ -101,6 +102,10 @@ FocusScope {
     }
 
     function loadProviderActions() {
+        if (channelContext) {
+            refreshMenu()
+            return
+        }
         providerActions = []
         actionsProblem = ""
         actionsLoading = true
@@ -126,6 +131,16 @@ FocusScope {
 
     function seasonTitle() {
         return item && item.seasonNumber > 0 ? qsTr("Season %1").arg(item.seasonNumber) : qsTr("Season")
+    }
+
+    function favoriteOption() {
+        return {
+            action: "favorite",
+            icon: favoriteState ? "favorite" : "favorite_border",
+            label: favoriteState ? qsTr("Remove favourite") : qsTr("Add favourite"),
+            checkable: true,
+            checked: favoriteState
+        }
     }
 
     function rebuildMenu() {
@@ -179,6 +194,18 @@ FocusScope {
             menuOptions = options
             return true
         }
+        if (channelContext) {
+            if (item.playable)
+                options.push({
+                                 action: "play",
+                                 icon: "play_arrow",
+                                 label: qsTr("Play")
+                             })
+            if (actionable && Sources.userItemStateAvailable(itemId))
+                options.push(favoriteOption())
+            menuOptions = options
+            return options.length > 0
+        }
         const playKind = ItemActivation.playKind(item)
         if (playKind) {
             const resumable = ItemTypes.canResume(item)
@@ -227,13 +254,7 @@ FocusScope {
                                  label: qsTr("Go to season"),
                                  checked: false
                              })
-            options.push({
-                             action: "favorite",
-                             icon: favoriteState ? "favorite" : "favorite_border",
-                             label: favoriteState ? qsTr("Remove favourite") : qsTr("Add favourite"),
-                             checkable: true,
-                             checked: favoriteState
-                         })
+            options.push(favoriteOption())
             const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
             const severalEpisodes = itemType === "Season" || itemType === "Series"
             if (Downloads.supported && (queueable || severalEpisodes) && (Downloads.statusFor(itemId, fileItems).id || (
@@ -333,15 +354,17 @@ FocusScope {
 
     function openForItem(nextItem, anchor, nextContext) {
         openedItem = nextItem || ({})
-        ItemState.setMenuItem(openedItem)
-        anchorItem = anchor || null
         context = nextContext || ({})
+        ItemState.setMenuItem(context.source === "onNow" ? LiveTv.channelForProgramme(openedItem) : openedItem)
+        anchorItem = anchor || null
         showingHiddenLibraries = Boolean(context.showHidden)
         providerActions = []
         actionsProblem = ""
         actionsLoading = true
-        if (!rebuildMenu())
+        if (!rebuildMenu()) {
+            ItemState.setMenuItem({})
             return false
+        }
         menuIndex = 0
         backdropArmTimer.stop()
         backdropDismissArmed = !Boolean(context.deferBackdropDismissal)
@@ -370,7 +393,7 @@ FocusScope {
         backdropArmTimer.stop()
         backdropDismissArmed = false
         opened = false
-        if (!libraryContext)
+        if (!libraryContext && !channelContext)
             Sources.cancelItemActions()
         actionsRequest = -1
         providerActions = []
@@ -416,9 +439,9 @@ FocusScope {
             return
         }
         if (action === "play" || action === "playFromStart") {
-            ItemActivation.play(item, entryId, App, context.model, Number(context.index || 0), action
-                                === "playFromStart")
-
+            const target = channelContext ? openedItem : item
+            ItemActivation.play(target, channelContext ? RoutePolicy.entryIdFor(target) : entryId, App, context.model,
+                                Number(context.index || 0), action === "playFromStart")
         } else if (action === "details") {
             const index = RoutePolicy.modelIndexForItemId(context.model, itemId, context.index, entryId)
             const returnRoute = String(context.returnRoute || "home")

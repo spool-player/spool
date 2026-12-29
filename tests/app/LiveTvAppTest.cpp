@@ -3,6 +3,7 @@
 #include "TestWait.h"
 #include "app/AppController.h"
 #include "app/LiveTvController.h"
+#include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "platform/NativeAppWindow.h"
 #include "player/PlayerController.h"
@@ -81,6 +82,7 @@ public:
         QJsonObject manifest = QJsonDocument::fromJson(package.files.value(QStringLiteral("manifest.json"))).object();
         QJsonArray capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
         capabilities.append(QStringLiteral("liveTv"));
+        capabilities.append(QStringLiteral("userState"));
         manifest.insert(QStringLiteral("capabilities"), capabilities);
         package.files.insert(QStringLiteral("manifest.json"), QJsonDocument(manifest).toJson());
         package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
@@ -97,7 +99,7 @@ export function createSource(configuration, host) {
     const nextSheet = new Promise(function(resolve) { nextAsked = resolve; });
     const items = {
         one: {id: 'one', title: 'One', type: 'TvChannel', channelNumber: '1'},
-        two: {id: 'two', title: 'Two', type: 'TvChannel', channelNumber: '12'},
+        two: {id: 'two', title: 'Two', type: 'TvChannel', channelNumber: '12', favorite: true},
         three: {id: 'three', title: 'Three', type: 'TvChannel', channelNumber: '3'},
         slow: {id: 'slow', title: 'Slow', type: 'TvChannel', channelNumber: '4'},
         movie: {id: 'movie', title: 'Movie', type: 'Movie', runtimeTicks: '600000000'},
@@ -107,7 +109,7 @@ export function createSource(configuration, host) {
             startMs: now + 3600000, endMs: now + 7200000}
     };
     return {
-        describe() { return {capabilities: {liveTv: configuration.live === true, reporting: true}}; },
+        describe() { return {capabilities: {liveTv: configuration.live === true, userState: configuration.live === true, reporting: true}}; },
         details(args) {
             const answer = {item: items[args.itemId]};
             // The closed sheet's answer comes only once the next sheet is asked for.
@@ -116,6 +118,7 @@ export function createSource(configuration, host) {
             nextAsked();
             return answer;
         },
+        favorite() { return host.delay(100).then(() => { throw new Error('refused'); }); },
         channels() { return {items: [items.one, items.two], exhausted: true, total: 2}; },
         guideRange() { return {startMs: now - 3600000, endMs: now + 86400000}; },
         resolve(args, host) {
@@ -393,6 +396,36 @@ void pressedChannelsExplainThemselves(Fixture& f)
     QObject::disconnect(retries);
 }
 
+void channelMenuBeforeLineup(Fixture& f)
+{
+    auto *state = f.app->itemState();
+    MovieItem programme;
+    programme.channelId = f.hub->scoped(f.live, QStringLiteral("two"));
+    programme.tunable = true;
+    const auto channel = f.app->liveTv()->channelForProgramme(programme);
+    require(channel.id == programme.channelId && f.hub->userItemStateAvailable(channel.id)
+            && !f.hub->userItemStateAvailable(f.hub->scoped(f.library, QStringLiteral("movie"))),
+        "a channel menu checks its own source");
+    state->setMenuItem(QVariant::fromValue(channel));
+    waitUntil([&] { return state->menuItem().favorite; }, "On now finds a channel already marked on the server");
+    state->setMenuItem({});
+}
+
+void refusedChannelFavorite(Fixture& f)
+{
+    auto *live = f.app->liveTv();
+    live->refresh();
+    waitUntil([&] { return !live->loading() && live->channels()->count() == 2; }, "channels for favourites");
+    auto *state = f.app->itemState();
+    const auto channel = live->channels()->movieAt(0);
+    state->setMenuItem(QVariant::fromValue(channel));
+    state->setFavorite(channel.id, true);
+    require(live->channels()->movieAt(0).favorite, "the channel heart changes before the server answers");
+    waitUntil([&] { return !state->writesPending(); }, "the source refuses the channel heart");
+    require(!live->channels()->movieAt(0).favorite, "a refused channel heart goes back");
+    state->setMenuItem({});
+}
+
 void programmeDetails(Fixture& f)
 {
     auto *live = f.app->liveTv();
@@ -420,6 +453,8 @@ SPOOL_TEST_MAIN("live-tv-app")
 #endif
     QGuiApplication application(argc, argv);
     Fixture fixture;
+    channelMenuBeforeLineup(fixture);
+    refusedChannelFavorite(fixture);
     programmeDetails(fixture);
     tuningFollowsTheItemsOwnAccount(fixture);
     movieMidOpenClosesTheChannel(fixture);

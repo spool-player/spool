@@ -184,6 +184,7 @@ public:
     Q_INVOKABLE void cancelItemActions();
     Q_INVOKABLE void runItemAction(const QString& actionId, const QString& itemId, const QString& itemType,
         const QString& containerId = {}, const QString& entryId = {});
+    Q_INVOKABLE bool userItemStateAvailable(const QString& itemId) const;
     Q_INVOKABLE bool collectionEditingAvailable(const QString& containerId) const;
     // `scope` groups requests that are cancelled together; cancelCollection ends the editor's.
     QCoro::Task<QVariantMap> collectionCall(QString containerId, QString operation, QVariantMap arguments = {},

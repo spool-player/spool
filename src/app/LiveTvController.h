@@ -121,6 +121,7 @@ public:
     Q_INVOKABLE void refreshGuideRangeIfStale();
     // Whether the account a scoped ID belongs to offers Live TV now.
     Q_INVOKABLE bool offers(const QString& scopedId) const;
+    Q_INVOKABLE Spool::MovieItem channelForProgramme(const Spool::MovieItem& programme) const;
     Q_INVOKABLE void refreshOnNow(int limit = 24);
     Q_INVOKABLE void playChannel(int row);
     Q_INVOKABLE void playChannelId(const QString& channelId);

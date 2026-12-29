@@ -1543,6 +1543,12 @@ void SourceHub::runItemAction(const QString& actionId, const QString& itemId, co
         "item action");
 }
 
+bool SourceHub::userItemStateAvailable(const QString& itemId) const
+{
+    const auto *provider = owner(itemId);
+    return provider && accountEnabled(provider->id()) && provider->capabilities().testFlag(Provider::UserItemState);
+}
+
 bool SourceHub::collectionEditingAvailable(const QString& containerId) const
 {
     const auto account = accountOf(containerId);

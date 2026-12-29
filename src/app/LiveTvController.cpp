@@ -353,6 +353,16 @@ void LiveTvController::cancelProgramme()
         m_catalog->cancelRequests(ProgrammeScope);
 }
 
+MovieItem LiveTvController::channelForProgramme(const MovieItem& programme) const
+{
+    const int row = rowOf(m_channels, programme.channelId);
+    if (row >= 0)
+        return m_channels.movieAt(row);
+    MovieItem channel = liveChannelItem(programme);
+    m_ledger->overlay(channel);
+    return channel;
+}
+
 void LiveTvController::refreshOnNow(int limit)
 {
     const RequestGeneration::Token generation = m_onNowGeneration.next();

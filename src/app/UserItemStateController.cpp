@@ -571,6 +571,19 @@ void UserItemStateController::setMenuItem(const QVariant& item)
     else
         m_menuItem.setMovies({ held });
     emit menuItemChanged();
+
+    // On now can supply just the channel ID and name before its lineup has
+    // loaded. The programme's own heart says nothing about the channel.
+    if (m_catalog && held.itemType == QStringLiteral("TvChannel") && held.channelNumber.isEmpty() && !held.id.isEmpty()
+        && !unsaved(held.id)) {
+        Async::runScoped(
+            this, m_catalog->fetchItemDetails(held.id, QStringLiteral("live-tv-menu")),
+            [this, id = held.id](const MovieItem& channel) {
+                if (channel.id == id && menuItem().id == id && !unsaved(id))
+                    m_menuItem.setMovies({ channel });
+            },
+            [](const std::exception_ptr&) {}, "channel menu");
+    }
 }
 
 void UserItemStateController::setFavorite(const QString& itemId, bool favorite)
@@ -621,8 +634,8 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
         m_lostStops.remove(itemId);
 
     // Serialize writes for an item so the server sees the same order as the
-    // client. Manual edits become visible only after the server accepts them;
-    // a failed edit therefore cannot lose resume rows or invent a prior value.
+    // client. A channel menu has the old heart to restore on refusal. Keep
+    // the last confirmed value even across several presses before an answer.
     auto& pending = m_pendingWrites[itemId];
     if (pending.account != account) {
         pending = {};
@@ -630,7 +643,13 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
     }
     pending.requests.enqueue(
         { kind, value, publish, rescued, pending.playbackRevision.current(), reportId, deviceAtMs, std::move(told) });
-    if (pending.requests.size() == 1)
+    const bool first = pending.requests.size() == 1;
+    if (kind == WriteKind::Favorite && menuItem().id == itemId && menuItem().itemType == QStringLiteral("TvChannel")) {
+        if (!pending.confirmedChannelFavorite)
+            pending.confirmedChannelFavorite = menuItem().favorite;
+        keep(itemId, { .favorite = value != 0 });
+    }
+    if (first)
         startNextWrite(itemId);
 }
 
@@ -678,6 +697,18 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     const bool publish = write.publish && (write.kind == WriteKind::Favorite || revisionCurrent);
     pending->requests.dequeue();
     const bool more = !pending->requests.isEmpty();
+    const bool channel = write.kind == WriteKind::Favorite && pending->confirmedChannelFavorite.has_value();
+    std::optional<bool> restore;
+    if (channel) {
+        if (!error)
+            pending->confirmedChannelFavorite = write.value != 0;
+        if (std::none_of(pending->requests.cbegin(), pending->requests.cend(),
+                [](const PendingWrite& next) { return next.kind == WriteKind::Favorite; })) {
+            if (error)
+                restore = pending->confirmedChannelFavorite;
+            pending->confirmedChannelFavorite.reset();
+        }
+    }
     const bool edited = std::any_of(pending->requests.cbegin(), pending->requests.cend(),
         [](const PendingWrite& next) { return next.kind != WriteKind::Favorite; });
     if (!more)
@@ -693,6 +724,8 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
         // The play is kept, to be told later.
         m_unacceptedStops.insert(itemId, write.reportId);
     } else if (error) {
+        if (restore)
+            keep(itemId, { .favorite = restore });
         if (write.reportId && revisionCurrent)
             emit playSuperseded(itemId);
         // Roll back an optimistic completion write that the server rejected so a
@@ -701,7 +734,7 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
             keep(itemId, { .played = false });
         if (!write.rescued)
             emit errorOccurred(exceptionMessage(error));
-    } else if (publish) {
+    } else if (publish && !channel) {
         if (write.kind == WriteKind::Favorite) {
             keep(itemId, { .favorite = write.value != 0 });
         } else {

@@ -19,6 +19,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace Spool {
 
@@ -143,6 +144,7 @@ private:
     struct ItemWrites {
         QString account;
         QQueue<PendingWrite> requests;
+        std::optional<bool> confirmedChannelFavorite;
         RequestGeneration playbackRevision;
         quint64 attempt = 0;
     };
