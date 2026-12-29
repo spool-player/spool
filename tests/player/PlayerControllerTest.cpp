@@ -2467,6 +2467,19 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
     require(failure.contains(QStringLiteral("proxy")) && !failure.contains(QStringLiteral("private")),
         "an unsupported proxy stops the play without disclosing credentials");
 
+    failure.clear();
+    bool refused = false;
+    QObject::connect(&player, &PlayerController::localFilesLoaded, &player,
+        [&](const QList<QUrl>&, const QStringList& rejected, bool opening) {
+            refused = !opening && !rejected.isEmpty();
+        });
+    player.playLocalFiles({ QUrl(audioSession(directory, QStringLiteral("playing"), 10).url) });
+    waitUntil([&] { return player.fileLoaded(); }, "the local film plays");
+    require(player.appendLocalFiles({ routes->film }), "the link joins the pending edits");
+    waitUntil([&] { return refused || !player.sessionActive(); }, "the proxy refuses the link");
+    require(refused && player.fileLoaded() && failure.isEmpty(), "the running film survives a refused link");
+    player.stop();
+
     const auto plays = [&](const char *reason) {
         failure.clear();
         player.play(session);
@@ -5735,7 +5748,6 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
-    systemProxyForFilm(directory.path(), window);
     untrustedFilm(directory.path(), window);
     PlayerControllerTestAccess::interruptedAudio(window);
     PlayerControllerTestAccess::androidVideoFocus(window);
@@ -5806,6 +5818,7 @@ SPOOL_TEST_MAIN("player-controller")
     QObject::connect(&window, &QQuickWindow::frameSwapped, &window, [&] { ++swaps; }, Qt::DirectConnection);
     window.show();
     waitUntil([&] { return swaps.load() > 0; }, "native player fixture presents its real first frame");
+    systemProxyForFilm(directory.path(), window);
     {
         PlayerController music(&window, nullptr, nullptr, {});
         music.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });

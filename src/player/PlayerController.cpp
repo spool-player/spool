@@ -2567,8 +2567,11 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
                 endpoint.setPort(proxy.port());
                 if ((!socks && proxy.type() != QNetworkProxy::HttpProxy
                         && proxy.type() != QNetworkProxy::HttpCachingProxy)
-                    || !endpoint.isValid() || endpoint.host().isEmpty() || !proxy.port())
+                    || !endpoint.isValid() || endpoint.host().isEmpty() || !proxy.port()) {
+                    if (m_localPlaylist && !m_playlistEdits.isEmpty() && !m_playlistEdits.first().opening)
+                        return playlistEditAnswered(false);
                     return failLoad(tr("Playback needs an HTTP or SOCKS5 proxy that does not require a password."));
+                }
                 // Keep the option on this entry. A playlist may mix direct and proxied files.
                 if (command.size() == 3)
                     command.append("-1");

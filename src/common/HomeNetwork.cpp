@@ -56,8 +56,12 @@ namespace {
             || address.isInSubnet(QHostAddress(QHostAddress::AnyIPv4), 8);
     }
 
+    struct ProxyDecision {
+        QNetworkProxy proxy;
+        bool authenticated = false;
+    };
     struct Route {
-        QFuture<QNetworkProxy> proxy;
+        QFuture<ProxyDecision> proxy;
         QDeadlineTimer until;
     };
     QHash<QUrl, Route> routes;
@@ -95,7 +99,7 @@ bool environmentProxy(const QUrl& url)
                   : !qEnvironmentVariableIsEmpty("http_proxy"));
 }
 
-static QFuture<QNetworkProxy> proxyFor(const QUrl& url)
+static QFuture<ProxyDecision> proxyFor(const QUrl& url)
 {
     QMutexLocker locker(&mutex);
     const auto known = routes.constFind(url);
@@ -105,9 +109,12 @@ static QFuture<QNetworkProxy> proxyFor(const QUrl& url)
         const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
         const auto proxy = proxies.value(0, QNetworkProxy::NoProxy);
         QMutexLocker lock(&mutex);
-        if (revision != network || !proxy.user().isEmpty() || !proxy.password().isEmpty())
-            return QNetworkProxy(QNetworkProxy::DefaultProxy);
-        return proxy;
+        if (revision != network)
+            return ProxyDecision {};
+        // Qt can still use a named proxy for pictures. Never cache credentials.
+        if (!proxy.user().isEmpty() || !proxy.password().isEmpty())
+            return ProxyDecision { QNetworkProxy(proxy.type()), true };
+        return ProxyDecision { proxy };
     });
     if (routes.size() >= 256)
         routes.clear();
@@ -122,14 +129,15 @@ void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetwor
     QMutexLocker locker(&mutex);
     const auto revision = network;
     locker.unlock();
-    whenReady(proxyFor(url), context, [url, context, revision, found = std::move(found)](const QNetworkProxy& proxy) {
-        QMutexLocker lock(&mutex);
-        const bool changed = revision != network;
-        lock.unlock();
-        if (changed)
-            return playbackProxy(url, context, found);
-        found(proxy);
-    });
+    whenReady(
+        proxyFor(url), context, [url, context, revision, found = std::move(found)](const ProxyDecision& decision) {
+            QMutexLocker lock(&mutex);
+            const bool changed = revision != network;
+            lock.unlock();
+            if (changed)
+                return playbackProxy(url, context, found);
+            found(decision.authenticated ? QNetworkProxy(QNetworkProxy::DefaultProxy) : decision.proxy);
+        });
 }
 
 static QFuture<Place> resolve(const QUrl& url, const QNetworkProxy& proxy)
@@ -189,11 +197,11 @@ QFuture<Place> locate(const QUrl& url)
         return QtFuture::makeReadyValueFuture(Place::Elsewhere);
     const auto route = proxyFor(url);
     if (route.isFinished())
-        return resolve(url, route.result());
+        return resolve(url, route.result().proxy);
     auto request = std::make_shared<QPromise<Place>>();
     request->start();
-    whenReady(route, qApp, [request, url](const QNetworkProxy& proxy) {
-        whenReady(resolve(url, proxy), qApp, [request](Place place) {
+    whenReady(route, qApp, [request, url](const ProxyDecision& decision) {
+        whenReady(resolve(url, decision.proxy), qApp, [request](Place place) {
             request->addResult(place);
             request->finish();
         });

@@ -243,6 +243,9 @@ try {
     require(mayFetch("http://films.test/a.png") && mayFetch("http://router.evil.test/a.png")
             && place("http://films.test/a") == Place::Elsewhere && asked.isEmpty(),
         "no name is looked up beside a proxy");
+    QNetworkProxy::setApplicationProxy({ QNetworkProxy::HttpProxy, "127.0.0.1", 9, "viewer" });
+    require(mayFetch("http://films.test/other.png") && asked.isEmpty(),
+        "Qt can fetch a picture through a proxy with a user name");
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     qputenv("ALL_PROXY", "socks5h://127.0.0.1:9");
     require(!mayFetch("http://nas-proxy.test/a.png") && !asked.isEmpty(),
