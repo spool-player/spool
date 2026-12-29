@@ -162,6 +162,7 @@ PlatformApplicationServices::PlatformApplicationServices(
     QGuiApplication& application, NativeAppWindow& window, ApplicationHooks& hooks, RouterController& router)
     : m_platform(std::make_unique<PlatformData>(application, window, hooks, router))
 {
+    router.recoverIfRequested(QStringLiteral("memoryReclaim"));
 }
 
 PlatformApplicationServices::~PlatformApplicationServices() = default;
@@ -234,10 +235,7 @@ void PlatformApplicationServices::start()
             }
         });
     QObject::connect(m_platform->window, &NativeAppWindow::platformCloseRequested, m_platform->application,
-        [platform = m_platform.get()] {
-            platform->router->requestRecoveryOnNextLaunch(QStringLiteral("shellClose"));
-            platform->application->quit();
-        });
+        [platform = m_platform.get()] { platform->application->quit(); });
     // frameSwapped fires on the render thread: queue the first one to the GUI
     // thread, then drop the connection so later frames post nothing.
     QObject::connect(
