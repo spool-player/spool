@@ -1106,11 +1106,11 @@ KeyRouter {
             return
         }
         if (action === "guide" && ProviderCapabilities.liveTv) {
-            if (minimizePlayback(true)) {
-                if (chromeRoute === "liveTv" && activePage?.tab === "guide")
-                    return
-            } else {
+            if (!minimizePlayback(true))
                 exitPlaybackForRemoteNavigation("remote-guide")
+            if (chromeRoute === "liveTv" && activePage?.showGuide) {
+                activePage.showGuide()
+                return
             }
             pushRoute("liveTv", {
                           "tab": "guide"
@@ -1299,8 +1299,7 @@ KeyRouter {
             }
             return true
         }
-        if (miniPlayer.localMinimized && miniPlayer.liveVideo && chromeRoute === "liveTv" && activePage?.tab
-                === "guide") {
+        if (miniPlayer.localMinimized && miniPlayer.liveVideo && chromeRoute === "liveTv") {
             if (!pageAsked && routeStack.back())
                 return true
             miniPlayer.expand()
@@ -1328,6 +1327,8 @@ KeyRouter {
     function openContextMenu() {
         if (navigationTarget !== routeStack)
             return false
+        if (activePage?.channelMenu)
+            return activePage.channelMenu()
         return routeStack.longPress()
     }
 

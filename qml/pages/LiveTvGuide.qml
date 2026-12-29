@@ -15,6 +15,9 @@ FocusScope {
     objectName: "liveTvGuide"
     property var channels
     property var guideModel
+    signal channelMenuRequested(int index, Item anchor)
+    property bool channelFocused: false
+    readonly property Item channelAnchor: rows.currentItem ? rows.currentItem.channelCell : null
     signal escapeUp
     signal programmeRequested(var programme, var channel)
     readonly property bool choosingDay: picker.visible
@@ -51,6 +54,16 @@ FocusScope {
                                                                                                                             windowStartMs)) :
                                                                                             ({})
     property int guideRevision: 0
+    property int channelRevision: 0
+    Connections {
+        target: root.channels
+        function onDataChanged() {
+            root.channelRevision++
+        }
+        function onModelReset() {
+            root.channelRevision++
+        }
+    }
     readonly property int channelColumnWidth: compact ? Math.min(Math.round(width * 0.32), Metrics.scaled(136)) :
                                                         Math.min(Math.round(width * 0.36), Math.max(Metrics.scaled(280),
                                                                                                     Math.ceil(
@@ -121,6 +134,16 @@ FocusScope {
         moveWindowTo(start)
         focusTimeMs = windowStartMs === minimumStartMs ? nowMs : windowStartMs
         focusGrid()
+    }
+
+    function showNow(index) {
+        refreshClock()
+        moveWindowTo(nowMs)
+        focusTimeMs = nowMs
+        channelFocused = false
+        focusRow = index
+        rows.positionViewAtIndex(index, ListView.Contain)
+        requestVisible()
     }
 
     function focusChannel(index) {
@@ -205,6 +228,8 @@ FocusScope {
             earlier.clicked()
         else if (later.activeFocus)
             later.clicked()
+        else if (rows.activeFocus && channelFocused)
+            LiveTv.playChannel(focusRow)
         else if (rows.activeFocus && !showProgramme(focusedProgramme) && focusTimeMs <= nowMs + halfHourMs)
             LiveTv.playChannel(focusRow)
     }
@@ -246,6 +271,10 @@ FocusScope {
             focusRow === 0 ? escapeUp() : moveRow(-Math.min(page, focusRow))
         else if (key === Qt.Key_PageDown)
             moveRow(page)
+        else if (key === Qt.Key_Left && windowStartMs === minimumStartMs && focusTimeMs <= nowMs)
+            channelFocused = true
+        else if (channelFocused)
+            channelFocused = false
         else
             step(key === Qt.Key_Right ? 1 : -1)
         return true
@@ -474,13 +503,18 @@ FocusScope {
                     required property var programmes
                     required property bool loaded
                     required property bool failed
-                    readonly property var channel: root.channels ? root.channels.get(index) : ({})
+                    readonly property alias channelCell: channelCell
+                    readonly property var channel: root.channels && root.channelRevision >= 0 ? root.channels.get(index) : (
+                                                                                                    {})
                     readonly property bool focusedRow: rows.activeFocus && root.focusRow === index
 
                     width: rows.width
                     height: root.rowHeight
 
                     Rectangle {
+                        id: channelCell
+                        border.width: guideRow.focusedRow && root.channelFocused ? Metrics.scaled(2) : 0
+                        border.color: Theme.accent
                         width: root.channelColumnWidth - Metrics.scaled(6)
                         height: parent.height
                         radius: Metrics.scaled(6)
@@ -522,8 +556,29 @@ FocusScope {
                                 elide: Text.ElideRight
                             }
                         }
+                        MaterialIcon {
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: Metrics.scaled(3)
+                            visible: Boolean(guideRow.channel.favorite)
+                            name: "favorite"
+                            iconColor: Theme.accent
+                            iconSize: Metrics.scaled(14)
+                        }
+                        function menu() {
+                            root.focusRow = guideRow.index
+                            root.channelFocused = true
+                            root.channelMenuRequested(guideRow.index, channelCell)
+                        }
                         TapHandler {
-                            onTapped: {
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            longPressThreshold: Metrics.longPressSeconds
+                            onLongPressed: channelCell.menu()
+                            onTapped: (point, button) => {
+                                if (button === Qt.RightButton) {
+                                    channelCell.menu()
+                                    return
+                                }
                                 root.focusRow = guideRow.index
                                 root.focusTimeMs = root.nowMs
                                 root.focusGrid()
@@ -578,8 +633,8 @@ FocusScope {
                                 required property var modelData
                                 readonly property real startMs: Math.max(modelData.startMs, root.windowStartMs)
                                 readonly property real endMs: Math.min(modelData.endMs, root.windowEndMs)
-                                readonly property bool focused: guideRow.focusedRow && root.focusedProgramme.id
-                                                                === modelData.id
+                                readonly property bool focused: guideRow.focusedRow && !root.channelFocused
+                                                                && root.focusedProgramme.id === modelData.id
                                 readonly property bool onNow: root.airing(modelData)
 
                                 x: (startMs - root.windowStartMs) * root.pxPerMs
@@ -644,6 +699,7 @@ FocusScope {
                                         const top = cell.parent.childAt(cell.x + point.position.x, point.position.y)
                                         if (top && top !== cell && top.modelData)
                                             return
+                                        root.channelFocused = false
                                         root.focusRow = guideRow.index
                                         root.focusTimeMs = cell.startMs
                                         root.showProgramme(cell.modelData)

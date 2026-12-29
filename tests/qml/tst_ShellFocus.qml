@@ -653,6 +653,8 @@ TestCase {
             keyClick(Qt.Key_Return)
             tryCompare(tv, "tuned", 1)
             verify(!Player.paused && bar.visible)
+            findChild(shell.activePage, "liveTvChannelsTab").clicked()
+            compare(shell.activePage.tab, "channels")
             keyClick(Qt.Key_Back)
             tryVerify(() => shell.playerExpanded && !bar.visible)
             verify(!overlay.canMinimize)
@@ -661,6 +663,10 @@ TestCase {
                 verify(!Player.visible && !bar.visible, "Back in the full player stops live video")
                 return
             }
+            keyClick(Qt.Key_Guide)
+            tryVerify(() => shell.activePage.tab === "guide" && grid.activeFocus && bar.visible)
+            keyClick(Qt.Key_Back)
+            tryVerify(() => shell.playerExpanded && !bar.visible)
             keyClick(Qt.Key_Guide)
             tryVerify(() => grid.activeFocus && bar.visible)
             keyClick(Qt.Key_MediaStop)

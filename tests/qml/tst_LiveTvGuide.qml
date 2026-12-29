@@ -87,6 +87,8 @@ TestCase {
             QtObject {
                 property var accounts: [{ "id": "acct", "name": "Demo", "server": "Demo" }]
                 property string accountId: "acct"
+                property var targetChannel: ({})
+                function rowOfChannel(id) { return channels.raw.findIndex(item => item.movieId === id) }
                 property var channels
                 property var guide
                 property bool loading: false
@@ -732,6 +734,70 @@ TestCase {
         compare(list.currentIndex, 1)
     }
 
+    function test_openAtChannelAndKeepBrowsedRow() {
+        openGuide()
+        page.visible = false
+        source.targetChannel = source.channels.raw[24]
+        grid.jumpDay(1)
+        page.visible = true
+        tryVerify(() => grid.focusRow === 24 && rows.itemAtIndex(24))
+        compare(grid.focusTimeMs, grid.nowMs)
+        compare(grid.windowStartMs, grid.minimumStartMs)
+        verify(rows.itemAtIndex(24).y - rows.contentY + grid.rowHeight <= rows.height)
+        grid.focusChannel(20)
+        page.visible = false
+        page.visible = true
+        tryCompare(grid, "focusRow", 20)
+    }
+
+    function test_routeRestoresTabAfterManualSwitch() {
+        openGuide()
+        page.shell = {
+            routeArgs: {
+                tab: "guide"
+            }
+        }
+        findChild(page, "liveTvChannelsTab").clicked()
+        compare(page.tab, "channels")
+        page.visible = false
+        page.visible = true
+        compare(page.tab, "guide")
+        page.visible = false
+        page.shell = {
+            routeArgs: {
+                tab: "channels"
+            }
+        }
+        page.visible = true
+        compare(page.tab, "channels")
+    }
+
+    function test_channelMenus() {
+        openGuide()
+        let opened = ""
+        page.shell = {
+            openItemMenu: item => {
+                opened = item.movieId
+                return true
+            }
+        }
+        mouseClick(rows, 30, 20, Qt.RightButton)
+        tryCompare(source, "plays", 0)
+        compare(opened, "acct:ch-0")
+        press(Qt.Key_Down)
+        verify(page.longPress())
+        compare(opened, "acct:ch-1")
+        page.tab = "channels"
+        page.focusEntry()
+        const list = findChild(page, "liveTvChannelList")
+        tryVerify(() => list.activeFocus && list.itemAtIndex(0))
+        verify(page.longPress())
+        compare(opened, "acct:ch-0")
+        mouseClick(list.itemAtIndex(1), 40, 20, Qt.RightButton)
+        compare(opened, "acct:ch-1")
+        compare(source.plays, 0)
+    }
+
     function test_returnToGuideRefreshesTime() {
         openGuide()
         page.visible = false
@@ -851,6 +917,10 @@ TestCase {
             verify(watchButton.visible)
             Screens.save(testCase, page, "programme-" + size.name)
             verify(page.back())
+            page.tab = "channels"
+            const list = findChild(page, "liveTvChannelList")
+            tryVerify(() => list.itemAtIndex(0))
+            Screens.save(testCase, page, "channels-" + size.name)
             page.destroy()
             wait(0)
         }
