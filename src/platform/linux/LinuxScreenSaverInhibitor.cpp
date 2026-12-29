@@ -186,7 +186,8 @@ namespace {
             }
             // A short transfer can finish before the desktop sends its cookie.
             auto release = QDBusMessage::createMethodCall(
-                reply.service(), path, service, gnome ? QStringLiteral("Uninhibit") : QStringLiteral("UnInhibit"));
+                service, path, service, gnome ? QStringLiteral("Uninhibit") : QStringLiteral("UnInhibit"));
+            release.setAutoStartService(false);
             release.setArguments(reply.arguments());
             const auto send = [bus, release] { bus.send(release); };
             if (lease)
