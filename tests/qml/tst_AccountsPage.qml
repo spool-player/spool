@@ -782,7 +782,7 @@ TestCase {
         verify(page)
         const grid = control("addProviderGrid")
         tryCompare(grid, "count", 6)
-        tryVerify(() => grid.itemAtIndex(5) !== null)
+        tryVerify(() => grid.itemAtIndex(5) !== null && grid.itemAtIndex(5).y > 0)
         return grid
     }
 
@@ -808,7 +808,8 @@ TestCase {
         for (let i = 0; i < 6; ++i) {
             const row = grid.itemAtIndex(i)
             verify(row.height >= ThemeModule.Metrics.touchTargetPx)
-            verify(!findChild(row, "providerDetail").truncated)
+            const detail = findChild(row, "providerDetail")
+            tryVerify(() => detail.width > 0 && !detail.truncated, 5000, "full description in row " + i)
         }
         // Folding the phone out turns the rows into cards, and back.
         useProfile("fold")
