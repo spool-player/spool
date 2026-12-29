@@ -33,7 +33,9 @@ public:
     bool canForward() const;
     bool recoveryPending() const;
 
-    void beginSession(bool allowRecovery);
+    // `broughtBack`: the system ended the last run and shows the app again, so
+    // the viewer returns to the page they left. Any other start is a new one.
+    void beginSession(bool broughtBack);
     void requestRecoveryOnNextLaunch(const QString& reason);
     void markCleanShutdown();
 

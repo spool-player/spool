@@ -589,6 +589,19 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
             emit contentChanged({});
         }
     });
+    connect(registry, &ProviderRegistry::offlineChanged, this, &SourceHub::homeProvidersChanged);
+    connect(registry, &ProviderRegistry::offlineChanged, this, &SourceHub::serversUnavailableChanged);
+    // A source that was in use kept running and does not announce itself again.
+    connect(registry, &ProviderRegistry::offlineChanged, this, [this] {
+        if (!offline()) {
+            refresh();
+            emit networkRestored();
+        }
+    });
+    connect(this, &SourceHub::browseSourcesChanged, this, [this] {
+        ++m_listingGeneration;
+        emit serversUnavailableChanged();
+    });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
     // Let a library read which also restores the account announce sourceAvailable first.
     connect(registry, &ProviderRegistry::catalogueRead, this, &SourceHub::catalogueRead, Qt::QueuedConnection);
@@ -618,6 +631,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {
         updateHomeAccounts();
         syncBrowse();
+        emit serversUnavailableChanged();
         emit homeProvidersChanged();
     });
     connect(registry, &ProviderRegistry::modulesChanged, this, &SourceHub::homeProvidersChanged);
@@ -722,6 +736,47 @@ void SourceHub::cancelDownloadNegotiation(const QString& itemId, const QString& 
     m_registry->cancelSourceScope(accountOf(itemId), scope);
 }
 
+bool SourceHub::offline() const
+{
+    return m_registry->offline();
+}
+
+void SourceHub::setInUse(std::function<QStringList()> accounts)
+{
+    m_registry->setInUse(std::move(accounts));
+}
+
+bool SourceHub::serversUnavailable() const
+{
+    if (offline() || !m_hasDownloads)
+        return false;
+    bool remote = false;
+    for (const auto& account : m_registry->accountList()) {
+        const auto *module = m_registry->module(account.module);
+        if (!account.enabled || !module || module->native || m_registry->removingAccount(account.id))
+            continue;
+        remote = true;
+        // A running source can fail one slow request and answer the next.
+        if (source(account.id) ? !m_failedListings.contains(account.id)
+                               : m_registry->phase(account.id) != AccountPhase::Failed)
+            return false;
+    }
+    return remote;
+}
+
+void SourceHub::retryServers()
+{
+    if (!serversUnavailable())
+        return;
+    // A failed start has no catalog to refresh. Retry it in the registry.
+    const auto ids = m_registry->expectedAccountIds();
+    for (const auto& id : ids) {
+        if (!source(id) && m_registry->phase(id) == AccountPhase::Failed)
+            m_registry->retryAccount(id);
+    }
+    emit contentChanged({});
+}
+
 bool SourceHub::ready() const
 {
     return m_registry->restored();
@@ -744,6 +799,7 @@ void SourceHub::addSource(Provider *provider)
         qCritical("providers: an account was not added: its ID scope belongs to another account");
         return;
     }
+    m_failedListings.removeAll(accountId);
     const bool browse = accountEnabled(accountId);
     setTransientlyUnavailable(accountId, false);
     m_entries.insert(prefixOf(accountId), { accountId, provider, browse });
@@ -1106,6 +1162,7 @@ void SourceHub::updateHomeAccounts()
         nextStates.insert(id, state);
         const QString previous = m_accountConnectionStates.value(id);
         if (state == QStringLiteral("active") && previous != state && accountEnabled(id)) {
+            m_failedListings.removeAll(id);
             setTransientlyUnavailable(id, false);
             if (!previous.isEmpty())
                 recovered.append(id);
@@ -1121,7 +1178,8 @@ std::vector<Provider *> SourceHub::homeSources(const HomeQuery& query) const
     auto selected = sources();
     std::erase_if(selected, [&](Provider *provider) {
         const QString account = provider->id();
-        return m_homeUnavailableAccounts.contains(account)
+        return (offline() && account != QStringLiteral("spool-downloads"))
+            || m_homeUnavailableAccounts.contains(account)
             || query.hiddenModuleIds.contains(m_homeAccountModules.value(account));
     });
     return selected;
@@ -1133,6 +1191,7 @@ bool SourceHub::containsHomeItem(const HomeQuery& query, const QString& scopedId
         return false;
     const auto entry = m_entries.constFind(scopedId.left(kPrefix));
     return entry != m_entries.cend() && entry->provider && entry->browse
+        && (!offline() || entry->accountId == QStringLiteral("spool-downloads"))
         && !m_homeUnavailableAccounts.contains(entry->accountId)
         && !query.hiddenModuleIds.contains(m_homeAccountModules.value(entry->accountId));
 }
@@ -2122,6 +2181,8 @@ QCoro::Task<std::vector<LibraryItem>> SourceHub::fetchLibraries()
 QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing(
     std::vector<LibraryItem> previous, QSet<QString> confirmEmpty)
 {
+    const auto generation = ++m_listingGeneration;
+    bool downloads = false;
     const QPointer<SourceHub> guard(this);
     std::vector<std::pair<QString, QCoro::Task<std::vector<LibraryItem>>>> pending;
     for (Provider *provider : sources())
@@ -2141,6 +2202,8 @@ QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing(
             auto libraries = co_await std::move(task);
             if (!guard)
                 co_return listing;
+            if (accountId == QStringLiteral("spool-downloads"))
+                downloads = !libraries.empty();
             if (libraries.empty() && !confirmEmpty.contains(accountId) && retain(accountId))
                 listing.unconfirmedEmptyAccounts.insert(accountId);
             for (LibraryItem& library : libraries) {
@@ -2165,6 +2228,11 @@ QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing(
         }
     }
     if (guard) {
+        if (generation == m_listingGeneration) {
+            m_hasDownloads = downloads;
+            m_failedListings = listing.unavailableAccounts;
+            emit serversUnavailableChanged();
+        }
         for (const QString& accountId : std::as_const(recovered))
             emit sourceAvailable(accountId);
     }

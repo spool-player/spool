@@ -35,7 +35,9 @@
 #include <utility>
 
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -140,24 +142,49 @@ private:
     std::thread m_reader;
 };
 
+// What the main thread is at, once it has been away for too long. In "stat", R
+// is computing or waiting for a processor, S a lock or a message, D the disk;
+// "wchan" is where the kernel has it. "schedstat" counts nanoseconds computed,
+// nanoseconds waited for a processor, and turns: twice, 20 ms apart.
+void explainStall(pthread_t mainThread)
+{
+    for (const char *name : { "stat", "wchan", "schedstat", "schedstat" }) {
+        QFile file(QStringLiteral("/proc/self/task/%1/%2").arg(::getpid()).arg(QLatin1String(name)));
+        if (file.open(QIODevice::ReadOnly))
+            std::fprintf(stderr, "stall: %s: %s\n", name, file.readAll().trimmed().constData());
+        QThread::msleep(20);
+    }
+    ::pthread_kill(mainThread, SIGUSR2);
+}
+
 // How long the event loop was away. An interface that waits for the core gets
 // it back after ten seconds, so that it fails here rather than hangs.
 class Interface final {
 public:
-    explicit Interface(std::unique_ptr<SoundPipe>& sound)
+    explicit Interface(std::unique_ptr<SoundPipe>& sound, qint64 limit = kAnswerMs)
         : m_beat([this] { beat(); })
+        , m_limit(limit)
     {
+        std::signal(SIGUSR2, [](int) {
+            void *frames[64];
+            ::backtrace_symbols_fd(frames, ::backtrace(frames, 64), STDERR_FILENO);
+        });
         m_clock.start();
         m_timer.setTimerType(Qt::PreciseTimer);
         QObject::connect(&m_timer, &QTimer::timeout, m_beat);
         m_timer.start(5);
-        m_rescue = std::thread([this, &sound] {
+        m_rescue = std::thread([this, &sound, mainThread = ::pthread_self()] {
+            bool explained = false;
             while (!m_ends) {
+                if (!explained && m_clock.elapsed() - m_last > m_limit) {
+                    explained = true;
+                    explainStall(mainThread);
+                }
                 if (m_clock.elapsed() - m_last > 10000) {
                     require(bool(sound), "the interface stalled reading a playlist");
                     sound->play();
                 }
-                QThread::msleep(50);
+                QThread::msleep(10);
             }
         });
     }
@@ -166,11 +193,11 @@ public:
         m_ends = true;
         m_rescue.join();
     }
-    void answers(const char *what, qint64 limit = kAnswerMs)
+    void answers(const char *what)
     {
         beat();
         std::fprintf(stderr, "interface: %s: away for %lld ms at most\n", what, static_cast<long long>(m_longest));
-        m_answered = m_answered && m_longest <= limit;
+        m_answered = m_answered && m_longest <= m_limit;
         m_longest = 0;
     }
     bool answered() const
@@ -185,6 +212,7 @@ private:
         m_longest = std::max(m_longest, now - m_last.exchange(now));
     }
     const std::function<void()> m_beat;
+    const qint64 m_limit;
     QElapsedTimer m_clock;
     QTimer m_timer;
     std::atomic<qint64> m_last { 0 };
@@ -543,7 +571,8 @@ void freesTheRendererOfACoreThatBlocks()
     stage.sound->play();
     stage.player->play(Stage::film(kFilm, QStringLiteral("no-window")));
     waitUntil([&] { return stage.player->playbackReady() && stage.player->positionSeconds() > 0; }, "the film plays");
-    Interface interface(stage.sound);
+    // It draws, so it waits as long as the renderer does.
+    Interface interface(stage.sound, 3000);
     freedAfter = -1;
     beforeFreeing = [&] {
         stage.sound->hang();
@@ -861,7 +890,7 @@ void editsWhileBusy()
     const char *command[] = { "loadlist", list.path.constData(), "append", nullptr };
     require(mpv_command_async(drawing, 0, command) >= 0, "mpv opens another list");
     list.waitForReader();
-    Interface interface(stage.sound);
+    Interface interface(stage.sound, 200);
     require(player.moveLocalPlaylistRange(1, 2, 2), "the move is accepted while busy");
     require(player.moveLocalPlaylistRange(2, 2, 3, true), "a held key moves the same rows again");
     player.removeLocalPlaylistEntry(seen[2]);
@@ -869,7 +898,7 @@ void editsWhileBusy()
     player.selectLocalPlaylistEntry(seen[3]);
     require(player.appendLocalFiles({ film }), "the append is accepted while busy");
     require(!lent.expired() && ids() == seen, "the loan and rows stay until mpv answers");
-    interface.answers("edit while busy", 200);
+    interface.answers("edit while busy");
     require(interface.answered(), "editing a busy queue never holds up the interface");
     const auto bytes = "#EXTM3U\n" + QFile::encodeName(film.toLocalFile()) + "\n";
     require(::write(list.writer, bytes.constData(), bytes.size()) == bytes.size(), "the list arrives");

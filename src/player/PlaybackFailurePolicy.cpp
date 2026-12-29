@@ -28,7 +28,14 @@ bool PlaybackFailurePolicy::shouldReloadAudio(
 bool PlaybackFailurePolicy::StreamStall::update(
     qint64 nowMs, bool waiting, double positionSeconds, double demuxedUntilSeconds, qint64 receivedBytes)
 {
+    // Lowering the mark is not progress in itself.
     const bool arrived = demuxedUntilSeconds > m_demuxedUntil || receivedBytes > m_receivedBytes;
+    // The end from before a seek stands until mpv tells the new one, up to a
+    // quarter of a second. Only then may the end fall: one that comes and goes
+    // later is a stream that keeps breaking off at the same place.
+    if (m_endStands && demuxedUntilSeconds < m_demuxedUntil)
+        m_demuxedUntil = 0.0;
+    m_endStands = m_lastTickMs < 0 || (m_endStands && demuxedUntilSeconds == m_demuxedUntil);
     const bool plays = std::abs(positionSeconds - m_position) >= kPositionAdvanceSeconds;
     const bool asleep = nowMs - m_lastTickMs > kMaxTickGapMs;
     m_demuxedUntil = std::max(m_demuxedUntil, demuxedUntilSeconds);

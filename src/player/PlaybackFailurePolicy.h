@@ -25,6 +25,7 @@ public:
     private:
         qint64 m_sinceMs = -1, m_lastTickMs = -1, m_receivedBytes = 0;
         double m_position = 0.0, m_demuxedUntil = 0.0;
+        bool m_endStands = false;
     };
 
     // mpv reports a clean end of file whenever the demuxer runs out of data,

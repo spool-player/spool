@@ -13,6 +13,7 @@
 #include "common/AsyncTask.h"
 #include "common/MetaJson.h"
 #include "platform/CredentialStore.h"
+#include "platform/NetworkInUse.h"
 #include "player/PlayQueueController.h"
 #include "provider/ItemStateLedger.h"
 #include "provider/PortableProvider.h"
@@ -25,6 +26,7 @@
 #include <QJsonObject>
 #include <QPersistentModelIndex>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include <cstdlib>
 #include <functional>
@@ -51,6 +53,174 @@ SPOOL_TEST_MAIN("source-hub")
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    {
+        SpoolTests::SearchFixture fixture;
+        fixture.add("Viewer", "Study", { { "failureCode", "offline" } });
+        const auto fallback = [&] {
+            QCoro::waitFor(fixture.hub.fetchLibraryListing());
+            return fixture.hub.serversUnavailable();
+        };
+        require(!fallback(), "no downloads keeps the usual server warning");
+        fixture.downloads.setDownloadedFiles({ QVariantMap { { "path", "content://test/film" } } });
+        require(fallback(), "Downloads alone cannot count as a server answering");
+        fixture.add("Other", "Kitchen", { { "libraries", QVariantList {} } });
+        require(!fallback(), "one server answering restores the usual Home");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        const auto id = fixture.add("Viewer", "Study");
+        fixture.downloads.setDownloadedFiles({ QVariantMap { { "path", "content://test/film" } } });
+        QCoro::waitFor(fixture.hub.fetchLibraryListing());
+        try {
+            QCoro::waitFor(
+                fixture.hub.call(id, "testResult", { { "kind", "rejection" }, { "message", "operation_timeout" } }));
+        } catch (const std::exception&) {
+        }
+        require(fixture.registry.phase(id) == AccountPhase::Failed && !fixture.hub.serversUnavailable(),
+            "one slow answer does not replace a Home whose libraries were read");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        const auto id = fixture.add("Viewer", "Study");
+        fixture.registry.updateConfiguration(id, { { "describeFailure", "offline" } });
+        waitUntil([&] { return CredentialStore::load(id).contains("describeFailure"); }, "failed startup saved");
+        ProviderRegistry restored(&fixture.database);
+        restored.setInstallDirectory(fixture.directory.filePath("providers"));
+        restored.loadModules();
+        SourceHub hub(&restored);
+        fixture.downloads.setDownloadedFiles({ QVariantMap { { "path", "content://test/film" } } });
+        hub.addSource(&fixture.downloads);
+        QCoro::waitFor(restored.restore());
+        QCoro::waitFor(hub.fetchLibraryListing());
+        require(!hub.source(id) && hub.serversUnavailable(), "failed starts count without a catalog");
+        bool retried = false;
+        QObject::connect(&restored, &ProviderRegistry::accountChanged, &hub,
+            [&](const AccountTransition& change) { retried |= change.to == AccountPhase::Starting; });
+        hub.retryServers();
+        waitUntil([&] { return retried && hub.serversUnavailable(); }, "retry attempts a fresh start");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        const auto id = fixture.add("Viewer", "Study", { { "saved", true } });
+        waitUntil([&] { return CredentialStore::load(id).contains("saved"); }, "saved before restart");
+        ProviderRegistry restored(&fixture.database);
+        restored.setInstallDirectory(fixture.directory.filePath("providers"));
+        restored.loadModules();
+        SourceHub hub(&restored);
+        hub.addSource(&fixture.downloads);
+        using Reach = QNetworkInformation::Reachability;
+        require(linkAvailable(Reach::Local) && linkAvailable(Reach::Site) && !linkAvailable(Reach::Unknown)
+                && !linkAvailable(Reach::Disconnected),
+            "local networks count, and a connection still being made does not");
+        restored.networkChanged(false);
+        QCoro::waitFor(restored.restore());
+        require(restored.offline() && !hub.source(id) && hub.sources().size() == 1 && hub.accountEnabled(id),
+            "flight mode starts only Downloads and keeps the account enabled");
+        restored.tryToConnect();
+        restored.networkChanged(false);
+        waitUntil([&] { return hub.source(id); }, "override lasts through repeated offline samples");
+        restored.networkChanged(true);
+        auto *running = hub.source(id);
+        hub.setPlaybackActive(true);
+        restored.networkChanged(false);
+        restored.networkChanged(true);
+        require(hub.source(id) == running, "a network handover keeps the source");
+        restored.networkChanged(false);
+        waitUntil([&] { return restored.offline(); }, "loss settles during playback");
+        require(hub.accountEnabled(id) && !hub.source(id) && hub.source("spool-downloads") == &fixture.downloads,
+            "loss keeps the playing download and pauses its remote account");
+        restored.networkChanged(true);
+        waitUntil([&] { return hub.source(id); }, "return restarts remote work without waiting for playback");
+    }
+    {
+        // The system's "disconnected" about a network it does not manage.
+        bool address = true;
+        QList<bool> told;
+        QObject context;
+        const auto system
+            = confirmLoss(&context, [&](bool, bool connected) { told.append(connected); }, [&] { return address; });
+        const auto look = [&] { QMetaObject::invokeMethod(context.findChild<QTimer *>(), "timeout"); };
+        system(false, false);
+        require(told == QList { true }, "an address outweighs the system's word");
+        look();
+        require(told.size() == 1, "nothing new is not told");
+        address = false;
+        look();
+        require(told == QList { true, false }, "an address that goes later is noticed");
+        address = true;
+        look();
+        require(told == QList { true, false, true }, "and one that comes back, without news from the system");
+        system(false, true);
+        require(!context.findChild<QTimer *>()->isActive(), "a connected system needs no second look");
+    }
+    {
+        // Tried in vain while offline: the network's return tries once more.
+        SpoolTests::SearchFixture fixture;
+        const auto id = fixture.add("Viewer", "Study");
+        fixture.registry.updateConfiguration(id, { { "describeFailure", "offline" } });
+        waitUntil([&] { return CredentialStore::load(id).contains("describeFailure"); }, "failed startup saved");
+        ProviderRegistry restored(&fixture.database);
+        restored.setInstallDirectory(fixture.directory.filePath("providers"));
+        restored.loadModules();
+        SourceHub hub(&restored);
+        restored.networkChanged(false);
+        QCoro::waitFor(restored.restore());
+        restored.tryToConnect();
+        waitUntil([&] { return restored.phase(id) == AccountPhase::Failed; }, "nothing answers yet");
+        int starts = 0;
+        QObject::connect(&restored, &ProviderRegistry::accountChanged, &hub,
+            [&](const AccountTransition& change) { starts += change.to == AccountPhase::Starting; });
+        restored.networkChanged(true);
+        waitUntil([&] { return starts == 1; }, "the network's return starts what failed without it");
+        waitUntil([&] { return restored.phase(id) == AccountPhase::Failed; }, "the second start settles");
+        restored.networkChanged(true);
+        QCoreApplication::processEvents();
+        require(starts == 1, "the same news again starts nothing");
+    }
+    {
+        // A sign-in is typed over minutes, and its page says itself when the
+        // server does not answer.
+        SpoolTests::SearchFixture fixture;
+        auto& registry = fixture.registry;
+        fixture.add("Viewer", "Study");
+        registry.networkChanged(true);
+        const QPointer<QObject> open = registry.beginSetup("fixture.test");
+        require(open, "a sign-in opens");
+        registry.networkChanged(false);
+        waitUntil([&] { return registry.offline(); }, "loss during a sign-in");
+        QCoreApplication::processEvents();
+        require(open && !open->property("closed").toBool(), "a gap leaves an open sign-in alone");
+        require(registry.beginSetup("fixture.test"), "a sign-in still opens offline");
+        const auto offline = registry.accounts().front().toMap();
+        require(offline.value("connectionState") == "offline", "a paused account does not claim to be connecting");
+    }
+    {
+        // A server on this computer needs no network.
+        SpoolTests::SearchFixture fixture;
+        const auto id = fixture.add("Viewer", "Study", { { "saved", true } });
+        waitUntil([&] { return CredentialStore::load(id).contains("saved"); }, "saved before restart");
+        const QString key(ProviderAccountsKey);
+        for (const char *origin : { "http://localhost:8096", "http://127.0.0.1:8096", "http://[::1]:8096" }) {
+            auto saved
+                = QJsonDocument::fromJson(QCoro::waitFor(fixture.database.loadSettingAsync(key)).toUtf8()).object();
+            auto rows = saved["accounts"].toArray();
+            auto row = rows[0].toObject();
+            row["origins"] = QJsonArray { origin };
+            rows[0] = row;
+            saved["accounts"] = rows;
+            require(fixture.database
+                        .commitSetting(key, QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)))
+                        .result(),
+                "the server's address is saved");
+            ProviderRegistry restored(&fixture.database);
+            restored.setInstallDirectory(fixture.directory.filePath("providers"));
+            restored.loadModules();
+            SourceHub hub(&restored);
+            restored.networkChanged(false);
+            QCoro::waitFor(restored.restore());
+            require(!restored.offline() && hub.source(id), "a server on this computer starts without a network");
+        }
+    }
     {
         SpoolTests::SearchFixture fixture;
         auto& search = fixture.search;

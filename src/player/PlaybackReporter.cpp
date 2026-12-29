@@ -12,7 +12,9 @@ namespace {
 
     constexpr int kReportRetryDelayMs = 5000;
     constexpr int kMaxStopReportAttempts = 3;
-    constexpr qint64 kReachedMs = 30'000;
+    // Every other five-second report, allowing for timer jitter.
+    constexpr qint64 kStreamReachedMs = 9'000;
+    constexpr qint64 kDownloadReachedMs = 30'000;
     const QString kTick = QStringLiteral("tick");
     // What is played and can be marked as watched, as in ItemTypes.js.
     const QStringList kWatchable { QStringLiteral("Movie"), QStringLiteral("Episode"), QStringLiteral("Video"),
@@ -129,7 +131,8 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     else if (!m_report->pausedAtMs || reason == QStringLiteral("seek"))
         m_report->pausedAtMs = m_pendingDetails.deviceAtMs;
     m_progressPending = true;
-    noteReached(m_report, positionTicks, reason == kTick);
+    const bool periodic = reason == kTick || reason == QStringLiteral("track") || reason == QStringLiteral("volume");
+    noteReached(m_report, positionTicks, periodic);
     sendProgress();
 }
 
@@ -157,6 +160,15 @@ quint64 PlaybackReporter::stop(
     m_progressPending = false;
     sendStopIfReady(report);
     return report->id;
+}
+
+void PlaybackReporter::keepPlace()
+{
+    if (!m_report || !m_report->active
+        || (m_report->known.resumeTicks && isSamePosition(*m_report->known.resumeTicks, m_report->movedToTicks)))
+        return;
+    m_report->placeKept = true;
+    sayReached(m_report);
 }
 
 bool PlaybackReporter::stopInFlight() const
@@ -222,13 +234,20 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
 void PlaybackReporter::noteReached(const ReportPtr& report, qint64 positionTicks, bool tick)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (!isSamePosition(positionTicks, report->movedToTicks)) {
+    // An explicit position must match the pause, seek or stop sent to the source.
+    const bool exact = report->kept && !tick;
+    if (exact ? positionTicks != report->movedToTicks : !isSamePosition(positionTicks, report->movedToTicks)) {
         report->movedToTicks = positionTicks;
         // A seek can land just as playback pauses. Its position may only
         // count once the viewer leaves, long after they stopped watching.
         report->movedAtMs = !report->active && report->pausedAtMs ? report->pausedAtMs : now;
     }
-    if (!report->movedAtMs || (tick && now - report->reachedAtMs < kReachedMs))
+    // The first tick can arrive just short of the minimum resume position.
+    // It must not cost the next tick its turn.
+    if (tick && report->kept && !normalizedResumeTicks(positionTicks, report->session.runtimeTicks))
+        return;
+    const auto interval = report->kept ? kStreamReachedMs : kDownloadReachedMs;
+    if (!report->movedAtMs || (tick && now - report->reachedAtMs < interval))
         return;
     report->reachedAtMs = now;
     sayReached(report);
@@ -243,7 +262,7 @@ void PlaybackReporter::sayReached(const ReportPtr& report)
                      session.runtimeTicks > 0 ? session.runtimeTicks : session.report.runtimeTicks, report->watched,
                      { report->known.played, report->known.resumeTicks, session.datePlayed, report->stopTold,
                          report->stopTold ? QDateTime::currentMSecsSinceEpoch() : 0 } },
-        report->kept && !report->active ? report->id : 0, report->active ? 0 : session.report.deviceAtMs);
+        report->kept ? report->id : 0, report->active ? 0 : session.report.deviceAtMs);
 }
 
 void PlaybackReporter::loseStop(const ReportPtr& report)
@@ -351,8 +370,12 @@ void PlaybackReporter::sendProgress()
                 report->known = { .resumeTicks = told };
             takeReply(report, reply);
             sendStopIfReady(report);
-            if (report == m_report && report->active)
-                sendProgress();
+            if (report != m_report || !report->active)
+                return;
+            // An older report's answer says nothing about the place yet to go.
+            if (!m_progressPending && std::exchange(report->placeKept, false))
+                emit placeTaken(report->session.itemId);
+            sendProgress();
         },
         [this, report, reason = session.report.reason](const std::exception_ptr& error) {
             report->progressInFlight = false;

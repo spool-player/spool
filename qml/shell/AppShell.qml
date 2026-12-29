@@ -235,14 +235,17 @@ KeyRouter {
     readonly property bool otherOverlayInputOwned: navBar.menuOpen || layerInputOwned
     // A source installed again can bring its viewers back: ask as at a start.
     readonly property bool choicePending: Providers.startupChoicePending
-    onChoicePendingChanged: if (choicePending && App.initialized && Providers.restored)
+    onChoicePendingChanged: if (choicePending && !Providers.offline && App.initialized && Providers.restored)
                                 goHome()
-    readonly property bool layerInputOwned: startupFailurePending || Providers.startupChoicePending
-                                            || startupSplash.visible || updateDialog.open || tlsTrustPending
-                                            || networkConsentPending || remoteGroupConfirmationPending
-                                            || providerOverlay !== null || playProblemPending || Downloads.opened
-                                            || itemMenuOpen || mediaInfoVisible || pageInputOwned || (
-                                                videoSurface.active && videoSurface.modalInputActive) || openMenu.opened
+    // A deferred viewer choice can wait until the next visit to Accounts.
+    readonly property bool choosingViewer: choicePending && route === "accounts"
+    readonly property bool layerInputOwned: startupFailurePending || choosingViewer || startupSplash.visible
+                                            || updateDialog.open || tlsTrustPending || networkConsentPending
+                                            || remoteGroupConfirmationPending || providerOverlay !== null
+                                            || playProblemPending || Downloads.opened || itemMenuOpen
+                                            || mediaInfoVisible || pageInputOwned || (videoSurface.active
+                                                                                      && videoSurface.modalInputActive)
+                                            || openMenu.opened
     // Something opened from another app plays over a form; a drop waits for it.
     readonly property bool formInputOwned: shortcutsHelpOpen || (!(fileDropDialog && fileDropDialog.openingFromOutside)
                                                                  && (textInputActive || setupRoute))
@@ -721,61 +724,50 @@ KeyRouter {
         return "home"
     }
 
+    // The page an earlier run was ended on. Nothing is shown before its source
+    // is there, so it opens the way any page does.
     function restoreRecoveredRoute() {
-        if (!Router.recoveryPending || !root.signedIn)
-            return false
-        const args = root.routeArgs
-        if (root.route === "libraryGrid") {
-            const libraryId = String(args.libraryId || "")
-            if (libraryId.length <= 0) {
-                Router.reset("home")
-            } else if (!App.openLibraryById(libraryId)) {
-                if (Libraries.catalogCount > 0)
-                    Router.reset("home")
-                else
-                    return false
-            }
-        } else if (root.route === "itemDetails") {
-            const itemId = String(args.itemId || "")
-            if (itemId.length <= 0) {
-                Router.reset("home")
-            } else {
-                Content.prepareLinkedItem(itemId, String(args.title || qsTr("Selected item")), String(args.itemType
-                                                                                                      || "Video"),
-                                          String(args.seriesId || ""), String(args.title || ""), String(args.seasonId
-                                                                                                        || ""))
-
-                const restored = Object.assign({}, args)
-                restored.model = Content.linkedItems
-                Router.replace("itemDetails", restored)
-            }
-        } else if (root.route === "personDetails") {
-            const personId = String(args.personId || "")
-            if (personId.length <= 0)
-                Router.reset("home")
+        if (!Router.recoveryPending || !App.initialized || !Providers.restored || Providers.startupChoicePending)
+            return
+        const itemId = String(root.routeArgs.itemId || root.routeArgs.personId || "")
+        if (itemId.length > 0) {
+            const account = Sources.accountOf(itemId)
+            if (!account || Providers.accounts.some(source => source.id === account && source.needsSignIn))
+                return
         }
+        if (root.route === "libraryGrid" && (Libraries.catalogCount === 0 || !App.returnToBrowse(root.routeArgs)))
+            return
         Router.finishRecovery()
-        return true
+    }
+
+    // A page that does not come back soon gives way to Home.
+    Timer {
+        interval: 4000
+        running: Router.recoveryPending && App.initialized
+        onTriggered: Router.reset("home")
+    }
+
+    Connections {
+        target: Sources
+        function onSourceAvailable() {
+            root.restoreRecoveredRoute()
+        }
     }
 
     function applyInitializedRoute() {
         if (!Providers.restored)
             return
         // A recovered page must never bypass a server's startup viewer choice.
-        if (Providers.startupChoicePending) {
-            Router.finishRecovery()
+        if (Providers.offline && root.signedIn)
+            Router.reset("home")
+        else if (Providers.startupChoicePending)
             Router.reset("accounts", {
                              "startup": true
                          })
-            return
-        }
-        if (Router.recoveryPending) {
-            if (root.restoreRecoveredRoute())
-                return
-            if (root.signedIn)
-                return
-        }
-        Router.reset(root.defaultRoute())
+        else if (Router.recoveryPending && root.signedIn)
+            root.restoreRecoveredRoute()
+        else
+            Router.reset(root.defaultRoute())
     }
 
     // Every platform states its own text rendering rather than inheriting a
@@ -821,8 +813,7 @@ KeyRouter {
     Connections {
         target: Libraries
         function onCatalogCountChanged() {
-            if (Router.recoveryPending && root.route === "libraryGrid")
-                root.restoreRecoveredRoute()
+            root.restoreRecoveredRoute()
         }
     }
 
@@ -935,9 +926,14 @@ KeyRouter {
         InputKeys.focus(routeStack)
     }
 
+    // A grid's route says what it shows from the start.
+    function argsFor(nextRoute, args) {
+        return Object.assign({}, args, nextRoute === "libraryGrid" ? App.browsePlace() : null)
+    }
+
     function pushRoute(nextRoute, args) {
         rememberGrid()
-        Router.push(nextRoute, args || ({}))
+        Router.push(nextRoute, argsFor(nextRoute, args))
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
     }
@@ -1034,13 +1030,13 @@ KeyRouter {
     }
 
     function replaceRoute(nextRoute, args) {
-        Router.replace(nextRoute, args || ({}))
+        Router.replace(nextRoute, argsFor(nextRoute, args))
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
     }
 
     function goHome() {
-        if (Providers.startupChoicePending) {
+        if (Providers.startupChoicePending && !Providers.offline) {
             Router.reset("accounts", {
                              "startup": true
                          })
@@ -1417,7 +1413,7 @@ KeyRouter {
     }
 
     function focusNavBar() {
-        if (setupRoute || Providers.startupChoicePending || !navBar.visible)
+        if (setupRoute || root.choosingViewer || !navBar.visible)
             return
         const page = routeStack.activeItem
         if (page && page.revealHeader)
@@ -1613,20 +1609,20 @@ KeyRouter {
                 openFilesEnabled: !root.openEntryBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left
-                width: !root.navBarAtSide ? parent.width : root.setupRoute || Providers.startupChoicePending ? 0 :
-                                                                                                               Math.max(Metrics.topBarHeightPx,
-                                                                                                                        Metrics.touchTargetPx
-                                                                                                                        + Metrics.scaled(
-                                                                                                                            10))
+                width: !root.navBarAtSide ? parent.width : root.setupRoute || root.choosingViewer ? 0 : Math.max(
+                                                                                                        Metrics.topBarHeightPx,
+                                                                                                        Metrics.touchTargetPx
+                                                                                                        + Metrics.scaled(
+                                                                                                            10))
                 // Keep this as ordinary geometry. Conditional anchor bindings are
                 // not ordered when the initial compact lane settles to the real
                 // window lane; top and bottom can briefly coexist and leave the
                 // bar stretched across the viewport.
                 y: root.navBarAtBottom ? Math.max(0, parent.height - height) : 0
-                height: root.setupRoute || Providers.startupChoicePending ? 0 : root.navBarAtSide ? parent.height :
-                                                                                                    Metrics.topBarHeightPx
+                height: root.setupRoute || root.choosingViewer ? 0 : root.navBarAtSide ? parent.height :
+                                                                                         Metrics.topBarHeightPx
                 edge: root.navBarAtSide ? "left" : root.navBarAtBottom ? "bottom" : "top"
-                visible: !root.setupRoute && !Providers.startupChoicePending
+                visible: !root.setupRoute && !root.choosingViewer
                 z: 1
                 // Same reason as the height above: the rail marks where you are,
                 // not where you are going, so it does not blink its selection off
@@ -1661,7 +1657,7 @@ KeyRouter {
                 height: Math.max(0, parent.height - (root.navBarAtSide ? 0 : navBar.height) - miniPlayer.height)
                 route: root.route
                 shell: root
-                startupReady: App.initialized
+                startupReady: App.initialized && !Router.recoveryPending
                 focus: !root.playerHoldsScreen
                 onActiveFocusChanged: if (activeFocus)
                                           root.navigationTarget = routeStack
@@ -1680,7 +1676,7 @@ KeyRouter {
                 group: ProviderCapabilities.groupPlayback && Group.enabled ? Group : null
                 localItem: PlayQueue.currentEntry
                 isTV: Platform.isTV
-                browsing: !root.setupRoute && !Providers.startupChoicePending
+                browsing: !root.setupRoute && !root.choosingViewer
                 keyboardVisible: Qt.inputMethod.visible
                 playbackTransition: App.playbackTransition
                 remoteControlsOpen: root.chromeRoute === "remoteControl" || navBar.remoteMenuOpen

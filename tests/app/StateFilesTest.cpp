@@ -443,7 +443,7 @@ void jsonSamples(SourceHub& hub, const QString& directory)
         };
         write(list,
             QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { row(gone), row(away) } } }).toJson());
-        static int listings = 0;
+        static std::atomic<int> listings;
         listings = 0;
         DownloadManager documents(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable,
             [](const QUrl&, const QStringList& names) {
@@ -451,12 +451,15 @@ void jsonSamples(SourceHub& hub, const QString& directory)
                 require(names.size() == 2, "one query includes both unreachable documents");
                 return QHash<QString, QUrl> { { u"content://fixture/tree/usb/document/missing"_s, QUrl() } };
             });
-        const auto rows = documents.jobs();
-        require(listings == 1 && rows.size() == 2 && rows.front().toMap().value("missing") == "file"
-                && rows.back().toMap().value("missing") == "drive",
+        const auto missing = [&](int row) { return documents.jobs().at(row).toMap().value("missing"); };
+        require(
+            missing(0) == "drive" && missing(1) == "drive", "nothing counts as gone before the folder has been read");
+        SpoolTests::waitUntil([&] { return missing(0) != "drive"; }, "the folder is read");
+        require(listings == 1 && missing(0) == "file" && missing(1) == "drive",
             "restore lists a folder once and distinguishes a missing document from an unknown one");
         documents.open();
-        require(listings == 2, "reopening Downloads also lists the folder only once");
+        require(missing(0) == "file", "a file known to be gone stays so while the folder is read again");
+        SpoolTests::waitUntil([&] { return listings == 2; }, "reopening Downloads reads the folder again");
     }
 
     const QString path = QDir(directory).filePath(u"watch-history.json"_s);
@@ -510,6 +513,11 @@ void databaseSample(const QString& directory)
     registry.loadModules();
     SourceHub hub(&registry);
     QCoro::waitFor(registry.restore());
+    database.saveSetting(PlayOutboxKey, QString::fromUtf8(sample("play-outbox-1.json")));
+    PlayOutbox outbox(&database, &hub, nullptr);
+    outbox.setHeld(true);
+    SpoolTests::waitUntil([&] { return QCoro::waitFor(database.loadSettingAsync(PlayOutboxKey)) == u"{}"_s; },
+        "a future play already waiting over a month expires on load");
     const QVariantList accounts = registry.accounts();
     require(accounts.size() == 1 && accounts.front().toMap().value(u"id"_s) == account
             && accounts.front().toMap().value(u"label"_s) == u"Viewer"_s,

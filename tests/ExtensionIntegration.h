@@ -58,6 +58,11 @@ public:
     {
         return {};
     }
+    Q_INVOKABLE bool returnToBrowse(const QVariantMap& place)
+    {
+        insert(QStringLiteral("browsed"), place.value(QStringLiteral("browseId")));
+        return true;
+    }
     Q_INVOKABLE void refresh(bool) { }
     Q_INVOKABLE void setMenuItem(const QVariant&) { }
     // Closing the dialog, as AppController does; the test opens it.
@@ -215,7 +220,8 @@ public:
     }
     void expose(QQmlEngine *engine)
     {
-        auto *context = engine->rootContext();
+        qml = engine->rootContext();
+        auto *context = qml;
         context->setContextProperty("Integration", this);
         context->setContextProperty("Settings", settings.get());
         context->setContextProperty("SettingsSync", sync.get());
@@ -258,6 +264,7 @@ public:
         placeholders->insert("menuItem", QVariantMap {});
         placeholders->insert("startingPlayItemId", QString());
         placeholders->insert("signIns", QStringList {});
+        placeholders->insert("browsed", QString());
         placeholders->insert("visible", false);
         placeholders->insert("busy", false);
         placeholders->insert("pending", false);
@@ -276,6 +283,25 @@ public:
         for (const auto *name :
             { "Player", "Store", "App", "Group", "NativeWindow", "PlayQueue", "Browse", "TlsTrust", "ItemState" })
             context->setContextProperty(name, placeholders);
+    }
+    // The system ended the app on `route` and starts it again.
+    Q_INVOKABLE void bringBack(const QString& route, const QVariantMap& args)
+    {
+        Spool::RouterController ended(QStringLiteral("home"));
+        ended.beginSession(false);
+        ended.push(route, args);
+        auto *router = new Spool::RouterController(QStringLiteral("home"), this);
+        router->beginSession(true);
+        qml->setContextProperty("Router", router);
+    }
+    Q_INVOKABLE bool expireSignIn()
+    {
+        try {
+            QCoro::waitFor(hub->call(second, "remoteTargets", { { "expire", true } }));
+        } catch (const std::exception&) {
+            return hub->signInExpired(second);
+        }
+        return false;
     }
     Q_INVOKABLE void beginLibraries()
     {
@@ -413,6 +439,7 @@ private:
         return {};
     }
     QTemporaryDir directory;
+    QQmlContext *qml = nullptr;
     QTcpServer server;
     Spool::DatabaseManager database;
     Spool::LocalizationManager localization;

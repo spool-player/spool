@@ -39,6 +39,9 @@ public:
     bool setQueue(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
     quint64 stop(qint64 positionTicks, bool failed, double playbackRate = 1.0, bool watched = false,
         const QString& transition = {});
+    // The system may end the app from here on without another word. A place the
+    // source has yet to take is handed on through reached() until it has it.
+    void keepPlace();
     // A stop report is on its way. One waiting to be retried does not count.
     bool stopInFlight() const;
     bool holdsStop(const QString& itemId) const
@@ -65,9 +68,11 @@ signals:
     // that, or nothing.
     void stopLost(
         const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended, qint64 deviceAtMs);
-    // Where a play is by now: every 30 s, when something happens, and as it
-    // ends. `reportId`: its stop, which its source has yet to take.
+    // Every 10 s for streams, 30 s for downloads, on a seek or pause and at
+    // the stop. Only a source that keeps reports has a report ID.
     void reached(const Spool::PastPlay& play, quint64 reportId, qint64 stopDeviceAtMs);
+    // The source has the kept place, or a later one.
+    void placeTaken(const QString& itemId);
     void started(const QString& itemId);
     // The source says the running session is over, and why.
     void endedBySource(const QVariantMap& issue);
@@ -90,6 +95,7 @@ private:
         bool active = true;
         // Its source keeps what is reported.
         bool kept = false;
+        bool placeKept = false;
         UserState known;
         bool startInFlight = false;
         bool startReported = false;

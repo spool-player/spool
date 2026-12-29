@@ -23,6 +23,11 @@
 namespace Spool {
 
 namespace {
+    bool downloaded(const QString& id)
+    {
+        return SourceHub::belongsTo(id, QStringLiteral("spool-downloads"));
+    }
+
     constexpr int kHomePayloadSchemaVersion = 17;
 
     // Cover art is square; cropping it to a poster or a thumbnail throws away
@@ -398,6 +403,7 @@ QVariantList HomeModelController::latestLibraryRows() const
         // A Home-only library is the row itself, so the provider names it.
         rows.push_back(QVariantMap {
             { QStringLiteral("rowIndex"), static_cast<int>(row) },
+            { QStringLiteral("downloads"), downloaded(section.library.id) },
             { QStringLiteral("title"),
                 section.library.homeOnly ? section.library.name
                                          : tr("Recently added in %1").arg(section.library.name) },
@@ -732,6 +738,9 @@ QCoro::Task<void> HomeModelController::refreshAsync(
 QCoro::Task<std::vector<MovieItem>> HomeModelController::fetchLatestLibraryItems(LibraryItem library)
 {
     const QPointer<HomeModelController> guard(this);
+    // The offline row is the library itself. Local files take zero as no limit.
+    if (downloaded(library.id) && m_sources && (m_sources->offline() || m_sources->serversUnavailable()))
+        co_return co_await m_api->fetchLatestItems(library.id, 0);
     constexpr int kTargetItems = 20;
     constexpr int kMaximumRawItems = 200;
     constexpr int kInitialTvRawItems = 120;
@@ -884,6 +893,8 @@ void HomeModelController::reconcilePlaybackRows(
     }
     const auto finished = [&](const MovieItem& item) { return m_ledger->finished(item, read); };
     std::erase_if(resume, finished);
+    if (m_sources && (m_sources->offline() || m_sources->serversUnavailable()))
+        std::erase_if(resume, [](const MovieItem& item) { return !downloaded(item.id); });
     // A home request started before completion, or an eventually consistent
     // provider response, must never put the completed episode back on screen.
     for (auto it = m_optimisticNextUp.begin(); it != m_optimisticNextUp.end();) {
