@@ -110,49 +110,88 @@ std::optional<int> PlaybackTrackState::takeRememberedTrackTarget(TrackKind kind)
     return index >= 0 ? std::optional<int>(index) : std::nullopt;
 }
 
+// Within the requested language and role, prefer ordinary subtitles. Keep
+// mpv's current choice on a tie, then the file's order (default before forced).
+int PlaybackTrackState::preferredSubtitle(const QString& key, std::optional<bool> forced, bool marked) const
+{
+    const int shown = selectedSubtitleIndex();
+    int best = 0;
+    int bestScore = -1;
+    const auto consider = [&](int row) {
+        const auto& track = m_subtitlePreferences.at(row);
+        if ((forced && track.forced != *forced)
+            || (!key.isEmpty() && !PlaybackTrackParser::sameLanguage(track.key, key)))
+            return;
+        const int score = 4 * !track.roles + 2 * (!key.isEmpty() && track.key == key) + (row == shown);
+        if (score > bestScore) {
+            bestScore = score;
+            best = row;
+        }
+    };
+    if (marked) {
+        for (const int row : m_markedSubtitles)
+            consider(row);
+    } else {
+        for (int row = 1; row < m_subtitlePreferences.size(); ++row)
+            consider(row);
+    }
+    return best;
+}
+
 std::optional<int> PlaybackTrackState::markedSubtitleTarget(const QString& preferredLanguage) const
 {
     const int shown = selectedSubtitleIndex();
     // A subtitle on without a mark is a file beside the film: it stays.
     if (m_markedSubtitles.isEmpty() || (shown > 0 && !m_markedSubtitles.contains(shown)))
         return std::nullopt;
-    const QString language = PlaybackTrackParser::languageKey(preferredLanguage);
-    const auto preferred = [&](int index) {
-        return !language.isEmpty()
-            && PlaybackTrackParser::sameLanguage(m_subtitlePreferences.value(index).key, language);
-    };
-    if (shown > 0 && (language.isEmpty() || preferred(shown)))
-        return std::nullopt;
-    const auto match = std::find_if(m_markedSubtitles.cbegin(), m_markedSubtitles.cend(), preferred);
-    if (match != m_markedSubtitles.cend())
-        return *match;
-    // mpv leaves a forced track off when the sound is in another language.
-    return shown > 0 ? std::nullopt : std::optional<int>(m_markedSubtitles.first());
+    int row = preferredSubtitle(PlaybackTrackParser::languageKey(preferredLanguage), {}, true);
+    if (!row)
+        row = preferredSubtitle({}, {}, true);
+    return row == shown ? std::nullopt : std::optional(row);
 }
 
 std::optional<int> PlaybackTrackState::forcedSubtitleTarget(const QString& preferredLanguage) const
 {
     const int shown = selectedSubtitleIndex();
-    // Without a language, a track is known by its title.
     const auto isLanguage = [](const QString& key) { return key.startsWith(QLatin1String("lang:")); };
     const auto selected = m_subtitlePreferences.value(shown);
     const QString sound = m_audioPreferences.value(m_selectedAudioIndex).key;
     for (const QString& language : { PlaybackTrackParser::languageKey(preferredLanguage), sound }) {
-        const auto fits = [&](const SeriesTrackPreference& track) {
-            return track.forced && PlaybackTrackParser::sameLanguage(track.key, language);
-        };
-        if (!isLanguage(language))
-            continue;
-        if (fits(selected))
-            return shown;
-        const auto match = std::find_if(m_subtitlePreferences.cbegin(), m_subtitlePreferences.cend(), fits);
-        if (match != m_subtitlePreferences.cend())
-            return int(match - m_subtitlePreferences.cbegin());
+        if (isLanguage(language)) {
+            if (const int row = preferredSubtitle(language, true))
+                return row;
+        }
     }
     if (!selected.forced)
         return std::nullopt;
     // mpv takes every file beside the film. One in a third language helps nobody.
     return isLanguage(sound) && isLanguage(selected.key) ? 0 : shown;
+}
+
+std::optional<int> PlaybackTrackState::automaticSubtitleTarget(const SubtitlePreferences& preferences) const
+{
+    const auto preferred = PlaybackTrackParser::languageKey(preferences.language);
+    const auto sound = m_audioPreferences.value(m_selectedAudioIndex).key;
+    const bool always = preferences.mode == QLatin1String("Always");
+    // Before conversion the source may not have said what sound plays yet.
+    if (!always && sound.isEmpty() && m_selectedAudioIndex < 0)
+        return std::nullopt;
+    const bool understood = !preferred.isEmpty() && PlaybackTrackParser::sameLanguage(sound, preferred);
+    if (!preferred.isEmpty() && (always || !understood)) {
+        if (const int row = preferredSubtitle(preferred, false))
+            return row;
+    }
+    if (always) {
+        if (const int row = preferredSubtitle(preferred, {}))
+            return row;
+        return preferredSubtitle({}, {});
+    }
+    if (const auto forced = forcedSubtitleTarget(preferences.language))
+        return forced;
+    if (understood
+        && PlaybackTrackParser::sameLanguage(m_subtitlePreferences.value(selectedSubtitleIndex()).key, preferred))
+        return 0;
+    return std::nullopt;
 }
 
 std::optional<SeriesTrackPreference> PlaybackTrackState::explicitTrackPreference(
@@ -279,9 +318,10 @@ std::optional<int> PlaybackTrackState::enableSubtitleTarget(const QString& langu
     if (last > 0)
         return last;
     const auto key = PlaybackTrackParser::languageKey(language);
-    for (int row = 1; !key.isEmpty() && row < m_subtitlePreferences.size(); ++row)
-        if (PlaybackTrackParser::sameLanguage(m_subtitlePreferences.at(row).key, key))
+    if (!key.isEmpty()) {
+        if (const int row = preferredSubtitle(key, {}))
             return row;
+    }
     return 1;
 }
 

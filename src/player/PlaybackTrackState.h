@@ -43,6 +43,7 @@ public:
     std::optional<int> markedSubtitleTarget(const QString& preferredLanguage) const;
     // The forced subtitle for a viewer who wants no other, 0 for none.
     std::optional<int> forcedSubtitleTarget(const QString& preferredLanguage) const;
+    std::optional<int> automaticSubtitleTarget(const SubtitlePreferences& preferences) const;
     bool isForcedSubtitle(int index) const
     {
         return m_subtitlePreferences.value(index).forced;
@@ -110,6 +111,7 @@ private:
     PictureSubtitle m_picture;
     // The row mpv shows itself, 0 for none; empty until it lists its tracks.
     std::optional<int> m_shownSubtitle;
+    int preferredSubtitle(const QString& key, std::optional<bool> forced, bool marked = false) const;
     int lastSubtitleRow() const;
     void noteSubtitle(int row);
     int m_lastSubtitleStream = -1;

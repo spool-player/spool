@@ -162,11 +162,11 @@ namespace {
         using Track = SeriesTrackPreference;
         static const QRegularExpression commentary(
             QStringLiteral(
-                R"(\b(commentary|commentaries|kommentar\w*|audiokommentar\w*|commentaires?|commentarios?|comentários?|comentarios?|comment[oi]|commento audio|комментари\w*)\b)"),
+                R"(\b(commentary|commentaries|kommentar\w*|audiokommentar\w*|commentaires?|coment[aá]rios?|comment[oi]|комментари\w*)\b)"),
             QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
         static const QRegularExpression description(
             QStringLiteral(
-                R"(\b(ad|audio[ -]?(description|deskription|descripci[oó]n|descrizione|descriç[aã]o)|hörfilm|h[oö]rfassung|descriptive audio|visually impaired|malvoyants?|non vedenti|тифлокомментарий)\b)"),
+                R"(\b(ad|audio[ -]?(descriptions?|deskription|descripci[oó]n|descrizione|descriç[aã]o)|hörfilm|h[oö]rfassung|descriptive audio|visually impaired|malvoyants?|non vedenti|тифлокомментарий)\b)"),
             QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
         static const QRegularExpression hearing(
             QStringLiteral(
@@ -469,6 +469,10 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
             result.audioLabels.push_back(
                 audioLabel(language, title, nodeString(mapValue(track, "codec")), channels, id));
             result.audioIds.push_back(id);
+            if (result.defaultAudio < 0 && nodeFlag(mapValue(track, "default")))
+                result.defaultAudio = result.audioIds.size() - 1;
+            if (result.originalAudio < 0 && nodeFlag(mapValue(track, "original")))
+                result.originalAudio = result.audioIds.size() - 1;
             appendTrackPreference(result.audioPreferences, nodeString(mapValue(track, "lang")),
                 nodeString(mapValue(track, "title")), false, track);
             if (nodeFlag(mapValue(track, "selected"))) {
@@ -526,6 +530,62 @@ void PlaybackTrackParser::addSourceStreams(ParsedPlaybackTracks& tracks, const P
                 tracks.markedSubtitles.append(row);
         }
     }
+}
+
+int ParsedPlaybackTracks::automaticAudio(const SubtitlePreferences& preferences) const
+{
+    const auto language = preferences.audioMode == QLatin1String("Smart")
+        ? PlaybackTrackParser::languageKey(preferences.audioLanguage)
+        : QString();
+    const auto ordinary
+        = [&](int row) { return row >= 0 && row < audioPreferences.size() && !audioPreferences.at(row).roles; };
+    int first = -1;
+    int preferred = -1;
+    bool specialInLanguage = false;
+    for (int row = 0; row < audioPreferences.size(); ++row) {
+        const auto& track = audioPreferences.at(row);
+        const bool matches = !language.isEmpty() && PlaybackTrackParser::sameLanguage(language, track.key);
+        if (!ordinary(row)) {
+            specialInLanguage |= matches;
+            continue;
+        }
+        if (first < 0)
+            first = row;
+        if (matches
+            && (preferred < 0 || (track.key == language && audioPreferences.at(preferred).key != language)
+                || (row == defaultAudio && track.key == audioPreferences.at(preferred).key)))
+            preferred = row;
+    }
+    if (preferred >= 0)
+        return preferred;
+    if (specialInLanguage && ordinary(originalAudio))
+        return originalAudio;
+    if (ordinary(defaultAudio))
+        return defaultAudio;
+    return ordinary(originalAudio) ? originalAudio : first;
+}
+
+std::optional<int> PlaybackTrackParser::automaticAudioStream(
+    const QList<MediaStreamInfo>& streams, const SubtitlePreferences& preferences, std::optional<int> delivered)
+{
+    const auto audio = inFileOrder(streamsOf(streams, TrackKind::Audio));
+    if (audio.size() < 2)
+        return std::nullopt;
+    ParsedPlaybackTracks tracks;
+    for (const auto& stream : audio) {
+        if (stream.isDefault && tracks.defaultAudio < 0)
+            tracks.defaultAudio = tracks.audioPreferences.size();
+        appendTrackPreference(tracks.audioPreferences, stream.language, stream.title, false);
+    }
+    const int row = tracks.automaticAudio(preferences);
+    if (row < 0)
+        return std::nullopt;
+    // Leave an ordinary default to the source unless a language was requested.
+    const int usual = std::max(0, tracks.defaultAudio);
+    if (row == usual && (!delivered || delivered == audio.at(row).index)
+        && (preferences.audioMode != QLatin1String("Smart") || preferences.audioLanguage.isEmpty()))
+        return std::nullopt;
+    return audio.at(row).index;
 }
 
 int PlaybackTrackParser::match(const QList<SeriesTrackPreference>& tracks, const SeriesTrackPreference& wanted)

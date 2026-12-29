@@ -2308,6 +2308,8 @@ QCoro::Task<std::optional<PlaybackSession>> AppController::resolveWithTracks(Mov
         if (start != PlayStart::Fresh)
             return m_player->wantedStreams();
         addRememberedStreams(choice, streams, remembered);
+        if (!choice.audio)
+            choice.audio = m_player->audioBySetting(streams, sound);
         if (!choice.subtitle)
             choice.subtitle = m_player->subtitleBySetting(streams, choice.audio ? choice.audio : sound);
         return choice;

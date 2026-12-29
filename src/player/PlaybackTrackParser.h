@@ -49,6 +49,9 @@ struct ParsedPlaybackTracks {
     QList<int> audioStreams;
     QList<SeriesTrackPreference> audioPreferences;
     int selectedAudioIndex = -1;
+    int defaultAudio = -1;
+    int originalAudio = -1;
+    int automaticAudio(const SubtitlePreferences& preferences) const;
     PictureSubtitle picture;
     Loudness replayGain;
     // A moving picture: neither a cover nor a still image.
@@ -70,6 +73,8 @@ public:
     // The stream a remembered choice means in these, if it is there.
     static std::optional<int> streamFor(
         const QList<MediaStreamInfo>& streams, TrackKind kind, const SeriesTrackPreference& preference);
+    static std::optional<int> automaticAudioStream(
+        const QList<MediaStreamInfo>& streams, const SubtitlePreferences& preferences, std::optional<int> delivered);
     static int match(const QList<SeriesTrackPreference>& tracks, const SeriesTrackPreference& wanted);
     // One key for every spelling of a language, empty without one.
     static QString languageKey(QString language);
