@@ -366,6 +366,11 @@ SPOOL_TEST_MAIN("script-runtime")
     int largestRange = 0;
     bool stuck = false;
     QList<int> speedSizes;
+    constexpr int responseDelayMs = 125;
+    QTimer speedReply;
+    speedReply.setSingleShot(true);
+    speedReply.setTimerType(Qt::PreciseTimer);
+    qint64 servedBytes = 0;
     QSet<QString> speedNonces;
     QList<QTcpSocket *> failingRound;
     int speedActive = 0;
@@ -462,9 +467,13 @@ SPOOL_TEST_MAIN("script-runtime")
                             QElapsedTimer sent;
                             sent.start();
                             QObject::connect(tick, &QTimer::timeout, socket,
-                                [socket, tick, link, lane, &speedActive, sent, left = bytes]() mutable {
+                                [socket, tick, link, lane, &speedActive, sent, previousMs = 0LL,
+                                    left = bytes]() mutable {
                                     // By the time that passed: a late tick on a busy machine is no slower link.
-                                    const int time = 125 * int(sent.restart());
+                                    // Keep fractional milliseconds across ticks.
+                                    const auto now = sent.elapsed();
+                                    const int time = 125 * int(now - previousMs);
+                                    previousMs = now;
                                     const int share = std::min(lane * time, link * time / std::max(1, speedActive));
                                     const int chunk = std::min(left, share);
                                     socket->write(QByteArray(chunk, 'm'));
@@ -561,14 +570,19 @@ SPOOL_TEST_MAIN("script-runtime")
                     int responseBytes = 1;
                     while (responseBytes < bytes)
                         responseBytes *= 2;
-                    // Warmup is quick enough to exercise adaptive larger batches;
-                    // measured larger samples still have a real parallel benefit.
-                    QTimer::singleShot(20 + bytes / (32 * 1024), socket, [socket, responseBytes] {
-                        socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(responseBytes)
-                            + "\r\nSet-Cookie: speed=private\r\nConnection: close\r\n\r\n");
-                        socket->write(QByteArray(responseBytes, 'x'));
-                        socket->disconnectFromHost();
-                    });
+                    // Release the lanes in one burst. Staggered replies can give the probe
+                    // a sustained transfer slope instead of the wall-time rate tested below.
+                    QObject::connect(
+                        &speedReply, &QTimer::timeout, socket,
+                        [socket, responseBytes, &servedBytes] {
+                            servedBytes += responseBytes;
+                            socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(responseBytes)
+                                + "\r\nSet-Cookie: speed=private\r\nConnection: close\r\n\r\n");
+                            socket->write(QByteArray(responseBytes, 'x'));
+                            socket->disconnectFromHost();
+                        },
+                        Qt::SingleShotConnection);
+                    speedReply.start(responseDelayMs);
                     return;
                 }
                 if (request.startsWith("GET /slow ")) {
@@ -756,6 +770,7 @@ SPOOL_TEST_MAIN("script-runtime")
     waitForSpeedAbort();
     require(measurement.value("bitrate").toLongLong() > 0, "successful benchmark returns a usable streaming ceiling");
     const int selectedRequests = measurement.value("parallelRequests").toInt();
+    qint64 measuredBytes = 0;
     double bestCapacity = 0;
     double selectedCapacity = 0;
     const QVariantList curve = measurement.value("concurrency-samples").toList();
@@ -767,17 +782,33 @@ SPOOL_TEST_MAIN("script-runtime")
         const double seconds = sample.value("elapsed-seconds").toDouble();
         const double rate = sample.value("capacity-bytes-per-second").toDouble();
         const double latencyMs = sample.value("ttfb-ms").toDouble();
-        require(sample.value("requests").toInt() == (1 << index) && sample.value("received-bytes").toLongLong() > 0
-                && sample.value("received-bytes").toLongLong() <= 64 * 1024 * 1024 && seconds > 0 && latencyMs >= 35
-                && latencyMs <= seconds * 1000 && sample.value("http-version").toInt() == 11
-                && std::abs(rate * seconds - sample.value("received-bytes").toDouble()) < 1,
-            "per-concurrency raw capacity accounts actual bounded payload and full wall time including TTFB");
-        require(seconds >= 0.4 || sample.value("received-bytes").toLongLong() == 64 * 1024 * 1024,
+        const int requests = sample.value("requests").toInt();
+        const int http = sample.value("http-version").toInt();
+        const qint64 bytes = sample.value("received-bytes").toLongLong();
+        const auto check = [&](bool condition, const char *message) {
+            if (!condition)
+                std::fprintf(stderr,
+                    "sample=%d requests=%d bytes=%lld seconds=%.9f ttfbMs=%.6f http=%d rate=%.9f expectedBytes=%.3f "
+                    "delayMs=%d\n",
+                    index, requests, static_cast<long long>(bytes), seconds, latencyMs, http, rate, rate * seconds,
+                    responseDelayMs);
+            require(condition, message);
+        };
+        check(requests == (1 << index), "probe doubles concurrency at each point");
+        check(bytes > 0 && bytes <= 64 * 1024 * 1024, "sample payload stays within the byte budget");
+        check(seconds > 0, "sample has positive wall time");
+        check(latencyMs >= responseDelayMs, "first byte includes the server delay");
+        check(latencyMs <= seconds * 1000, "sample wall time includes the first byte");
+        check(http == 11, "sample uses HTTP/1.1");
+        check(std::abs(rate * seconds - bytes) < 1, "raw capacity accounts for payload over full wall time");
+        check(seconds >= 0.4 || bytes == 64 * 1024 * 1024,
             "fast transfers accumulate a useful measurement duration rather than one noisy tiny sample");
+        measuredBytes += bytes;
         bestCapacity = std::max(bestCapacity, rate);
-        if (sample.value("requests").toInt() == selectedRequests)
+        if (requests == selectedRequests)
             selectedCapacity = rate;
     }
+    require(measuredBytes + 512 * 1024 == servedBytes, "samples account for every byte served after warmup");
     require(selectedCapacity >= bestCapacity * 0.85,
         "without demand startup uses measured capacity, not an unconditional single lane");
     for (const QVariant& value : curve) {
