@@ -353,10 +353,13 @@ FocusScope {
             return 0
         const margin = touchscreenControls ? SafeArea.margins.bottom : 0
         const controls = controlsVisible && (!smartTvPlatform || fitsText) ? hudReservedHeight + margin : 0
-        return Math.round(Math.max(controls, fitsText ? height - panelRoom.y - panelRoom.height : 0))
+        const panel = fitsText ? height - panelRoom.y - panelRoom.height : 0
+        return Math.ceil(Math.max(controls, panel, height - chrome.trackPopupTop))
     }
-    onSubtitleBottomClearanceChanged: player.setSubtitleBottomClearance(subtitleBottomClearance, fitsText
-                                                                        && panelRoom.width === width)
+    onSubtitleBottomClearanceChanged: {
+        const underMenu = chrome.trackPopupTop < height || (fitsText && panelRoom.width === width)
+        player.setSubtitleBottomClearance(subtitleBottomClearance, underMenu)
+    }
     // The panel's width, and how far the Back button reaches from its corner.
     readonly property rect subtitleSideClearance: {
         const panel = visible && !audioOnly && fitsText ? width - panelRoom.x - panelRoom.width : 0

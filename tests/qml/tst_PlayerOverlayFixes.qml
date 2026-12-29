@@ -925,6 +925,15 @@ TestCase {
         app.busyText = ""
     }
 
+    function test_chapterButtonsUseTheirTooltip() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.showControls("actions")
+        const bar = findChild(overlay, "playerTransportBar")
+        tryVerify(() => !!bar.actionTarget("prevChapter"))
+        compare(bar.actionTarget("prevChapter").badge, "")
+        compare(bar.actionTarget("nextChapter").badge, "")
+    }
+
     function test_chapterFocusDuringRestart() {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         overlay.showControls("actions")
@@ -2987,6 +2996,51 @@ TestCase {
         const onTv = player.subtitleBottomClearance
         Platform.isTV = wasTv
         compare(onTv, 0, "a television leaves its subtitles where they are")
+    }
+
+    function test_trackPopupClearsTextOnly_data() {
+        return [
+                    {
+                        tag: "audio",
+                        kind: "audio"
+                    },
+                    {
+                        tag: "subtitles",
+                        kind: "subtitles"
+                    },
+                    {
+                        tag: "television",
+                        kind: "audio",
+                        tv: true
+                    }
+                ]
+    }
+
+    function test_trackPopupClearsTextOnly(data) {
+        const wasTv = Platform.isTV
+        try {
+            Platform.isTV = !!data.tv
+            player.embeddedVideoOutput = !data.tv
+            timeProfile(data.tv ? 1920 : 1280, data.tv ? 1080 : 800, 100)
+            const page = createTemporaryObject(routedPlayer, testCase).activeTarget
+            const overlay = page.requireOverlay()
+            overlay.controlsVisible = true
+            waitForRendering(overlay)
+            const area = overlay.videoPlace.area
+            const resting = overlay.subtitleBottomClearance
+            overlay.openMenu(data.kind)
+            const menu = findChild(overlay, "playerOptionMenu")
+            tryVerify(() => menu.visible && menu.height > 0)
+            compare(overlay.videoPlace.area, area)
+            verify(player.subtitleUnderMenu)
+            verify(page.height - player.subtitleBottomClearance <= rectIn(menu, page).y)
+            overlay.back()
+            tryCompare(player, "subtitleBottomClearance", resting)
+            verify(!player.subtitleUnderMenu)
+        } finally {
+            Platform.isTV = wasTv
+            player.embeddedVideoOutput = false
+        }
     }
 
     function test_televisionTextClearOfPanel_data() {
