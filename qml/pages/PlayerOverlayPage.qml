@@ -2116,7 +2116,7 @@ FocusScope {
                                                                                                               + Metrics.pageMarginPx)
         anchors.topMargin: overlay.controlsVisible ? (safeTop + chrome.backButtonTop) : (safeTop + Metrics.pageMarginPx)
         maximumWidth: Math.max(Metrics.scaled(120), overlay.width - anchors.leftMargin - Metrics.pageMarginPx)
-        live: overlay.liveStream
+        live: overlay.liveStream && !overlay.isMenuOpen()
         controlsVisible: overlay.controlsVisible
     }
 }

@@ -1120,6 +1120,7 @@ TestCase {
         liveTv.hasPrevious = true
         overlay.openMenu("debug")
         verify(previous() >= 0)
+        verify(!findChild(overlay, "playerLiveBanner").visible, "the channel banner must not cover the menu")
         overlay.activateMenuItem(previous())
         compare(liveTv.recalls, 1)
         player.live = false
@@ -2783,6 +2784,36 @@ TestCase {
         verify(durationLabel.text.indexOf("×") < 0, "returning to 1x removes speed indicator from seek label")
     }
 
+    function test_capturePreviousChannel() {
+        if (!TestScreenshots.directory)
+            return
+        const before = [Platform.isTV, Platform.touchscreen, Platform.hasDesktopPointer]
+        try {
+            player.live = true
+            liveTv.hasPrevious = true
+            for (const size of [Screens.sizes[0], Screens.sizes[2]]) {
+                Platform.isTV = !size.touch
+                Platform.touchscreen = size.touch
+                Platform.hasDesktopPointer = false
+                timeProfile(size.width, size.height, 100)
+                const frame = createTemporaryObject(framedOverlayComponent, testCase, {
+                                                        width: size.width,
+                                                        height: size.height
+                                                    })
+                frame.overlay.openMenu("debug")
+                tryVerify(() => Utils.list(findChild(frame, "playerOptionMenu")).itemAtIndex(0))
+                screenshot.save(testCase, frame, "previous-" + size.name)
+                frame.destroy()
+            }
+        } finally {
+            Platform.isTV = before[0]
+            Platform.touchscreen = before[1]
+            Platform.hasDesktopPointer = before[2]
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
+    }
+
     function test_captureGoTo() {
         if (!TestScreenshots.directory)
             return
@@ -2851,13 +2882,6 @@ TestCase {
         }
 
         try {
-            player.live = true
-            liveTv.hasPrevious = true
-            for (const size of [Screens.sizes[0], Screens.sizes[2]])
-                capture("previous-" + size.name, size.width, size.height, 100, !size.touch, size.touch, ov
-                        => ov.openMenu("debug"))
-            liveTv.hasPrevious = false
-            player.live = false
             // Item 2 & 3: Touch & TV settings menus with Volume, Mute, Shuffle
             capture("menu-touch-412x915", 412, 915, 100, false, true, function (ov) {
                 player.volume = 80
