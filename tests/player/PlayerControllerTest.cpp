@@ -1053,7 +1053,6 @@ struct PlayerControllerTestAccess {
         using SpoolTests::require;
         PlayerController player(&window, nullptr, nullptr, {});
         player.m_sessionActive = true;
-        player.m_fileLoaded = true;
         player.m_session.itemId = QStringLiteral("unconfirmed-start");
         player.m_session.runtimeTicks = 200'000'000;
         player.m_positionTracker.reset(18.25);
@@ -1084,6 +1083,12 @@ struct PlayerControllerTestAccess {
             && loading.elapsed() < 10000)
             QThread::msleep(5);
         require(nativePosition == 0.0, "the loaded core's clock reads 0 before any start seek");
+
+        mpv_event loaded { MPV_EVENT_FILE_LOADED, 0, 0, nullptr };
+        player.handleMpvEvent(&loaded, generation, handle, {});
+        QCoreApplication::sendPostedEvents(&player);
+        require(player.fileLoaded() && !player.m_progressTimer.isActive(),
+            "opening the file cannot report a play before its first picture or sound");
 
         double zero = 0.0;
         mpv_event_property timePos { "time-pos", MPV_FORMAT_DOUBLE, &zero };

@@ -4971,7 +4971,7 @@ void PlayerController::handleMpvEvent(
         break;
     }
     case MPV_EVENT_FILE_LOADED: {
-        postMpvEvent(generation, [this, generation]() {
+        postMpvEvent(generation, [this]() {
             m_mpvLifecycle.completeFileLoad();
             qInfo() << "player: file loaded";
             m_fileLoaded = true;
@@ -5003,19 +5003,17 @@ void PlayerController::handleMpvEvent(
             if (std::exchange(m_restoreAudioTrackAfterFilterFailure, false))
                 restoreAudioTrackAfterFilterFailure();
             notifyPlaybackStateChanged();
-            if (generation != m_mpvEventGeneration || !m_sessionActive)
-                return;
-            startProgressReporting();
         });
         break;
     }
     case MPV_EVENT_PLAYBACK_RESTART:
-        postMpvEvent(generation, [this]() {
+        postMpvEvent(generation, [this, generation]() {
             qInfo() << "player: playback restart";
             checkPicture();
             // The first restart has the final output parameters. Collect them
             // without holding up GUI synchronization or draining mpv events.
-            if (!m_seekDispatchReady) {
+            const bool first = !m_seekDispatchReady;
+            if (first) {
                 if (m_trimAfterStart || (!m_renderStrainReported && m_mediaKind == QStringLiteral("video")))
                     m_openingTimer.start();
                 for (const char *property : kColorDiagnosticProperties)
@@ -5046,6 +5044,10 @@ void PlayerController::handleMpvEvent(
                 }
             }
             notifyPlaybackStateChanged();
+            // Opening a file can still end in cancellation or a decoder
+            // failure. Only the first picture or sound starts a play.
+            if (first && generation == m_mpvEventGeneration && m_sessionActive && m_fileLoaded)
+                startProgressReporting();
         });
         break;
     case MPV_EVENT_SEEK:
