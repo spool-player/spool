@@ -75,12 +75,16 @@ namespace {
     {
         if (future.isFinished())
             return found(future.result());
-        auto *watcher = new QFutureWatcher<T>(context);
-        QObject::connect(watcher, &QFutureWatcherBase::finished, context, [watcher, found = std::move(found)] {
-            watcher->deleteLater();
-            found(watcher->result());
+        // A poster worker can leave before the route is ready. Create
+        // the watcher on its owner's thread so the reply still arrives.
+        QMetaObject::invokeMethod(context, [future, context, found = std::move(found)]() mutable {
+            auto *watcher = new QFutureWatcher<T>(context);
+            QObject::connect(watcher, &QFutureWatcherBase::finished, context, [watcher, found = std::move(found)] {
+                watcher->deleteLater();
+                found(watcher->result());
+            });
+            watcher->setFuture(future);
         });
-        watcher->setFuture(future);
     }
 } // namespace
 

@@ -10,6 +10,7 @@
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QSemaphore>
+#include <QThread>
 #include <QThreadPool>
 #include <QTimer>
 
@@ -253,7 +254,13 @@ try {
     HomeNetwork::networkChanged();
     slow = new SlowProxy;
     QNetworkProxyFactory::setApplicationProxyFactory(slow);
-    const auto first = HomeNetwork::locate(QUrl("http://films.test/first"));
+    // A picture can be requested on a worker that goes away before Qt
+    // returns its answer. The application must still deliver the result.
+    QFuture<Place> first;
+    auto *caller = QThread::create([&] { first = HomeNetwork::locate(QUrl("http://films.test/first")); });
+    caller->start();
+    require(caller->wait(SpoolTests::kHangGuardMs), "the poster caller exits before the route is ready");
+    delete caller;
     require(slow->started.tryAcquire(1, SpoolTests::kHangGuardMs), "the first poster is routing");
     const auto poster = HomeNetwork::locate(QUrl("http://films.test/poster"));
     const QUrl film("http://films.test/film");
