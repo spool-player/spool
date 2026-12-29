@@ -158,8 +158,8 @@ public:
 
     // A render whose image is already on its way, for another tile or as a
     // prefetch, waits for that response rather than asking a second time.
-    void fetchRender(
-        int requestId, QUrl url, QString key, QByteArray headers, bool approvedLocal, QString itemId, bool preview)
+    void fetchRender(int requestId, QUrl url, QString key, QByteArray headers, bool approvedLocal,
+        QSet<QString> itemIds, bool preview)
     {
         ensureNetwork();
         const bool valid = approvedLocal ? validApprovedLocalArtworkUrl(url) : validArtworkUrl(url);
@@ -177,11 +177,14 @@ public:
         if (fetch == m_fetches.end()) {
             fetch = m_fetches.insert(key, Fetch {});
             fetch->queueId = requestId;
-            fetch->itemId = std::move(itemId);
+            fetch->itemIds = std::move(itemIds);
             fetch->preview = preview;
             m_renderQueue.enqueue(
-                { requestId, std::move(url), queuedNs, key, std::move(headers), fetch->itemId, preview });
-        } else if (fetch->reply && !fetch->token) {
+                { requestId, std::move(url), queuedNs, key, std::move(headers), fetch->itemIds, preview });
+        } else if (!fetch->reply) {
+            fetch->itemIds.unite(itemIds);
+            m_renderQueue.addItems(fetch->queueId, itemIds);
+        } else if (!fetch->token) {
             // A prefetch the screen now waits for takes a download slot.
             holdSlot(*fetch);
         }
@@ -329,7 +332,7 @@ private:
         qint64 sentNs = 0;
         qint64 headersNs = 0;
         bool prefetch = false;
-        QString itemId;
+        QSet<QString> itemIds;
         bool preview = false;
     };
 
@@ -450,13 +453,13 @@ private:
             return false;
         pause(origin, *delay);
         Fetch again;
-        again.itemId = fetch.itemId;
+        again.itemIds = fetch.itemIds;
         again.preview = fetch.preview;
         again.queueId = fetch.waiters.front().requestId;
         again.waiters = std::move(fetch.waiters);
         again.refusals = fetch.refusals + 1;
         m_renderQueue.enqueue(
-            { again.queueId, fetch.url, monotonicNs(), key, fetch.headers, again.itemId, again.preview });
+            { again.queueId, fetch.url, monotonicNs(), key, fetch.headers, again.itemIds, again.preview });
         m_fetches.insert(key, std::move(again));
         return true;
     }
@@ -1219,8 +1222,13 @@ QString ArtworkService::movieUrl(const MovieItem& item, const QString& kind, int
         qualityOffset = 7;
     }
     const QString url = buildUrl(itemId, tag, imageType, maxWidth, qualityOffset, fillWidth, fillHeight);
-    if (!url.isEmpty())
-        m_pictureItems.insert(QUrl(url), new QString(item.id));
+    if (!url.isEmpty()) {
+        const QUrl picture(url);
+        if (auto *items = m_pictureItems.object(picture))
+            items->insert(item.id);
+        else
+            m_pictureItems.insert(picture, new QSet<QString> { item.id });
+    }
     return url;
 }
 
@@ -1418,8 +1426,8 @@ ArtworkService::Target ArtworkService::targetFor(const QUrl& identity) const
 int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResponse *response)
 {
     Q_ASSERT(thread() == QThread::currentThread());
-    const auto *item = m_pictureItems.object(url);
-    const QString itemId = item ? *item : QString();
+    const auto *items = m_pictureItems.object(url);
+    const QSet<QString> itemIds = items ? *items : QSet<QString>();
     const bool preview
         = url.scheme() == QLatin1String("spool-artwork") && url.path().startsWith(QLatin1String("/preview/"));
     Target target = targetFor(url);
@@ -1474,9 +1482,9 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
         return requestId;
     }
     seedOrigin(url);
-    invokeWorker([requestId, url = std::move(url), key, headers = std::move(headers), approvedLocal, itemId, preview](
+    invokeWorker([requestId, url = std::move(url), key, headers = std::move(headers), approvedLocal, itemIds, preview](
                      ArtworkFetchWorker *worker) mutable {
-        worker->fetchRender(requestId, std::move(url), key, std::move(headers), approvedLocal, itemId, preview);
+        worker->fetchRender(requestId, std::move(url), key, std::move(headers), approvedLocal, itemIds, preview);
     });
     return requestId;
 }
