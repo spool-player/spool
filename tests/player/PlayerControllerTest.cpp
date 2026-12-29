@@ -2410,6 +2410,8 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
                 return { QNetworkProxy::NoProxy };
             if (changeNetwork.exchange(false))
                 HomeNetwork::networkChanged();
+            if (slow.exchange(false))
+                resume.tryAcquire(1, 20000);
             ++queries;
             onMain = QThread::isMainThread();
             return { proxy };
@@ -2418,6 +2420,8 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
         QNetworkProxy proxy;
         std::atomic_int queries = 0;
         std::atomic_bool changeNetwork = false;
+        std::atomic_bool slow = false;
+        QSemaphore resume;
         std::atomic_bool onMain = false;
     };
     const auto environment = QProcessEnvironment::systemEnvironment();
@@ -2493,6 +2497,15 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
     require(proxy.socksName == routes->film.host().toLatin1(), "curl sends the name to SOCKS");
     routes->proxy.setUser(QStringLiteral("private"));
     HomeNetwork::networkChanged();
+    routes->slow = true;
+    failure.clear();
+    player.play(session);
+    waitUntil([&] { return !failure.isEmpty(); }, "a stalled proxy lookup has a deadline");
+    routes->resume.release();
+    waitUntil([&] { return routes->queries == 6; }, "the late proxy answer has returned");
+    const auto message = UserErrorFormatter::format(failure, UserErrorFormatter::Context::Playback);
+    require(message.contains("proxy") && message.contains("too long"), "the viewer learns the proxy lookup timed out");
+    player.stop();
     const auto endpoint = QByteArrayLiteral("http://127.0.0.1:") + QByteArray::number(proxy.server.serverPort());
     qputenv("http_proxy", endpoint);
     plays("an explicit environment proxy takes precedence");
@@ -2507,7 +2520,7 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     session.url = QStringLiteral("http://127.0.0.1:%1/direct.wav").arg(proxy.server.serverPort());
     plays("a bypassed local file plays directly");
-    require(routes->queries == 5, "the new network was queried once and explicit proxies bypassed it");
+    require(routes->queries == 6, "the new network was queried once and explicit proxies bypassed it");
 }
 
 void untrustedFilm(const QString& directory, NativeAppWindow& window)

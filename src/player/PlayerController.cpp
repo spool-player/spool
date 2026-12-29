@@ -2554,10 +2554,34 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
         || !isHttpUrl(QString::fromUtf8(command.at(1))))
         return submit(std::move(command));
     const QUrl url = QUrl::fromEncoded(command.at(1));
-    HomeNetwork::playbackProxy(url, this,
-        [this, generation = m_playGeneration, command = std::move(command), submit = std::move(submit)](
+    const auto current = [this, generation = m_playGeneration] {
+        return generation == m_playGeneration && m_sessionActive && m_mpvLifecycle.handle();
+    };
+    const auto reject = [this](const QString& reason) {
+        if (m_localPlaylist && !m_playlistEdits.isEmpty() && !m_playlistEdits.first().opening)
+            return playlistEditAnswered(false);
+        failLoad(reason);
+    };
+    // Qt documents about 2.5 s per interface for Windows automatic detection.
+    // Allow four interfaces plus five seconds for the script. Qt owns the
+    // blocking call, so expire only this load and detach its watcher.
+    auto *deadline = new QTimer(this);
+    deadline->setSingleShot(true);
+    deadline->setTimerType(Qt::PreciseTimer);
+    connect(deadline, &QTimer::timeout, this, [deadline, current, reject] {
+        deadline->deleteLater();
+        if (current())
+            reject(tr("Finding the system proxy took too long. Check your network and try again."));
+    });
+    deadline->start(15000);
+    HomeNetwork::playbackProxy(url, deadline,
+        [this, deadline, current, reject, command = std::move(command), submit = std::move(submit)](
             const QNetworkProxy& proxy) mutable {
-            if (generation != m_playGeneration || !m_sessionActive || !m_mpvLifecycle.handle())
+            if (!deadline->isActive())
+                return;
+            deadline->stop();
+            deadline->deleteLater();
+            if (!current())
                 return;
             if (proxy.type() != QNetworkProxy::NoProxy) {
                 QUrl endpoint;
@@ -2568,9 +2592,7 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
                 if ((!socks && proxy.type() != QNetworkProxy::HttpProxy
                         && proxy.type() != QNetworkProxy::HttpCachingProxy)
                     || !endpoint.isValid() || endpoint.host().isEmpty() || !proxy.port()) {
-                    if (m_localPlaylist && !m_playlistEdits.isEmpty() && !m_playlistEdits.first().opening)
-                        return playlistEditAnswered(false);
-                    return failLoad(tr("Playback needs an HTTP or SOCKS5 proxy that does not require a password."));
+                    return reject(tr("Playback needs an HTTP or SOCKS5 proxy that does not require a password."));
                 }
                 // Keep the option on this entry. A playlist may mix direct and proxied files.
                 if (command.size() == 3)
