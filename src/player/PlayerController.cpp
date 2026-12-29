@@ -2498,6 +2498,9 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
 #endif
     m_levelling = {};
     m_replayGain = {};
+    if (m_volumeLevelling && (m_localPlaylist || m_mediaKind == QLatin1String("audio"))
+        && mpv_hook_add(handle, 0, "on_loaded", 0) < 0)
+        return failLoad(tr("libmpv rejected the playback settings."));
     if (m_localPlaylist) {
         // A cover is artwork, not a picture to open a video output for.
         if (!setAsyncMpvProperty(handle, "audio-display", "no"))
@@ -3477,11 +3480,6 @@ void PlayerController::applyParsedTracks(ParsedPlaybackTracks tracks)
     if (m_localPlaylist)
         m_levelling
             = MpvOptionProfile::levelling(m_volumeLevelling, !tracks.hasVideo && !tracks.audioIds.isEmpty(), false, {});
-    if (m_levelling.source == MpvOptionProfile::Levelling::Tags) {
-        const auto tags = MpvOptionProfile::levelling(true, true, m_levelling.album, m_replayGain);
-        if (auto *handle = m_mpvLifecycle.handle())
-            setAsyncMpvDoubleProperty(handle, "volume-gain", tags.gainDb);
-    }
     m_imageSubtitle = tracks.imageSubtitle;
     m_anyImageSubtitle = tracks.anyImageSubtitle;
     if (selectedSubtitleIndex() <= 0 && secondarySubtitleIndex() > 0)
@@ -4984,9 +4982,16 @@ void PlayerController::handleMpvEvent(
             postMpvEvent(generation, [this] { m_mpvLifecycle.core()->continueHook(); });
     };
     switch (event->event_id) {
-    case MPV_EVENT_HOOK:
-        continuePlaylist(static_cast<mpv_event_hook *>(event->data)->id);
+    case MPV_EVENT_HOOK: {
+        const auto *hook = static_cast<mpv_event_hook *>(event->data);
+        if (strcmp(hook->name, "on_loaded") == 0) {
+            MpvOptionProfile::guardReplayGain(handle);
+            mpv_hook_continue(handle, hook->id);
+        } else {
+            continuePlaylist(hook->id);
+        }
         break;
+    }
     case MPV_EVENT_START_FILE: {
         m_filterFailureLogged = false;
         const auto *start = static_cast<mpv_event_start_file *>(event->data);
@@ -5792,7 +5797,8 @@ void PlayerController::handleMpvEvent(
                 auto *pending = mpv_wait_event(handle, 0);
                 if (pending->event_id == MPV_EVENT_NONE)
                     break;
-                if (pending->event_id == MPV_EVENT_HOOK)
+                if (pending->event_id == MPV_EVENT_HOOK
+                    && strcmp(static_cast<mpv_event_hook *>(pending->data)->name, "on_after_end_file") == 0)
                     playlistHook = static_cast<mpv_event_hook *>(pending->data)->id;
                 else
                     handleMpvEvent(pending, generation, handle, headers);

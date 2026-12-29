@@ -139,6 +139,103 @@ void subtitleTextStyleOptions()
     mpv_terminate_destroy(handle);
 }
 
+// Replace the fixture's Vorbis comment block, keeping the encoded samples.
+QByteArray taggedFlac(const QByteArray& gain, const QByteArray& peak)
+{
+    QFile fixture(SpoolTests::fixturePath("tests/media/fixtures/audio.flac"));
+    require(fixture.open(QIODevice::ReadOnly), "open FLAC tone");
+    auto data = fixture.readAll();
+    const auto appendInt = [](QByteArray& bytes, quint32 value) {
+        value = qToLittleEndian(value);
+        bytes.append(reinterpret_cast<const char *>(&value), 4);
+    };
+    QByteArray comment;
+    appendInt(comment, 0);
+    appendInt(comment, 2);
+    for (const auto& tag : { "REPLAYGAIN_TRACK_GAIN=" + gain + " dB", "REPLAYGAIN_TRACK_PEAK=" + peak }) {
+        appendInt(comment, tag.size());
+        comment += tag;
+    }
+    const int offset = 4 + 4 + 34; // fLaC and STREAMINFO
+    require(data.at(offset) == 4, "Vorbis comments follow STREAMINFO");
+    const auto oldSize = qFromBigEndian<quint32>(data.constData() + offset) & 0xffffff;
+    qToBigEndian<quint32>((4u << 24) | comment.size(), data.data() + offset);
+    data.replace(offset + 4, oldSize, comment);
+    return data;
+}
+
+QByteArray captureTaggedQueue(const QByteArrayList& gains, bool guarded)
+{
+    QTemporaryDir directory;
+    const auto output = directory.filePath("queue.pcm").toUtf8();
+    auto *handle = mpv_create();
+    require(handle, "create tagged PCM player");
+    for (const auto& option : std::vector<MpvOption> { { "config", "no" }, { "vo", "null" }, { "ao", "pcm" },
+             { "ao-pcm-file", output }, { "ao-pcm-waveheader", "no" }, { "audio-format", "float" },
+             { "gapless-audio", "yes" }, { "audio-channels", "stereo" } })
+        require(mpv_set_option_string(handle, option.name.constData(), option.value.constData()) >= 0,
+            option.name.constData());
+    require(mpv_initialize(handle) >= 0, "initialize tagged PCM player");
+    if (guarded)
+        require(mpv_hook_add(handle, 0, "on_loaded", 0) >= 0, "register selected-tag guard");
+    const auto options = guarded ? MpvOptionProfile::levelling(true, true, false, {}).options()
+                                 : QByteArray("replaygain=track,volume-gain=0");
+    int index = 0;
+    for (const auto& gain : gains) {
+        const auto path = directory.filePath(QString::number(index++) + ".flac").toUtf8();
+        QFile file(QString::fromUtf8(path));
+        const auto data = taggedFlac(gain, gain == "60" ? "0.00001" : "0.5");
+        require(file.open(QIODevice::WriteOnly) && file.write(data) == data.size(), "write tagged FLAC");
+        file.close();
+        const char *load[] = { "loadfile", path.constData(), "append", "-1", options.constData(), nullptr };
+        require(mpv_command(handle, load) >= 0, "append tagged FLAC");
+    }
+    const char *play[] = { "playlist-play-index", "0", nullptr };
+    require(mpv_command(handle, play) >= 0, "play tagged FLAC queue");
+    QDeadlineTimer limit(10000);
+    int ended = 0;
+    while (!limit.hasExpired() && ended < gains.size()) {
+        auto *event = mpv_wait_event(handle, 0.1);
+        if (event->event_id == MPV_EVENT_HOOK) {
+            const auto id = static_cast<mpv_event_hook *>(event->data)->id;
+            MpvOptionProfile::guardReplayGain(handle);
+            require(mpv_hook_continue(handle, id) >= 0, "continue tagged entry");
+        }
+        if (event->event_id == MPV_EVENT_END_FILE) {
+            require(static_cast<mpv_event_end_file *>(event->data)->reason == MPV_END_FILE_REASON_EOF, "FLAC EOF");
+            ++ended;
+        }
+    }
+    mpv_terminate_destroy(handle);
+    QFile capture(QString::fromUtf8(output));
+    require(ended == gains.size() && capture.open(QIODevice::ReadOnly), "read tagged PCM output");
+    const auto pcm = capture.readAll();
+    require(pcm.size() == gains.size() * 9600 * 2 * 4, "all tagged stereo float samples recorded");
+    return pcm;
+}
+
+void taggedQueueLevels()
+{
+    const auto single = captureTaggedQueue({ "-6" }, false);
+    require(single == captureTaggedQueue({ "-6" }, true), "ordinary tag matches native mpv from the first sample");
+    const QByteArrayList normal { "-6", "-3" };
+    const auto reference = captureTaggedQueue(normal, false);
+    require(reference == captureTaggedQueue(normal, true), "ordinary tags match native mpv across the gapless border");
+    const auto unity = captureTaggedQueue({ "0" }, false);
+    const auto boosted = captureTaggedQueue({ "60" }, true);
+    require(single != unity, "the normal tag really changes the output");
+    require(captureTaggedQueue({ "-6", "60" }, true).endsWith(boosted), "guard the next gapless entry");
+    require(captureTaggedQueue({ "60", "-6" }, true).endsWith(single), "restore native gain after a bad tag");
+    double peak = 0, boostedPeak = 0;
+    for (qsizetype i = 0; i < unity.size(); i += 4) {
+        peak = std::max(peak, std::abs(double(qFromLittleEndian<float>(unity.constData() + i))));
+        const auto sample = qFromLittleEndian<float>(boosted.constData() + i);
+        require(std::isfinite(sample), "finite guarded PCM");
+        boostedPeak = std::max(boostedPeak, std::abs(double(sample)));
+    }
+    require(peak > 0 && std::abs(20 * std::log10(boostedPeak / peak) - 12) < 0.01, "bad tag limited to 12 dB");
+}
+
 void queuedToneLevels(bool enabled)
 {
     QTemporaryDir directory;
@@ -413,9 +510,8 @@ SPOOL_TEST_MAIN("mpv-option-profile")
         levels.trackGainDb = 0;
         require(options(true, true, true) == "replaygain=no,volume-gain=0", "zero server gain overrides tags");
         levels.trackGainDb.reset();
-        require(options(true, true, false) == "replaygain=no,volume-gain=0"
-                && Profile::levelling(true, true, true, levels).source == Profile::Levelling::Tags
-                && Profile::levelling(true, true, true, levels).album,
+        require(options(true, true, false) == "replaygain=track,volume-gain=0"
+                && options(true, true, true) == "replaygain=album,volume-gain=0",
             "read tags only without server gain");
     }
     {
@@ -449,6 +545,7 @@ SPOOL_TEST_MAIN("mpv-option-profile")
             "missing delivered metadata uses the rendered path");
     }
     setlocale(LC_NUMERIC, "C");
+    taggedQueueLevels();
     queuedToneLevels(false);
     queuedToneLevels(true);
     {

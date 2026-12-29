@@ -1182,15 +1182,6 @@ struct PlayerControllerTestAccess {
         return bytes;
     }
 
-    static void setFileGain(PlayerController& player, double gain, double peak)
-    {
-        ParsedPlaybackTracks tracks;
-        tracks.audioIds.append(1);
-        tracks.replayGain.trackGainDb = gain;
-        tracks.replayGain.trackPeak = peak;
-        player.applyParsedTracks(tracks);
-    }
-
     static void runIdleMemoryContract(NativeAppWindow& window)
     {
         using SpoolTests::require;
@@ -5678,12 +5669,8 @@ SPOOL_TEST_MAIN("player-controller")
         music.stop();
         music.playLocalFiles({ QUrl(audioSession(directory.path(), QStringLiteral("levelled-local"), 10).url) });
         waitUntil([&] { return music.fileLoaded(); }, "loose music file opens");
-        require(option("audio-spdif").contains("ac3") && option("replaygain") == "no",
-            "loose audio disables automatic gain with passthrough configured");
-        PlayerControllerTestAccess::setFileGain(music, -4, 0.5);
-        waitUntil([&] { return option("volume-gain").toDouble() == -4; }, "ordinary tag gain reaches mpv");
-        PlayerControllerTestAccess::setFileGain(music, 60, 0.00001);
-        waitUntil([&] { return option("volume-gain").toDouble() == 12; }, "file gain is bounded before mpv");
+        require(option("audio-spdif").contains("ac3") && option("replaygain") == "track",
+            "loose audio still reads ReplayGain tags with passthrough configured");
         music.stop();
         music.teardownMpv();
     }
