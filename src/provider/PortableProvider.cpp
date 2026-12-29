@@ -428,7 +428,8 @@ public:
         }
 
         const QByteArray headers = headerLines(result.value(QStringLiteral("headers")).toMap());
-        const QUrl origin = QUrl(session.url).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+        // A drive letter or file: scheme is not a network origin for mpv.
+        const QUrl origin = fromDevice ? QUrl() : streamOrigin;
         m_owner->m_registry->rememberPlaybackOrigin(m_owner->m_accountId, origin);
         if (headers != m_headers || origin != m_origin) {
             m_headers = headers;
