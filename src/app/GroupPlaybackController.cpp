@@ -134,8 +134,7 @@ GroupPlaybackController::GroupPlaybackController(
     connect(&m_tellAgainTimer, &QTimer::timeout, this, [this] { synchronize(true); });
     connect(&m_timeSyncTimer, &QTimer::timeout, this, &GroupPlaybackController::requestTimeSync);
     connect(&m_commandTimer, &QTimer::timeout, this, &GroupPlaybackController::executeScheduledCommand);
-    connect(&m_correctionTimer, &QTimer::timeout, this,
-        [this] { correctPlaybackDrift(QDateTime::currentMSecsSinceEpoch()); });
+    connect(&m_correctionTimer, &QTimer::timeout, this, [this] { correctPlaybackDrift({}); });
     connect(&m_speedCorrectionTimer, &QTimer::timeout, this, &GroupPlaybackController::finishSpeedCorrection);
     connect(&m_bufferingDebounceTimer, &QTimer::timeout, this, [this] { synchronize(true); });
     connect(
@@ -539,6 +538,18 @@ void GroupPlaybackController::forgetPlayback()
     m_queueHandoff.cancel();
     m_seekResume.cancel();
     m_unpauseRequestPending = m_pauseUntold = false;
+    clearCommand();
+    m_bufferingDebounceTimer.stop();
+    m_suppressSeekBufferingUntilMs = 0;
+    m_speedCorrectionTimer.stop();
+    m_speedCorrectionActive = false;
+    m_syncCorrectionAttempts = 0;
+    m_lastCorrectionAtMs = 0;
+}
+
+void GroupPlaybackController::clearCommand()
+{
+    m_deferredCommand.clear();
     m_commandTimer.stop();
     m_commandDue = false;
     m_lastCommandKey.clear();
@@ -546,12 +557,6 @@ void GroupPlaybackController::forgetPlayback()
     m_scheduledEntryId.clear();
     m_scheduledPositionTicks = 0;
     m_scheduledServerTimeMs = 0;
-    m_bufferingDebounceTimer.stop();
-    m_suppressSeekBufferingUntilMs = 0;
-    m_speedCorrectionTimer.stop();
-    m_speedCorrectionActive = false;
-    m_syncCorrectionAttempts = 0;
-    m_lastCorrectionAtMs = 0;
 }
 
 void GroupPlaybackController::requestTogglePause()
@@ -749,7 +754,8 @@ void GroupPlaybackController::handleEvent(const QString& accountId, const QVaria
     const QString type = event.value(QStringLiteral("type")).toString();
     if (type == QStringLiteral("connected")) {
         if (accountId == m_account && enabled()) {
-            beginTimeSync();
+            if (!clockJumped({}))
+                beginTimeSync();
             // The server may have forgotten, or never heard, all it was told.
             m_toldIgnoreWait.sure = m_toldReady.sure = false;
             synchronize(true);
@@ -854,6 +860,7 @@ void GroupPlaybackController::applyInfo(const QVariantMap& info)
 
 void GroupPlaybackController::handleCommand(const QVariantMap& event)
 {
+    clockJumped({});
     const qint64 emittedAt = ms(event, "emittedAt");
     if (emittedAt > 0 && m_joinedAtServerMs > 0 && emittedAt < m_joinedAtServerMs)
         return;
@@ -863,6 +870,11 @@ void GroupPlaybackController::handleCommand(const QVariantMap& event)
     const QString entryId = event.value(QStringLiteral("entryId")).toString();
     if (!entryId.isEmpty() && !m_entryId.isEmpty() && entryId != m_entryId)
         return;
+    if (m_waitingForClock && command != QStringLiteral("stop")) {
+        m_deferredCommand = event;
+        return;
+    }
+    m_deferredCommand.clear();
     if (playsAlone()) {
         // A press may still be refused. Keep the place to rejoin without
         // moving the film that is still on screen.
@@ -1066,6 +1078,8 @@ void GroupPlaybackController::clearGroup()
     ++m_membership;
     m_entryOnScreen = true;
     forgetPlayback();
+    ++m_clockGeneration;
+    m_waitingForClock = false;
     m_timeSyncTimer.stop();
     m_correctionTimer.stop();
     m_player->clearSyncPlaybackSpeed();
@@ -1100,7 +1114,8 @@ void GroupPlaybackController::clearGroup()
 
 void GroupPlaybackController::executeScheduledCommand()
 {
-    if (m_scheduledCommand.isEmpty() || playsAlone())
+    const ClockSample now;
+    if (m_scheduledCommand.isEmpty() || clockJumped(now) || playsAlone())
         return;
     if (m_scheduledCommand != QStringLiteral("stop")
         && (m_queueLoading || m_waitingForPlaybackStart || !m_player->sessionActive())) {
@@ -1116,8 +1131,7 @@ void GroupPlaybackController::executeScheduledCommand()
     const QString command = m_scheduledCommand;
     qint64 positionTicks = m_scheduledPositionTicks;
     if (command == QStringLiteral("unpause") && m_scheduledServerTimeMs > 0)
-        positionTicks = m_clock.estimatePositionTicks(
-            positionTicks, m_scheduledServerTimeMs, QDateTime::currentMSecsSinceEpoch());
+        positionTicks = m_clock.estimatePositionTicks(positionTicks, m_scheduledServerTimeMs, now.wall);
     const double targetSeconds = static_cast<double>(positionTicks) / kTicksPerSecond;
     const double positionDelta = std::abs(m_player->positionSeconds() - targetSeconds);
 
@@ -1171,8 +1185,29 @@ void GroupPlaybackController::executeScheduledCommand()
     }
 }
 
-void GroupPlaybackController::correctPlaybackDrift(qint64 nowMs)
+bool GroupPlaybackController::clockJumped(ClockSample now)
 {
+    // Some steady clocks count sleep, others stop. Never extrapolate a
+    // pre-sleep unpause through either kind of gap or a wall clock change.
+    if (!m_correctionTimer.isActive() || !now.gapSince(std::exchange(m_lastTick, now), 5000))
+        return false;
+    clearCommand();
+    m_suppressSeekBufferingUntilMs = m_lastCorrectionAtMs = 0;
+    m_syncCorrectionAttempts = 0;
+    m_waitingForClock = true;
+    finishSpeedCorrection();
+    setSyncMethod(QStringLiteral("None"));
+    setPlaybackDiff(0, false);
+    beginTimeSync();
+    emit clockChanged();
+    return true;
+}
+
+void GroupPlaybackController::correctPlaybackDrift(ClockSample now)
+{
+    if (clockJumped(now))
+        return;
+    const auto nowMs = now.wall;
     if (!enabled() || !m_player->sessionActive() || m_scheduledCommand != QStringLiteral("unpause")
         || m_scheduledServerTimeMs <= 0 || m_player->paused() || m_player->buffering() || m_player->seeking()) {
         setPlaybackDiff(0, false);
@@ -1314,6 +1349,9 @@ void GroupPlaybackController::setSyncMethod(const QString& method)
 
 void GroupPlaybackController::beginTimeSync()
 {
+    ++m_clockGeneration;
+    m_timeSyncInFlight = false;
+    m_lastTick = {};
     m_timeSyncTimer.stop();
     m_clock.reset();
     m_greedyTimeSyncRemaining = 3;
@@ -1329,13 +1367,22 @@ void GroupPlaybackController::requestTimeSync()
     const qint64 sentMs = QDateTime::currentMSecsSinceEpoch();
     Async::runScoped(
         this, m_hub->call(m_account, QStringLiteral("clock")),
-        [this, sentMs](QVariantMap response) {
+        [this, sentMs, generation = m_clockGeneration](QVariantMap response) {
+            const ClockSample now;
+            if (generation != m_clockGeneration || clockJumped(now))
+                return;
             m_timeSyncInFlight = false;
-            const qint64 receivedMs = QDateTime::currentMSecsSinceEpoch();
+            const qint64 receivedMs = now.wall;
             const qint64 serverReceived = ms(response, "received");
             const qint64 serverSent = ms(response, "sent");
             if (serverReceived > 0 && serverSent > 0) {
                 m_clock.addMeasurement({ sentMs, serverReceived, serverSent, receivedMs });
+                if (std::exchange(m_waitingForClock, false)) {
+                    m_toldReady.sure = false;
+                    synchronize(true);
+                    if (!m_deferredCommand.isEmpty())
+                        handleCommand(std::exchange(m_deferredCommand, {}));
+                }
                 emit clockChanged();
                 const double ping = std::round(m_clock.pingMs());
                 const auto pingMs = ping >= 0x1p63 ? std::numeric_limits<qint64>::max() : qint64(ping);
@@ -1346,7 +1393,9 @@ void GroupPlaybackController::requestTimeSync()
             if (enabled())
                 m_timeSyncTimer.start(interval);
         },
-        [this](const std::exception_ptr&) {
+        [this, generation = m_clockGeneration](const std::exception_ptr&) {
+            if (generation != m_clockGeneration)
+                return;
             m_timeSyncInFlight = false;
             if (enabled())
                 m_timeSyncTimer.start(kSteadyTimeSyncIntervalMs);
