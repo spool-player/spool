@@ -186,11 +186,11 @@ export function createSource(configuration, sourceHost) {
         },
         setMissingPage(args) { missingPage = args.enabled; return {}; },
         browse(args) {
-            browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
+            const start = Number(args.offset || args.cursor || 0);
+            browses.push(start);
             if (offline) throw new Error('offline');
             const all = Object.values(items).filter(item => item.type !== 'TvChannel');
             if (missingPage) return asAsked('browse', () => ({items: [], total: all.length, exhausted: true}));
-            const start = Number(args.offset || args.cursor || 0);
             const end = start + Number(args.limit || 100);
             return asAsked(start === 200 && held.page3 ? 'page3' : 'browse', () => end < all.length
                 ? {items: all.slice(start, end), total: all.length, exhausted: false, cursor: String(end), seekable: true}
@@ -3308,6 +3308,8 @@ void pageBoundary(bool offline)
     waitUntil([&] { return f.gridShows("m99"); }, "the last row of the first page is available");
     const auto before = f.browses();
     f.hold("browse");
+    // Otherwise the fixture refuses the next film while the page retry waits.
+    f.hold("resolve:m100");
     f.app->playFromModel(f.app->browse()->items(), 99);
     waitUntil([&] { return f.current() == "m99" && f.heldCalls("browse") == 1; }, "page two is pending");
     QMetaObject::invokeMethod(f.app.get(), "playQueueNext");
@@ -3325,12 +3327,16 @@ void pageBoundary(bool offline)
     if (offline) {
         waitUntil([&] { return warned; }, "a failed page is reported");
         require(outage.elapsed() >= 1000, "a brief outage gets time to clear before retrying");
-        require(f.browses() == before + 3 && f.queue().size() == 200 && f.current() == "m100",
-            "retry the failed third page once and keep the loaded rows");
+        // Home can refresh its first page during the retry delay.
+        auto pages = f.stats().value("browses").toList().mid(before);
+        pages.removeAll(0);
+        require(pages == QVariantList { 100, 200, 200 }, "retry the failed third page once");
+        require(f.queue().size() == 200 && f.current() == "m100", "keep the loaded rows and the remembered step");
     } else {
         waitUntil([&] { return f.queue().size() == 305; }, "the whole list arrives");
         require(f.current() == "m100", "repeated Next at the edge remembers one step");
     }
+    f.release("resolve:m100");
 }
 
 void longPlaylist()
