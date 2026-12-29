@@ -28,6 +28,7 @@
 #include "cache/DatabaseManager.h"
 #include "cache/StateCopy.h"
 #include "common/AsyncTask.h"
+#include "common/FileLock.h"
 #include "common/LogRotation.h"
 #include "common/OpenSslProviderPin.h"
 #include "common/StorageSpace.h"
@@ -79,7 +80,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
-#include <QLockFile>
 #include <QLoggingCategory>
 #include <QScopeGuard>
 #include <QSet>
@@ -922,7 +922,7 @@ int main(int argc, char **argv)
 
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     // Before this process touches the running app's log or database.
-    std::unique_ptr<QLockFile> runningLock;
+    std::unique_ptr<Spool::InstanceLock> runningLock;
     switch (Spool::handOffOpenRequest(
         launchUrls, Spool::persistentDataRoot(), runningLock, std::chrono::seconds(launchTest ? 0 : 15))) {
     case Spool::HandOff::OpenHere:

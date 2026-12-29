@@ -6,9 +6,8 @@
 #include <chrono>
 #include <memory>
 
-class QLockFile;
-
 namespace Spool {
+class InstanceLock;
 
 // One process at a time plays from a data directory's database. The first one
 // there holds `lock` for its lifetime; a later launch with something to open
@@ -26,7 +25,7 @@ enum class HandOff {
 
 // `wait` covers an app that is still starting. With nothing to open this only
 // takes the lock if it is free.
-HandOff handOffOpenRequest(const QList<QUrl>& urls, const QString& dataDirectory, std::unique_ptr<QLockFile>& lock,
+HandOff handOffOpenRequest(const QList<QUrl>& urls, const QString& dataDirectory, std::unique_ptr<InstanceLock>& lock,
     std::chrono::milliseconds wait);
 
 } // namespace Spool
