@@ -1032,22 +1032,50 @@ void strangersPictures()
             && lookups.value("poster.evil.test") == 1 && lookups.size() == 1,
         "a device at home gets no request for a picture, by number or by name");
 
-    // Tiles that go while their names are looked up give their slots back.
+    // Reopen the disk cache with no network. A stored picture needs no name service.
+    QTemporaryDir directory;
+    require(directory.isValid(), "picture cache has an isolated directory");
+    const QString cached = "http://pictures.test/cached.png";
+    ImageServer server(true);
+    server.standInForAll(1);
+    {
+        ArtworkService writer(directory.path(), 8 * 1024 * 1024, 4 * 1024 * 1024, 1, nullptr);
+        require(finish(request(writer, { cached })).first().isEmpty(), "a poster reaches disk");
+    }
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    {
+        ArtworkService reader(directory.path(), 8 * 1024 * 1024, 4 * 1024 * 1024, 1, nullptr);
+        require(finish(request(reader, { cached })).first().isEmpty() && !lookups.contains("pictures.test"),
+            "a stored picture never needs a name lookup");
+    }
+    // Two stalled tiles do not occupy either slot needed to read from disk.
     hold = true;
+    ArtworkService reopened(directory.path(), 8 * 1024 * 1024, 4 * 1024 * 1024, 1, nullptr);
+    reopened.setDownloadLimit(2);
+    const auto waiting = request(reopened, { "http://pictures.test/a", "http://pictures.test/b" });
+    require(finish(request(reopened, { cached })).first().isEmpty() && *waiting.finished == 0,
+        "a disk hit passes two tiles waiting for DNS");
+    require(lookups.value("pictures.test") == 1, "the two tiles share an answer");
+    reopened.cancelRequests();
+    finish(waiting);
+    for (const auto& answer : std::exchange(held, {}))
+        answer();
+
+    // Cancelling both tiles leaves their shared answer useful for the next one.
     const auto gone = request(service, { "http://slow.evil.test/b.png", "http://slow.evil.test/c.png" });
     SpoolTests::waitUntil(
         [&] {
             QMutexLocker locker(&mutex);
-            return held.size() == 2;
+            return held.size() == 1;
         },
-        "the name is being looked up for two tiles");
+        "the two tiles share one lookup");
     service.cancelRequests();
     finish(gone);
     hold = false;
+    for (const auto& answer : std::exchange(held, {}))
+        answer();
     require(!finish(request(service, { "http://slow.evil.test/d.png" })).first().isEmpty(),
         "the next picture from there still gets its turn");
-    for (const auto& answer : std::as_const(held))
-        answer();
 
     HomeNetwork::setApprovedServers({ QUrl(router.url("a")) });
     const int before = lookups.size();

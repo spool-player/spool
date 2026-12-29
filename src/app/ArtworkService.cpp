@@ -15,6 +15,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
+#include <QFutureWatcher>
 #include <QImageReader>
 #include <QJSValue>
 #include <QMutexLocker>
@@ -179,7 +180,7 @@ public:
             fetch->preview = preview;
             m_renderQueue.enqueue(
                 { requestId, std::move(url), queuedNs, key, std::move(headers), fetch->itemId, preview });
-        } else if (fetch->prefetch && !fetch->token) {
+        } else if (fetch->prefetch && fetch->reply && !fetch->token) {
             // A prefetch the screen now waits for takes a download slot.
             holdSlot(*fetch);
         }
@@ -561,27 +562,63 @@ private:
         return reply;
     }
 
-    void start(QHash<QString, Fetch>::iterator fetch, const QUrl& url, const QByteArray& headers, bool prefetch)
+    // A disk hit needs no permission to make a connection. Use the same
+    // partition as get(), and never read a private, uncached preview by URL.
+    bool stored(const QUrl& url, const QByteArray& headers)
+    {
+        if (!m_diskCache || (!headers.isEmpty() && !artworkKept(url)))
+            return false;
+        auto *cache = artworkKept(url) ? networkFor(url.fragment())->cache() : m_network->cache();
+        const auto metadata = cache->metaData(url.adjusted(QUrl::RemoveFragment));
+        return metadata.isValid()
+            && metadata.attributes().value(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
+    }
+
+    // Rejoin the queue after DNS so a whole row becoming ready together
+    // still respects the server limit. No download slot is held meanwhile.
+    void resume(const QString& key, qint64 started)
+    {
+        const auto fetch = m_fetches.find(key);
+        if (fetch == m_fetches.end() || fetch->startedNs != started)
+            return;
+        if (fetch->prefetch)
+            m_prefetchQueue.complete(fetch->url);
+        if (fetch->waiters.isEmpty()) {
+            m_prefetchQueue.enqueue(fetch->url);
+            m_fetches.erase(fetch);
+        } else {
+            fetch->prefetch = false;
+            fetch->queueId = fetch->waiters.front().requestId;
+            m_renderQueue.enqueue({ fetch->queueId, fetch->url, fetch->waiters.front().queuedNs, key, fetch->headers,
+                fetch->itemId, fetch->preview });
+        }
+        drainRender();
+        drainPrefetch();
+    }
+
+    bool start(QHash<QString, Fetch>::iterator fetch, const QUrl& url, const QByteArray& headers, bool prefetch)
     {
         const QString key = fetch.key();
         fetch->url = url;
         fetch->headers = headers;
         fetch->prefetch = prefetch;
         fetch->startedNs = monotonicNs();
+        bool online = !HomeNetwork::needsCheck(url);
+        if (!online && !stored(url, headers)) {
+            const auto future = HomeNetwork::locate(url);
+            if (!future.isFinished()) {
+                auto *watcher = new QFutureWatcher<HomeNetwork::Place>(this);
+                connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, key, started = fetch->startedNs] {
+                    watcher->deleteLater();
+                    resume(key, started);
+                });
+                watcher->setFuture(future);
+                return false;
+            }
+            online = future.result() == HomeNetwork::Place::Elsewhere;
+        }
         if (!prefetch)
             holdSlot(*fetch);
-        // Decided at once unless a name has to be looked up first. The tiles
-        // may have gone by then, or gone and come back to a new fetch.
-        HomeNetwork::mayFetch(url, this, [this, key, startedNs = fetch->startedNs](bool may) {
-            const auto fetch = m_fetches.find(key);
-            if (fetch != m_fetches.end() && !fetch->reply && fetch->startedNs == startedNs)
-                send(fetch, may);
-        });
-    }
-
-    void send(QHash<QString, Fetch>::iterator fetch, bool online)
-    {
-        const QString key = fetch.key();
         QNetworkReply *reply = get(fetch->url, fetch->headers, online);
         fetch->reply = reply;
         connect(reply, &QNetworkReply::requestSent, this, [this, key, reply] { sent(key, reply); });
@@ -591,6 +628,7 @@ private:
                 active->headersNs = originFor(artworkOrigin(active->url)).answeredNs = monotonicNs();
         });
         connect(reply, &QNetworkReply::finished, this, [this, key, reply] { finishFetch(key, reply); });
+        return true;
     }
 
     // The adaptive limit counts renders, and prefetches a render joined.
@@ -709,6 +747,8 @@ private:
         // while it is not waiting on anything.
         int open = 0;
         for (const Fetch& fetch : std::as_const(m_fetches)) {
+            if (!fetch.reply)
+                continue;
             if (!fetch.waiters.isEmpty())
                 return;
             ++open;
@@ -727,8 +767,8 @@ private:
                 m_prefetchQueue.complete(url);
                 continue;
             }
-            start(m_fetches.insert(key, Fetch {}), url, m_prefetchHeaders.value(url.fragment()), true);
-            ++open;
+            if (start(m_fetches.insert(key, Fetch {}), url, m_prefetchHeaders.value(url.fragment()), true))
+                ++open;
         }
     }
 
