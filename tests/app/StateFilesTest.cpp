@@ -556,6 +556,13 @@ void databaseSample(const QString& directory)
     registry.loadModules();
     SourceHub hub(&registry);
     QCoro::waitFor(registry.restore());
+    hub.loadVersionChoices(QString::fromUtf8(sample("version-choices-1.json")));
+    MovieItem film;
+    film.id = hub.scoped(account, u"film"_s);
+    MediaSourceInfo hd;
+    hd.id = u"hd"_s;
+    film.mediaSources = { MediaSourceInfo {}, hd };
+    require(hub.pickedVersion(film) == 1, "saved version choices load");
     database.saveSetting(PlayOutboxKey, QString::fromUtf8(sample("play-outbox-1.json")));
     PlayOutbox outbox(&database, &hub, nullptr);
     outbox.setHeld(true);

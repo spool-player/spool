@@ -11,8 +11,7 @@
 namespace Spool {
 
 // One copy of a title on one account, as the source menu offers it. The
-// quality facts describe the file that account would play (its first
-// variant); zero or empty means unknown, never "none".
+// quality facts describe the file that account would play; zero or empty means unknown, never "none".
 struct SourceCandidate {
     QString itemId; // Scoped.
     int order = 0; // Position in search ranking; the last tie-breaker.
@@ -40,7 +39,17 @@ struct RankedSource {
 
 namespace SourceRanking {
     // Fills the file facts of `candidate` from an item's details.
-    void applyDetails(SourceCandidate& candidate, const MovieItem& details);
+    void applyDetails(SourceCandidate& candidate, const MovieItem& details, int index = 0);
+    struct Limits {
+        QStringList codecs;
+        bool restrictCodecs = false;
+        qint64 bitrate = 0;
+        int height = 0;
+        bool hdr = true;
+    };
+    // Indices into the original list. Only the selected cut may be retried.
+    QList<int> versions(const MovieItem& item, const Limits& limits, int picked = -1);
+    QString edition(const MovieItem& item, int index);
     QString normalizedCodec(const QString& codec);
     // `codecs` is the device's decoder list; it only applies when `restrict`.
     bool decodable(const QString& codec, const QStringList& codecs, bool restrict);

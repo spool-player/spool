@@ -1,11 +1,14 @@
 #include "SourceHub.h"
 
+#include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
 #include "../common/UserErrorFormatter.h"
 #include "ItemStateLedger.h"
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
 #include "ScriptBridge.h"
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include <QCborArray>
 #include <QDateTime>
@@ -458,6 +461,16 @@ public:
         if (!current())
             throw std::runtime_error("source_changed");
         const SeriesTrackScope scope = m_hub->seriesTrackScope(item);
+        // A caller without a track negotiation may still supply the full list.
+        if (item.mediaSources.size() > 1) {
+            const auto file = item.mediaSources.at(m_hub->versions(item).first());
+            item.mediaSources = { file };
+            if (file.runtimeTicks > 0) {
+                if (!SourceRanking::sameRuntime(item.runtimeTicks, file.runtimeTicks))
+                    item.resumeTicks = 0;
+                item.runtimeTicks = file.runtimeTicks;
+            }
+        }
         item.id = rawId(item.id);
         item.seriesId = rawId(item.seriesId);
         item.seasonId = rawId(item.seasonId);
@@ -1375,6 +1388,78 @@ QCoro::Task<QVariantMap> SourceHub::call(QString accountId, QString operation, Q
     if (!portable)
         throw std::runtime_error("source_unavailable");
     co_return co_await portable->call(std::move(operation), std::move(arguments));
+}
+
+void SourceHub::loadVersionChoices(const QString& saved)
+{
+    m_versionChoices = QJsonDocument::fromJson(saved.toUtf8()).object().toVariantMap();
+}
+
+int SourceHub::pickedVersion(const MovieItem& item) const
+{
+    const auto choices = m_versionChoices.value(accountOf(item.id)).toMap();
+    const QString id = choices.value(item.id).toString();
+    const QString edition = choices.value(item.seriesId).toString();
+    for (int i = 0; i < item.mediaSources.size(); ++i) {
+        if (!id.isEmpty() ? item.mediaSources.at(i).id == id
+                          : !edition.isEmpty() && edition == SourceRanking::edition(item, i))
+            return i;
+    }
+    return -1;
+}
+
+void SourceHub::chooseVersion(const MovieItem& item, int index, DatabaseManager *database)
+{
+    const QString account = accountOf(item.id);
+    if (account.isEmpty() || index < -1 || index >= item.mediaSources.size() || onDevice(account))
+        return;
+    const auto change
+        = [account, id = item.id, series = item.seriesId, file = index < 0 ? QString() : item.mediaSources.at(index).id,
+              edition = index < 0 ? QString() : SourceRanking::edition(item, index)](QVariantMap& all) {
+              auto choices = all.value(account).toMap();
+              if (file.isEmpty()) {
+                  choices.remove(id);
+                  choices.remove(series);
+              } else {
+                  choices.insert(id, file);
+                  if (!series.isEmpty())
+                      choices.insert(series, edition);
+              }
+              all.insert(account, choices);
+          };
+    change(m_versionChoices);
+    database->updateSetting(QString(VersionChoicesKey), [change](const QString& saved) -> std::optional<QString> {
+        const auto doc = QJsonDocument::fromJson(saved.toUtf8());
+        if (!saved.isEmpty() && !doc.isObject())
+            return std::nullopt;
+        auto all = doc.object().toVariantMap();
+        change(all);
+        return QString::fromUtf8(QJsonDocument::fromVariant(all).toJson(QJsonDocument::Compact));
+    });
+    emit sourceRanksChanged();
+}
+
+void SourceHub::setDisplayLimits(int height, bool hdr)
+{
+    m_screenHeight = height;
+    m_hdr = hdr;
+}
+
+QList<int> SourceHub::versions(const MovieItem& item, bool automatic) const
+{
+    const QString account = accountOf(item.id);
+    if (item.mediaSources.size() < 2 || onDevice(account))
+        return item.mediaSources.isEmpty() ? QList<int>() : QList<int> { 0 };
+    const auto preferences = m_playbackPreferenceResolver ? m_playbackPreferenceResolver(account) : m_preferences;
+    const auto& entry = m_entries.value(prefixOf(account));
+    qint64 bitrate = m_bitrate > 0 ? m_bitrate : preferences.value(QStringLiteral("preferredMaxBitrate")).toLongLong();
+    if (bitrate <= 0 && entry.minimumBitrate <= entry.measuredBitrate)
+        bitrate = entry.measuredBitrate * 3 / 4;
+    int height = m_height > 0 ? m_height : preferences.value(QStringLiteral("preferredMaxHeight")).toInt();
+    if (m_screenHeight > 0 && (height <= 0 || height > m_screenHeight))
+        height = m_screenHeight;
+    return SourceRanking::versions(
+        item, { m_videoCodecs, m_restrictVideoCodecs, bitrate, height, m_hdr }, automatic ? -1 : pickedVersion(item));
 }
 
 void SourceHub::setVideoCodecs(QStringList codecs, bool restrict)
@@ -3090,9 +3175,13 @@ void SourceHub::storeSourceDetails(const QString& scopedId, const MovieItem *det
         m_sourceDetailsFailed.insert(scopedId);
         return;
     }
-    SourceCandidate facts;
-    SourceRanking::applyDetails(facts, *details);
-    m_sourceDetails.insert(scopedId, facts);
+    MovieItem files;
+    files.id = scopedId;
+    files.seriesId = scoped(accountOf(scopedId), details->seriesId);
+    files.playable = details->playable;
+    files.runtimeTicks = details->runtimeTicks;
+    files.mediaSources = details->mediaSources;
+    m_sourceDetails.insert(scopedId, files);
 }
 
 std::vector<RankedSource> SourceHub::rankChoices(const QStringList& ids) const
@@ -3101,7 +3190,9 @@ std::vector<RankedSource> SourceHub::rankChoices(const QStringList& ids) const
     for (int order = 0; order < ids.size(); ++order) {
         const QString& id = ids[order];
         const QString accountId = accountOf(id);
-        SourceCandidate candidate = m_sourceDetails.value(id);
+        SourceCandidate candidate;
+        if (const auto files = m_sourceDetails.constFind(id); files != m_sourceDetails.cend())
+            SourceRanking::applyDetails(candidate, *files, versions(*files).value(0));
         // Either the search result or the details may say there is nothing to play.
         candidate.lookupOnly |= m_lookupOnlyItems.contains(id);
         candidate.itemId = id;

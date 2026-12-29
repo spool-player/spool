@@ -1303,6 +1303,14 @@ int main(int argc, char **argv)
     Spool::ProviderCapabilities providerCapabilities;
     QObject::connect(&hub, &Spool::Provider::capabilitiesChanged, &providerCapabilities,
         [&hub, &providerCapabilities] { providerCapabilities.setFlags(hub.capabilities()); });
+    const auto updateDisplay = [&hub, &window] {
+        const auto *screen = window.screen();
+        hub.setDisplayLimits(
+            screen ? qRound(screen->size().height() * screen->devicePixelRatio()) : 0, window.hdrOutput());
+    };
+    QObject::connect(&window, &QWindow::screenChanged, &hub, updateDisplay);
+    QObject::connect(&window, &Spool::NativeAppWindow::hdrOutputChanged, &hub, updateDisplay);
+    updateDisplay();
     if (const auto codecs = Spool::platformVideoCodecs(); !codecs.isEmpty())
         hub.setVideoCodecs(codecs, true);
     // Only an open build may be pointed at another store; a curated one is

@@ -24,6 +24,7 @@
 #include <vector>
 
 namespace Spool {
+class DatabaseManager;
 
 class ItemStateLedger;
 class ItemStateRead;
@@ -157,6 +158,12 @@ public:
     std::vector<Provider *> sources() const;
     // Calls an operation on the account behind a scoped or account ID.
     QCoro::Task<QVariantMap> call(QString accountId, QString operation, QVariantMap arguments = {});
+    void loadVersionChoices(const QString& saved);
+    void chooseVersion(const MovieItem& item, int index, DatabaseManager *database);
+    int pickedVersion(const MovieItem& item) const;
+    bool onDevice(const QString& accountId) const;
+    void setDisplayLimits(int height, bool hdr);
+    QList<int> versions(const MovieItem& item, bool automatic = false) const;
     void setVideoCodecs(QStringList codecs, bool restrict);
     // Home has its own query scope; it never changes enabled accounts or
     // the sources used by browsing, search, playback and remote control.
@@ -420,7 +427,6 @@ private:
     void rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates);
     bool accountReachable(const QString& accountId) const;
     // A built-in source with no saved account: the downloads on this device.
-    bool onDevice(const QString& accountId) const;
     // originOf, or the built-in source's own name.
     QVariantMap sourceOrigin(const QString& scopedId) const;
     QStringList choiceIds(const QString& scopedId) const;
@@ -472,6 +478,9 @@ private:
     bool m_announced = false;
     qint64 m_bitrate = 0;
     int m_height = 0;
+    QVariantMap m_versionChoices;
+    int m_screenHeight = 0;
+    bool m_hdr = true;
     QStringList m_videoCodecs;
     bool m_restrictVideoCodecs = false;
     QVariantMap m_preferences;
@@ -492,7 +501,7 @@ private:
     int m_transfers = 0;
     QString m_lastDetailsAccount;
     QHash<QString, QStringList> m_alternates; // by every member's scoped ID
-    QHash<QString, SourceCandidate> m_sourceDetails; // file facts by scoped ID
+    QHash<QString, MovieItem> m_sourceDetails; // file facts by scoped ID
     QSet<QString> m_sourceDetailsFailed;
     QSet<QString> m_lookupOnlyItems; // search results with nothing to play
 

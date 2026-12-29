@@ -146,7 +146,7 @@ SPOOL_TEST_MAIN("source-ranking")
     require(SourceRanking::mapPosition(100 * minute, 100 * minute, 100 * minute) == 100 * minute - 30LL * 10'000'000,
         "a position at the end is pulled back before it");
 
-    // Details: the first variant is what plays; bitrate falls back to size over runtime.
+    // Bitrate falls back to size over runtime.
     Spool::MovieItem item;
     item.runtimeTicks = 3600LL * 10'000'000;
     Spool::MediaSourceInfo source;
@@ -165,5 +165,16 @@ SPOOL_TEST_MAIN("source-ranking")
             && facts.hdr == QStringLiteral("Dolby Vision") && facts.bitrate == 10'000'000
             && facts.runtimeTicks == item.runtimeTicks,
         "details give height from scope width, codec family, HDR and an estimated bitrate");
+    source.streams[0].width = 3840;
+    source.streams[0].height = 2160;
+    source.bitRate = 40000000;
+    item.mediaSources.prepend(source);
+    item.mediaSources.append(item.mediaSources.last());
+    require(SourceRanking::versions(item, { .height = 720 }) == QList<int>({ 1, 2, 0 }),
+        "when every version needs conversion, choose the nearest above the target, then server order");
+    item.mediaSources[1].runtimeTicks = item.runtimeTicks * 2;
+    require(SourceRanking::versions(item, { .bitrate = 20000000 }) == QList<int>({ 2, 0 })
+            && SourceRanking::versions(item, {}, 1) == QList<int>({ 1 }),
+        "fallback never crosses cuts");
     return 0;
 }

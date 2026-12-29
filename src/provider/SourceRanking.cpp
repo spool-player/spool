@@ -4,8 +4,6 @@
 #include "StreamQualityControl.h"
 
 #include <QCoreApplication>
-
-#include <QCoreApplication>
 #include <algorithm>
 #include <cmath>
 #include <tuple>
@@ -71,15 +69,14 @@ bool decodable(const QString& codec, const QStringList& codecs, bool restrict)
         codecs.cbegin(), codecs.cend(), [&](const QString& known) { return normalizedCodec(known) == wanted; });
 }
 
-void applyDetails(SourceCandidate& candidate, const MovieItem& details)
+void applyDetails(SourceCandidate& candidate, const MovieItem& details, int index)
 {
     candidate.detailsKnown = true;
     candidate.lookupOnly = !details.playable;
     candidate.runtimeTicks = std::max<qint64>(0, details.runtimeTicks);
     if (details.mediaSources.isEmpty())
         return;
-    // The first variant is the one a play resolves.
-    const MediaSourceInfo& source = details.mediaSources.constFirst();
+    const MediaSourceInfo& source = details.mediaSources.at(index);
     for (const MediaStreamInfo& stream : source.streams) {
         if (stream.type.compare(QStringLiteral("Video"), Qt::CaseInsensitive) != 0)
             continue;
@@ -95,6 +92,41 @@ void applyDetails(SourceCandidate& candidate, const MovieItem& details)
     candidate.runtimeTicks = std::max<qint64>(0, runtime);
     if (candidate.bitrate <= 0 && candidate.sizeBytes > 0 && runtime >= kTicksPerSecond)
         candidate.bitrate = candidate.sizeBytes * 8 / (runtime / kTicksPerSecond);
+}
+
+QString edition(const MovieItem& item, int index)
+{
+    SourceCandidate file;
+    applyDetails(file, item, index);
+    return QString::number(file.height) + (file.hdr.isEmpty() ? QStringLiteral("/sdr/") : QStringLiteral("/hdr/"))
+        + item.mediaSources.at(index).name;
+}
+
+QList<int> versions(const MovieItem& item, const Limits& limits, int picked)
+{
+    QList<int> order;
+    if (item.mediaSources.isEmpty())
+        return order;
+    SourceCandidate cut;
+    applyDetails(cut, item, std::max(0, picked));
+    QList<SourceCandidate> files;
+    for (int i = 0; i < item.mediaSources.size(); ++i) {
+        SourceCandidate file;
+        applyDetails(file, item, i);
+        files.append(file);
+        if (sameRuntime(cut.runtimeTicks, file.runtimeTicks))
+            order.append(i);
+    }
+    const auto key = [&](int i) {
+        const auto& file = files.at(i);
+        const int excess = limits.height > 0 ? std::max(0, file.height - limits.height) : 0;
+        const qint64 over = limits.bitrate > 0 ? std::max<qint64>(0, file.bitrate - limits.bitrate) : 0;
+        const bool converts = excess || over || (!limits.hdr && !file.hdr.isEmpty())
+            || !decodable(file.videoCodec, limits.codecs, limits.restrictCodecs);
+        return std::tuple(i != picked, converts, excess, over, -file.height, file.hdr.isEmpty(), -file.bitrate);
+    };
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return key(a) < key(b); });
+    return order;
 }
 
 QString qualityLabel(const SourceCandidate& candidate)
