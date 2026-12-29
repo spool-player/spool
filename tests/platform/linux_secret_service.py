@@ -16,7 +16,7 @@ async def main():
     attrs = {'application': 'spool', 'profile': 'fixture'}
     mode = sys.argv[2]
     values = {item: b'original'}
-    if mode == 'duplicates':
+    if mode in ('duplicates', 'undeletable'):
         values = {other: b'old', **values}
     if mode == 'other-locked':
         values = {other: b'original'}
@@ -39,6 +39,8 @@ async def main():
 
         if call.member == 'GetAll':
             is_locked = locked and not (mode == 'other-locked' and call.path == collection)
+            if mode == 'undeletable' and call.path == other:
+                is_locked = True
             return reply('a{sv}', {'Locked': Variant('b', is_locked), 'Attributes': Variant('a{ss}', attrs)})
         if call.member == 'ReadAlias':
             aliases += 1
@@ -54,6 +56,8 @@ async def main():
                 items = []
             if mode == 'dismiss' and call.body[0].get('profile') == 'second':
                 items = [collection + '/2']
+            if mode == 'undeletable' and items:
+                return reply('aoao', [item], [other])
             return reply('aoao', [], items) if locked else reply('aoao', items, [])
         if call.member == 'Unlock':
             if not locked:
@@ -88,6 +92,9 @@ async def main():
             return reply('a{o(oayays)}', {key: [call.body[1], b'', values[key], 'text/plain']
                                          for key in call.body[0] if key in values})
         if call.member == 'Delete':
+            if mode == 'undeletable' and call.path == other:
+                started.set()
+                return Message.new_error(call, 'org.freedesktop.Secret.Error.IsLocked', 'locked')
             del values[call.path]
             return reply('o', '/')
         if call.member == 'Close':
@@ -130,6 +137,8 @@ async def main():
     assert len(clients) == 1, len(clients)
     one_prompt = accept or mode in ('shutdown', 'dismiss', 'retry', 'empty')
     assert prompts == (2 if mode == 'manual' else int(one_prompt)), prompts
+    if mode == 'undeletable':
+        assert started.is_set() and values == {item: b'saved', other: b'old'}
     if mode == 'empty':
         assert searches == 0, searches
     if mode == 'budget':

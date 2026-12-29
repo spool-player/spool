@@ -133,7 +133,7 @@ namespace {
                 continue;
             for (auto *other = matches; other; other = other->next)
                 if (other != entry && !secret_item_delete_sync(SECRET_ITEM(other->data), cancel, nullptr))
-                    return false;
+                    qWarning("Could not remove a duplicate keyring entry");
             return true;
         }
         return false;

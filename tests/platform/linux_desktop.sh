@@ -15,7 +15,7 @@ export HOME="$work" XDG_RUNTIME_DIR="$work" XDG_CONFIG_HOME="$work/config" XDG_C
 export XDG_DATA_HOME="$work/data" SPOOL_CREDENTIAL_STORE_DIR="$work/credentials"
 export PULSE_SERVER="unix:$work/unused" PIPEWIRE_REMOTE=unused QT_QPA_PLATFORM=offscreen
 session=(dbus-run-session --config-file="$here/linux_session.conf" --)
-for mode in credentials restart late retry manual missing-first missing-last no-default other-locked empty duplicates dismiss slow shutdown after-quit budget; do
+for mode in credentials restart late retry manual missing-first missing-last no-default other-locked empty duplicates undeletable dismiss slow shutdown after-quit budget; do
     echo "Secret Service $mode"
     "${session[@]}" python3 "$here/linux_secret_service.py" "$bin" "$mode"
 done

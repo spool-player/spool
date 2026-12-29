@@ -116,6 +116,8 @@ int main(int argc, char **argv)
                 || !CredentialStore::save(id, QStringLiteral("saved"), true);
         if (test == "empty")
             return !CredentialStore::load(id).isEmpty() || !CredentialStore::load(id).isEmpty();
+        if (test == "undeletable")
+            return !save() || CredentialStore::load(id) != QStringLiteral("saved");
         if (test == "duplicates")
             return CredentialStore::save(id, QStringLiteral("corrupt")) || !next() || !save()
                 || CredentialStore::load(id) != QStringLiteral("saved");
