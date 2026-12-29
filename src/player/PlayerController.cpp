@@ -2,6 +2,7 @@
 #include "../app/TrickplayService.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/DriveTask.h"
 #include "../common/HomeNetwork.h"
 #include "../common/TlsTrust.h"
 #include "../common/TrimHeap.h"
@@ -2601,7 +2602,7 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
                     addOption(command, "sub-auto=all");
                 submit(std::move(command));
             });
-        scan->setFuture(Async::background([path] { return MpvOptionProfile::onlyVideoInFolder(path); }));
+        scan->setFuture(Async::driveTask([path] { return MpvOptionProfile::onlyVideoInFolder(path); }));
         return;
     }
     deadline->start(HomeNetwork::proxyWaitMs);
