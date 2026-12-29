@@ -1928,7 +1928,8 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     const PlaybackSession media = audioSession(directory, QStringLiteral("watched-policy"), 20);
     const QVariantList inventory { QVariantMap { { QStringLiteral("path"), QUrl(media.url).toLocalFile() },
         { QStringLiteral("metadata"),
-            QVariantMap { { QStringLiteral("title"), media.title }, { QStringLiteral("type"), QStringLiteral("Audio") },
+            QVariantMap { { QStringLiteral("title"), media.title },
+                { QStringLiteral("type"), QStringLiteral("AudioBook") },
                 { QStringLiteral("runtimeTicks"), media.runtimeTicks } } } } };
     LocalProvider provider(QStringLiteral("watched-test"), {}, nullptr, inventory, stateDirectory.path());
     provider.scan();
@@ -3729,7 +3730,8 @@ void libraryItemKeepsItsPlaceWhenAFileTakesOver(const QString& directory, Native
     const PlaybackSession file = audioSession(directory, QStringLiteral("opened-file"), 60);
     const QVariantList inventory { QVariantMap { { QStringLiteral("path"), QUrl(media.url).toLocalFile() },
         { QStringLiteral("metadata"),
-            QVariantMap { { QStringLiteral("title"), media.title }, { QStringLiteral("type"), QStringLiteral("Audio") },
+            QVariantMap { { QStringLiteral("title"), media.title },
+                { QStringLiteral("type"), QStringLiteral("AudioBook") },
                 { QStringLiteral("runtimeTicks"), media.runtimeTicks } } } } };
     DatabaseManager database;
     require(database.initialize(state.filePath(QStringLiteral("cache.sqlite"))), "library switch database");
