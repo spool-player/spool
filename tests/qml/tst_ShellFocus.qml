@@ -42,6 +42,8 @@ TestCase {
     }
     ListModel {
         id: emptyRows
+        function showViewport() {
+        }
         function programmeAt() {
             return ({})
         }
@@ -106,6 +108,14 @@ TestCase {
     }
     QtObject {
         id: tv
+        property var targetChannel: ({})
+        property int tuned: -1
+        function offers() {
+            return true
+        }
+        function playChannel(row) {
+            tuned = row
+        }
         property bool loading: true
         property var channels: rows
         property var onNow: emptyRows
@@ -538,6 +548,107 @@ TestCase {
         }
         keyClick(Qt.Key_Back)
         verify(!Player.visible, "a fresh Back stops the film")
+    }
+
+    QtObject {
+        id: liveCapabilities
+        readonly property bool liveTv: true
+        readonly property bool groupPlayback: false
+    }
+
+    function test_liveGuide_data() {
+        const cases = []
+        for (const device of ["desktop", "phone", "tablet", "tv"])
+            for (const path of ["button", "key", "back"])
+                cases.push({
+                               tag: device + "-" + path,
+                               device,
+                               path
+                           })
+        return cases
+    }
+
+    function test_liveGuide(data) {
+        const previous = ProviderCapabilities
+        const coarse = Metrics.coarsePointer
+        SurfaceFixture.install("ProviderCapabilities", liveCapabilities)
+        Spool.Platform.isTV = data.device === "tv"
+        Spool.Platform.hasDesktopPointer = data.device === "desktop"
+        Spool.Platform.touchscreen = !Spool.Platform.isTV && !Spool.Platform.hasDesktopPointer
+        const size = {
+            phone: [390, 844],
+            tablet: [1024, 768],
+            desktop: [1280, 720],
+            tv: [1920, 1080]
+        }[data.device]
+        width = size[0]
+        height = size[1]
+        try {
+            const shell = openHome()
+            for (let i = 1; i <= 2; ++i) {
+                rows.append({
+                                item: {
+                                    title: "Channel " + i
+                                },
+                                loaded: true
+                            })
+                emptyRows.append({
+                                     loaded: true,
+                                     failed: false,
+                                     programmes: []
+                                 })
+            }
+            tv.loading = false
+            Player.embeddedVideoOutput = !Spool.Platform.isTV
+            Player.mediaKind = "video"
+            Player.title = "Channel 1"
+            Player.live = Player.backAllowed = Player.fileLoaded = Player.sessionActive = Player.visible = true
+            tryVerify(() => shell.playbackTarget?.overlay?.guideAvailable)
+            const overlay = shell.playbackTarget.overlay
+            if (data.path === "button") {
+                overlay.actionIndex = overlay.barActions.indexOf("guide")
+                verify(overlay.actionIndex >= 0)
+                overlay.activateAction()
+            } else
+                keyClick(data.path === "key" ? Qt.Key_Guide : Qt.Key_Back)
+            if (data.path === "back")
+                shell.pushRoute("liveTv", {
+                                    tab: "guide"
+                                })
+            tryVerify(() => shell.activePage?.tab === "guide" && !shell.playerExpanded)
+            const bar = findChild(shell, "shellMiniPlayer")
+            verify(Player.visible && bar.visible, "channel still playing in the bar")
+            compare(bar.showVideo, Player.embeddedVideoOutput)
+            const grid = findChild(shell.activePage, "liveTvGuideRows")
+            tryVerify(() => grid?.currentItem && !bar.activeFocus)
+            // A finger and the Back gesture leave keyboard focus asleep.
+            if (!Metrics.keyboardFocusActive)
+                keyClick(Qt.Key_Down)
+            tryVerify(() => grid.activeFocus)
+            keyClick(Qt.Key_Down)
+            tryCompare(grid, "currentIndex", 1)
+            keyClick(Qt.Key_Return)
+            tryCompare(tv, "tuned", 1)
+            verify(!Player.paused && bar.visible)
+            keyClick(Qt.Key_Back)
+            tryVerify(() => shell.playerExpanded && !bar.visible)
+            keyClick(Qt.Key_Back)
+            tryVerify(() => grid.activeFocus && bar.visible)
+            keyClick(Qt.Key_MediaStop)
+            tryVerify(() => !Player.visible && !bar.visible)
+        } finally {
+            host.active = false
+            tv.tuned = -1
+            Player.embeddedVideoOutput = Player.live = false
+            Player.title = "Song"
+            emptyRows.clear()
+            Spool.Platform.isTV = true
+            Spool.Platform.hasDesktopPointer = false
+            width = 1280
+            height = 720
+            Metrics.coarsePointer = coarse
+            SurfaceFixture.install("ProviderCapabilities", previous)
+        }
     }
 
     function minimizeFromGrid() {
