@@ -175,7 +175,7 @@ QFuture<Place> locate(const QUrl& url)
 {
     if (localHost(url))
         return QtFuture::makeReadyValueFuture(Place::Home);
-    if (QHostAddress().setAddress(plainHost(url)) || environmentProxy(url))
+    if (QHostAddress().setAddress(plainHost(url)))
         return QtFuture::makeReadyValueFuture(Place::Elsewhere);
     const auto route = proxyFor(url);
     if (route.isFinished())

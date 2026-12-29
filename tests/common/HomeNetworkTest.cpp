@@ -110,6 +110,13 @@ try {
         { "tailnet.evil.test", { "100.101.102.103" } }, { "films.test", { "203.0.113.7", "2001:db8::7" } },
         { "nas.home.test", { "192.168.1.20" } } };
 
+    qputenv("http_proxy", "http://127.0.0.1:9");
+    qputenv("no_proxy", "nas.home.test");
+    require(place("http://nas.home.test/a.png") == Place::Home && !mayFetch("http://nas.home.test/a.png"),
+        "a home name bypassed by Qt stays protected even with http_proxy");
+    qunsetenv("http_proxy");
+    qunsetenv("no_proxy");
+
     for (const char *host : { "router", "self", "both", "mapped", "tailnet" })
         require(place(QStringLiteral("http://%1.evil.test/x").arg(host)) == Place::Home,
             std::string("a name that leads home is found out: ") + host);
@@ -238,7 +245,8 @@ try {
         "no name is looked up beside a proxy");
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     qputenv("ALL_PROXY", "socks5h://127.0.0.1:9");
-    require(mayFetch("http://unasked.test/a.png") && asked.isEmpty(), "nor beside one only the player heeds");
+    require(!mayFetch("http://nas-proxy.test/a.png") && !asked.isEmpty(),
+        "a player-only proxy cannot bypass the check for a direct Qt request");
     qunsetenv("ALL_PROXY");
 
     std::cout << "home-network: names, proxies, own servers and redirects passed\n";
