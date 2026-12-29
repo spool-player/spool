@@ -545,7 +545,7 @@ AppController::AppController(
                 m_attempt->grouped = true;
                 m_attempt->run = [this] { rejoinGroup(); };
                 if (m_player->sessionActive() && m_activePlaybackItem.id != item.id)
-                    m_player->stopWithReason(QStringLiteral("syncplay-group-switch"));
+                    m_player->stopWithReason(QStringLiteral("syncplay-group-switch"), true);
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     return;
                 if (m_playerMinimized && !m_player->sessionActive())
@@ -3383,10 +3383,11 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
     quint64 reportId, bool autoAdvanceAllowed)
 {
     qInfo() << "app: playback stopped" << itemId << positionTicks << watched << reachedEnd;
-    const MovieItem successor = watched && itemId == m_activePlaybackItem.id
-        ? m_playQueue->nextUnplayedEpisode(m_activePlaybackItem)
-        : MovieItem {};
-    m_itemState->recordPlaybackStopped(m_activePlaybackItem, itemId, positionTicks, watched, successor, reportId);
+    // The new lookup can own m_activePlaybackItem while the old title is still playing.
+    const MovieItem& stopped = m_historyPlaybackItem.id == itemId ? m_historyPlaybackItem : m_activePlaybackItem;
+    const MovieItem successor
+        = watched && itemId == stopped.id ? m_playQueue->nextUnplayedEpisode(stopped) : MovieItem {};
+    m_itemState->recordPlaybackStopped(stopped, itemId, positionTicks, watched, successor, reportId);
     if (reachedEnd && m_attempt && m_attempt->switchingFrom && m_attempt->switchingFrom->itemId == itemId) {
         cancelPendingPlaybackRequests();
         return;

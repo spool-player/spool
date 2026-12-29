@@ -2163,7 +2163,7 @@ void PlayerController::playSession(
             << "startPaused=" << startPaused;
 
     const bool continuing = restart && !session.itemId.isEmpty() && m_session.itemId == session.itemId;
-    readLanding();
+    const bool landed = readLanding();
     if (!continuing && sampledPositionSeconds())
         m_positionTracker.accept();
     m_progressTimer.stop();
@@ -2173,12 +2173,13 @@ void PlayerController::playSession(
     if (m_sessionActive && !m_localPlaylist) {
         const auto previous = m_session;
         const qint64 position = playbackPositionTicks(m_positionTracker.confirmedPosition());
-        emitPlaybackCheckpoint(position, false);
+        const bool watched = !previous.live && watchedOnStop(!continuing && landed, false);
+        emitPlaybackCheckpoint(position, watched);
         const QString transition = continuing ? QStringLiteral("restart")
             : session.autoAdvance             ? QStringLiteral("advance")
                                               : QString();
-        const quint64 reportId = m_reporter.stop(position, false, effectivePlaybackSpeed(), false, transition);
-        emit playbackStopped(previous.itemId, position, false, false, reportId, false);
+        const quint64 reportId = m_reporter.stop(position, false, effectivePlaybackSpeed(), watched, transition);
+        emit playbackStopped(previous.itemId, position, watched, false, reportId, false);
     } else if (m_localPlaylist && m_localEntryId >= 0) {
         emit localEntryEnded(
             QString::number(m_localEntryId), playbackPositionTicks(m_positionTracker.confirmedPosition()), false);
@@ -3776,6 +3777,13 @@ quint64 PlayerController::releaseLiveStream()
     return reportId;
 }
 
+bool PlayerController::watchedOnStop(bool explicitStop, bool failed) const
+{
+    return PlaybackFailurePolicy::watchedOnStop(explicitStop, failed || !m_errorText.isEmpty(), m_fileLoaded,
+        m_positionTracker.hasPlaybackPosition() && !m_pendingSeek && !m_seeking, m_positionTracker.position(),
+        m_positionTracker.duration(), m_watchedThresholdPercent);
+}
+
 void PlayerController::stopWithReason(const QString& reason, bool explicitStop)
 {
     const quint64 stopGeneration = ++m_playGeneration;
@@ -4800,11 +4808,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     reachedEnd = reachedEnd && !failed && m_fileLoaded;
     const bool autoAdvanceAllowed
         = reachedEnd && !m_paused && !m_seeking && !m_scrubbing && !m_positionTracker.seekInFlight();
-    const bool watched = !session.live
-        && (reachedEnd
-            || PlaybackFailurePolicy::watchedOnStop(explicitStop, failed || !m_errorText.isEmpty(), m_fileLoaded,
-                m_positionTracker.hasPlaybackPosition() && !m_pendingSeek && !m_seeking, m_positionTracker.position(),
-                m_positionTracker.duration(), m_watchedThresholdPercent));
+    const bool watched = !session.live && (reachedEnd || watchedOnStop(explicitStop, failed));
     if (explicitStop || reachedEnd)
         m_positionTracker.accept();
     const qint64 positionTicks = reachedEnd && session.runtimeTicks > 0

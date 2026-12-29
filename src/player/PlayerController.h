@@ -745,6 +745,7 @@ private:
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
     bool catchUp(int limitMs);
     bool readLanding();
+    bool watchedOnStop(bool explicitStop, bool failed) const;
     void restoreSubtitleLayout();
     bool mpvCommand(QByteArrayList command, quint64 replyId = 0);
     bool beginSeekCommand(double targetSeconds, const QByteArray& flags);

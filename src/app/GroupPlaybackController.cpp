@@ -1181,7 +1181,7 @@ void GroupPlaybackController::executeScheduledCommand()
         // The group itself stops, so nobody waits; it waits for this member
         // again when it starts the next film.
         const QScopedValueRollback stopping(m_groupStopping, true);
-        m_player->stopWithReason(QStringLiteral("group-stop"));
+        m_player->stopWithReason(QStringLiteral("group-stop"), true);
     }
 }
 

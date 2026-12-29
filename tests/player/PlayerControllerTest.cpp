@@ -2064,6 +2064,15 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     player.teardownMpv();
     itemState.setPlayed(item.id, false);
 
+    startAt(player, 19.0);
+    watched = false;
+    player.play(audioSession(directory, QStringLiteral("following"), 20), true);
+    require(watched && !reachedEnd && !autoAdvanceAllowed, "Next in the credits marks the old title without EOF");
+    waitUntil([&] { return details().played; }, "the replaced title is watched at the source");
+    player.stop();
+    player.teardownMpv();
+    itemState.setPlayed(item.id, false);
+
     // A successor can replace the reporter's current session while the old
     // progress is in flight. Its eventual stop must retain the old report ID.
     {
