@@ -6,6 +6,8 @@
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDBusConnectionInterface>
+#include <QSocketNotifier>
+#include <QThreadPool>
 
 using namespace Spool;
 
@@ -14,7 +16,7 @@ int main(int argc, char **argv)
     if (argc != 2)
         return 2;
     const QByteArray test(argv[1]);
-    if (test == "credentials") {
+    if (test == "credentials" || test == "dismiss" || test == "slow" || test == "shutdown") {
         QCoreApplication app(argc, argv);
         auto *bus = QDBusConnection::sessionBus().interface();
         const auto owner = qEnvironmentVariableIntValue("SPOOL_TEST_SECRET_SERVICE");
@@ -22,8 +24,20 @@ int main(int argc, char **argv)
             return 2;
         qunsetenv("SPOOL_CREDENTIAL_STORE_DIR");
         const auto id = QStringLiteral("fixture");
+        if (test == "shutdown") {
+            QThreadPool pool;
+            QSocketNotifier quit(0, QSocketNotifier::Read);
+            QObject::connect(&quit, &QSocketNotifier::activated, &app, &QCoreApplication::quit);
+            pool.start([id] { CredentialStore::load(id); });
+            app.exec();
+            return pool.waitForDone(5000) ? 0 : 6;
+        }
+        if (test == "dismiss")
+            return !CredentialStore::load(id).isEmpty() || !CredentialStore::load(QStringLiteral("second")).isEmpty();
         if (CredentialStore::load(id) != QStringLiteral("original"))
             return 3;
+        if (test == "slow")
+            return 0;
         const QString large(12000, u'x');
         if (!CredentialStore::save(id, large) || CredentialStore::load(id) != large)
             return 4;
