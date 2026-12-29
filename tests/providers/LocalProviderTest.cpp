@@ -825,6 +825,32 @@ SPOOL_TEST_MAIN("local-provider")
         require(file.open(QIODevice::WriteOnly), "folder fixture opens");
         file.write("fixture");
     }
+    {
+        const QString one = combined.filePath("one"), two = combined.filePath("two");
+        const auto state = combined.filePath("progress");
+        QString id;
+        {
+            LocalProvider both("missing", { one, two }, nullptr, {}, state);
+            both.scan();
+            for (const auto& entry : QCoro::waitFor(both.fetchLatestItems()))
+                if (entry.path == QFileInfo(two + "/same.mp4").canonicalFilePath())
+                    id = entry.id;
+            require(!id.isEmpty(), "find film on second drive");
+            QCoro::waitFor(both.setItemPlaybackPosition(id, 12345));
+        }
+        require(QDir().rename(two, two + "-away"), "unmount second folder");
+        LocalProvider partial("missing", { one, two }, nullptr, {}, state);
+        partial.scan();
+        require(QCoro::waitFor(partial.fetchLatestItems()).size() == 2, "available folder stays open");
+        require(partial.property("folderNotice").toString().contains(two), "settings name the missing folder");
+        require(QDir().rename(two + "-away", two), "remount second folder");
+        auto *poll = partial.findChild<QTimer *>("folderPoll");
+        require(poll && poll->isActive() && QMetaObject::invokeMethod(poll, "timeout"), "poll absent folders");
+        waitUntil([&] { return QCoro::waitFor(partial.fetchLatestItems()).size() == 3; }, "folder returns");
+        require(partial.property("folderNotice").toString().isEmpty()
+                && QCoro::waitFor(partial.fetchItemDetails(id)).resumeTicks == 12345,
+            "return clears the notice and keeps the saved place");
+    }
     LocalProvider multi(
         "combined", { combined.filePath("one"), combined.filePath("two"), combined.filePath("one/nested") });
     multi.scan();

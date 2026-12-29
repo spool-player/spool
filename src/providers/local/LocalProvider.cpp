@@ -225,21 +225,26 @@ LocalProvider::LocalProvider(
     , m_accountId(std::move(accountId))
     , m_downloadedFiles(std::move(downloadedFiles))
     , m_stateRoot(std::move(stateRoot))
+    , m_pollTimer(this)
     , m_playback(new Playback(this))
 {
     if (libraryRoots.isEmpty() && m_downloadedFiles.isEmpty() && m_stateRoot.isEmpty())
         throw std::runtime_error("Choose at least one media folder.");
     QSet<QString> roots;
+    bool available = false;
     for (const auto& folder : libraryRoots) {
         const QUrl url(folder);
-        const auto root = mediaPath(QFileInfo(url.isLocalFile() ? url.toLocalFile() : folder));
-        if (root.path.isEmpty() || !QFileInfo(root.path).isDir())
-            throw std::runtime_error("A selected media folder is unavailable.");
-        if (!roots.contains(root.key)) {
-            roots.insert(root.key);
-            m_roots.append(root.path);
+        const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : folder);
+        const auto root = mediaPath(info);
+        available |= !root.path.isEmpty() && info.isDir();
+        const auto path = root.path.isEmpty() ? info.absoluteFilePath() : root.path;
+        if (!roots.contains(path)) {
+            roots.insert(path);
+            m_roots.append(path);
         }
     }
+    if (!libraryRoots.isEmpty() && !available)
+        throw std::runtime_error("A selected media folder is unavailable.");
     const bool downloads = m_roots.isEmpty();
     if (m_stateRoot.isEmpty()) {
         const QString key
@@ -261,6 +266,7 @@ LocalProvider::LocalProvider(
     connect(&m_filesystem, &QFileSystemWatcher::directoryChanged, this, [this] { m_rescanTimer.start(); });
     connect(&m_filesystem, &QFileSystemWatcher::fileChanged, this, [this] { m_rescanTimer.start(); });
 #endif
+    m_pollTimer.setObjectName(QStringLiteral("folderPoll"));
     m_pollTimer.setInterval(30000);
     connect(&m_pollTimer, &QTimer::timeout, this, [this] { startScan(false); });
     m_writes = StateWrites::forStore(m_stateRoot);
@@ -434,6 +440,15 @@ bool LocalProvider::setRecords(ScanResult result)
                     && left.item.id == right.item.id && left.poster == right.poster && left.backdrop == right.backdrop
                     && left.item.mediaSources.value(0).size == right.item.mediaSources.value(0).size;
             });
+    QString notice;
+    if (!result.missing.isEmpty())
+        notice = result.missing.size() == m_roots.size()
+            ? tr("A selected media folder is unavailable.")
+            : tr("Unavailable folders: %1").arg(result.missing.join(QStringLiteral(", ")));
+    if (m_folderNotice != notice) {
+        m_folderNotice = notice;
+        emit folderNoticeChanged();
+    }
     m_initialScanApplied = true;
     // Mutations made while the worker scanned win over its disk snapshot.
     for (auto it = result.states.constBegin(); it != result.states.constEnd(); ++it) {
@@ -469,11 +484,13 @@ bool LocalProvider::setRecords(ScanResult result)
             toAdd.push_back(path);
     }
     const bool missed = !toAdd.isEmpty() && !m_filesystem.addPaths(toAdd).isEmpty();
-    if (result.watchOverflow || missed)
+    if (result.watchOverflow || missed || !result.missing.isEmpty())
         m_pollTimer.start();
     else
         m_pollTimer.stop();
 #endif
+    if (!result.missing.isEmpty() && !m_pollTimer.isActive())
+        m_pollTimer.start();
     return changed;
 }
 
@@ -674,6 +691,10 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
     }
 #endif
     for (const QString& folder : folders) {
+        if (!QFileInfo(folder).isDir()) {
+            result.missing.append(folder);
+            continue;
+        }
         QDirIterator files(folder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
         while (files.hasNext()) {
             const QFileInfo info(files.next());

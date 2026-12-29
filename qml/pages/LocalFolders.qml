@@ -56,6 +56,15 @@ FocusScope {
                       "Choose the folders to combine into one library. Subfolders are included; overlapping folders do not duplicate files. Changes are detected automatically.")
             wrapMode: Text.WordWrap
         }
+        SecondaryText {
+            readonly property var library: root.provider && root.provider.arguments.nativeProvider
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: library ? library.folderNotice : ""
+            textFormat: Text.PlainText
+            color: Theme.errorText
+            wrapMode: Text.Wrap
+        }
         ListView {
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(contentHeight, root.height * 0.35)

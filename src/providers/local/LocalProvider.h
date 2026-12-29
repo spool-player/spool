@@ -39,6 +39,7 @@ class LocalProvider final : public Provider,
                             public UserItemStateSink,
                             public ArtworkSource {
     Q_OBJECT
+    Q_PROPERTY(QString folderNotice READ folderNotice NOTIFY folderNoticeChanged)
 
 public:
     LocalProvider(QString accountId, QStringList libraryRoots, QObject *parent = nullptr,
@@ -73,6 +74,11 @@ public:
 
     // Blocking convenience for noninteractive callers; disk work still runs on a worker.
     void scan();
+    QString folderNotice() const
+    {
+        return m_folderNotice;
+    }
+    Q_SIGNAL void folderNoticeChanged();
     Q_INVOKABLE void rescan();
     void setDownloadedFiles(QVariantList files);
     void setDownloadPicture(const QString& id, const QString& path, bool backdrop);
@@ -132,6 +138,7 @@ private:
     struct ScanResult {
         std::vector<Record> records;
         QJsonObject states;
+        QStringList missing;
 #ifndef Q_OS_WIN
         QStringList watchPaths;
         bool watchOverflow = false;
@@ -162,6 +169,7 @@ private:
     QHash<QString, QPair<QString, QString>> m_latePictures;
     QString m_stateRoot;
     QString m_libraryName;
+    QString m_folderNotice;
     std::vector<Record> m_records;
     bool m_initialScanApplied = false;
     QHash<QString, size_t> m_index;
