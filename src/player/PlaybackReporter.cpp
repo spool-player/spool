@@ -54,6 +54,7 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
         hold(session);
     else
         m_report->session = session;
+    m_report->begun = true;
     m_report->session.report.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     m_startPlaybackRate = playbackRate;
     m_startVolume = volume;
@@ -147,7 +148,8 @@ quint64 PlaybackReporter::stop(
     report->active = false;
     report->stopPending = true;
     report->stopPositionTicks = positionTicks;
-    report->stopFailed = failed;
+    // A film that never showed must not move its remembered place.
+    report->stopFailed = failed || (!report->begun && !report->session.live);
     report->stopPlaybackRate = playbackRate;
     report->watched = watched;
     auto& details = report->session.report;

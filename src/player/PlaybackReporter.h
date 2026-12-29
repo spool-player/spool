@@ -21,7 +21,8 @@ class PlaybackReporter final : public QObject {
 public:
     explicit PlaybackReporter(PlaybackSource *api, QObject *parent = nullptr);
 
-    // A live session owns a tuner even before its first frame.
+    // A live session owns a tuner and a converted film an encoder, even before
+    // the first frame.
     void hold(const PlaybackSession& session);
     void start(const PlaybackSession& session, double playbackRate, int volume, bool muted);
     bool setStreamIndexes(int audioStreamIndex, int subtitleStreamIndex);
@@ -93,6 +94,8 @@ private:
         qint64 reachedAtMs = 0;
         double stopPlaybackRate = 1.0;
         bool active = true;
+        // Its first picture or sound came.
+        bool begun = false;
         // Its source keeps what is reported.
         bool kept = false;
         bool placeKept = false;

@@ -636,6 +636,11 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent, std::function<
             m_settled.start(0);
     });
     connect(registry, &ProviderRegistry::accountChanged, this, &SourceHub::accountChanged);
+    connect(registry, &ProviderRegistry::accountChanged, this, [this](const AccountTransition& change) {
+        // Its source runs on until the removal is saved.
+        if (change.to == AccountPhase::Removing)
+            emit m_playback->mediaOriginsDropped();
+    });
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::removeSource);
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::sourceStopped);
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {
@@ -938,6 +943,7 @@ bool SourceHub::detachSource(const QString& accountId)
     if (m_entries.value(prefixOf(accountId)).accountId != accountId)
         return false;
     m_playback->clear(accountId);
+    emit m_playback->mediaOriginsDropped();
     const Entry entry = m_entries.take(prefixOf(accountId));
     if (m_speedTestAccount == accountId)
         cancelSpeedTest();
@@ -1748,6 +1754,17 @@ void SourceHub::noteDownloadSpeed(const QString& itemId, const QUrl& url, qint64
         return;
     entry->minimumBitrate = bitsPerSecond;
     emit streamingQualityChanged();
+}
+
+void SourceHub::prepareMoviePlayback(const QString& itemId)
+{
+    // mpv sends a HEAD. Never speculate on a metered link or guess a
+    // media host from the catalogue server. The registry checks consent.
+    if (m_metered || offline())
+        return;
+    const QUrl origin = m_registry->lastPlaybackOrigin(accountOf(itemId));
+    if (!origin.isEmpty())
+        emit m_playback->mediaOriginWanted(origin, QStringLiteral("Movie"));
 }
 
 void SourceHub::setMetered(bool metered)

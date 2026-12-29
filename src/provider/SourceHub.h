@@ -213,6 +213,7 @@ public:
     // Idle-only probes are serialized so accounts do not benchmark each other.
     void setPlaybackActive(bool active);
     void setMetered(bool metered);
+    void prepareMoviePlayback(const QString& itemId);
     void refreshSpeedTests();
     // No speed test runs until this transfer is gone: both would come out slow.
     void holdSpeedTests(QObject *transfer);
