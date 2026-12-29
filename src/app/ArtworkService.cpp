@@ -180,7 +180,7 @@ public:
             fetch->preview = preview;
             m_renderQueue.enqueue(
                 { requestId, std::move(url), queuedNs, key, std::move(headers), fetch->itemId, preview });
-        } else if (fetch->prefetch && fetch->reply && !fetch->token) {
+        } else if (fetch->reply && !fetch->token) {
             // A prefetch the screen now waits for takes a download slot.
             holdSlot(*fetch);
         }
@@ -570,6 +570,11 @@ private:
             return false;
         auto *cache = artworkKept(url) ? networkFor(url.fragment())->cache() : m_network->cache();
         const auto metadata = cache->metaData(url.adjusted(QUrl::RemoveFragment));
+        // Qt does not take these from the disk alone, however fresh.
+        const QByteArray control
+            = metadata.headers().combinedValue(QHttpHeaders::WellKnownHeader::CacheControl).toLower();
+        if (control.contains("must-revalidate") || control.contains("no-cache"))
+            return false;
         return metadata.isValid()
             && metadata.attributes().value(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
     }
@@ -596,7 +601,7 @@ private:
         drainPrefetch();
     }
 
-    bool start(QHash<QString, Fetch>::iterator fetch, const QUrl& url, const QByteArray& headers, bool prefetch)
+    void start(QHash<QString, Fetch>::iterator fetch, const QUrl& url, const QByteArray& headers, bool prefetch)
     {
         const QString key = fetch.key();
         fetch->url = url;
@@ -613,7 +618,7 @@ private:
                     resume(key, started);
                 });
                 watcher->setFuture(future);
-                return false;
+                return;
             }
             online = future.result() == HomeNetwork::Place::Elsewhere;
         }
@@ -628,7 +633,6 @@ private:
                 active->headersNs = originFor(artworkOrigin(active->url)).answeredNs = monotonicNs();
         });
         connect(reply, &QNetworkReply::finished, this, [this, key, reply] { finishFetch(key, reply); });
-        return true;
     }
 
     // The adaptive limit counts renders, and prefetches a render joined.
@@ -767,8 +771,8 @@ private:
                 m_prefetchQueue.complete(url);
                 continue;
             }
-            if (start(m_fetches.insert(key, Fetch {}), url, m_prefetchHeaders.value(url.fragment()), true))
-                ++open;
+            start(m_fetches.insert(key, Fetch {}), url, m_prefetchHeaders.value(url.fragment()), true);
+            ++open;
         }
     }
 

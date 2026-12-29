@@ -291,7 +291,8 @@ constexpr int kLatencyMs = 100;
 // A slow image server: it answers each GET after a delay, or holds it until
 // released, and counts the GETs per image. The start of a name asks for
 // something else: "missing-*" images are 404s that still carry an image, as
-// servers sending a placeholder do.
+// servers sending a placeholder do, and "strict-*" ones may not be shown from a
+// cache unasked.
 class ImageServer final : public QObject {
 public:
     explicit ImageServer(bool cacheable = false)
@@ -454,8 +455,10 @@ private:
         if (encoding != "chunked")
             framing += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
         const QByteArray response = "HTTP/1.1 " + status + "\r\nContent-Type: image/png\r\n" + framing
-            + (m_cacheable ? "Cache-Control: public, max-age=31536000\r\n" : "Cache-Control: no-store\r\n") + "\r\n"
-            + body;
+            + (!m_cacheable                                    ? "Cache-Control: no-store\r\n"
+                    : name.startsWith(QLatin1String("strict")) ? "Cache-Control: max-age=31536000, Must-Revalidate\r\n"
+                                                               : "Cache-Control: public, max-age=31536000\r\n")
+            + "\r\n" + body;
         if (name == QLatin1String("stalled")) {
             m_stalled = socket;
             m_tail = response.right(128 * 1024);
@@ -1027,7 +1030,11 @@ void strangersPictures()
     HomeNetwork::setApprovedServers({});
     ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
     service.setDownloadLimit(2);
-    const auto errors = finish(request(service, { router.url("reboot"), "http://poster.evil.test/a.png" }));
+    QStringList reboots { router.url("reboot"), "http://poster.evil.test/a.png" };
+    for (const char *host : { "127.1", "2130706433", "0177.0.0.1", "0x7F.1", "0", "127.0.0.1.", "LOCALHOST",
+             "[::ffff:127.0.0.1]", "\uff11\uff12\uff17.1" })
+        reboots.append(router.url("reboot").replace("127.0.0.1", QString::fromUtf8(host)));
+    const auto errors = finish(request(service, reboots));
     require(!errors.contains(QString()) && router.total() == 0 && router.connections == 0
             && lookups.value("poster.evil.test") == 1 && lookups.size() == 1,
         "a device at home gets no request for a picture, by number or by name");
@@ -1036,11 +1043,17 @@ void strangersPictures()
     QTemporaryDir directory;
     require(directory.isValid(), "picture cache has an isolated directory");
     const QString cached = "http://pictures.test/cached.png";
+    const QString strict = "http://pictures.test/strict.png";
     ImageServer server(true);
     server.standInForAll(1);
     {
         ArtworkService writer(directory.path(), 8 * 1024 * 1024, 4 * 1024 * 1024, 1, nullptr);
-        require(finish(request(writer, { cached })).first().isEmpty(), "a poster reaches disk");
+        require(finish(request(writer, { cached, strict })).count(QString()) == 2, "two posters reach disk");
+    }
+    {
+        ArtworkService reader(directory.path(), 8 * 1024 * 1024, 4 * 1024 * 1024, 1, nullptr);
+        require(finish(request(reader, { strict })).first().isEmpty(),
+            "a stored picture that the server wants checked again does not stay empty");
     }
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     {
