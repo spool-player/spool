@@ -356,7 +356,7 @@ audit_and_sweep_appdir_elfs() {
   while IFS= read -r elf; do
     audit_args+=(--root "${elf#"$APPDIR/"}")
   done < <(find "$APPDIR/usr/lib" -type f -name 'libmpv.so.*' | sort)
-  for rel in usr/plugins usr/qml; do
+  for rel in usr/plugins usr/qml usr/lib/spa-0.2 usr/lib/pipewire-0.3; do
     [[ -d "$APPDIR/$rel" ]] || continue
     while IFS= read -r elf; do
       audit_args+=(--root "${elf#"$APPDIR/"}")
@@ -464,6 +464,9 @@ for dir in /run/opengl-driver/lib /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib;
   fi
 done
 export ALSA_CONFIG_PATH="${ALSA_CONFIG_PATH-/usr/share/alsa/alsa.conf}"
+export SPA_PLUGIN_DIR="${SPA_PLUGIN_DIR-$HERE/usr/lib/spa-0.2}"
+export PIPEWIRE_MODULE_DIR="${PIPEWIRE_MODULE_DIR-$HERE/usr/lib/pipewire-0.3}"
+export PIPEWIRE_CONFIG_DIR="${PIPEWIRE_CONFIG_DIR-$HERE/usr/share/pipewire}"
 export QT_PLUGIN_PATH="$HERE/usr/plugins"
 export QT_QPA_PLATFORM_PLUGIN_PATH="$HERE/usr/plugins/platforms"
 export QML2_IMPORT_PATH="$HERE/usr/qml"
@@ -566,6 +569,19 @@ export EXTRA_PLATFORM_PLUGINS="${EXTRA_PLATFORM_PLUGINS:-libqwayland.so}"
 export QML_SOURCES_PATHS="${QML_SOURCES_PATHS:-$APP_ROOT/qml}"
 export APPIMAGE_EXTRACT_AND_RUN="${APPIMAGE_EXTRACT_AND_RUN:-1}"
 export OUTPUT="${OUTPUT:-Spool-${APP_VERSION}-x86_64.AppImage}"
+
+# Take client.conf and its dynamically loaded modules from the same output
+# that supplied libmpv's PipeWire library. No daemon or device backends.
+pw_lib="$(ldd "$APPDIR/usr/lib/libmpv.so" | awk '$1 == "libpipewire-0.3.so.0" {print $3}')"
+pw_dir="$(dirname "$pw_lib")"
+mkdir -p "$APPDIR/usr/share/pipewire" "$APPDIR/usr/lib/pipewire-0.3"
+cp "$pw_dir/../share/pipewire/client.conf" "$APPDIR/usr/share/pipewire/"
+for module in rt protocol-native client-node client-device adapter metadata session-manager; do
+  cp "$pw_dir/pipewire-0.3/libpipewire-module-$module.so" "$APPDIR/usr/lib/pipewire-0.3/"
+done
+for spa in support audioconvert; do
+  copy_tree_if_exists "$pw_dir/spa-0.2/$spa" "$APPDIR/usr/lib/spa-0.2/$spa"
+done
 
 copy_elf_deps libQt6WebSockets.so.6
 set_appdir_rpaths
