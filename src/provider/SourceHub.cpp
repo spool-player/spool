@@ -2063,6 +2063,31 @@ QString SourceHub::libraryScopeKey() const
     return keys.join(QLatin1Char('+'));
 }
 
+QCoro::Task<std::vector<MovieItem>> SourceHub::fetchPlayableList(QString id, QString type, QString scope)
+{
+    const QPointer<SourceHub> guard(this);
+    const auto descriptor = type == u"Playlist" ? BrowseDescriptor::playlist(id) : BrowseDescriptor::folderChildren(id);
+    std::vector<MovieItem> rows;
+    std::optional<QString> cursor;
+    QSet<QString> seen;
+    int offset = 0;
+    for (;;) {
+        auto page = co_await fetchBrowsePage(descriptor, offset, 100, {}, cursor, scope);
+        if (!guard)
+            throw std::runtime_error("source_changed");
+        offset += int(page.items.size());
+        for (auto& item : page.items)
+            if (!item.id.isEmpty() && item.playable && item.isPlayable())
+                rows.push_back(std::move(item));
+        if (page.exhausted)
+            co_return rows;
+        cursor = std::move(page.nextCursor);
+        if (!cursor || cursor->isEmpty() || seen.contains(*cursor))
+            throw std::runtime_error("invalid_pagination");
+        seen.insert(*cursor);
+    }
+}
+
 QCoro::Task<PagedMovieItems> SourceHub::fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
     QVariantMap queryOptions, std::optional<QString> cursor, QString scope)
 {

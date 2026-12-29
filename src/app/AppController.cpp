@@ -2065,6 +2065,8 @@ void AppController::removeQueueItem(int index)
 
 void AppController::playNextFromItem(const MovieItem& item)
 {
+    if (item.itemType == u"MusicAlbum" || item.itemType == u"Playlist")
+        return queueList(m_provider->fetchPlayableList(item.id, item.itemType, QStringLiteral("enqueue-list")), true);
     if (dispatchRemotePlay(userPlayDestination(), std::span(&item, 1), 0, true, QStringLiteral("next")))
         return;
     if (enqueueForGroup(item, true))
@@ -2075,6 +2077,8 @@ void AppController::playNextFromItem(const MovieItem& item)
 
 void AppController::addToQueueFromItem(const MovieItem& item)
 {
+    if (item.itemType == u"MusicAlbum" || item.itemType == u"Playlist")
+        return queueList(m_provider->fetchPlayableList(item.id, item.itemType, QStringLiteral("enqueue-list")), false);
     if (dispatchRemotePlay(userPlayDestination(), std::span(&item, 1), 0, true, QStringLiteral("last")))
         return;
     if (enqueueForGroup(item, false))
@@ -2222,26 +2226,30 @@ void AppController::queueEpisodicContainer(const QString& seriesId, const QStrin
 {
     if (seriesId.isEmpty())
         return;
+    queueList(m_catalog->fetchEpisodes(seriesId, seasonId), next);
+}
+
+void AppController::queueList(QCoro::Task<std::vector<MovieItem>> items, bool next)
+{
     const auto destination = userPlayDestination();
     Async::runScoped(
-        this, m_catalog->fetchEpisodes(seriesId, seasonId),
-        [this, next, destination](const std::vector<MovieItem>& episodes) {
+        this, std::move(items),
+        [this, next, destination](const std::vector<MovieItem>& rows) {
             if (!destinationIsCurrent(destination))
                 return;
-            if (episodes.empty()) {
+            if (rows.empty()) {
                 setErrorText(tr("There is nothing here to queue."));
                 return;
             }
-            if (dispatchRemotePlay(
-                    destination, episodes, 0, true, next ? QStringLiteral("next") : QStringLiteral("last")))
+            if (dispatchRemotePlay(destination, rows, 0, true, next ? QStringLiteral("next") : QStringLiteral("last")))
                 return;
-            if (!enqueueItems(episodes, next))
+            if (!enqueueItems(rows, next))
                 setErrorText(tr("This item cannot be queued."));
         },
         [this, destination](const std::exception_ptr&) {
             if (!destinationIsCurrent(destination))
                 return;
-            qWarning("queue: episode lookup failed");
+            qWarning("queue: list lookup failed");
             setErrorText(tr("Could not reach the server to queue that."));
         });
 }
@@ -2370,7 +2378,8 @@ MovieItem AppController::queueItemToPlay()
     MovieItem item = m_playQueue->currentItem();
     if (m_attempt->startTicks) {
         item.resumeTicks = std::max<qint64>(0, *m_attempt->startTicks);
-    } else if (m_attempt->fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks)) {
+    } else if (m_attempt->fromStart || item.itemType == u"Audio"
+        || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks)) {
         item.resumeTicks = 0;
     }
     noteAttemptItem(item);
@@ -2621,7 +2630,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 co_return;
             session = std::move(*opened);
         } else {
-            if (resumeQueueItem && m_itemState->awaitsSource(playItem)) {
+            if (resumeQueueItem && playItem.itemType != u"Audio" && m_itemState->awaitsSource(playItem)) {
                 co_await m_itemState->readNow(itemCoveredIds(playItem));
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     co_return;

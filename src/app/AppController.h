@@ -550,6 +550,7 @@ private:
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
     // Into the group's queue while in a group, otherwise the local one.
+    void queueList(QCoro::Task<std::vector<MovieItem>> items, bool next);
     bool enqueueItems(const std::vector<MovieItem>& items, bool next);
     // A uniformly random playable row, or -1 when there is none.
     static int randomPlayableIndex(const std::vector<MovieItem>& items);

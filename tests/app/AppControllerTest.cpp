@@ -144,6 +144,7 @@ export function createSource(configuration, sourceHost) {
         const answer = JSON.stringify(reply());
         return gated(call, () => JSON.parse(answer));
     }
+    const parents = [];
     const browses = [];
     const remoteCommands = [], queues = [];
     const played = [], positions = [], reports = [], starts = [], advances = [], resolved = [], asked = [];
@@ -187,6 +188,7 @@ export function createSource(configuration, sourceHost) {
         setMissingPage(args) { missingPage = args.enabled; return {}; },
         browse(args) {
             const start = Number(args.offset || args.cursor || 0);
+            parents.push(args.parentType || "");
             browses.push(start);
             if (offline) throw new Error('offline');
             const all = Object.values(items).filter(item => item.type !== 'TvChannel');
@@ -246,7 +248,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {queues, reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {parents, queues, reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return gated('details:' + args.itemId, () => asAsked('details', () => ({item: items[args.itemId]}))); },
         played(args) {
@@ -3482,6 +3484,18 @@ void appBrowseAndQueue(QGuiApplication&)
         db = {};
         QSqlDatabase::removeDatabase("startup-read");
     }
+    {
+        Fixture f;
+        QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 105 } }));
+        auto album = f.movies(1).front();
+        album.itemType = "MusicAlbum";
+        f.app->addToQueueFromItem(album);
+        waitUntil([&] { return f.queue().size() == 105; }, "a whole album queues");
+        album.itemType = "Playlist";
+        f.app->playNextFromItem(album);
+        waitUntil([&] { return f.queue().size() == 210; }, "a playlist inserts next");
+        require(f.queue().at(1) == "m0" && f.queue().at(105) == "m104", "play next keeps list order");
+    }
     specialQueues();
     seriesRewatch();
     playlistEpisode();
@@ -3549,6 +3563,14 @@ void appBrowseAndQueue(QGuiApplication&)
 
 void appSourceState(QGuiApplication&)
 {
+    {
+        Fixture f;
+        QCoro::waitFor(f.hub->fetchBrowsePage(BrowseDescriptor::playlist(f.scoped("list")), 0, 10, {}, std::nullopt));
+        QCoro::waitFor(
+            f.hub->fetchBrowsePage(BrowseDescriptor::artistAlbums(f.scoped("artist")), 0, 10, {}, std::nullopt));
+        require(f.stats().value("parents").toStringList() == QStringList { "Playlist", "MusicArtist" },
+            "browse identifies playlist and artist parents");
+    }
     sourceStatesReplaceFetches();
     sourceStatesRefreshTheGridTheyDecide();
     stateReachesEveryCopy();
@@ -3557,6 +3579,21 @@ void appSourceState(QGuiApplication&)
 
 void appStateRefresh(QGuiApplication&)
 {
+    {
+        Fixture f;
+        f.set("m0", { { "type", "Audio" }, { "resumeTicks", "300000000" } });
+        f.set("m1", { { "type", "AudioBook" }, { "resumeTicks", "300000000" } });
+        auto rows = f.movies(2);
+        f.app->playQueue()->playNow(rows, 0);
+        for (int index : { 0, 1 }) {
+            f.app->playQueueItem(index);
+            waitUntil([&] { return !f.busy(); }, "audio resolves");
+        }
+        require(f.stats().value("starts").toStringList() == QStringList { "0", "300000000" },
+            "songs start at zero and audiobooks keep their place");
+        f.app->itemState()->recordPlaybackStopped(rows[0], rows[0].id, 200000000, false, {}, 0);
+        require(!f.app->playQueue()->itemAt(0).resumeTicks, "a skip leaves no song position");
+    }
     keptStateStaysWithItsAccount();
     firstAnswerCountsEverywhere();
     answersCarryLaterChanges();
