@@ -444,7 +444,7 @@ private:
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         PlayStart start = PlayStart::Fresh, std::optional<bool> initialMute = {},
         std::optional<SeriesTrackPreferences> carriedTracks = {}, bool resumeQueueItem = false,
-        bool autoAdvance = false, std::optional<qint64> switchingFromRuntime = {});
+        bool autoAdvance = false, std::optional<qint64> switchingFromRuntime = {}, QList<int> remainingVersions = {});
     QCoro::Task<SeriesTrackPreferences> rememberedTracks(SeriesTrackScope scope);
     void restartForTracks();
     void playsOn();
@@ -634,6 +634,7 @@ private:
     bool m_activePlaybackLive = false;
     int m_liveReconnects = 0;
     QString m_activeMediaSourceId;
+    QList<int> m_remainingVersions;
     qint64 m_activeSourceBitrate = 0;
     int m_activeSourceHeight = 0;
     int m_activeSourceWidth = 0;

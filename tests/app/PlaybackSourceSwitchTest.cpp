@@ -6,6 +6,7 @@
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformCapabilities.h"
 #include "player/PlayerController.h"
+#include "provider/PortableProvider.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
@@ -15,6 +16,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
@@ -118,6 +121,7 @@ public:
     std::unique_ptr<NativeAppWindow> window;
     std::unique_ptr<PlayerController> player;
     std::unique_ptr<AppController> app;
+    QTcpServer origin;
     QString first;
     QString second;
 
@@ -127,8 +131,10 @@ public:
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
         require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "fixture database");
         require(QDir::setCurrent(directory.path()), "the fixture directory is the working directory");
+        require(origin.listen(QHostAddress::LocalHost), "local missing file fixture");
         auto package = ProviderFixture::withManifest(ProviderFixture::package(QStringLiteral("fixture.source-switch")),
-            { { "capabilities", QJsonArray { "search", "reporting", "remoteTargets" } } });
+            { { "capabilities", QJsonArray { "search", "reporting", "remoteTargets" } },
+                { "origins", QJsonArray { QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort()) } } });
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
 // No video stream: this test has no surface to show one on.
 const sourceStreams = [{index: 1, type: 'Audio', codec: 'ac3', language: 'eng', title: 'English - AC3 - 5.1', default: true},
@@ -175,7 +181,9 @@ export function createSource(configuration, host) {
         const audio = mode.deaf ? 1 : args.audioStreamIndex === undefined ? 1 : args.audioStreamIndex;
         const drawn = mode.draws === 'always' || mode.draws && args.subtitleStreamIndex === undefined
             || !mode.deaf && args.subtitleStreamIndex === 3 ? 3 : -1;
-        return Object.assign({url: mode.brokenQuality === args.maxBitrate ? 'missing.wav'
+        return Object.assign({segments: mode.otherCut ? [{type:'Outro', startTicks:'800000000', endTicks:'900000000'}] : undefined,
+            segmentsVariantId: mode.scopedMarks ? args.variantId : undefined,
+            url: mode.gone && args.variantId.startsWith('large-') ? mode.gone : mode.brokenQuality === args.maxBitrate ? 'missing.wav'
                 : mode.original ? 'film-tracks.mka' : configuration.media,
             playMethod: mode.answer, variantId: args.variantId || 'file', headers: headers,
             timelineOriginTicks: mode.fromPosition ? String(args.positionTicks) : '0',
@@ -214,7 +222,7 @@ export function createSource(configuration, host) {
             log.push({itemId: args.itemId, positionTicks: String(args.positionTicks), variantId: args.variantId,
                 audio: args.audioStreamIndex, subtitle: args.subtitleStreamIndex, bitrate: args.maxBitrate});
             if (mode.missing && args.variantId.startsWith('large-'))
-                throw new Error('not_found');
+                throw new Error(mode.missingCode);
             if (failing)
                 throw new Error('source_unavailable');
             if (mode.answer) {
@@ -1124,6 +1132,112 @@ void remoteChoiceBeforeLoading(Fixture& f)
     require(f.player->selectedAudioIndex() == kFrench, "and plays");
 }
 
+void fileChoices(Fixture& f)
+{
+    Converted c(f);
+    auto *provider = static_cast<PortableProvider *>(f.hub->source(f.first));
+    const auto flags = provider->capabilities();
+    for (bool quality : { false, true }) {
+        provider->setCapabilities(quality ? flags | Provider::StreamQuality : flags);
+        c.answer({ { "unlisted", true }, { "bare", true } });
+        c.play(c.episode);
+        c.settles("an episode with no listed files plays");
+        f.configure(f.first, "holdDetails", { { "holding", true } });
+        const auto before = f.resolves(f.first).size();
+        f.opens([&] { f.app->playQueueNext(); }, "a queued episode starts even with details held");
+        const auto held = QCoro::waitFor(f.hub->call(f.first, "holdDetails", { { "holding", true } }));
+        require(held.value("held").toInt() == (quality ? 1 : 0), "only a source with versions gets a lookup");
+        f.configure(f.first, "holdDetails", { { "holding", false } });
+        c.settles("a late details reply leaves playback alone");
+        const auto log = f.resolves(f.first);
+        require(log.size() == before + 1 && log.last().toMap().value("variantId").toString().isEmpty(),
+            "the server's default file plays once");
+        c.stop();
+    }
+    provider->setCapabilities(flags);
+    auto& origin = f.origin;
+    QByteArray status;
+    const auto listener = QObject::connect(&origin, &QTcpServer::newConnection, &origin, [&] {
+        auto *socket = origin.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, status] {
+            socket->readAll();
+            socket->write("HTTP/1.1 " + status + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket->disconnectFromHost();
+        });
+    });
+    for (const auto code : { "404 Not Found", "410 Gone" }) {
+        status = code;
+        const auto before = f.resolves(f.first).size();
+        c.answer(
+            { { "versions", true }, { "gone", QStringLiteral("http://127.0.0.1:%1/gone").arg(origin.serverPort()) } });
+        f.opens([&] { c.play(c.episode); }, "a missing HTTP file falls through");
+        const auto log = f.resolves(f.first);
+        require(
+            log.size() == before + 2 && log.last().toMap().value("variantId") == "small-episode", "one open per file");
+        c.stop();
+    }
+    QObject::disconnect(listener);
+    for (const auto code : { "http_403", "http_401", "network_error" }) {
+        const auto before = f.resolves(f.first).size();
+        c.answer({ { "versions", true }, { "missing", true }, { "missingCode", code } });
+        c.play(c.episode);
+        waitUntil([&] { return !f.app->property("busy").toBool() && f.resolves(f.first).size() > before; },
+            "account failure settles");
+        require(
+            f.resolves(f.first).size() == before + 1 && !f.player->sessionActive(), "account failure stops at once");
+        c.stop();
+    }
+    for (const auto code :
+        { "selected_variant_unavailable", "selected_variant_unplayable", "multipart_playback_unsupported" }) {
+        const auto before = f.resolves(f.first).size();
+        c.answer({ { "versions", true }, { "missing", true }, { "missingCode", code } });
+        f.opens([&] { c.play(c.episode); }, "a missing first file falls through to the other version");
+        auto log = f.resolves(f.first);
+        require(log.size() == before + 2 && log.last().toMap().value("variantId") == "small-episode",
+            "a missing file is tried only once");
+        c.stop();
+    }
+    f.hub->setVideoCodecs({ QStringLiteral("h264") }, true);
+    c.answer({ { "versions", true }, { "otherCut", true } });
+    f.opens([&] { c.play(c.episode); }, "a different cut stays out of automatic selection");
+    require(f.resolves(f.first).last().toMap().value("variantId") == "large-episode", "the first length stays");
+    c.settles("the other cut can be chosen");
+    f.opens([&] { f.app->selectVersion(c.episode, "small-episode", true, false); }, "choose the longer file");
+    c.settles("longer file plays");
+    require(!f.player->creditsStartSeconds(), "item markers stay out of the longer cut");
+    f.opens([&] { f.player->selectAudio(kJapanese); }, "Japanese audio loads");
+    c.settles("Japanese audio is remembered");
+    require(f.player->selectedAudioIndex() == kJapanese, "Japanese audio plays");
+    c.stop();
+    c.answer({ { "versions", true }, { "otherCut", true }, { "scopedMarks", true }, { "refuse", QVariantList { 4 } } });
+    const auto requests = f.resolves(f.first).size();
+    f.opens([&] { f.app->playItemIdFrom(c.episode, 300'000'000, 1'000'000'000); }, "resume without the refused track");
+    const auto resumed = f.resolves(f.first);
+    require(resumed.size() == requests + 2, "a refused track is retried once");
+    require(resumed.at(requests).toMap().value("audio") == 4 && !resumed.last().toMap().value("audio").isValid(),
+        "leave out the refused remembered track");
+    require(resumed.last().toMap().value("variantId") == "small-episode"
+            && resumed.last().toMap().value("positionTicks") == "300000000",
+        "the longer cut retains its place");
+    require(f.player->creditsStartSeconds() == 80, "this file's own markers are usable");
+    c.settles("can return to automatic");
+    f.opens([&] { f.app->selectVersion(c.episode, {}, true, false); }, "reset the longer cut");
+    c.stop();
+    c.answer({ { "versions", true } });
+    f.opens([&] { c.play(c.episode); }, "the supported version plays");
+    require(f.resolves(f.first).last().toMap().value("variantId") == "small-episode", "avoid the unsupported codec");
+    c.settles("the version picker is ready");
+    f.opens([&] { f.app->selectVersion(c.episode, "large-episode", true, false); }, "the selected file plays");
+    c.stop();
+    f.opens([&] { c.play(c.next); }, "the next episode uses the same edition");
+    require(f.resolves(f.first).last().toMap().value("variantId") == "large-episode2", "the series remembers UHD");
+    c.settles("the next version picker is ready");
+    f.opens([&] { f.app->selectVersion(c.next, {}, true, false); }, "Automatic returns to the supported version");
+    require(f.resolves(f.first).last().toMap().value("variantId") == "small-episode2", "Automatic resets the pick");
+    c.stop();
+    f.hub->setVideoCodecs({}, false);
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("playback-source-switch")
@@ -1401,35 +1515,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
         waitUntil([&] { return !f.player->sessionActive(); }, "re-added account playback stops");
     }
 
-    {
-        Converted c(f);
-        const auto before = f.resolves(f.first).size();
-        c.answer({ { "versions", true }, { "missing", true } });
-        f.opens([&] { c.play(c.episode); }, "a missing first file falls through to the other version");
-        auto log = f.resolves(f.first);
-        require(log.size() == before + 2 && log.last().toMap().value("variantId") == "small-episode",
-            "a missing file is tried only once");
-        c.stop();
-        f.hub->setVideoCodecs({ QStringLiteral("h264") }, true);
-        c.answer({ { "versions", true }, { "otherCut", true } });
-        f.opens([&] { c.play(c.episode); }, "a different cut stays out of automatic selection");
-        require(f.resolves(f.first).last().toMap().value("variantId") == "large-episode", "the first length stays");
-        c.stop();
-        c.answer({ { "versions", true } });
-        f.opens([&] { c.play(c.episode); }, "the supported version plays");
-        require(
-            f.resolves(f.first).last().toMap().value("variantId") == "small-episode", "avoid the unsupported codec");
-        c.settles("the version picker is ready");
-        f.opens([&] { f.app->selectVersion(c.episode, "large-episode", true, false); }, "the selected file plays");
-        c.stop();
-        f.opens([&] { c.play(c.next); }, "the next episode uses the same edition");
-        require(f.resolves(f.first).last().toMap().value("variantId") == "large-episode2", "the series remembers UHD");
-        c.settles("the next version picker is ready");
-        f.opens([&] { f.app->selectVersion(c.next, {}, true, false); }, "Automatic returns to the supported version");
-        require(f.resolves(f.first).last().toMap().value("variantId") == "small-episode2", "Automatic resets the pick");
-        c.stop();
-        f.hub->setVideoCodecs({}, false);
-    }
+    fileChoices(f);
     choosingTracks(f);
     rememberedTracks(f);
     refusedTracks(f);

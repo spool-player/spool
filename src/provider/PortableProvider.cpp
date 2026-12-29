@@ -381,6 +381,7 @@ public:
         const QVariant segments = result.value(QStringLiteral("segments"));
         session.segmentsProvided = segments.typeId() == QMetaType::QVariantList;
         session.segments = segmentsFrom(segments.toList());
+        session.segmentsVariantId = result.value(QStringLiteral("segmentsVariantId")).toString();
         const QVariantMap trickplay = result.value(QStringLiteral("trickplay")).toMap();
         const bool previewsEnabled = m_owner->m_playbackContext.value(QStringLiteral("videoPreviews"), true).toBool();
         if (providerLogEnabled(ProviderLogLevel::Trace)) {

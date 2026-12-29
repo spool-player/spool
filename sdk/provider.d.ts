@@ -346,6 +346,8 @@ export interface Resolved {
     /** The source's tracks, also when a converted stream carries only some of them: Spool offers the others and
      *  resolves again when one is chosen. A subtitle the server would draw into the picture is not `external`. */
     streams?: Stream[]; segments?: Segment[];
+    /** Set only for markers obtained for this exact variant's timeline. */
+    segmentsVariantId?: string;
     /** What the server says it put in a converted stream: its audio track, and the subtitle it carries or draws into
      *  the picture (-1: none). Absent: the server does not say, so Spool claims nothing. */
     audioStreamIndex?: number; subtitleStreamIndex?: number;

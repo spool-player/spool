@@ -39,6 +39,7 @@ QStringList AppController::playbackAlternates() const
 QVariantMap AppController::versionInfo(const QString& language) const
 {
     auto item = m_content->detailItem();
+    const auto resumeRuntime = m_provider->resumeRuntime(item);
     int index = m_provider->versions(item).value(0);
     if (m_player->sessionActive() && item.id == m_activePlaybackItem.id) {
         for (int i = 0; i < item.mediaSources.size(); ++i)
@@ -53,8 +54,8 @@ QVariantMap AppController::versionInfo(const QString& language) const
     }
     auto info = formatMediaInfo(item, language);
     info.insert(QStringLiteral("runtimeTicks"), item.runtimeTicks);
-    info.insert(
-        QStringLiteral("sameCut"), SourceRanking::sameRuntime(item.runtimeTicks, m_content->detailItem().runtimeTicks));
+    info.insert(QStringLiteral("playActionLabel"), item.playActionLabel());
+    info.insert(QStringLiteral("sameCut"), SourceRanking::sameRuntime(item.runtimeTicks, resumeRuntime));
     return info;
 }
 
@@ -64,6 +65,7 @@ QVariantList AppController::versionRows(const QString& itemId, bool playing) con
     if (item.id != itemId || item.mediaSources.size() < 2 || (playing && (!m_player->sessionActive() || inGroup()))
         || m_provider->onDevice(m_provider->accountOf(item.id)))
         return {};
+    const auto resumeRuntime = playing ? item.runtimeTicks : m_provider->resumeRuntime(item);
     const int automatic = m_provider->versions(item, true).first();
     const int picked = m_provider->pickedVersion(item);
     QVariantList rows;
@@ -75,13 +77,15 @@ QVariantList AppController::versionRows(const QString& itemId, bool playing) con
         QString quality = SourceRanking::qualityLabel(facts);
         if (file.runtimeTicks > 0)
             quality += QStringLiteral(" · ") + runtimeLabel(file.runtimeTicks);
-        if (!SourceRanking::sameRuntime(item.runtimeTicks, file.runtimeTicks))
+        if (!SourceRanking::sameRuntime(resumeRuntime, file.runtimeTicks))
             quality += QStringLiteral(" · ") + tr("Start from beginning");
         const auto name = file.name.isEmpty() ? tr("Version %1").arg(index + 1) : file.name;
         rows.append(QVariantMap { { "itemId", item.id }, { "file", i < 0 ? QString() : file.id },
             { "name", i < 0 ? tr("Automatic") : name },
             { "quality", i < 0 ? name + QStringLiteral(" · ") + quality : quality }, { "selected", i == picked },
-            { "playing", playing && i >= 0 && file.id == m_activeMediaSourceId } });
+            { "playing",
+                m_player->sessionActive() && item.id == m_activePlaybackItem.id && i >= 0
+                    && file.id == m_activeMediaSourceId } });
     }
     return rows;
 }
@@ -100,10 +104,11 @@ void AppController::selectVersion(const QString& itemId, const QString& file, bo
         if (picked < 0)
             return;
     }
+    const auto previousRuntime = playing ? item.runtimeTicks : m_provider->resumeRuntime(item);
     m_provider->chooseVersion(item, picked, m_database);
     emit playbackSourcesChanged();
     const auto& next = item.mediaSources.at(m_provider->versions(item).first());
-    const bool same = SourceRanking::sameRuntime(item.runtimeTicks, next.runtimeTicks);
+    const bool same = SourceRanking::sameRuntime(previousRuntime, next.runtimeTicks);
     if (!playing) {
         playItemId(itemId, fromStart || !same);
         return;

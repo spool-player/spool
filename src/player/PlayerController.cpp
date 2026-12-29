@@ -4826,7 +4826,7 @@ void PlayerController::emitPlaybackCheckpoint(qint64 positionTicks, bool watched
     emit playbackCheckpoint(m_session.itemId, positionTicks, knownRuntimeTicks(), watched);
 }
 
-void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool explicitStop)
+void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool explicitStop, bool fileMissing)
 {
     m_pendingTransportLoads.clear();
     Diagnostics::Phase phase(QStringLiteral("player"), QStringLiteral("stop_progress_reporting"),
@@ -4902,7 +4902,8 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
         if (m_picture == Picture::Failed)
             emit pictureFailed(m_errorText, retryTicks);
         else
-            emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, retryMute, paused);
+            emit playbackLoadFailed(
+                session.itemId, retryTicks, m_errorText, codecFailure, retryMute, paused, fileMissing);
     }
 }
 
@@ -5128,6 +5129,7 @@ void PlayerController::handleMpvEvent(
     case MPV_EVENT_START_FILE: {
         m_filterFailureLogged = false;
         m_certificateFailureLogged = false;
+        m_missingFileLogged = false;
         const auto *start = static_cast<mpv_event_start_file *>(event->data);
         const qint64 entryId = start ? start->playlist_entry_id : -1;
         postMpvEvent(generation, [this, entryId] {
@@ -5944,107 +5946,114 @@ void PlayerController::handleMpvEvent(
         // The hook may have been drained above or may arrive on a later wait.
         // Only a possible filter retry needs to run behind the queued END_FILE.
         m_deferPlaylistHook = endFileError == MPV_ERROR_NOTHING_TO_PLAY && m_filterFailureLogged;
+        const bool missing = m_missingFileLogged && endFileError == MPV_ERROR_LOADING_FAILED;
         const bool certificateFailed = m_certificateFailureLogged && endFileError == MPV_ERROR_LOADING_FAILED;
-        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId, certificateFailed]() {
-            const bool rejectedAtStartup = std::exchange(m_restoreAudioTrackAfterFilterFailure, false);
-            if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && rejectedAtStartup && m_audioFilterRetryEntry != entryId) {
-                // Reuse the entry and core, including the original start,
-                // transport and track options. Keep the load pending.
-                m_audioFilterRetryEntry = entryId;
-                if (mpvCommand({ "playlist-play-index", m_localPlaylist ? "current" : "0" }))
-                    return;
-            }
-            m_mpvEndReason = endFileReason;
-            m_mpvEndError = endFileError;
-            if (m_localPlaylist) {
-                if (endFileReason != MPV_END_FILE_REASON_REDIRECT) {
-                    const auto fileEnd = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason,
-                        m_positionTracker.position(), m_positionTracker.duration(), playedSinceSeek());
-                    const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
-                    const bool broken
-                        = !failed && fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted && isHttpUrl(m_session.url);
-                    if (failed || broken) {
-                        const auto message = broken ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
-                                                    : localPlaybackProblem(endFileError, m_session.url);
-                        // Let mpv advance normally. Only the last entry ends
-                        // the session and can offer a retry.
-                        if (m_localPlaylistEntries.isEmpty()
-                            || m_localPlaylistEntries.last().toMap().value("current").toBool())
-                            return failLoad(message);
-                        emit localEntrySkipped(message);
-                    }
-                    if (completed)
-                        m_positionTracker.accept();
-                    // A sleep timer can stop the playlist from the end notification.
-                    // Retire the entry first so Stop cannot announce it a second time.
-                    const auto ended = std::exchange(m_localEntryId, -1);
-                    emit localEntryEnded(QString::number(ended),
-                        playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);
+        postMpvEvent(
+            generation, [this, generation, failed, endFileReason, endFileError, entryId, certificateFailed, missing]() {
+                const bool rejectedAtStartup = std::exchange(m_restoreAudioTrackAfterFilterFailure, false);
+                if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && rejectedAtStartup
+                    && m_audioFilterRetryEntry != entryId) {
+                    // Reuse the entry and core, including the original start,
+                    // transport and track options. Keep the load pending.
+                    m_audioFilterRetryEntry = entryId;
+                    if (mpvCommand({ "playlist-play-index", m_localPlaylist ? "current" : "0" }))
+                        return;
                 }
+                m_mpvEndReason = endFileReason;
+                m_mpvEndError = endFileError;
+                if (m_localPlaylist) {
+                    if (endFileReason != MPV_END_FILE_REASON_REDIRECT) {
+                        const auto fileEnd = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason,
+                            m_positionTracker.position(), m_positionTracker.duration(), playedSinceSeek());
+                        const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
+                        const bool broken = !failed && fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted
+                            && isHttpUrl(m_session.url);
+                        if (failed || broken) {
+                            const auto message = broken
+                                ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
+                                : localPlaybackProblem(endFileError, m_session.url);
+                            // Let mpv advance normally. Only the last entry ends
+                            // the session and can offer a retry.
+                            if (m_localPlaylistEntries.isEmpty()
+                                || m_localPlaylistEntries.last().toMap().value("current").toBool())
+                                return failLoad(message);
+                            emit localEntrySkipped(message);
+                        }
+                        if (completed)
+                            m_positionTracker.accept();
+                        // A sleep timer can stop the playlist from the end notification.
+                        // Retire the entry first so Stop cannot announce it a second time.
+                        const auto ended = std::exchange(m_localEntryId, -1);
+                        emit localEntryEnded(QString::number(ended),
+                            playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);
+                    }
+                    if (generation != m_mpvEventGeneration)
+                        return;
+                    m_mpvDurationKnown = false;
+                    m_localEntryId = -1;
+                    if (!m_lentFiles.empty() && m_playlistEdits.isEmpty())
+                        readLocalPlaylist();
+                    m_picture = Picture::None;
+                    m_fileLoaded = false;
+                    m_seekable = false;
+                    m_seekDispatchReady = false;
+                    m_pendingSeek = false;
+                    m_seekWatchdogTimer.stop();
+                    m_openingTimer.stop();
+                    refreshLocalPlaylist();
+                    emit playbackStateChanged();
+                    return;
+                }
+                if (certificateFailed && !m_fileLoaded)
+                    return failLoad(tr("The media server’s certificate could not be verified."));
+                m_mpvLifecycle.cancelFileLoad();
+                const double positionSeconds = m_positionTracker.position();
+                const double durationSeconds = m_positionTracker.duration();
+                const bool live = m_session.live;
+                const auto fileEnd = live ? PlaybackFailurePolicy::classifyLiveFileEnd(failed, endFileReason)
+                                          : PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason,
+                                                positionSeconds, durationSeconds, playedSinceSeek());
+                const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
+                const bool interrupted = fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted;
+                qInfo() << "player: end file (main thread) failed=" << failed << "completed=" << completed
+                        << "interrupted=" << interrupted << "position=" << positionSeconds
+                        << "duration=" << durationSeconds << "played=" << playedSinceSeek()
+                        << "sessionActive=" << m_sessionActive << "reason=" << endFileReason
+                        << endFileReasonName(endFileReason) << "error=" << endFileError
+                        << (endFileError < 0 ? mpv_error_string(endFileError) : "");
+                if (failed) {
+                    // Loading fails when the stream does not open. A file that came
+                    // and cannot be played has an error of its own.
+                    m_errorText = endFileError == MPV_ERROR_LOADING_FAILED && !live && isHttpUrl(m_session.url)
+                        ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
+                        : tr("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(endFileError)));
+                    if (m_usingSystemProxy && endFileError == MPV_ERROR_LOADING_FAILED)
+                        m_errorText = tr(
+                            "The film could not open through the system proxy. Check whether it requires a password.");
+                    // Which stream mpv could not open is the first thing anyone
+                    // reading this log wants to know.
+                    qWarning() << "player: playback failed method=" << m_session.playMethod
+                               << "url=" << sanitizedDiagnosticUrl(m_session.url);
+                }
+                const qint64 interruptedTicks = resumeTicks();
+                const bool paused = pauseRequested();
+                const QString failedItemId = m_session.itemId;
+                const double startSeconds = static_cast<double>(m_session.startTimeTicks) / 10000000.0;
+                // playbackStopped may synchronously start the successor. Schedule
+                // against the ending core before emitting it, never its replacement.
+                const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
+                scheduleMpvTeardown();
+                stopProgressReporting(
+                    failed, completed, false, missing && !m_fileLoaded && !live && isHttpUrl(m_session.url));
                 if (generation != m_mpvEventGeneration)
                     return;
-                m_mpvDurationKnown = false;
-                m_localEntryId = -1;
-                if (!m_lentFiles.empty() && m_playlistEdits.isEmpty())
-                    readLocalPlaylist();
-                m_picture = Picture::None;
-                m_fileLoaded = false;
-                m_seekable = false;
-                m_seekDispatchReady = false;
-                m_pendingSeek = false;
-                m_seekWatchdogTimer.stop();
-                m_openingTimer.stop();
-                refreshLocalPlaylist();
-                emit playbackStateChanged();
-                return;
-            }
-            if (certificateFailed && !m_fileLoaded)
-                return failLoad(tr("The media server’s certificate could not be verified."));
-            m_mpvLifecycle.cancelFileLoad();
-            const double positionSeconds = m_positionTracker.position();
-            const double durationSeconds = m_positionTracker.duration();
-            const bool live = m_session.live;
-            const auto fileEnd = live ? PlaybackFailurePolicy::classifyLiveFileEnd(failed, endFileReason)
-                                      : PlaybackFailurePolicy::classifyFileEnd(
-                                            failed, endFileReason, positionSeconds, durationSeconds, playedSinceSeek());
-            const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
-            const bool interrupted = fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted;
-            qInfo() << "player: end file (main thread) failed=" << failed << "completed=" << completed
-                    << "interrupted=" << interrupted << "position=" << positionSeconds << "duration=" << durationSeconds
-                    << "played=" << playedSinceSeek() << "sessionActive=" << m_sessionActive
-                    << "reason=" << endFileReason << endFileReasonName(endFileReason) << "error=" << endFileError
-                    << (endFileError < 0 ? mpv_error_string(endFileError) : "");
-            if (failed) {
-                // Loading fails when the stream does not open. A file that came
-                // and cannot be played has an error of its own.
-                m_errorText = endFileError == MPV_ERROR_LOADING_FAILED && !live && isHttpUrl(m_session.url)
-                    ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
-                    : tr("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(endFileError)));
-                if (m_usingSystemProxy && endFileError == MPV_ERROR_LOADING_FAILED)
-                    m_errorText
-                        = tr("The film could not open through the system proxy. Check whether it requires a password.");
-                // Which stream mpv could not open is the first thing anyone
-                // reading this log wants to know.
-                qWarning() << "player: playback failed method=" << m_session.playMethod
-                           << "url=" << sanitizedDiagnosticUrl(m_session.url);
-            }
-            const qint64 interruptedTicks = resumeTicks();
-            const bool paused = pauseRequested();
-            const QString failedItemId = m_session.itemId;
-            const double startSeconds = static_cast<double>(m_session.startTimeTicks) / 10000000.0;
-            // playbackStopped may synchronously start the successor. Schedule
-            // against the ending core before emitting it, never its replacement.
-            const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
-            scheduleMpvTeardown();
-            stopProgressReporting(failed, completed);
-            if (generation != m_mpvEventGeneration)
-                return;
-            if (interrupted) {
-                // A live stream rejoins at its live edge, never a position.
-                emit playbackInterrupted(failedItemId, live ? 0 : interruptedTicks,
-                    PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute, paused);
-            }
-        });
+                if (interrupted) {
+                    // A live stream rejoins at its live edge, never a position.
+                    emit playbackInterrupted(failedItemId, live ? 0 : interruptedTicks,
+                        PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute,
+                        paused);
+                }
+            });
         if (playlistHook)
             continuePlaylist(*playlistHook);
         break;
@@ -6066,6 +6075,8 @@ void PlayerController::handleMpvEvent(
             break;
         if (text.startsWith("TLS certificate verification failed.") && qstrcmp(message->prefix, "curl") == 0)
             m_certificateFailureLogged = true;
+        if (qstrcmp(message->prefix, "curl") == 0 && text.startsWith("HTTP error "))
+            m_missingFileLogged = text == "HTTP error 404" || text == "HTTP error 410";
         text = withoutHeaders(std::move(text), headers);
         if (static_cast<int>(message->log_level) <= m_mpvLogLevelRank.load(std::memory_order_relaxed))
             qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();

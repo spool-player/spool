@@ -574,6 +574,7 @@ struct PlaybackSession {
     QList<MediaStreamInfo> mediaStreams;
     std::vector<MediaSegment> segments;
     bool segmentsProvided = false;
+    QString segmentsVariantId;
     TrickplayInfo trickplay;
     std::vector<PlaybackQueueItem> nowPlayingQueue;
     int audioStreamIndex = -1;
