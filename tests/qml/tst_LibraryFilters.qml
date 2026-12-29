@@ -89,6 +89,30 @@ TestCase {
         accessibilityProbe.setReaderActive(true)
     }
 
+    function test_readerNamesListRows() {
+        const page = openPagedList(20, 0)
+        page.listMode = true
+        const grid = findChild(page, "libraryResultsGrid")
+        tryVerify(() => grid.currentItem && findChild(grid.currentItem, "libraryListWatchedMark"))
+        const row = grid.currentItem
+        accessibilityProbe.setReaderActive(false)
+        tryCompare(row.Accessible, "name", "")
+        accessibilityProbe.setReaderActive(true)
+        tryCompare(row.Accessible, "name", "Movie 0")
+        row.displaySubtitle = "2024"
+        row.item = {
+            itemType: "Movie",
+            played: true
+        }
+        tryCompare(row.Accessible, "name", "Movie 0 · 2024 · Watched")
+        row.item = {
+            itemType: "Movie",
+            runtimeTicks: 200000000,
+            resumeTicks: 50000000
+        }
+        tryCompare(row.Accessible, "name", "Movie 0 · 2024 · 25% played")
+    }
+
     function test_selectedRowStaysInView() {
         const page = openPagedList(200, 199)
         const grid = findChild(page, "libraryResultsGrid")
