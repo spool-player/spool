@@ -614,7 +614,7 @@ QCoro::Task<PlayOutbox::Read> PlayOutbox::check(const Entry& entry)
         const QByteArrayView code(error.what());
         if (code == "http_404" || code == "http_410")
             co_return Read::Missing;
-        if (family == Family::Permission || family == Family::NotFound)
+        if (family == Family::Permission || family == Family::NotFound || family == Family::BadRequest)
             co_return Read::Forbidden;
         if (family == Family::Other && !offline(error))
             co_return Read::Skipped;

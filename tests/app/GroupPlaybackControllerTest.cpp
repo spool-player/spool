@@ -135,6 +135,10 @@ struct GroupPlaybackControllerTestAccess {
         player.m_buffering = buffering;
         emit player.playbackStateChanged();
     }
+    static bool retrying(const GroupPlaybackController& group)
+    {
+        return group.m_timeSyncTimer.isActive() && group.m_timeSyncTimer.interval() == 2000;
+    }
     static void wake(GroupPlaybackController& group, qint64 wallMs, qint64 steadyMs)
     {
         group.correctPlaybackDrift({ 1'000'000 + wallMs, 1'000'000 + steadyMs });
@@ -311,7 +315,9 @@ export function createSource(configuration, host) {
             mistaken: mistaken, happened: happened}; },
         refuse(args) { refusing = args.value; return {}; },
         answerClock(args) { answerClock = args.value; return {}; },
-        clock() { const now = answerClock ? Date.now() : 0; return {received: now, sent: now}; },
+        clock() {
+            if (refusing === true) throw new Error('http_503');
+            const now = answerClock ? Date.now() : 0; return {received: now, sent: now}; },
         stats() { return {actions: actions, pending: pending.length, completed: completed}; },
         holdItems() { held = true; return {}; },
         findItems() { held = false; return this.releaseItems(); },
@@ -1042,6 +1048,14 @@ void newestPressCounts(const char *only, bool foundBeforePress = false)
 
 void groupClockJump()
 {
+    {
+        Fixture f;
+        f.join();
+        Access::drift(*f.group, *f.player, 200);
+        f.set("refuse", true);
+        Access::wake(*f.group, 3600000, 1000);
+        waitUntil([&] { return Access::retrying(*f.group); }, "retry a failed clock sample after wake");
+    }
     for (const auto [wall, steady] :
         { std::pair { 3'600'000, 1000 }, std::pair { -3'600'000, 1000 }, std::pair { 3'600'000, 3'600'000 } }) {
         Fixture f;

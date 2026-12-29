@@ -1140,8 +1140,8 @@ void wrongClocks()
 
 void refusedReads(bool dated)
 {
-    for (const QString scenario :
-        { "deleted", "several", "forbidden", "proxy", "login", "changed", "alone", "deniedAgain", "healthy" }) {
+    for (const QString scenario : { "deleted", "several", "forbidden", "bad", "invalid", "proxy", "login", "changed",
+             "alone", "deniedAgain", "healthy" }) {
         QTemporaryDir directory;
         Server server;
         QStringList reads, sent;
@@ -1161,9 +1161,13 @@ void refusedReads(bool dated)
         auto& box = run.outbox();
         PlayOutboxTestAccess::clock(box, ms);
         QStringList titles { "a", "b", "c", "d", "e" };
-        if (scenario == "deleted" || scenario == "forbidden" || scenario == "deniedAgain") {
+        if (scenario == "deleted" || scenario == "forbidden" || scenario == "bad" || scenario == "invalid"
+            || scenario == "deniedAgain") {
             titles = { "a", "b", "c" };
-            server.refuses["item:a"] = scenario == "forbidden" ? 403 : 404;
+            server.refuses["item:a"] = scenario == "bad" ? 400
+                : scenario == "invalid"                  ? 422
+                : scenario == "forbidden"                ? 403
+                                                         : 404;
         } else if (scenario == "several") {
             for (const auto id : { "a", "b", "c", "d" })
                 server.refuses[QString("item:") + id] = 410;
@@ -1202,7 +1206,7 @@ void refusedReads(bool dated)
                 "a missing title is checked again immediately after another answers");
             continue;
         }
-        if (scenario == "forbidden" || scenario == "deniedAgain") {
+        if (scenario == "forbidden" || scenario == "bad" || scenario == "invalid" || scenario == "deniedAgain") {
             require(sent == QStringList { "b", "c" } && run.waiting() == QStringList { "a" },
                 "a forbidden title stays without blocking the rest");
         } else if (scenario == "alone") {

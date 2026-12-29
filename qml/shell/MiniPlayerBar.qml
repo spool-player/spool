@@ -180,16 +180,18 @@ FocusScope {
         case Qt.Key_Pause:
         case Qt.Key_MediaPlay:
         case Qt.Key_Play:
+        case Qt.Key_MediaTogglePlayPause:
             if (!Shortcuts.acceptMediaKey(key))
                 return true
-            const pause = key === Qt.Key_MediaPause || key === Qt.Key_Pause
+            const action = Shortcuts.action(Shortcuts.Playback, key)
+            if (action === Shortcuts.TogglePlayback) {
+                toggle()
+                break
+            }
+            const pause = action === Shortcuts.Pause
             if (group)
                 group.requestPause(pause)
             else if (paused !== pause)
-                toggle()
-            break
-        case Qt.Key_MediaTogglePlayPause:
-            if (Shortcuts.acceptMediaKey(key))
                 toggle()
             break
         default:

@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QPointer>
 #include <QWindow>
 #include <qpa/qplatformwindow_p.h>
 
@@ -155,15 +156,53 @@ PowerSupply powerSupply()
     return battery ? PowerSupply::Unknown : PowerSupply::NoBattery;
 }
 
+namespace {
+    void requestSleepInhibit(QPointer<QObject> lease, bool gnome)
+    {
+        // Xfce couples its PowerManagement inhibitor to screen blanking.
+        if (!gnome && qgetenv("XDG_CURRENT_DESKTOP").toUpper().split(':').contains("XFCE"))
+            return;
+        const auto service = gnome ? QStringLiteral("org.gnome.SessionManager")
+                                   : QStringLiteral("org.freedesktop.PowerManagement.Inhibit");
+        const auto path = gnome ? QStringLiteral("/org/gnome/SessionManager")
+                                : QStringLiteral("/org/freedesktop/PowerManagement/Inhibit");
+        auto request = QDBusMessage::createMethodCall(service, path, service, QStringLiteral("Inhibit"));
+        request.setAutoStartService(false);
+        request << QStringLiteral("Spool");
+        if (gnome)
+            request << 0u;
+        request << QCoreApplication::translate("Downloads", "Downloading media");
+        if (gnome)
+            request << 4u; // Suspend only. Idle is a separate flag.
+        const auto bus = QDBusConnection::sessionBus();
+        auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(request), QCoreApplication::instance());
+        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [=] {
+            watcher->deleteLater();
+            const auto reply = watcher->reply();
+            if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().size() != 1) {
+                if (gnome && lease)
+                    requestSleepInhibit(lease, false);
+                return;
+            }
+            // A short transfer can finish before the desktop sends its cookie.
+            auto release = QDBusMessage::createMethodCall(
+                service, path, service, gnome ? QStringLiteral("Uninhibit") : QStringLiteral("UnInhibit"));
+            release.setAutoStartService(false);
+            release.setArguments(reply.arguments());
+            const auto send = [bus, release] { bus.send(release); };
+            if (lease)
+                QObject::connect(lease, &QObject::destroyed, send);
+            else
+                send();
+        });
+    }
+}
+
 std::unique_ptr<QObject> preventDownloadSleep()
 {
-    auto request = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.login1"),
-        QStringLiteral("/org/freedesktop/login1"), QStringLiteral("org.freedesktop.login1.Manager"),
-        QStringLiteral("Inhibit"));
-    request << QStringLiteral("sleep") << QStringLiteral("Spool")
-            << QCoreApplication::translate("Downloads", "Downloading media") << QStringLiteral("block");
-    // The reply owns logind's file descriptor until the watcher is destroyed.
-    return std::make_unique<QDBusPendingCallWatcher>(QDBusConnection::systemBus().asyncCall(request));
+    auto lease = std::make_unique<QObject>();
+    requestSleepInhibit(lease.get(), true);
+    return lease;
 }
 
 } // namespace Spool

@@ -721,6 +721,52 @@ void changeDrive()
         drive.flush();
     }
 }
+void recoverJournal()
+{
+    QTemporaryDir directory;
+    const auto cache = directory.filePath("cache.sqlite"), state = directory.filePath("state.sqlite");
+    const auto journal = state + "-journal";
+    DatabaseManager writer;
+    DatabaseManagerTestAccess::useNetworkDrive(writer);
+    require(writer.initialize(cache), "open share");
+    writer.saveSetting("place", "kept");
+    writer.flush();
+    DatabaseManagerTestAccess::inspect(writer, [&] {
+        QSqlQuery query(SpoolTests::workerConnection(state));
+        require(query.exec("PRAGMA cache_size=2") && query.exec("BEGIN IMMEDIATE")
+                && query.exec("UPDATE kv SET value='lost'")
+                && query.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<200) INSERT INTO "
+                              "kv SELECT i, zeroblob(3000) FROM n"),
+            "spill uncommitted changes to disk");
+        require(QFile::copy(state, state + ".copy") && QFile::copy(journal, journal + ".copy"), "copy crash image");
+        require(query.exec("ROLLBACK"), "release writer");
+    });
+    writer.shutdown();
+    for (bool network : { true, false }) {
+        for (const auto& path : { state, journal }) {
+            if (QFile::exists(path))
+                require(QFile::remove(path), "clear previous copy");
+            require(QFile::copy(path + ".copy", path), "restore interrupted save");
+        }
+#ifdef Q_OS_UNIX
+        require(QFile::setPermissions(state, QFile::ReadOwner), "make state read only");
+        if (!QFileInfo(state).isWritable()) {
+            DatabaseManager locked;
+            locked.initialize(cache);
+            locked.flush();
+            require(!locked.unsavedReason().isEmpty() && QFile::exists(journal), "keep unrecoverable journal");
+            locked.shutdown();
+        }
+        require(QFile::setPermissions(state, QFile::ReadOwner | QFile::WriteOwner), "restore permissions");
+#endif
+        DatabaseManager reader;
+        if (network)
+            DatabaseManagerTestAccess::useNetworkDrive(reader);
+        require(reader.initialize(cache) && QCoro::waitFor(reader.loadSettingAsync("place")) == "kept"
+                && reader.unsavedReason().isEmpty(),
+            "roll back hot journal before inspection");
+    }
+}
 } // namespace
 
 SPOOL_TEST_MAIN("database-manager")
@@ -731,6 +777,7 @@ SPOOL_TEST_MAIN("database-manager")
             && !networkFileSystem("ext4") && !networkFileSystem("fuse.unknown"),
         "recognize network mounts");
     changeDrive();
+    recoverJournal();
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory should be available");
     const QString credentialPath = directory.filePath(QStringLiteral("credentials"));

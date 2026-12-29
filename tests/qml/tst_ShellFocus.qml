@@ -1142,6 +1142,8 @@ TestCase {
         compare(Player.paused, true)
         keyClick(Qt.Key_MediaPlay)
         compare(Player.paused, false)
+        keyClick(Qt.Key_MediaPlay)
+        compare(Player.paused, Qt.platform.os === "linux")
         keyClick(Qt.Key_Pause)
         compare(Player.paused, true)
         keyClick(Qt.Key_MediaTogglePlayPause)

@@ -31,6 +31,10 @@
 #include <QTimer>
 #include <QUrl>
 
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include <sys/resource.h>
+#endif
+#include <algorithm>
 #include <atomic>
 #include <clocale>
 #include <cstdio>
@@ -561,6 +565,11 @@ void backgroundBatchesAndWatcher()
         auto local
             = std::make_unique<LocalProvider>("live-folders", QStringList { media }, nullptr, QVariantList {}, state);
         local->scan();
+#ifdef Q_OS_WIN
+        require(std::ranges::any_of(local->findChildren<QTimer *>(),
+                    [](auto *timer) { return timer->isSingleShot() && timer->interval() == 200 && timer->isActive(); }),
+            "arming a new watch schedules a walk across the unwatched interval");
+#endif
         id = QCoro::waitFor(local->searchItems("Alpha"))[0].id;
         auto *pool = QThreadPool::globalInstance();
         pool->waitForDone();
@@ -690,7 +699,7 @@ SPOOL_TEST_MAIN("local-provider")
     bool scanned = false;
     QObject::connect(&provider, &Provider::contentChanged, &app, [&scanned] { scanned = true; });
     require(provider.id() == QStringLiteral("local-account"), "the provider is named after its account");
-    require(provider.ready(), "a folder needs no sign-in");
+    require(provider.signedIn() && !provider.ready(), "a folder needs no sign-in while opening");
     require(provider.capabilities()
             == (Provider::Search | Provider::SearchItemTypes | Provider::UserItemState | Provider::PlaybackReporting),
         "a folder searches, remembers state and reports progress");
@@ -701,7 +710,7 @@ SPOOL_TEST_MAIN("local-provider")
 
     // The folder is walked off the GUI thread; the library is announced once known.
     SpoolTests::waitForEvent([&] { return scanned; }, 5000);
-    require(scanned, "the background scan announces the library");
+    require(scanned && provider.ready(), "the background scan announces the library");
 
     Catalog *catalog = provider.catalog();
     const auto libraries = QCoro::waitFor(catalog->fetchLibraries());
@@ -865,6 +874,29 @@ SPOOL_TEST_MAIN("local-provider")
     }
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     {
+        // A recursive iterator holds a descriptor for every ancestor. Exhaust
+        // its budget below either branch, leaving the other branch readable.
+        QTemporaryDir deep;
+        for (const auto name : { "first", "second" }) {
+            auto path = deep.filePath(name);
+            require(QDir().mkpath(path), "create branch");
+            writeMedia(path + "/film.mkv");
+            for (int i = 0; i < 70; ++i)
+                path += "/child";
+            require(QDir().mkpath(path), "create deep subfolder");
+        }
+        struct rlimit limit {};
+        require(getrlimit(RLIMIT_NOFILE, &limit) == 0, "read descriptor budget");
+        auto reduced = limit;
+        reduced.rlim_cur = std::min<rlim_t>(64, limit.rlim_cur);
+        LocalProvider branches(
+            "deep", { deep.path() }, nullptr, {}, combined.filePath("deep-state"), [](const QString&) { return true; });
+        require(setrlimit(RLIMIT_NOFILE, &reduced) == 0, "limit open directories");
+        branches.scan();
+        require(setrlimit(RLIMIT_NOFILE, &limit) == 0, "restore descriptor budget");
+        require(QCoro::waitFor(branches.fetchLatestItems()).size() == 2, "one deep branch cannot hide its sibling");
+    }
+    {
         QTemporaryDir raw;
         const auto bad = QFile::encodeName(raw.path()) + "/Am\xe9lie.mkv";
         auto *file = std::fopen(bad.constData(), "w");
@@ -874,7 +906,14 @@ SPOOL_TEST_MAIN("local-provider")
         LocalProvider local("raw", { raw.path() }, nullptr, {}, combined.filePath("raw-state"));
         local.scan();
         const auto items = QCoro::waitFor(local.fetchLatestItems());
-        require(std::remove(bad.constData()) == 0, "remove raw fixture");
+        const auto nested = raw.filePath("nested");
+        require(QDir().mkdir(nested), "nested media root");
+        const auto moved = QFile::encodeName(nested) + "/Am\xe9lie.mkv";
+        require(std::rename(bad.constData(), moved.constData()) == 0, "move raw fixture");
+        LocalProvider overlap("overlap", { raw.path(), nested }, nullptr, {}, combined.filePath("overlap-state"));
+        overlap.scan();
+        require(overlap.folderNotice().endsWith("1"), "overlapping roots count each skipped path once");
+        require(std::remove(moved.constData()) == 0, "remove raw fixture");
         require(items.size() == 1 && items.front().title == QStringLiteral("电影") && local.folderNotice().contains("1")
                 && local.folderNotice().contains("UTF-8"),
             "skip and count unrepresentable file names");
@@ -888,6 +927,27 @@ SPOOL_TEST_MAIN("local-provider")
         require(QDir().mkdir(slow) && QDir().mkdir(fast), "two independent roots");
         writeMedia(fast + "/Local.mkv");
         writeMedia(slow + "/Remote.mkv");
+        LocalProvider previous("previous", { slow }, nullptr, {}, fixture.filePath("previous-state"));
+        previous.scan();
+        const auto savedId = QCoro::waitFor(previous.fetchLatestItems()).front().id;
+        {
+            QSemaphore slowWalk;
+            LocalProvider opening(
+                "opening", { slow, fast }, nullptr, {}, fixture.filePath("opening-state"), [&](const QString& path) {
+                    if (path != slow)
+                        return false;
+                    slowWalk.acquire();
+                    return true;
+                });
+            auto restored = opening.fetchItemsByIds({ savedId });
+            waitUntil(
+                [&] { return hasTitle(QCoro::waitFor(opening.fetchLatestItems()), "Local"); }, "first root arrives");
+            const bool waiting = !restored.isReady();
+            slowWalk.release();
+            const auto found = QCoro::waitFor(std::move(restored));
+            require(waiting && opening.ready() && found.size() == 1 && found.front().id == savedId,
+                "a saved queue entry waits for its own root");
+        }
         QSemaphore entered, release;
         std::atomic_int probes = 0;
         LocalProvider folders(
@@ -903,14 +963,48 @@ SPOOL_TEST_MAIN("local-provider")
         const auto rows = [&] { return QCoro::waitFor(folders.fetchLatestItems()); };
         waitUntil([&] { return entered.available() && hasTitle(rows(), "Local"); },
             "a stalled share does not hold up another folder");
+        const auto known = rows().front().id;
+        auto available = folders.fetchItemsByIds({ known });
+        require(available.isReady() && QCoro::waitFor(std::move(available)).size() == 1,
+            "known IDs do not wait for the slow root");
+        auto lookup = folders.fetchItemsByIds({ "unknown" });
+        const bool held = !lookup.isReady() && !folders.ready();
+        auto *deadline = folders.findChild<QTimer *>("initialFolderDeadline");
+        require(deadline && deadline->isActive() && deadline->interval() == 30000
+                && QMetaObject::invokeMethod(deadline, "timeout"),
+            "expire the initial walk");
+        waitUntil([&] { return lookup.isReady(); }, "unknown IDs settle at the deadline");
+        require(folders.ready() && folders.folderNotice().contains(slow), "a hanging folder counts as missing");
         release.release();
+        require(held, "a slow root can still contain saved queue entries");
         waitUntil([&] { return hasTitle(rows(), "Remote"); }, "share joins the library");
+        require(folders.folderNotice().isEmpty(), "late answer clears missing notice");
         writeMedia(slow + "/New.mkv");
         auto *poll = folders.findChild<QTimer *>("folderPoll");
         require(poll && QMetaObject::invokeMethod(poll, "timeout"), "poll network root");
-        waitUntil([&] { return hasTitle(rows(), "New"); }, "poll picks up remote changes without a watch");
-        require(probes == 2, "one scan per poll");
+        folders.scan(); // Finish the local mount probe.
+        require(probes == 1, "an early poll skips the network walk");
+        folders.setWindowVisible(false);
+        require(QMetaObject::invokeMethod(poll, "timeout"), "poll while minimized");
+        folders.scan();
+        require(probes == 1, "hidden window leaves the share alone");
+        folders.setWindowVisible(true);
+        folders.setWindowVisible(true);
+        waitUntil([&] { return hasTitle(rows(), "New"); }, "return picks up remote changes without a watch");
+        require(probes == 2, "one scan on return");
     }
+#ifdef Q_OS_UNIX
+    {
+        const auto link = combined.filePath("link");
+        require(QFile::link(combined.filePath("one"), link), "link media folder");
+        LocalProvider linked("linked", { link });
+        linked.scan();
+        ArtworkSource::ImageRequest request;
+        request.itemId = QCoro::waitFor(linked.fetchLatestItems()).front().id;
+        request.imageType = "Primary";
+        require(linked.allowsLocalArtwork(QUrl(linked.imageUrl(request))), "allow pictures through linked root");
+    }
+#endif
     LocalProvider multi(
         "combined", { combined.filePath("one"), combined.filePath("two"), combined.filePath("one/nested") });
     multi.scan();

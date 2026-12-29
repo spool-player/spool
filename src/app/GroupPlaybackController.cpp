@@ -25,6 +25,7 @@ namespace {
             || mode == QStringLiteral("RepeatOne");
     }
     constexpr int kGreedyTimeSyncIntervalMs = 1'000;
+    constexpr int kWakeRetryMs = 2'000;
     constexpr int kSteadyTimeSyncIntervalMs = 60'000;
     // mpv retimes real audio output, so small clock errors stay inaudible and
     // a seek replaces rate correction once that would take too long.
@@ -1391,14 +1392,14 @@ void GroupPlaybackController::requestTimeSync()
             const int interval = m_greedyTimeSyncRemaining > 0 ? kGreedyTimeSyncIntervalMs : kSteadyTimeSyncIntervalMs;
             m_greedyTimeSyncRemaining = std::max(0, m_greedyTimeSyncRemaining - 1);
             if (enabled())
-                m_timeSyncTimer.start(interval);
+                m_timeSyncTimer.start(m_waitingForClock ? kWakeRetryMs : interval);
         },
         [this, generation = m_clockGeneration](const std::exception_ptr&) {
             if (generation != m_clockGeneration)
                 return;
             m_timeSyncInFlight = false;
             if (enabled())
-                m_timeSyncTimer.start(kSteadyTimeSyncIntervalMs);
+                m_timeSyncTimer.start(m_waitingForClock ? kWakeRetryMs : kSteadyTimeSyncIntervalMs);
         },
         "group clock");
 }

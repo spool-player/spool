@@ -26,6 +26,14 @@ namespace {
 
     // These are the app's built-in bindings. Platform event normalization,
     // context-specific actions and keys forwarded to mpv live in their routers.
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    // XKB reports both Play and Play/Pause as XF86AudioPlay.
+    constexpr Registry::Binding toggleKeys[] { { Qt::Key_MediaTogglePlayPause }, { Qt::Key_MediaPlay } };
+    constexpr Registry::Binding playKeys[] { { Qt::Key_Play } };
+#else
+    constexpr Registry::Binding toggleKeys[] { { Qt::Key_MediaTogglePlayPause } };
+    constexpr Registry::Binding playKeys[] { { Qt::Key_MediaPlay }, { Qt::Key_Play } };
+#endif
     constexpr Registry::Definition shortcuts[] {
         define(Group::Navigation, Registry::Shell, Registry::ShowHelp,
             QT_TRANSLATE_NOOP("Shortcuts", "Keyboard shortcuts"),
@@ -69,9 +77,8 @@ namespace {
             QT_TRANSLATE_NOOP("Shortcuts", "Move focus right"), { { Qt::Key_L } }),
 
         define(Group::Playback, Registry::Playback, Registry::TogglePlayback,
-            QT_TRANSLATE_NOOP("Shortcuts", "Play or pause"), { { Qt::Key_MediaTogglePlayPause } }),
-        define(Group::Playback, Registry::Playback, Registry::Play, QT_TRANSLATE_NOOP("Shortcuts", "Play"),
-            { { Qt::Key_MediaPlay }, { Qt::Key_Play } }),
+            QT_TRANSLATE_NOOP("Shortcuts", "Play or pause"), toggleKeys),
+        define(Group::Playback, Registry::Playback, Registry::Play, QT_TRANSLATE_NOOP("Shortcuts", "Play"), playKeys),
         define(Group::Playback, Registry::Playback, Registry::Pause, QT_TRANSLATE_NOOP("Shortcuts", "Pause"),
             { { Qt::Key_MediaPause }, { Qt::Key_Pause } }),
         define(Group::Playback, Registry::Playback, Registry::SeekBackward,
@@ -143,6 +150,8 @@ std::span<const ShortcutRegistry::Definition> ShortcutRegistry::definitions()
 
 bool ShortcutRegistry::acceptMediaKey(int key) const
 {
+    if (action(Playback, key) == TogglePlayback)
+        key = Qt::Key_MediaTogglePlayPause;
     return Spool::acceptMediaKey(key, false);
 }
 

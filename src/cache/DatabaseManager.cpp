@@ -459,6 +459,7 @@ private:
     static constexpr int SqliteLocked = 6;
     static constexpr int SqliteNoMemory = 7;
     static constexpr int SqliteReadOnly = 8;
+    static constexpr int SqliteReadOnlyRollback = 776;
     static constexpr int SqliteIoError = 10;
     static constexpr int SqliteCorrupt = 11;
     static constexpr int SqliteFull = 13;
@@ -809,8 +810,29 @@ private:
                 result = failure(database.lastError());
             } else {
                 QSqlQuery query(database);
-                if (!query.exec(QStringLiteral("PRAGMA quick_check")) || !query.next()) {
-                    result = failure(query.lastError());
+                const auto check = [&] { return query.exec(QStringLiteral("PRAGMA quick_check")) && query.next(); };
+                bool checked = check();
+                if (!checked && query.lastError().nativeErrorCode().toInt() == SqliteReadOnlyRollback) {
+                    // SQLite needs write access to roll back an interrupted DELETE journal,
+                    // even if the profile has since moved to a local disk.
+                    query = QSqlQuery();
+                    database.close();
+                    database.setConnectOptions(QStringLiteral("QSQLITE_OPEN_URI"));
+                    database.setDatabaseName(QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded) + "?mode=rw");
+                    if (database.open()) {
+                        QSqlQuery recover(database);
+                        recover.exec(QStringLiteral("PRAGMA user_version"));
+                    }
+                    database.close();
+                    database.setDatabaseName(path);
+                    database.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+                    if (database.open()) {
+                        query = QSqlQuery(database);
+                        checked = check();
+                    }
+                }
+                if (!checked) {
+                    result = failure(database.isOpen() ? query.lastError() : database.lastError());
                 } else if (query.value(0).toString() != QStringLiteral("ok")) {
                     result = { StoreStatus::Corrupt, SqliteCorrupt, query.value(0).toString() };
                 } else if (!query.exec(QStringLiteral("PRAGMA user_version")) || !query.next()) {

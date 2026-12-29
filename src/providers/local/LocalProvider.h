@@ -10,10 +10,13 @@
 #include <QCoroTask>
 
 #include <QDateTime>
+#include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QFuture>
 #include <QFutureWatcher>
 #include <QHash>
 #include <QJsonObject>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 
@@ -71,7 +74,7 @@ public:
     }
     bool ready() const override
     {
-        return true;
+        return m_roots.isEmpty() || m_pendingRoots.isEmpty();
     }
 
     // Blocking convenience for noninteractive callers; disk work still runs on a worker.
@@ -82,6 +85,7 @@ public:
     }
     Q_SIGNAL void folderNoticeChanged();
     Q_INVOKABLE void rescan();
+    void setWindowVisible(bool visible);
     void setDownloadedFiles(QVariantList files);
     void setDownloadPicture(const QString& id, const QString& path, bool backdrop);
 
@@ -141,7 +145,8 @@ private:
         std::vector<Record> records;
         QJsonObject states;
         QStringList missing;
-        qsizetype skipped = 0;
+        QSet<QByteArray> skipped;
+        QString resolvedRoot;
         QByteArray device;
         bool network = false;
         bool unchanged = false;
@@ -153,6 +158,8 @@ private:
     struct FolderScan {
         QFutureWatcher<ScanResult> *watcher = nullptr;
         ScanResult snapshot;
+        QElapsedTimer walking;
+        QDeadlineTimer nextWalk;
         bool pending = false;
         bool announce = false;
     };
@@ -161,7 +168,7 @@ private:
     struct StateWrites;
     static void restoreState(MovieItem& item, const QJsonObject& state);
     // Watch and poll scans announce only real changes; explicit rescans always do.
-    QCoro::Task<bool> ensureScanned();
+    QCoro::Task<bool> ensureScanned(bool allRoots = false);
     std::vector<const Record *> children(const QString& parentId, bool allEpisodes = false) const;
     void startScan(bool announce, bool poll = false);
     void scanRoot(const QString& root, bool poll);
@@ -201,9 +208,12 @@ private:
 #endif
     QTimer m_rescanTimer;
     QTimer m_pollTimer;
+    QTimer m_initialDeadline;
+    QSet<QString> m_pendingRoots;
     QTimer m_saveTimer;
     std::function<bool(const QString&)> m_networkDrive;
     QHash<QString, FolderScan> m_scans;
+    bool m_windowVisible = true;
     bool m_watchMissed = false;
     QFutureWatcher<bool> m_saveWatcher;
     bool m_scanStarted = false;

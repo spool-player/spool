@@ -256,15 +256,32 @@ TestCase {
         press(Qt.Key_MediaPause)
         press(Qt.Key_MediaPause)
         compare(playerStub.paused, true)
-        press(Qt.Key_MediaPlay)
-        press(Qt.Key_MediaPlay)
+        press(Qt.Key_Play)
+        press(Qt.Key_Play)
         compare(playerStub.paused, false)
         compare(playbackToggles, 0)
+        press(Qt.Key_MediaPlay)
+        press(Qt.Key_MediaPlay)
+        compare(playbackToggles, Qt.platform.os === "linux" ? 2 : 0)
         press(Qt.Key_AudioRewind)
         press(Qt.Key_AudioForward)
         compare(seekDeltas, [-10, 10])
         press(Qt.Key_MediaStop)
         compare(playerStub.stops, 1)
+    }
+
+    function test_heldKeyPairsWithSystemAtPress() {
+        const key = Qt.Key_MediaTogglePlayPause
+        verify(input.pressed(key, false))
+        verify(!SurfaceFixture.systemMediaKey(key))
+        verify(input.pressed(key, true))
+        compare(playbackToggles, 0)
+        verify(input.released(key, false))
+        compare(playbackToggles, 1)
+        verify(SurfaceFixture.systemMediaKey(key))
+        verify(input.pressed(key, false))
+        verify(input.released(key, false))
+        compare(playbackToggles, 1)
     }
 
     function test_siriRemotePlayPauseTogglesOnceOnRelease() {
