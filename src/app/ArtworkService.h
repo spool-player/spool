@@ -136,6 +136,8 @@ public:
 
 private:
     friend class ArtworkFetchWorker;
+    friend struct PlayProblemTestAccess;
+    QTimer *openingTimer() const;
     void setFetching(bool active)
     {
         if (m_fetching == active)
