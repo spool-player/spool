@@ -29,6 +29,8 @@ public:
     static constexpr int Closing = -1;
     static inline std::atomic<int> closingLeftMs = 1000;
     State take(int waitMs = 0);
+    // Only for a name that no other process will ever ask for.
+    void remove();
 
 private:
     State tryNow();
@@ -42,7 +44,8 @@ private:
 class InstanceLock {
 public:
     explicit InstanceLock(const QString& path);
-    FileLock::State take();
+    FileLock::State take(int waitMs = 0);
+    void remove();
 
 private:
     std::optional<FileLock> m_local;

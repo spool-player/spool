@@ -53,6 +53,13 @@ FileLock::State FileLock::tryNow()
     return m_mine ? State::Mine : busy ? State::Busy : State::Impossible;
 }
 
+void FileLock::remove()
+{
+    m_file.close();
+    m_mine = false;
+    m_file.remove();
+}
+
 InstanceLock::InstanceLock(const QString& path)
     : m_profile(path)
 {
@@ -75,13 +82,20 @@ InstanceLock::InstanceLock(const QString& path)
 #endif
 }
 
-FileLock::State InstanceLock::take()
+void InstanceLock::remove()
+{
+    if (m_local)
+        m_local->remove();
+    m_profile.remove();
+}
+
+FileLock::State InstanceLock::take(int waitMs)
 {
     using State = FileLock::State;
-    const auto local = m_local ? m_local->take() : State::Impossible;
+    const auto local = m_local ? m_local->take(waitMs) : State::Impossible;
     if (local == State::Busy)
         return State::Busy;
-    const auto profile = m_profile.take();
+    const auto profile = m_profile.take(waitMs);
     return profile == State::Impossible ? local : profile;
 }
 

@@ -73,6 +73,7 @@ private:
     QTcpServer m_tcpServer;
     QSet<QIODevice *> m_connections;
     std::unique_ptr<InstanceLock> m_lock;
+    bool m_generatedName = false;
     QString m_descriptorPath;
     QString m_instance;
     QString m_token;

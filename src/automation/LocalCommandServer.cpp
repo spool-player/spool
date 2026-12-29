@@ -221,16 +221,18 @@ bool LocalCommandServer::startInternal(const QString& requestedInstance, int tcp
     const QString directory = LocalControl::directory(error);
     if (directory.isEmpty())
         return false;
-    m_instance = requestedInstance.isEmpty() ? QStringLiteral("%1-%2")
-                                                   .arg(QCoreApplication::applicationPid())
-                                                   .arg(QUuid::createUuid().toString(QUuid::Id128).left(8))
-                                             : requestedInstance;
+    m_generatedName = requestedInstance.isEmpty();
+    m_instance = m_generatedName ? QStringLiteral("%1-%2")
+                                       .arg(QCoreApplication::applicationPid())
+                                       .arg(QUuid::createUuid().toString(QUuid::Id128).left(8))
+                                 : requestedInstance;
     if (!LocalControl::validInstance(m_instance)) {
         *error = QStringLiteral("Instance must be 1-64 ASCII letters, digits, dots, underscores or hyphens");
         return false;
     }
     m_lock = std::make_unique<InstanceLock>(QDir(directory).filePath(m_instance + QStringLiteral(".lock")));
-    if (const auto state = m_lock->take(); state != FileLock::State::Mine) {
+    // After a crash, a launch that looks for a running Spool takes this name for a moment.
+    if (const auto state = m_lock->take(1000); state != FileLock::State::Mine) {
         m_lock.reset();
         *error = state == FileLock::State::Busy ? QStringLiteral("Instance identifier is already in use")
                                                 : QStringLiteral("The control lock file could not be written");
@@ -328,6 +330,8 @@ void LocalCommandServer::stop()
         QFile::remove(m_descriptorPath);
         m_descriptorPath.clear();
     }
+    if (m_lock && m_generatedName)
+        m_lock->remove();
     m_lock.reset();
 }
 

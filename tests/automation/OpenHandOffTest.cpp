@@ -14,6 +14,8 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QQuickWindow>
+#include <QSemaphore>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -125,6 +127,29 @@ SPOOL_TEST_MAIN("open-hand-off")
                 != HandOff::Delivered
             && launch(film, data.path(), 0ms) == HandOff::Delivered && settle(3) && received.last() == filmReceived,
         "a request too large to send leaves nothing behind for the next one");
+    {
+        const QDir local(
+            QDir(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)).filePath("spool-locks"));
+        const auto files = [&] { return registry.entryList(QDir::Files) + local.entryList(QDir::Files); };
+        const auto before = files();
+        LocalCommandServer unnamed(nullptr, nullptr, &window, nullptr, nullptr, &requests);
+        require(unnamed.start({}, &error) && files().size() > before.size(), "a window gets a name of its own");
+        unnamed.stop();
+        require(files() == before, "a name used once leaves no lock files behind");
+
+        QSemaphore looking;
+        const std::unique_ptr<QThread> look(QThread::create([&] {
+            InstanceLock lock(registry.filePath(QStringLiteral("looked-at.lock")));
+            require(lock.take() == FileLock::State::Mine, "another launch looks at a name left by a crash");
+            looking.release();
+            QThread::msleep(100);
+        }));
+        look->start();
+        looking.acquire();
+        LocalCommandServer named(nullptr, nullptr, &window, nullptr, nullptr, &requests);
+        require(named.start("looked-at", &error), "a look at its name does not stop a starting window");
+        look->wait();
+    }
     LocalCommandServer duplicate(nullptr, nullptr, &window, nullptr, nullptr, &requests);
     require(!duplicate.start("open-unit", &error) && error.contains("already in use"),
         "a live command name stays reserved");
