@@ -27,6 +27,9 @@
 #endif
 
 #include <algorithm>
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include <filesystem>
+#endif
 #include <stdexcept>
 
 namespace Spool {
@@ -700,17 +703,42 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
             result.missing.append(folder);
             continue;
         }
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        // Qt silently drops entries it cannot decode. Keep the directory
+        // bytes until we know the media path can make a round trip.
+        namespace fs = std::filesystem;
+        std::error_code error;
+        for (fs::recursive_directory_iterator
+                 it(folder.toStdString(), fs::directory_options::skip_permission_denied, error),
+            end;
+            it != end; it.increment(error)) {
+            if (it->path().filename().native().front() == '.') {
+                it.disable_recursion_pending();
+                continue;
+            }
+            if (!it->is_regular_file(error))
+                continue;
+            const auto& raw = it->path().native();
+            const QFileInfo info(QString::fromUtf8(raw.data(), raw.size()));
+#else
         QDirIterator files(folder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
         while (files.hasNext()) {
             const QFileInfo info(files.next());
+#endif
             const QString suffix = info.suffix().toLower();
             const bool video = videoSuffixes().contains(suffix);
             if (!video && !audioSuffixes().contains(suffix))
                 continue;
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+            if (!QByteArrayView(raw).isValidUtf8()) {
+                ++result.skipped;
+                continue;
+            }
+            if (!info.isReadable())
+                continue;
+#endif
             Record record;
             const auto media = mediaPath(info);
-            if (media.path.isEmpty() && info.filePath().contains(QChar::ReplacementCharacter))
-                ++result.skipped;
             if (media.path.isEmpty() || seen.contains(media.key))
                 continue;
             seen.insert(media.key);
