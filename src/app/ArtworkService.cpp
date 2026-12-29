@@ -139,6 +139,7 @@ public:
         , m_budget(std::clamp<qint64>(byteCacheBytes / 4, 4 * 1024 * 1024, 24 * 1024 * 1024))
     {
         m_openingTimer->setSingleShot(true);
+        m_openingTimer->setInterval(15000);
         connect(m_openingTimer, &QTimer::timeout, this, [this] { setOpeningItem({}); });
     }
 
@@ -150,7 +151,7 @@ public:
         if (itemId.isEmpty())
             m_openingTimer->stop();
         else
-            m_openingTimer->start(15000);
+            m_openingTimer->start();
         drainRender();
         drainPrefetch();
     }
@@ -308,6 +309,7 @@ public:
     }
 
 private:
+    friend class ArtworkService;
     struct Waiter {
         int requestId = 0;
         qint64 queuedNs = 0;
@@ -1291,6 +1293,11 @@ void ArtworkService::seedOrigin(const QUrl& url)
 void ArtworkService::setMetered(bool metered)
 {
     invokeWorker([metered](ArtworkFetchWorker *worker) { worker->setMetered(metered); });
+}
+
+QTimer *ArtworkService::openingTimer() const
+{
+    return m_worker->m_openingTimer;
 }
 
 void ArtworkService::setOpeningItem(const QString& itemId)
