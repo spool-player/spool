@@ -32,6 +32,14 @@ namespace {
         return ProviderRegistry::accountScope(accountId);
     }
 
+    void orderSeasons(std::vector<MovieItem>& items)
+    {
+        // Preserve the source's order within each run.
+        auto extras = std::stable_partition(
+            items.begin(), items.end(), [](const MovieItem& item) { return item.seasonNumber > 0; });
+        std::stable_partition(extras, items.end(), [](const MovieItem& item) { return item.seasonNumber < 0; });
+    }
+
     // Round-robin, so every account is represented near the top of a row.
     std::vector<MovieItem> interleave(std::vector<std::vector<MovieItem>> lists, int limit)
     {
@@ -2145,6 +2153,7 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchSeasons(QString seriesId, QS
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
     auto items = co_await provider->catalog()->fetchSeasons(rawId(seriesId), std::move(scope));
+    orderSeasons(items);
     co_return guard ? scopedItems(std::move(items), account, read) : std::vector<MovieItem> {};
 }
 
@@ -2157,7 +2166,7 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchEpisodes(QString seriesId, Q
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
     auto items = co_await provider->catalog()->fetchEpisodes(rawId(seriesId), rawId(seasonId), std::move(scope));
-    std::stable_partition(items.begin(), items.end(), [](const MovieItem& item) { return item.seasonNumber != 0; });
+    orderSeasons(items);
     co_return guard ? scopedRows(std::move(items), account, read) : std::vector<MovieItem> {};
 }
 

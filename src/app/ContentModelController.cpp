@@ -446,7 +446,7 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
     std::sort(shows.begin(), shows.end(), byTitle);
     std::sort(seasonGroups.begin(), seasonGroups.end(), [](const SeasonGroup& left, const SeasonGroup& right) {
         const int nameOrder = QString::localeAwareCompare(left.seriesName, right.seriesName);
-        return nameOrder != 0 ? nameOrder < 0 : left.seasonNumber < right.seasonNumber;
+        return nameOrder != 0 ? nameOrder < 0 : seasonOrder(left.seasonNumber) < seasonOrder(right.seasonNumber);
     });
 
     auto appendSection = [this](QString title, QString kind, std::vector<MovieItem> items) {

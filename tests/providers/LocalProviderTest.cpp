@@ -160,6 +160,7 @@ void downloadedOrder()
         meta.insert("seriesId", "account:show");
         files.append(QVariantMap { { "path", path }, { "downloadId", id }, { "metadata", meta } });
     };
+    add("extra", { { "type", "Episode" }, { "title", "Extra" }, { "episodeNumber", 8 } });
     add("special", { { "type", "Episode" }, { "title", "Special" }, { "seasonNumber", 0 }, { "episodeNumber", 1 } });
     add("one", { { "type", "Episode" }, { "title", "One" }, { "seasonNumber", 1 }, { "episodeNumber", 1 } });
     // A gap: the second and third seasons are not here.
@@ -181,7 +182,7 @@ void downloadedOrder()
     const auto roots = browse(library);
     require(roots.size() == 2, "one series and one album");
     const QString show = roots.front().id;
-    require(ids(QCoro::waitFor(local.fetchEpisodes(show))) == QStringList { "one", "four", "special" },
+    require(ids(QCoro::waitFor(local.fetchEpisodes(show))) == QStringList { "one", "four", "extra", "special" },
         "specials play after the seasons");
     require(ids(QCoro::waitFor(local.fetchNextUpEpisodes())) == QStringList { "one" }, "a series starts at its first");
     require(ids(browse(BrowseDescriptor::folderChildren(roots.back().id))) == QStringList { "c", "b", "a" },

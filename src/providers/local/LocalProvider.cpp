@@ -1185,10 +1185,8 @@ std::vector<const LocalProvider::Record *> LocalProvider::children(const QString
     }
     // Specials come after the seasons. What has no number stays in order of title.
     std::stable_sort(rows.begin(), rows.end(), [](const Record *a, const Record *b) {
-        const auto key = [](const MovieItem& item) {
-            return std::tuple(
-                item.seasonNumber == 0 && !item.seasonId.isEmpty(), item.seasonNumber, item.episodeNumber);
-        };
+        const auto key
+            = [](const MovieItem& item) { return std::pair(seasonOrder(item.seasonNumber), item.episodeNumber); };
         return key(a->item) < key(b->item);
     });
     return rows;

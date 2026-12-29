@@ -3442,22 +3442,23 @@ void seriesRewatch()
 void specialQueues()
 {
     Fixture f;
-    for (int i = 0; i < 4; ++i)
+    f.set("m0", { { "type", "Episode" }, { "seriesId", "show" }, { "episode", 1 } });
+    for (int i = 1; i <= 4; ++i)
         f.set(QStringLiteral("m%1").arg(i),
-            { { "type", "Episode" }, { "seriesId", "show" }, { "season", i % 2 }, { "episode", i / 2 + 1 } });
+            { { "type", "Episode" }, { "seriesId", "show" }, { "season", i % 2 }, { "episode", (i + 1) / 2 } });
     const auto show = f.scoped("show");
     const auto rows = QCoro::waitFor(f.hub->fetchEpisodes(show));
-    require(rows.size() == 4 && rows[0].id == f.scoped("m1") && rows[1].id == f.scoped("m3")
-            && rows[2].id == f.scoped("m0") && rows[3].id == f.scoped("m2"),
-        "the catalog puts specials last and keeps each run in provider order");
+    require(rows.size() == 5 && rows[0].id == f.scoped("m1") && rows[1].id == f.scoped("m3")
+            && rows[2].id == f.scoped("m0") && rows[3].id == f.scoped("m2") && rows[4].id == f.scoped("m4"),
+        "the catalog puts unknown seasons before specials and keeps each run in provider order");
     f.app->playEpisodicContainer(show);
-    waitUntil([&] { return !f.busy(); }, "series play settles");
-    require(f.queue() == QStringList({ "m1", "m3" }), "regular playback ends before specials");
+    waitUntil([&] { return !f.busy() && f.current() == "m1"; }, "series play starts with the first numbered season");
+    require(f.queue() == QStringList({ "m1", "m3", "m0" }), "regular playback ends before specials");
     MovieGridModel list(f.ledger);
     list.setMovies(rows);
-    f.app->playFromModel(&list, 2);
-    waitUntil([&] { return !f.busy(); }, "special play settles");
-    require(f.queue() == QStringList({ "m0", "m2" }), "a deliberately played special stays among specials");
+    f.app->playFromModel(&list, 3);
+    waitUntil([&] { return !f.busy() && f.current() == "m2"; }, "special play settles");
+    require(f.queue() == QStringList({ "m2", "m4" }), "a deliberately played special stays among specials");
 }
 
 void appBrowseAndQueue(QGuiApplication&)

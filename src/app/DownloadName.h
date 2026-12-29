@@ -44,10 +44,15 @@ inline QStringList parts(
     QString title;
     if (item.itemType == QStringLiteral("Episode")) {
         const QString series = component(item.seriesName, 40);
-        const QString season = number(item.seasonNumber);
         const QString show = seriesYear > 0 ? series + QStringLiteral(" (%1)").arg(seriesYear) : series;
-        folders = { QStringLiteral("Shows"), show, QStringLiteral("Season ") + season };
-        QString code = QLatin1Char('S') + season + QLatin1Char('E') + number(item.episodeNumber);
+        folders = { QStringLiteral("Shows"), show };
+        QString code;
+        if (item.seasonNumber >= 0) {
+            const QString season = number(item.seasonNumber);
+            folders.append(QStringLiteral("Season ") + season);
+            code = QLatin1Char('S') + season;
+        }
+        code += QLatin1Char('E') + number(item.episodeNumber);
         if (item.episodeNumberEnd > item.episodeNumber)
             code += QStringLiteral("-E") + number(item.episodeNumberEnd);
         const auto room = budget - code.size() - 2;

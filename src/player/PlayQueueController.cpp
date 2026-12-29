@@ -961,16 +961,16 @@ MovieItem PlayQueueController::nextUnplayedEpisode(const MovieItem& episode) con
     if (episode.seriesId.isEmpty() || episode.seasonNumber == 0)
         return {};
     const MovieItem *successor = nullptr;
-    const auto completedOrder = std::pair(episode.seasonNumber, effectiveEpisodeEnd(episode));
+    const auto completedOrder = std::pair(seasonOrder(episode.seasonNumber), effectiveEpisodeEnd(episode));
     for (const MovieItem& candidate : m_entries) {
         if (candidate.itemType != QStringLiteral("Episode") || candidate.seasonNumber == 0 || !isPlayableItem(candidate)
             || candidate.played || candidate.seriesId != episode.seriesId || itemCoversId(episode, candidate.id)
             || itemCoversId(candidate, episode.id) || itemsShareMediaFile(episode, candidate))
             continue;
-        const auto order = std::pair(candidate.seasonNumber, candidate.episodeNumber);
+        const auto order = std::pair(seasonOrder(candidate.seasonNumber), candidate.episodeNumber);
         if (order <= completedOrder)
             continue;
-        if (!successor || order < std::pair(successor->seasonNumber, successor->episodeNumber))
+        if (!successor || order < std::pair(seasonOrder(successor->seasonNumber), successor->episodeNumber))
             successor = &candidate;
     }
     return successor ? *successor : MovieItem {};
