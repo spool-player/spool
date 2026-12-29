@@ -1342,10 +1342,18 @@ export function createSource(config, sourceHost) {
         downloads.clearFinished();
 
         toasts.clear();
+        // Hold the queue until both followers are in it. The oversized
+        // download can fail as soon as its provider replies.
+        downloads.setMetered(true);
         const QString running = begin("queue-away-3");
+        downloads.downloadNow(field(running, "id").toString());
         waitUntil([&] { return field(running, "received").toLongLong() == 64; }, "a transfer runs");
         const QString oversized = begin("resume-no-space");
         const QStringList behind { begin("queue-away-4"), begin("queue-away-5") };
+        require(field(oversized, "state") == "queued" && field(behind[0], "state") == "queued"
+                && field(behind[1], "state") == "queued",
+            "all three downloads wait before the space check");
+        downloads.setMetered(false);
         waitUntil([&] { return field(oversized, "state") == "failed"; }, "a download that cannot fit fails");
         require(field(running, "state") == "downloading" && field(behind[0], "state") == "paused"
                 && field(behind[1], "state") == "paused",
