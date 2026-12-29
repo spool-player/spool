@@ -419,6 +419,16 @@ SPOOL_TEST_MAIN("download-manager")
         movie.year = 2026;
         const auto normal = DownloadName::parts(movie, {}, 0);
         require(normal.size() == 3 && normal.last().size() == 75, "keep the normal movie layout");
+        MovieItem longTitle = movie;
+        longTitle.title = QStringLiteral("电影🎬").repeated(30);
+        DownloadRequest conversion;
+        conversion.transcode = true;
+        conversion.maxHeight = 1080;
+        const auto names = DownloadName::parts(longTitle, conversion, 0);
+        const auto part = DownloadName::collision(names.last(), QString(36, 'a'), "webm") + ".part";
+        require(names.at(1).toUtf8().size() <= 140 && part.toUtf8().size() <= 140 && part.isValidUtf16()
+                && part.contains(" (2026) - 1080p ["),
+            "encrypted folders fit whole characters, year, quality, collision and part suffixes");
         for (const int length : { 150, 200, 230, 245, 252 }) {
             auto parts = DownloadName::parts(movie, {}, 0, length);
             const auto stem = parts.takeLast();

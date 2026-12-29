@@ -6,7 +6,7 @@
 #include <algorithm>
 
 namespace Spool::DownloadName {
-inline QString component(QString name, int limit = 68)
+inline QString component(QString name, int limit = 68, qsizetype bytes = 140)
 {
     static const QRegularExpression illegal(QStringLiteral(R"([\x00-\x1f<>:"/\\|?*])"));
     static const QRegularExpression reserved(
@@ -14,6 +14,12 @@ inline QString component(QString name, int limit = 68)
         QRegularExpression::CaseInsensitiveOption);
     name = name.normalized(QString::NormalizationForm_C).trimmed().replace(illegal, QStringLiteral("_"));
     name.truncate(limit);
+    auto utf8 = name.toUtf8();
+    if (utf8.size() > bytes) {
+        while ((utf8.at(bytes) & 0xc0) == 0x80)
+            --bytes;
+        name = QString::fromUtf8(utf8.constData(), bytes);
+    }
     while (
         !name.isEmpty() && (name.back() == QLatin1Char('.') || name.back().isSpace() || name.back().isHighSurrogate()))
         name.chop(1);
@@ -29,7 +35,13 @@ inline QStringList parts(
 {
     const auto number = [](int n) { return QString::number(n).rightJustified(2, QLatin1Char('0')); };
     QStringList folders;
-    QString title = component(item.title);
+    // Leave room for " [xxxxxxxxxxxx]", ".webm" and Android's ".part".
+    QString quality;
+    if (request.transcode)
+        quality = request.maxHeight > 0 ? QStringLiteral(" - %1p").arg(request.maxHeight)
+                                        : QStringLiteral(" - %1 kbps").arg(request.maxBitrate / 1000);
+    const auto budget = 140 - 25 - quality.size();
+    QString title;
     if (item.itemType == QStringLiteral("Episode")) {
         const QString series = component(item.seriesName, 40);
         const QString season = number(item.seasonNumber);
@@ -38,19 +50,21 @@ inline QStringList parts(
         QString code = QLatin1Char('S') + season + QLatin1Char('E') + number(item.episodeNumber);
         if (item.episodeNumberEnd > item.episodeNumber)
             code += QStringLiteral("-E") + number(item.episodeNumberEnd);
-        title = series + QLatin1Char(' ') + code + QLatin1Char(' ') + component(item.title, 28);
+        const auto room = budget - code.size() - 2;
+        const auto prefix = component(series, 40, std::max<qsizetype>(room / 2, room - 28));
+        title = prefix + QLatin1Char(' ') + code + QLatin1Char(' ')
+            + component(item.title, 28, room - prefix.toUtf8().size());
     } else if (item.itemType == QStringLiteral("Audio")) {
         folders = { QStringLiteral("Music"), component(item.albumArtist, 40), component(item.album, 40) };
         if (item.episodeNumber > 0)
-            title.prepend(number(item.episodeNumber) + QLatin1Char(' '));
+            title = number(item.episodeNumber) + QLatin1Char(' ');
+        title += component(item.title, 68, budget - title.size());
     } else {
-        if (item.year > 0)
-            title += QStringLiteral(" (%1)").arg(item.year);
+        const auto year = item.year > 0 ? QStringLiteral(" (%1)").arg(item.year) : QString();
+        title = component(item.title, 68, budget - year.size()) + year;
         folders = { QStringLiteral("Movies"), title };
     }
-    if (request.transcode)
-        title += request.maxHeight > 0 ? QStringLiteral(" - %1p").arg(request.maxHeight)
-                                       : QStringLiteral(" - %1 kbps").arg(request.maxBitrate / 1000);
+    title += quality;
     if (windowsRootLength >= 0) {
         // MAX_PATH includes the NUL. Leave space for " [xxxxxxxxxxxx]"
         // and the longest extension, or for a UUID and ".part".
