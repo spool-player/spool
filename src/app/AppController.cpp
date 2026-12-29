@@ -1998,8 +1998,7 @@ void AppController::playQueuedItems(const std::vector<MovieItem>& items, int sta
     // Shuffled once this list is the queue, so a play that goes no further
     // leaves the old queue's order alone, and before playback starts, so the
     // session and a group's queue are shuffled from the first request.
-    if (shuffled)
-        m_playQueue->setShuffled(true);
+    m_playQueue->setShuffled(shuffled);
     startQueuedPlayback();
 }
 

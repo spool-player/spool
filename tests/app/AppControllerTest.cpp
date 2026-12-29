@@ -634,6 +634,10 @@ void shuffleStartsAnywhere()
     require(std::any_of(starts.cbegin(), starts.cend(), [](int start) { return start != 0; }),
         "eight shuffled plays of 20 items do not all start with the first item");
 
+    f.app->playModel(&model, false);
+    require(!f.app->playQueue()->shuffled() && f.queue().at(1) == "m1", "ordinary Play resets the shuffle order");
+    waitUntil([&] { return !f.busy(); }, "ordinary play settles");
+
     // A remote's "shuffle these" starts anywhere too.
     QStringList ids;
     for (int i = 0; i < 20; ++i)
