@@ -39,6 +39,14 @@ FocusScope {
         const id = String(LiveTv.targetChannel?.movieId || "")
         if (!id || (!force && id === locatedChannel))
             return
+        if (accountChoices.length > 1) {
+            const account = Sources.accountOf(id)
+            if (account !== LiveTv.accountId) {
+                if (!force || !accountChoices.some(choice => choice.id === account))
+                    return
+                LiveTv.accountId = account
+            }
+        }
         pendingChannel = id
         Qt.callLater(positionChannel)
     }
@@ -47,8 +55,15 @@ FocusScope {
         if (!pendingChannel || !visible || tab !== "guide")
             return
         const row = LiveTv.rowOfChannel(pendingChannel)
-        if (row < 0)
+        if (row < 0) {
+            // A number can tune outside favourites. Wait for the last page
+            // before deciding whether the filter hides the playing channel.
+            if (!LiveTv.loading && !LiveTv.loadFailed && LiveTv.favoritesOnly && !LiveTv.targetChannel.favorite) {
+                LiveTv.favoritesOnly = false
+                Qt.callLater(positionChannel)
+            }
             return
+        }
         locatedChannel = pendingChannel
         pendingChannel = ""
         guide.showNow(row)
@@ -252,7 +267,12 @@ FocusScope {
     Connections {
         target: LiveTv
         enabled: root.visible && !sheet.visible
+        function onLoadingChanged() {
+            if (!LiveTv.loading && root.pendingChannel)
+                Qt.callLater(root.positionChannel)
+        }
         function onChannelSelected(row) {
+            root.pendingChannel = ""
             if (root.tab === "guide")
                 guide.focusChannel(row)
             else {

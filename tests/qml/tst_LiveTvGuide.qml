@@ -88,7 +88,9 @@ TestCase {
                 property var accounts: [{ "id": "acct", "name": "Demo", "server": "Demo" }]
                 property string accountId: "acct"
                 property var targetChannel: ({})
-                function rowOfChannel(id) { return channels.raw.findIndex(item => item.movieId === id) }
+                function rowOfChannel(id) {
+                    return channels.raw.findIndex(item => item.movieId === id && (!favoritesOnly || item.favorite))
+                }
                 property var channels
                 property var guide
                 property bool loading: false
@@ -748,6 +750,18 @@ TestCase {
         page.visible = false
         page.visible = true
         tryCompare(grid, "focusRow", 20)
+    }
+
+    function test_guideFindsHiddenChannelAfterLineup() {
+        openGuide()
+        source.favoritesOnly = true
+        source.loading = true
+        source.targetChannel = source.channels.raw[22]
+        page.showGuide()
+        wait(0)
+        verify(source.favoritesOnly)
+        source.loading = false
+        tryVerify(() => !source.favoritesOnly && grid.focusRow === 22 && rows.itemAtIndex(22))
     }
 
     function test_routeRestoresTabAfterManualSwitch() {
