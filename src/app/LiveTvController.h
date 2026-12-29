@@ -5,6 +5,7 @@
 #include "../models/MovieGridModel.h"
 #include "LiveTvGuideModel.h"
 
+#include <QCoroTask>
 #include <QObject>
 #include <QTimer>
 #include <QVariantList>
@@ -23,7 +24,7 @@ class LiveTvController final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
     Q_PROPERTY(QString accountId READ accountId WRITE setAccountId NOTIFY accountChanged)
-    Q_PROPERTY(Spool::MovieGridModel *channels READ channels CONSTANT)
+    Q_PROPERTY(Spool::MovieGridModel *channels READ channels NOTIFY queryChanged)
     Q_PROPERTY(Spool::MovieGridModel *onNow READ onNow CONSTANT)
     Q_PROPERTY(Spool::LiveTvGuideModel *guide READ guide CONSTANT)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
@@ -38,7 +39,7 @@ class LiveTvController final : public QObject {
 
 public:
     static constexpr int kPageSize = 100;
-    static constexpr int kMaximumChannels = 2000;
+    static constexpr int kMaximumChannels = 20000;
     static constexpr int kNumberEntryMs = 2000;
     // Channel up/down presses gather for this long, so only the channel the
     // viewer stops on is resolved.
@@ -70,7 +71,7 @@ public:
     void setAccountId(const QString& accountId);
     MovieGridModel *channels()
     {
-        return &m_channels;
+        return m_favoritesOnly ? &m_favorites : &m_channels;
     }
     MovieGridModel *onNow()
     {
@@ -116,6 +117,7 @@ public:
     void dropOnNow(const QString& accountId);
     // Accounts and the lineup again, as after Live TV comes and goes.
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void refreshGuideRangeIfStale();
     // Whether the account a scoped ID belongs to offers Live TV now.
     Q_INVOKABLE bool offers(const QString& scopedId) const;
     Q_INVOKABLE void refreshOnNow(int limit = 24);
@@ -165,7 +167,15 @@ signals:
 private:
     void loadAccount(const QString& accountId);
     void loadLineup();
+    QCoro::Task<bool> readLineup(RequestGeneration::Token generation);
+    void publishChannels(const std::vector<MovieItem>& page, bool first);
+    void showChannels(const std::vector<MovieItem>& page, bool first);
+    void ensureLineup();
+    bool uniqueNumber() const;
     void loadGuideRange();
+    void refreshAiring();
+    void scheduleAiring();
+    void stopAiring();
     bool zap(int step);
     void tune(const MovieItem& channel, bool pressed = false);
     void setTarget(const MovieItem& channel);
@@ -181,14 +191,20 @@ private:
     QVariantList m_accounts;
     QString m_accountId;
     MovieGridModel m_channels;
+    MovieGridModel m_favorites { nullptr };
     MovieGridModel m_onNow;
     LiveTvGuideModel m_guide;
     RequestGeneration m_lineupGeneration;
     RequestGeneration m_onNowGeneration;
     RequestGeneration m_rangeGeneration;
+    QElapsedTimer m_rangeAge;
+    RequestGeneration m_airingGeneration;
+    QString m_airingChannel;
+    QTimer m_airingTimer;
     qint64 m_guideEndMs = 0;
     QString m_loadError;
     bool m_loading = false;
+    bool m_incomplete = false;
     bool m_favoritesOnly = false;
     MovieItem m_current;
     MovieItem m_previous;

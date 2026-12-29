@@ -107,6 +107,28 @@ void LiveTvGuideModel::setChannels(QStringList channelIds)
     request();
 }
 
+void LiveTvGuideModel::appendChannels(QStringList channelIds)
+{
+    if (channelIds.isEmpty())
+        return;
+    const int first = rowCount();
+    beginInsertRows({}, first, first + static_cast<int>(channelIds.size()) - 1);
+    m_channels.append(std::move(channelIds));
+    endInsertRows();
+    emit countChanged();
+    // Only the old last block can now cover different channels.
+    if (first % kBlockChannels) {
+        for (const auto& key : m_blocks.keys()) {
+            if (key.block == first / kBlockChannels) {
+                cancel(key);
+                m_blocks.remove(key);
+                m_recent.remove(key);
+            }
+        }
+        request();
+    }
+}
+
 void LiveTvGuideModel::show(int firstRow, int lastRow, qint64 startMs, qint64 endMs)
 {
     firstRow = std::max(0, firstRow);

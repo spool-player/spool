@@ -53,6 +53,7 @@ public:
 
     // One lineup at a time; a new one drops every block.
     void setChannels(QStringList channelIds);
+    void appendChannels(QStringList channelIds);
     QStringList channels() const
     {
         return m_channels;
