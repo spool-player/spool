@@ -565,6 +565,13 @@ TestCase {
                                device,
                                path
                            })
+        // Back also stops a channel after returning from a remote Guide command.
+        for (const device of ["phone", "tv"])
+            cases.push({
+                           tag: device + "-remote",
+                           device,
+                           path: "remote"
+                       })
         return cases
     }
 
@@ -609,7 +616,9 @@ TestCase {
                 overlay.actionIndex = overlay.barActions.indexOf("guide")
                 verify(overlay.actionIndex >= 0)
                 overlay.activateAction()
-            } else
+            } else if (data.path === "remote")
+                shell.handleRemoteUiAction("guide")
+            else
                 keyClick(data.path === "key" ? Qt.Key_Guide : Qt.Key_Back)
             if (data.path === "back")
                 shell.pushRoute("liveTv", {
@@ -617,6 +626,10 @@ TestCase {
                                 })
             tryVerify(() => shell.activePage?.tab === "guide" && !shell.playerExpanded)
             const bar = findChild(shell, "shellMiniPlayer")
+            if (data.path === "back") {
+                verify(!Player.visible && !bar.visible, "opening Guide after Back must leave the channel stopped")
+                return
+            }
             verify(Player.visible && bar.visible, "channel still playing in the bar")
             compare(bar.showVideo, Player.embeddedVideoOutput)
             const grid = findChild(shell.activePage, "liveTvGuideRows")
@@ -632,7 +645,13 @@ TestCase {
             verify(!Player.paused && bar.visible)
             keyClick(Qt.Key_Back)
             tryVerify(() => shell.playerExpanded && !bar.visible)
-            keyClick(Qt.Key_Back)
+            verify(!overlay.canMinimize)
+            if (data.path === "remote") {
+                keyClick(Qt.Key_Back)
+                verify(!Player.visible && !bar.visible, "Back in the full player stops live video")
+                return
+            }
+            keyClick(Qt.Key_Guide)
             tryVerify(() => grid.activeFocus && bar.visible)
             keyClick(Qt.Key_MediaStop)
             tryVerify(() => !Player.visible && !bar.visible)

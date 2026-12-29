@@ -872,15 +872,16 @@ KeyRouter {
 
     property bool miniPlayerHintShown: false
 
-    function minimizePlayback() {
-        if (!miniPlayer.minimizeLocal())
-            return
+    function minimizePlayback(forGuide = false) {
+        if (!miniPlayer.minimizeLocal(forGuide))
+            return false
         if (Platform.isTV && !miniPlayerHintShown) {
             miniPlayerHintShown = true
             toast.show(qsTr("Still playing. Press Up past the menu for the controls."))
         }
         pendingPlaybackBackItem = ({})
         focusContent()
+        return true
     }
 
     function preparePlaybackBackNavigation(item) {
@@ -1099,8 +1100,7 @@ KeyRouter {
             return
         }
         if (action === "guide" && ProviderCapabilities.liveTv) {
-            if (miniPlayer.liveVideo && miniPlayer.canMinimize) {
-                minimizePlayback()
+            if (minimizePlayback(true)) {
                 if (chromeRoute === "liveTv" && activePage?.tab === "guide")
                     return
             } else {

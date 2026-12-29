@@ -36,7 +36,9 @@ FocusScope {
     readonly property bool localAudio: player.visible ? player.mediaKind === "audio" && !(isTV && player.live) : playbackTransition
                                                         && ["Audio", "AudioBook"].includes(localItem.itemType)
     readonly property bool liveVideo: player.visible && player.live && player.mediaKind === "video"
-    readonly property bool canMinimize: browsing && (localAudio || liveVideo)
+    // Only opening Guide keeps live video playing. Back still stops it.
+    readonly property bool canMinimize: browsing && localAudio
+    readonly property bool canShowInGuide: browsing && liveVideo
     // Native video stays underneath the opaque page. Embedded video uses the
     // same renderer as the full player, in the space before the title.
     readonly property bool showVideo: visible && localMinimized && liveVideo && player.embeddedVideoOutput
@@ -101,8 +103,8 @@ FocusScope {
     height: visible ? implicitHeight : 0
     implicitHeight: Math.max(Metrics.scaled(isTV ? 82 : 62), Metrics.touchTargetPx + Metrics.scaled(8))
 
-    function minimizeLocal() {
-        if (!canMinimize)
+    function minimizeLocal(forGuide = false) {
+        if (forGuide ? !canShowInGuide : !canMinimize)
             return false
         localMinimized = true
         return true
