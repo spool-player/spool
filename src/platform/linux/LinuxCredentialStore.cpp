@@ -6,9 +6,10 @@
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 
+#include <algorithm>
 #include <atomic>
 #include <future>
-#include <limits>
+#include <mutex>
 #include <thread>
 
 namespace Spool::CredentialStore {
@@ -16,36 +17,61 @@ namespace {
 
     // Shutdown drains the registry and database workers. Give final writes a
     // chance to land, but never wait for the user or a stuck D-Bus service.
-    std::atomic<qint64> stopAt = std::numeric_limits<qint64>::max();
+    std::atomic<qint64> quitAt = 0;
 
     void watchShutdown()
     {
-        QObject::connect(qApp, &QCoreApplication::aboutToQuit, [] { stopAt = QDeadlineTimer(500).deadline(); });
+        QObject::connect(qApp, &QCoreApplication::aboutToQuit, [] { quitAt = QDeadlineTimer::current().deadline(); });
     }
     Q_COREAPP_STARTUP_FUNCTION(watchShutdown)
 
-    bool stopping()
-    {
-        return QDeadlineTimer::current().deadline() >= stopAt;
-    }
-
     QMutex keyring;
+    std::atomic_bool dismissed = false;
+
+    // Keep the same client identity for KeePassXC, but open a fresh service
+    // proxy per operation. A previous owner may have left the bus.
+    bool connected(GCancellable *cancel)
+    {
+        static std::mutex mutex;
+        static std::shared_ptr<GDBusConnection> bus;
+        std::lock_guard lock(mutex);
+        if (!bus || g_dbus_connection_is_closed(bus.get())) {
+            auto *connection = g_bus_get_sync(G_BUS_TYPE_SESSION, cancel, nullptr);
+            if (!connection)
+                return false;
+            bus.reset(connection, g_object_unref);
+        }
+        return true;
+    }
 
     // libsecret can wait for a Prompt.Completed even after cancellation.
     // Own every argument by value so an unresponsive call can outlive its
     // caller during exit. No application objects are touched on this thread.
-    template <class Work> auto onKeyring(Work work) -> std::invoke_result_t<Work, GCancellable *>
+    template <class Work> auto onKeyring(Work work) -> std::invoke_result_t<Work, SecretService *, GCancellable *>
     {
-        using Result = std::invoke_result_t<Work, GCancellable *>;
+        using Result = std::invoke_result_t<Work, SecretService *, GCancellable *>;
         QMutexLocker lock(&keyring);
-        if (stopping())
+        const auto started = QDeadlineTimer::current().deadline();
+        if (const auto quit = quitAt.load(); quit && started >= quit + 2000)
             return {};
         auto cancel = std::shared_ptr<GCancellable>(g_cancellable_new(), g_object_unref);
-        std::packaged_task<Result()> task([cancel, work = std::move(work)] { return work(cancel.get()); });
+        std::packaged_task<Result()> task([cancel, work = std::move(work)]() -> Result {
+            if (!connected(cancel.get()))
+                return {};
+            g_autoptr(SecretService) service
+                = secret_service_open_sync(SECRET_TYPE_SERVICE, nullptr, SECRET_SERVICE_NONE, cancel.get(), nullptr);
+            return service ? work(service, cancel.get()) : Result {};
+        });
         auto result = task.get_future();
         std::thread thread(std::move(task));
         while (result.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
-            if (stopping()) {
+            const auto quit = quitAt.load();
+            if (!quit)
+                continue;
+            // Start the allowance at quit for an outstanding prompt, and
+            // at the operation itself for saves queued by final reports.
+            const auto deadline = std::min(quit + 2000, std::max(quit, started) + 500);
+            if (QDeadlineTimer::current().deadline() >= deadline) {
                 g_cancellable_cancel(cancel.get());
                 thread.detach();
                 return {};
@@ -66,31 +92,51 @@ namespace {
         return result;
     }
 
-    // Backup inspection and restore can overlap. A dismissed unlock is
-    // shared across accounts until the desktop unlocks the keyring.
-    bool dismissed = false;
-
-    bool locked(GHashTable *attrs, GCancellable *cancel)
+    bool defaultLocked(SecretService *service, GCancellable *cancel)
     {
-        g_autolist(SecretItem) found
-            = secret_service_search_sync(nullptr, nullptr, attrs, SECRET_SEARCH_NONE, cancel, nullptr);
-        return found && secret_item_get_locked(SECRET_ITEM(found->data));
+        g_autoptr(SecretCollection) collection = secret_collection_for_alias_sync(
+            service, SECRET_COLLECTION_DEFAULT, SECRET_COLLECTION_NONE, cancel, nullptr);
+        return !collection || secret_collection_get_locked(collection);
     }
 
-    QString lookup(const QString& profileId, GCancellable *cancel)
+    QString contents(SecretValue *value)
     {
-        g_autoptr(GHashTable) attrs = attributes(profileId);
-        if (dismissed && locked(attrs, cancel))
+        if (!value)
             return {};
-        g_autoptr(SecretValue) value = secret_service_lookup_sync(nullptr, nullptr, attrs, cancel, nullptr);
-        if (!value) {
-            dismissed |= locked(attrs, cancel);
-            return {};
-        }
-        dismissed = false;
         gsize size = 0;
         const char *bytes = secret_value_get(value, &size);
         return QString::fromUtf8(bytes, qsizetype(size));
+    }
+
+    bool verify(SecretService *service, GHashTable *attrs, const QString& expected, GCancellable *cancel)
+    {
+        const auto flags = SecretSearchFlags(SECRET_SEARCH_ALL | SECRET_SEARCH_LOAD_SECRETS);
+        g_autolist(SecretItem) matches = secret_service_search_sync(service, nullptr, attrs, flags, cancel, nullptr);
+        if (!matches)
+            return false;
+        // An older entry in another collection can come first. Never delete
+        // it until the default collection has returned the complete new value.
+        g_autoptr(SecretCollection) collection = matches->next
+            ? secret_collection_for_alias_sync(
+                  service, SECRET_COLLECTION_DEFAULT, SECRET_COLLECTION_NONE, cancel, nullptr)
+            : nullptr;
+        if (matches->next && !collection)
+            return false;
+        for (auto *entry = matches; entry; entry = entry->next) {
+            if (collection) {
+                const QByteArray prefix = QByteArray(g_dbus_proxy_get_object_path(G_DBUS_PROXY(collection))) + '/';
+                if (!g_str_has_prefix(g_dbus_proxy_get_object_path(G_DBUS_PROXY(entry->data)), prefix.constData()))
+                    continue;
+            }
+            g_autoptr(SecretValue) value = secret_item_get_secret(SECRET_ITEM(entry->data));
+            if (contents(value) != expected)
+                continue;
+            for (auto *other = matches; other; other = other->next)
+                if (other != entry && !secret_item_delete_sync(SECRET_ITEM(other->data), cancel, nullptr))
+                    return false;
+            return true;
+        }
+        return false;
     }
 
 } // namespace
@@ -101,33 +147,34 @@ QString load(const QString& profileId)
         return {};
     if (FileBackend::enabled())
         return FileBackend::load(profileId);
-    return onKeyring([profileId](GCancellable *cancel) { return lookup(profileId, cancel); });
+    return onKeyring([profileId](SecretService *service, GCancellable *cancel) {
+        if (dismissed && defaultLocked(service, cancel))
+            return QString {};
+        g_autoptr(GHashTable) attrs = attributes(profileId);
+        g_autoptr(SecretValue) value = secret_service_lookup_sync(service, nullptr, attrs, cancel, nullptr);
+        // KeePassXC can prompt even for SearchItems and return no matches
+        // on dismissal. Do not search a second time to check the lock.
+        dismissed = !value;
+        return contents(value);
+    });
 }
 
-bool save(const QString& profileId, const QString& accessToken)
+bool save(const QString& profileId, const QString& accessToken, bool signIn)
 {
     if (profileId.isEmpty() || accessToken.isEmpty())
         return false;
     if (FileBackend::enabled())
         return FileBackend::save(profileId, accessToken);
-    return onKeyring([profileId, accessToken](GCancellable *cancel) {
+    return onKeyring([profileId, accessToken, signIn](SecretService *service, GCancellable *cancel) {
         g_autoptr(GHashTable) attrs = attributes(profileId);
-        if (dismissed) {
-            g_autoptr(SecretCollection) collection = secret_collection_for_alias_sync(
-                nullptr, SECRET_COLLECTION_DEFAULT, SECRET_COLLECTION_NONE, cancel, nullptr);
-            if (!collection || secret_collection_get_locked(collection))
-                return false;
-        }
+        if (!signIn && dismissed && defaultLocked(service, cancel))
+            return false;
         const auto bytes = accessToken.toUtf8();
         g_autoptr(SecretValue) value = secret_value_new(bytes.constData(), bytes.size(), "text/plain");
         const bool stored = secret_service_store_sync(
-            nullptr, nullptr, attrs, SECRET_COLLECTION_DEFAULT, "Spool", value, cancel, nullptr);
-        if (!stored) {
-            g_autoptr(SecretCollection) collection = secret_collection_for_alias_sync(
-                nullptr, SECRET_COLLECTION_DEFAULT, SECRET_COLLECTION_NONE, cancel, nullptr);
-            dismissed = collection && secret_collection_get_locked(collection);
-        }
-        return stored && lookup(profileId, cancel) == accessToken;
+            service, nullptr, attrs, SECRET_COLLECTION_DEFAULT, "Spool", value, cancel, nullptr);
+        dismissed = !stored && defaultLocked(service, cancel);
+        return stored && verify(service, attrs, accessToken, cancel);
     });
 }
 
@@ -137,13 +184,13 @@ bool remove(const QString& profileId)
         return true;
     if (FileBackend::enabled())
         return FileBackend::remove(profileId);
-    return onKeyring([profileId](GCancellable *cancel) {
+    return onKeyring([profileId](SecretService *service, GCancellable *cancel) {
         g_autoptr(GHashTable) attrs = attributes(profileId);
-        secret_service_clear_sync(nullptr, nullptr, attrs, cancel, nullptr);
+        secret_service_clear_sync(service, nullptr, attrs, cancel, nullptr);
         // A locked keyring clears nothing, and answers as if nothing were stored.
         g_autoptr(GError) error = nullptr;
         g_autolist(SecretItem) left
-            = secret_service_search_sync(nullptr, nullptr, attrs, SECRET_SEARCH_ALL, cancel, &error);
+            = secret_service_search_sync(service, nullptr, attrs, SECRET_SEARCH_ALL, cancel, &error);
         return !error && !left;
     });
 }
@@ -154,9 +201,9 @@ void clear()
         FileBackend::clear();
         return;
     }
-    onKeyring([](GCancellable *cancel) {
+    onKeyring([](SecretService *service, GCancellable *cancel) {
         g_autoptr(GHashTable) attrs = attributes();
-        return secret_service_clear_sync(nullptr, nullptr, attrs, cancel, nullptr);
+        return secret_service_clear_sync(service, nullptr, attrs, cancel, nullptr);
     });
 }
 

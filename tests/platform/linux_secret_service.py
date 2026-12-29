@@ -1,4 +1,4 @@
-"""Run with python3 + dbus-next on a private dbus-run-session bus."""
+"""Run with python3 + dbus-next on a private, activation-free session bus."""
 import asyncio
 import os
 import sys
@@ -9,39 +9,51 @@ from dbus_next.constants import NameFlag, RequestNameReply
 
 
 async def main():
-    bus = await MessageBus().connect()
     root = '/org/freedesktop/secrets'
-    item = root + '/collection/test/1'
+    collection = root + '/collection/test'
+    item = collection + '/1'
+    other = root + '/collection/other/1'
     attrs = {'application': 'spool', 'profile': 'fixture'}
-    value = b'original'
-    mode = sys.argv[2] if len(sys.argv) > 2 else 'credentials'
-    locked = mode != 'credentials'
-    prompts = 0
+    mode = sys.argv[2]
+    values = {item: b'original'}
+    if mode == 'duplicates':
+        values = {other: b'old', **values}
+    locked = mode in ('dismiss', 'slow', 'shutdown', 'manual', 'retry', 'empty')
+    prompts = searches = aliases = 0
+    clients = set()
     prompt = root + '/prompt/1'
     started = asyncio.Event()
+    errors = []
 
     def handle(call):
-        nonlocal value, prompts, locked
+        nonlocal prompts, locked, searches, aliases
         if call.message_type != MessageType.METHOD_CALL:
             return None
+        clients.add(call.sender)
 
         def reply(signature='', *body):
             return Message.new_method_return(call, signature, list(body))
 
         if call.member == 'GetAll':
             return reply('a{sv}', {'Locked': Variant('b', locked), 'Attributes': Variant('a{ss}', attrs)})
+        if call.member == 'ReadAlias':
+            aliases += 1
+            return reply('o', collection)
         if call.member == 'OpenSession':
             if call.body[0] != 'plain':
                 return Message.new_error(call, 'org.freedesktop.DBus.Error.NotSupported', 'plain only')
             return reply('vo', Variant('s', ''), root + '/session/1')
         if call.member == 'SearchItems':
-            items = [item] if call.body[0].items() <= attrs.items() else []
+            searches += 1
+            items = list(values) if call.body[0].items() <= attrs.items() else []
+            if mode == 'empty':
+                items = []
             if mode == 'dismiss' and call.body[0].get('profile') == 'second':
-                items = [root + '/collection/test/2']
+                items = [collection + '/2']
             return reply('aoao', [], items) if locked else reply('aoao', items, [])
         if call.member == 'Unlock':
             if not locked:
-                return reply("aoo", [item], "/")
+                return reply('aoo', call.body[0], '/')
             return reply('aoo', [], prompt)
         if call.member == 'Prompt':
             prompts += 1
@@ -49,38 +61,78 @@ async def main():
 
             def complete():
                 nonlocal locked
-                locked = mode != 'slow'
+                locked = not (mode == 'slow' or (mode == 'manual' and prompts == 2))
                 bus.send(Message.new_signal(prompt, 'org.freedesktop.Secret.Prompt', 'Completed',
-                    'bv', [locked, Variant('ao', [] if locked else [item])]))
+                    'bv', [locked, Variant('ao', [] if locked else [item, collection])]))
 
             if mode != 'shutdown':
                 asyncio.get_running_loop().call_later(11 if mode == 'slow' else 0.1, complete)
             return reply()
-        if call.member == "Dismiss":
-            # A broken service can fail to emit Completed after Dismiss.
+        if call.member == 'Dismiss':
             return reply()
         if call.member == 'CreateItem':
+            if mode == 'budget':
+                started.set()
+                return True
+            if locked:
+                return Message.new_error(call, 'org.freedesktop.Secret.Error.IsLocked', 'locked')
             assert call.body[0]['org.freedesktop.Secret.Item.Attributes'].value == attrs
             value = call.body[1][2]
-            if value == b'corrupt':
-                value = b'cut'
+            values[item] = b'cut' if value == b'corrupt' else value
             return reply('oo', item, '/')
         if call.member == 'GetSecrets':
-            return reply('a{o(oayays)}', {item: [call.body[1], b'', value, 'text/plain']})
+            return reply('a{o(oayays)}', {key: [call.body[1], b'', values[key], 'text/plain']
+                                         for key in call.body[0] if key in values})
+        if call.member == 'Delete':
+            del values[call.path]
+            return reply('o', '/')
         if call.member == 'Close':
             return reply()
-        raise AssertionError(call.member)
+        errors.append(call.member)
+        return Message.new_error(call, 'org.freedesktop.DBus.Error.UnknownMethod', 'unexpected')
 
-    bus.add_message_handler(handle)
-    owner = await bus.request_name('org.freedesktop.secrets', NameFlag.DO_NOT_QUEUE)
-    assert owner == RequestNameReply.PRIMARY_OWNER
+    async def start():
+        bus = await MessageBus().connect()
+        bus.add_message_handler(handle)
+        owner = await bus.request_name('org.freedesktop.secrets', NameFlag.DO_NOT_QUEUE)
+        assert owner == RequestNameReply.PRIMARY_OWNER
+        return bus
+
+    fixture = await MessageBus().connect()
+    assert await fixture.request_name('org.spool.Fixture') == RequestNameReply.PRIMARY_OWNER
+    if mode != 'late':
+        bus = await start()
     child = await asyncio.create_subprocess_exec(sys.argv[1], mode, stdin=asyncio.subprocess.PIPE,
-        env=dict(os.environ, SPOOL_TEST_SECRET_SERVICE=str(os.getpid())))
+        stdout=asyncio.subprocess.PIPE, env=dict(os.environ, SPOOL_TEST_SECRET_SERVICE=str(os.getpid())))
     if mode == 'shutdown':
         await asyncio.wait_for(started.wait(), 10)
         child.stdin.write(b'q')
-    result = await asyncio.wait_for(child.wait(), 25)
-    assert prompts == (0 if mode == 'credentials' else 1), prompts
+    if mode in ('restart', 'late', 'retry', 'duplicates'):
+        assert await asyncio.wait_for(child.stdout.readline(), 10) == b'next\n'
+        if mode == 'restart':
+            bus.disconnect()
+            await bus.wait_for_disconnect()
+        if mode in ('restart', 'late'):
+            bus = await start()
+        if mode == 'retry':
+            locked = False
+        if mode == 'duplicates':
+            assert other in values
+        child.stdin.write(b'y')
+    result = await asyncio.wait_for(child.wait(), 5 if mode == 'budget' else 25)
+    assert not errors, errors
+    assert len(clients) == 1, len(clients)
+    assert prompts == {'manual': 2, 'slow': 1, 'shutdown': 1, 'dismiss': 1, 'retry': 1}.get(mode, 0), prompts
+    if mode == 'empty':
+        assert searches == 1, searches
+    if mode == 'budget':
+        assert started.is_set()
+    if mode in ('manual', 'retry', 'after-quit', 'duplicates'):
+        assert values == {item: b'saved'}
+    if mode == 'retry':
+        assert aliases
+    if mode in ('restart', 'late'):
+        assert not values
     raise SystemExit(result)
 
 

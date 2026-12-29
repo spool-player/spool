@@ -66,14 +66,50 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    if (test == "credentials" || test == "dismiss" || test == "slow" || test == "shutdown") {
+    if (qEnvironmentVariableIsSet("SPOOL_TEST_SECRET_SERVICE")) {
         QCoreApplication app(argc, argv);
         auto *bus = QDBusConnection::sessionBus().interface();
         const auto owner = qEnvironmentVariableIntValue("SPOOL_TEST_SECRET_SERVICE");
-        if (!bus || owner <= 0 || bus->servicePid(QStringLiteral("org.freedesktop.secrets")).value() != uint(owner))
+        const auto service = QStringLiteral("org.freedesktop.secrets");
+        if (!bus || owner <= 0 || bus->servicePid(QStringLiteral("org.spool.Fixture")).value() != uint(owner)
+            || (test == "late" ? bus->isServiceRegistered(service).value()
+                               : bus->servicePid(service).value() != uint(owner)))
             return 2;
         qunsetenv("SPOOL_CREDENTIAL_STORE_DIR");
         const auto id = QStringLiteral("fixture");
+        const auto next = [] {
+            puts("next");
+            fflush(stdout);
+            return getchar() == 'y';
+        };
+        const auto save = [&] { return CredentialStore::save(id, QStringLiteral("saved")); };
+        if (test == "restart" || test == "late") {
+            const auto first = CredentialStore::load(id);
+            if (first != (test == "late" ? QString() : QStringLiteral("original")) || !next())
+                return 7;
+            return CredentialStore::load(id) != QStringLiteral("original") || !save() || !CredentialStore::remove(id);
+        }
+        if (test == "after-quit" || test == "budget") {
+            QTimer::singleShot(0, &app, &QCoreApplication::quit);
+            app.exec();
+            if (test == "budget") {
+                for (int i = 0; i < 12; ++i)
+                    if (save())
+                        return 8;
+                return 0;
+            }
+            QThread::msleep(750);
+            return !save();
+        }
+        if (test == "retry")
+            return save() || save() || !next() || !save();
+        if (test == "manual")
+            return !CredentialStore::load(id).isEmpty() || !CredentialStore::save(id, QStringLiteral("saved"), true);
+        if (test == "empty")
+            return !CredentialStore::load(id).isEmpty() || !CredentialStore::load(id).isEmpty();
+        if (test == "duplicates")
+            return CredentialStore::save(id, QStringLiteral("corrupt")) || !next() || !save()
+                || CredentialStore::load(id) != QStringLiteral("saved");
         if (test == "shutdown") {
             QThreadPool pool;
             QSocketNotifier quit(0, QSocketNotifier::Read);

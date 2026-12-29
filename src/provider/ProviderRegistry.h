@@ -469,7 +469,8 @@ private:
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
     // Saves only what changed here since the last save.
-    QFuture<bool> persist(bool credentials = false, std::shared_ptr<AccountRemoval> removal = {});
+    QFuture<bool> persist(
+        bool credentials = false, std::shared_ptr<AccountRemoval> removal = {}, const QString& signIn = {});
     void handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed);
     void registerPackage(ProviderManifest manifest, QUrl root, bool bundled);
     // What was agreed for one installed package's optional capabilities.
