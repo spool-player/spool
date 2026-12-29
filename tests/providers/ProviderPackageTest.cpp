@@ -335,11 +335,26 @@ SPOOL_TEST_MAIN("provider-package-unpack")
         require(result.has_value() == release && QFile::exists(marker) == !release,
             "a transient lock allows replacement and a persistent lock preserves the installed copy");
     }
-    require(provider.rename(QStringLiteral("1.0.0"), QStringLiteral(".replaced-1.0.0")),
-        "leave a backup as after an interrupted rollback");
+    const auto backup = QStringLiteral(".replaced-0123456789abcdef0123456789abcdef-1.0.0");
+    require(provider.rename(QStringLiteral("1.0.0"), backup), "leave a backup as after an interrupted rollback");
+    const auto savedManifest = provider.filePath(backup + QStringLiteral("/manifest.json"));
+    const auto heldManifest = root.filePath(QStringLiteral("held.json"));
+    require(QFile::rename(savedManifest, heldManifest) && ProviderPackage::installedVersions(root.path()).isEmpty()
+            && provider.exists(backup),
+        "a partially removed backup stays out of the inventory");
+    require(QFile::rename(heldManifest, savedManifest), "restore the backup manifest");
     require(ProviderPackage::installedVersions(root.path()).value(QStringLiteral("spool.test")) == *installed
             && QFile::exists(marker),
         "the next inventory restores the previous package");
+    require(provider.mkdir(backup) && ProviderPackage::install(*package, root.path(), &error) == installed
+            && !QFile::exists(marker) && !provider.exists(backup),
+        "a leftover backup neither blocks another replacement nor survives it");
+
+    const QString component(120, QLatin1Char('x'));
+    const auto deep = root.filePath(component + QLatin1Char('/') + component);
+    require(ProviderPackage::install(*package, deep, &error).has_value()
+            && ProviderPackage::install(*package, deep, &error).has_value(),
+        "packages install and replace beyond MAX_PATH");
 #endif
     const auto newer = ProviderPackage::read(makeZstd(makeTar(validEntries("1.1.0"))));
     const auto upgraded = ProviderPackage::install(*newer, root.path(), &error);

@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <string>
 
 namespace Spool {
 
@@ -258,11 +259,31 @@ namespace {
         return manifest;
     }
 
+#ifdef Q_OS_WIN
+    std::wstring extendedPath(const QString& path)
+    {
+        // Staging and destination paths are absolute under the canonical install root.
+        const auto native = QDir::toNativeSeparators(path);
+        const auto prefix = QStringLiteral(R"(\\?\)");
+        if (native.startsWith(prefix))
+            return native.toStdWString();
+        if (native.startsWith(QStringLiteral(R"(\\)")))
+            return (prefix + QStringLiteral(R"(UNC\)") + native.sliced(2)).toStdWString();
+        return (prefix + native).toStdWString();
+    }
+
+    QStringList packageBackups(const QDir& providerDir)
+    {
+        return providerDir.entryList(
+            { QStringLiteral(".replaced-*") }, QDir::Dirs | QDir::Hidden | QDir::NoSymLinks, QDir::Time);
+    }
+#endif
+
     QCoro::Task<bool> renamePackage(const QString& from, const QString& to, const std::function<bool()>& admitted)
     {
 #ifdef Q_OS_WIN
-        const auto source = QDir::toNativeSeparators(from).toStdWString();
-        const auto target = QDir::toNativeSeparators(to).toStdWString();
+        const auto source = extendedPath(from);
+        const auto target = extendedPath(to);
         // A scanner can hold a freshly written file without delete sharing.
         int delay = 10;
         int remaining = 2000;
@@ -584,11 +605,11 @@ namespace ProviderPackage {
             co_return std::nullopt;
         }
         const QDir providerDir(QFileInfo(staged.m_target).path());
-#ifdef Q_OS_WIN
-        const QString backup = providerDir.filePath(QStringLiteral(".replaced-") + staged.m_version);
-#else
-        const QString backup
+        QString backup
             = providerDir.filePath(QStringLiteral(".replaced-") + QUuid::createUuid().toString(QUuid::Id128));
+#ifdef Q_OS_WIN
+        backup += QLatin1Char('-') + staged.m_version;
+        const auto leftovers = packageBackups(providerDir);
 #endif
         const QFileInfo destination(staged.m_target);
         if (destination.isSymLink() || destination.isJunction()
@@ -610,6 +631,13 @@ namespace ProviderPackage {
         staged.m_path.clear();
         if (replacing)
             QDir(backup).removeRecursively();
+#ifdef Q_OS_WIN
+        for (const auto& name : leftovers) {
+            const auto path = providerDir.filePath(name);
+            if (realDirectory(path))
+                QDir(path).removeRecursively();
+        }
+#endif
         // Uncommitted stages belong to their transactions, never to this one.
         for (const QString& other : providerDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
             const QString path = providerDir.filePath(other);
@@ -647,11 +675,12 @@ namespace ProviderPackage {
 #ifdef Q_OS_WIN
             // A failed rollback leaves the previous copy under its versioned backup name.
             if (newest.isEmpty()) {
-                const auto prefix = QStringLiteral(".replaced-");
-                for (const QString& backup :
-                    providerDir.entryList({ prefix + QStringLiteral("*") }, directories | QDir::Hidden)) {
-                    const QString version = backup.sliced(prefix.size());
-                    if (validVersion(version) && realDirectory(providerDir.filePath(backup))
+                static const QRegularExpression pattern(QStringLiteral(R"(\A\.replaced-[0-9a-f]{32}-(.+)\z)"));
+                for (const QString& backup : packageBackups(providerDir)) {
+                    const QString version = pattern.match(backup).captured(1);
+                    const auto path = providerDir.filePath(backup);
+                    const QFileInfo manifest(QDir(path).filePath(QStringLiteral("manifest.json")));
+                    if (validVersion(version) && realDirectory(path) && manifest.isFile() && !manifest.isSymLink()
                         && providerDir.rename(backup, version)) {
                         newest = version;
                         break;
