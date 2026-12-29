@@ -233,6 +233,7 @@ LocalProvider::LocalProvider(QString accountId, QStringList libraryRoots, QObjec
     , m_accountId(std::move(accountId))
     , m_downloadedFiles(std::move(downloadedFiles))
     , m_stateRoot(std::move(stateRoot))
+    , m_rescanTimer(this)
     , m_pollTimer(this)
     , m_networkDrive(networkDrive ? std::move(networkDrive) : isNetworkDrive)
     , m_playback(new Playback(this))
@@ -646,6 +647,9 @@ void LocalProvider::syncWindowsWatches()
         active->notifier.setHandle(active->request.hEvent);
         active->notifier.setEnabled(true);
         watches.emplace(path, std::move(watch));
+        // Cover changes between the walk and arming this watch.
+        if (!m_rescanTimer.isActive())
+            m_rescanTimer.start();
     };
     for (const QString& root : m_roots) {
         const auto& scan = m_scans[root];

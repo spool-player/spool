@@ -564,6 +564,11 @@ void backgroundBatchesAndWatcher()
         auto local
             = std::make_unique<LocalProvider>("live-folders", QStringList { media }, nullptr, QVariantList {}, state);
         local->scan();
+#ifdef Q_OS_WIN
+        require(std::ranges::any_of(local->findChildren<QTimer *>(),
+                    [](auto *timer) { return timer->isSingleShot() && timer->interval() == 200 && timer->isActive(); }),
+            "arming a new watch schedules a walk across the unwatched interval");
+#endif
         id = QCoro::waitFor(local->searchItems("Alpha"))[0].id;
         auto *pool = QThreadPool::globalInstance();
         pool->waitForDone();
