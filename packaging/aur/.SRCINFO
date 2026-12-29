@@ -9,6 +9,11 @@ pkgbase = spool-bin
 	depends = glibc
 	depends = libglvnd
 	depends = mesa
+	optdepends = vulkan-radeon: Vulkan on AMD
+	optdepends = vulkan-intel: Vulkan on Intel
+	optdepends = nvidia-utils: Vulkan on NVIDIA
+	optdepends = vulkan-nouveau: Vulkan on Nouveau
+	optdepends = vulkan-swrast: software Vulkan
 	provides = spool=0.13.0
 	conflicts = spool
 	options = !strip
