@@ -1,4 +1,5 @@
 #include "cache/DatabaseManager.h"
+#include "common/NetworkDrive.h"
 #include "platform/CredentialStore.h"
 
 #include "DatabaseManagerTestAccess.h"
@@ -674,12 +675,62 @@ void testAdviceForUnsavedChanges()
         require(DatabaseManager::unsavedAdvice(passing, true) == restart, "a restart cures a lock on a TV too");
 }
 
+void changeDrive()
+{
+    QTemporaryDir directory;
+    const auto cache = directory.filePath("cache.sqlite");
+    const auto state = directory.filePath("state.sqlite");
+    {
+        DatabaseManager local;
+        require(local.initialize(cache), "local database opens");
+        local.saveSetting("place", "in WAL");
+        local.flush();
+        DatabaseManager busy;
+        DatabaseManagerTestAccess::useNetworkDrive(busy);
+        require(busy.initialize(cache) && QCoro::waitFor(busy.loadSettingAsync("place")) == "in WAL"
+                && !busy.unsavedReason().isEmpty(),
+            "a live WAL stays readable with a notice");
+        busy.shutdown();
+        const auto mainImage = fileBytes(state);
+        const auto wal = fileBytes(state + "-wal");
+        require(!wal.isEmpty(), "capture uncheckpointed settings");
+        local.shutdown();
+        for (const auto& path : { state, state + "-wal" }) {
+            QFile file(path);
+            const auto& bytes = path == state ? mainImage : wal;
+            require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "restore crash image");
+        }
+    }
+    for (bool network : { true, false }) {
+        DatabaseManager drive;
+        if (network)
+            DatabaseManagerTestAccess::useNetworkDrive(drive);
+        require(drive.initialize(cache)
+                && QCoro::waitFor(drive.loadSettingAsync("place")) == (network ? "in WAL" : "on share")
+                && drive.unsavedReason().isEmpty(),
+            "drive change keeps settings");
+        DatabaseManagerTestAccess::inspect(drive, [&] {
+            for (const auto& path : { state, cache }) {
+                QSqlQuery query(workerConnection(path));
+                require(query.exec("PRAGMA journal_mode") && query.next()
+                        && query.value(0).toString() == (network ? "delete" : "wal"),
+                    "journal follows drive");
+            }
+        });
+        drive.saveSetting("place", "on share");
+        drive.flush();
+    }
+}
 } // namespace
 
 SPOOL_TEST_MAIN("database-manager")
 {
     QCoreApplication app(argc, argv);
     testAdviceForUnsavedChanges();
+    require(networkFileSystem("nfs4") && networkFileSystem("cifs") && networkFileSystem("fuse.sshfs")
+            && !networkFileSystem("ext4") && !networkFileSystem("fuse.unknown"),
+        "recognize network mounts");
+    changeDrive();
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory should be available");
     const QString credentialPath = directory.filePath(QStringLiteral("credentials"));
