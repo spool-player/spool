@@ -773,13 +773,6 @@
           dontWrapQtApps = pkgs.stdenv.hostPlatform.isDarwin;
           dontConfigure = true;
           dontInstall = true;
-          qtWrapperArgs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-            "--prefix"
-            "PATH"
-            ":"
-            (pkgs.lib.makeBinPath [ pkgs.libsecret ])
-          ];
-
           postUnpack = ''
             rm -rf "$sourceRoot/mpv"
             cp -R ${mpv-src} "$sourceRoot/mpv"

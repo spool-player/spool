@@ -37,8 +37,8 @@ Ordinary native builds continue to default to open provider loading without
 local overrides. Set `SPOOL_REPO` to the app checkout when invoking outside it.
 
 Use the Nix launcher rather than invoking the installed binary from an unrelated
-development shell: it supplies the matching Qt plugins and, on Linux,
-`libsecret`'s `secret-tool`. Account configuration stays in the platform
+development shell: it supplies the matching Qt plugins. Linux uses
+`libsecret` directly. Account configuration stays in the platform
 credential store; the SQLite database contains account metadata, not a copy of
 the credentials. If a scripted provider's saved configuration is missing,
 unreadable, malformed JSON, or not a JSON object, that account reports a failed

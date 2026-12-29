@@ -350,9 +350,6 @@ audit_and_sweep_appdir_elfs() {
     --allow-system libgbm.so.1
     --allow-system libglapi.so.0
   )
-  if [[ -f "$APPDIR/usr/libexec/secret-tool" ]]; then
-    audit_args+=(--root usr/libexec/secret-tool)
-  fi
   while IFS= read -r elf; do
     audit_args+=(--root "${elf#"$APPDIR/"}")
   done < <(find "$APPDIR/usr/lib" -type f -name 'libmpv.so.*' | sort)
@@ -397,20 +394,6 @@ fi
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr" "$APPDIR/usr/share/spool/notices"
 cp -a "$APP_INSTALL/." "$APPDIR/usr/"
-if command -v secret-tool >/dev/null 2>&1; then
-  mkdir -p "$APPDIR/usr/libexec"
-  cp -f "$(command -v secret-tool)" "$APPDIR/usr/libexec/secret-tool"
-  # The app finds it on PATH; this runs it the way AppRun runs the app.
-  cat >"$APPDIR/usr/bin/secret-tool" <<'WRAPPER'
-#!/bin/sh
-tool="$(dirname "$(readlink -f "$0")")/../libexec/secret-tool"
-if [ -n "${SPOOL_ELF_LOADER:-}" ]; then
-  exec "$SPOOL_ELF_LOADER" --library-path "$SPOOL_ELF_LIBRARY_PATH" "$tool" "$@"
-fi
-exec "$tool" "$@"
-WRAPPER
-  chmod +x "$APPDIR/usr/bin/secret-tool"
-fi
 cp -f "$APP_ROOT/app/notices/OPEN_SOURCE_NOTICES.txt" "$APP_ROOT/LICENSE" \
   "$APP_ROOT/qml/fonts/AtkinsonHyperlegible-LICENSE.txt" \
   "$APP_ROOT/qml/fonts/IBMPlexSans-LICENSE.txt" "$APP_ROOT/qml/fonts/PTRootUI-LICENSE.txt" \

@@ -2,7 +2,10 @@
 #include "platform/PlatformStartup.h"
 #include "player/RenderTargetProfile.h"
 
+#include "platform/CredentialStore.h"
 #include <QByteArray>
+#include <QCoreApplication>
+#include <QDBusConnectionInterface>
 
 using namespace Spool;
 
@@ -11,6 +14,21 @@ int main(int argc, char **argv)
     if (argc != 2)
         return 2;
     const QByteArray test(argv[1]);
+    if (test == "credentials") {
+        QCoreApplication app(argc, argv);
+        auto *bus = QDBusConnection::sessionBus().interface();
+        const auto owner = qEnvironmentVariableIntValue("SPOOL_TEST_SECRET_SERVICE");
+        if (!bus || owner <= 0 || bus->servicePid(QStringLiteral("org.freedesktop.secrets")).value() != uint(owner))
+            return 2;
+        qunsetenv("SPOOL_CREDENTIAL_STORE_DIR");
+        const auto id = QStringLiteral("fixture");
+        if (CredentialStore::load(id) != QStringLiteral("original"))
+            return 3;
+        const QString large(12000, u'x');
+        if (!CredentialStore::save(id, large) || CredentialStore::load(id) != large)
+            return 4;
+        return CredentialStore::save(id, QStringLiteral("corrupt")) ? 5 : 0;
+    }
     if (test == "platform") {
         qunsetenv("QT_QPA_PLATFORM");
         configurePlatformEnvironment({});

@@ -1,44 +1,20 @@
+#include <libsecret/secret.h>
+
 #include "../CredentialStore.h"
 #include "../common/CredentialStoreFileBackend.h"
-
-#include <QDebug>
-#include <QProcess>
 
 namespace Spool::CredentialStore {
 namespace {
 
-    struct SecretResult {
-        bool success = false;
-        QByteArray output;
-    };
-
-    SecretResult runSecretTool(const QStringList& arguments, const QByteArray& input = {})
+    // Keep secret-tool's schema-less attributes, so existing entries are
+    // updated in place on both KWallet and GNOME Keyring.
+    GHashTable *attributes(const QString& profileId = {})
     {
-        QProcess process;
-        process.setProgram(QStringLiteral("secret-tool"));
-        process.setArguments(arguments);
-        process.start();
-        if (!process.waitForStarted(3000)) {
-            qWarning() << "credential store: secret-tool could not start; check the Linux runtime prerequisites";
-            return {};
-        }
-        if (!input.isEmpty()) {
-            process.write(input);
-            process.closeWriteChannel();
-        }
-        if (!process.waitForFinished(10000)) {
-            qWarning() << "credential store: secret-tool timed out";
-            process.kill();
-            process.waitForFinished();
-            return {};
-        }
-        return { process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
-            process.readAllStandardOutput() };
-    }
-
-    QStringList attributes(const QString& profileId)
-    {
-        return { QStringLiteral("application"), QStringLiteral("spool"), QStringLiteral("profile"), profileId };
+        auto *result = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+        g_hash_table_insert(result, g_strdup("application"), g_strdup("spool"));
+        if (!profileId.isEmpty())
+            g_hash_table_insert(result, g_strdup("profile"), g_strdup(profileId.toUtf8().constData()));
+        return result;
     }
 
 } // namespace
@@ -49,8 +25,13 @@ QString load(const QString& profileId)
         return {};
     if (FileBackend::enabled())
         return FileBackend::load(profileId);
-    const SecretResult result = runSecretTool(QStringList { QStringLiteral("lookup") } + attributes(profileId));
-    return result.success ? QString::fromUtf8(result.output).trimmed() : QString();
+    g_autoptr(GHashTable) attrs = attributes(profileId);
+    g_autoptr(SecretValue) value = secret_service_lookup_sync(nullptr, nullptr, attrs, nullptr, nullptr);
+    if (!value)
+        return {};
+    gsize size = 0;
+    const char *bytes = secret_value_get(value, &size);
+    return QString::fromUtf8(bytes, qsizetype(size));
 }
 
 bool save(const QString& profileId, const QString& accessToken)
@@ -59,10 +40,12 @@ bool save(const QString& profileId, const QString& accessToken)
         return false;
     if (FileBackend::enabled())
         return FileBackend::save(profileId, accessToken);
-    return runSecretTool(
-        QStringList { QStringLiteral("store"), QStringLiteral("--label=Spool") } + attributes(profileId),
-        accessToken.toUtf8())
-        .success;
+    g_autoptr(GHashTable) attrs = attributes(profileId);
+    const auto bytes = accessToken.toUtf8();
+    g_autoptr(SecretValue) value = secret_value_new(bytes.constData(), bytes.size(), "text/plain");
+    return secret_service_store_sync(
+               nullptr, nullptr, attrs, SECRET_COLLECTION_DEFAULT, "Spool", value, nullptr, nullptr)
+        && load(profileId) == accessToken;
 }
 
 bool remove(const QString& profileId)
@@ -71,10 +54,13 @@ bool remove(const QString& profileId)
         return true;
     if (FileBackend::enabled())
         return FileBackend::remove(profileId);
-    runSecretTool(QStringList { QStringLiteral("clear") } + attributes(profileId));
+    g_autoptr(GHashTable) attrs = attributes(profileId);
+    secret_service_clear_sync(nullptr, nullptr, attrs, nullptr, nullptr);
     // A locked keyring clears nothing, and answers as if nothing were stored.
-    const SecretResult left = runSecretTool(QStringList { QStringLiteral("search") } + attributes(profileId));
-    return left.success && left.output.isEmpty();
+    g_autoptr(GError) error = nullptr;
+    g_autolist(SecretItem) left
+        = secret_service_search_sync(nullptr, nullptr, attrs, SECRET_SEARCH_ALL, nullptr, &error);
+    return !error && !left;
 }
 
 void clear()
@@ -83,7 +69,8 @@ void clear()
         FileBackend::clear();
         return;
     }
-    runSecretTool({ QStringLiteral("clear"), QStringLiteral("application"), QStringLiteral("spool") });
+    g_autoptr(GHashTable) attrs = attributes();
+    secret_service_clear_sync(nullptr, nullptr, attrs, nullptr, nullptr);
 }
 
 } // namespace Spool::CredentialStore
