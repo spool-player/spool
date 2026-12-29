@@ -167,6 +167,8 @@ FocusScope {
             break
         case Qt.Key_AudioRewind:
         case Qt.Key_AudioForward:
+            if (!canSeek)
+                return false
             if (Shortcuts.acceptMediaKey(key))
                 skipLocalRequested(key === Qt.Key_AudioRewind ? -10 : 10)
             break

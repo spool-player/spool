@@ -1499,6 +1499,11 @@ KeyRouter {
             return false
         const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)
         if (phase === "press") {
+            // A page may use these for navigation. Give it the press before
+            // a seekable mini-player claims it and the matching release.
+            if ((key === Qt.Key_AudioRewind || key === Qt.Key_AudioForward) && miniPlayer.localMinimized
+                    && miniPlayer.canSeek && deliver(inputTarget, key, phase, repeat, modifiers))
+                return true
             const handled = pressGlobalShortcut(action, key, modifiers)
             // What the key opened may have the keyboard now, and its release.
             if (handled && action !== Shortcuts.ContextMenu && activeFocus)

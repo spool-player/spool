@@ -132,6 +132,7 @@ TestCase {
         function refreshOnNow() {
         }
         function cancelNumber() {
+            pendingNumber = ""
         }
     }
 
@@ -194,6 +195,7 @@ TestCase {
         content.detailItem = {}
         content.personItemRows = []
         content.detailItemBusy = content.detailRowsBusy = content.personItemsBusy = true
+        tv.pendingNumber = ""
         browse.loadingMore = tv.loading = true
         Integration.beginLibraries()
         Integration.finishLibraries(false)
@@ -638,6 +640,12 @@ TestCase {
             if (!Metrics.keyboardFocusActive)
                 keyClick(Qt.Key_Down)
             tryVerify(() => grid.activeFocus)
+            const guide = findChild(shell.activePage, "liveTvGuide")
+            const start = guide.windowStartMs
+            keyClick(Qt.Key_AudioForward)
+            compare(guide.windowStartMs, guide.shiftDay(start, 1))
+            keyClick(Qt.Key_AudioRewind)
+            compare(guide.windowStartMs, start)
             keyClick(Qt.Key_Down)
             tryCompare(grid, "currentIndex", 1)
             keyClick(Qt.Key_Return)
@@ -1072,6 +1080,36 @@ TestCase {
         tryCompare(bar, "visible", true)
         Player.mediaKind = "video"
         tryVerify(() => shell.playerExpanded && !bar.visible && !bar.localMinimized)
+    }
+
+    function test_guideOwnsSeekKeysBeforeMiniPlayer() {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        verify(bar.canSeek)
+        Player.positionSeconds = 30
+        keyClick(Qt.Key_AudioForward)
+        compare(Player.positionSeconds, 40)
+        keyClick(Qt.Key_AudioRewind)
+        compare(Player.positionSeconds, 30)
+
+        tv.loading = false
+        shell.pushRoute("liveTv", {
+                            tab: "guide"
+                        })
+        tryVerify(() => shell.activePage?.tab === "guide" && bar.visible)
+        const guide = findChild(shell.activePage, "liveTvGuide")
+        tryVerify(() => guide?.gridFocused)
+        const start = guide.windowStartMs
+        tv.pendingNumber = "1"
+        keyClick(Qt.Key_AudioForward)
+        compare(guide.windowStartMs, guide.shiftDay(start, 1))
+        compare(tv.pendingNumber, "")
+        compare(Player.positionSeconds, 30)
+        keyClick(Qt.Key_AudioRewind)
+        compare(guide.windowStartMs, start)
+        compare(Player.positionSeconds, 30)
     }
 
     function test_tvMiniPlayerMediaKeys_data() {
