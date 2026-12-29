@@ -89,6 +89,8 @@ signals:
     // A movie page opened or a play is being resolved. The player may
     // prepare its core and connection before it knows the file URL.
     void mediaOriginWanted(const QUrl& origin, const QString& itemType);
+    // An account is gone, and with it the right to connect to its servers.
+    void mediaOriginsDropped();
 };
 
 } // namespace Spool

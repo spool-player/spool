@@ -990,6 +990,17 @@ struct PlayerControllerTestAccess {
         require(listed, "the waiting core lists its audio devices before a play adopts it");
         require(!player.m_unclaimedCoreTimer.isActive(),
             "a core that was waiting before the play was named is not given up with the play");
+
+        // The core that waits since launch can outlast several pages.
+        QTcpServer other;
+        require(other.listen(QHostAddress::LocalHost), "another account's media server listens");
+        emit source.mediaOriginWanted(
+            QUrl(QStringLiteral("http://127.0.0.1:%1").arg(other.serverPort())), QStringLiteral("Audio"));
+        SpoolTests::waitUntil(
+            [&] { return other.hasPendingConnections(); }, "a film from another server connects there");
+        request.clear();
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(connected(), "going back to the first server connects there again");
         player.destroyIdleMpv("test");
 
         // Later plays find no core waiting: the one they need is built when
@@ -1043,6 +1054,15 @@ struct PlayerControllerTestAccess {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
         require(!player.m_idleMpvHandle && !player.m_mpvPreparation,
             "a core built for a play that never starts is given up");
+
+        request.clear();
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(connected() && player.m_idleMpvHandle, "a core waits with its connection");
+        player.m_mediaConnectionFresh = {};
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(!player.m_mediaConnectionFresh.hasExpired(),
+            "a connection the server may have closed by now is made again");
+        player.destroyIdleMpv("test");
     }
 
     // mpv announces a loaded file before it seeks to the requested start, and

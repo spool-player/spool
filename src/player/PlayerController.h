@@ -663,6 +663,7 @@ private:
     void scheduleIdleMpvPreparation();
     void prepareIdleMpv();
     void preconnectMedia(const QUrl& origin, const QString& itemType);
+    void connectIdleCore();
     void destroyIdleMpv(const char *reason);
     mpv_handle *takeIdleMpvHandle();
     struct MpvPreparation;
@@ -815,6 +816,8 @@ private:
     mpv_handle *m_idleMpvHandle = nullptr;
     // The one origin this waiting core is preparing or has connected to.
     QUrl m_wantedMediaOrigin;
+    // Until then its server is likely to have kept the connection open.
+    QDeadlineTimer m_mediaConnectionFresh;
     // Retires a core built for a play that then never started.
     QTimer m_unclaimedCoreTimer;
     bool m_idleMpvPreparationScheduled = false;

@@ -281,7 +281,9 @@ AppController::AppController(
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
     connect(m_content, &ContentModelController::movieDetailsLoaded, this, [this](const QString& id) {
-        if (!m_busy && !m_player->sessionActive())
+        // Nothing is prepared for a phone in a pocket or a film for the TV.
+        if (!m_busy && !m_player->sessionActive() && QGuiApplication::applicationState() > Qt::ApplicationHidden
+            && (!m_remoteTargets || m_remoteTargets->selection().targetId.isEmpty()))
             m_provider->prepareMoviePlayback(id);
     });
     m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);

@@ -938,6 +938,7 @@ bool SourceHub::detachSource(const QString& accountId)
     if (m_entries.value(prefixOf(accountId)).accountId != accountId)
         return false;
     m_playback->clear(accountId);
+    emit m_playback->mediaOriginsDropped();
     const Entry entry = m_entries.take(prefixOf(accountId));
     if (m_speedTestAccount == accountId)
         cancelSpeedTest();

@@ -90,6 +90,8 @@ namespace {
     // hears mpv's answer first.
     constexpr int kAliveMs = 2000;
     constexpr int kAliveMisses = 15;
+    // Servers close an idle connection after a minute or so, some much sooner.
+    constexpr int kMediaConnectionFreshMs = 30000;
     // What a seek to the end leaves to play, and the shortest film it is taken
     // off. mpv ends a file once the last of its sound is buffered, 0.4 s early.
     constexpr double kEndMarginSeconds = 0.6;
@@ -828,6 +830,11 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     });
     if (m_api)
         connect(m_api, &PlaybackSource::mediaOriginWanted, this, &PlayerController::preconnectMedia);
+    connect(m_api, &PlaybackSource::mediaOriginsDropped, this, [this] {
+        // A play that waits for this core connects by itself, if it may.
+        if (!m_wantedMediaOrigin.isEmpty() && !m_mpvPreparationContinuation)
+            destroyIdleMpv("an account it may have connected for is gone");
+    });
     scheduleIdleMpvPreparation();
 }
 
@@ -1121,7 +1128,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         if (continuation)
             continuation();
         else if (!m_wantedMediaOrigin.isEmpty())
-            warmForPlay(m_idleMpvHandle, m_wantedMediaOrigin);
+            connectIdleCore();
     });
     watcher->setFuture(std::move(prepared));
     return true;
@@ -1191,11 +1198,12 @@ void PlayerController::preconnectMedia(const QUrl& origin, const QString& itemTy
     if (m_unclaimedCoreTimer.isActive())
         m_unclaimedCoreTimer.start();
     if (m_idleMpvHandle && m_idleMpvNeedsVideoSurface == surface && m_idleMpvEmbeddedVideo == embedded) {
-        // The details page and Play can both name the origin. One HEAD
-        // per waiting core, even if the first one has already completed.
-        if (m_wantedMediaOrigin.isEmpty()) {
+        // The details page and Play both name the origin, and one HEAD does
+        // for the two. The core that waits since launch can outlast many
+        // pages, so another server or an old connection needs a new one.
+        if (m_wantedMediaOrigin != origin || m_mediaConnectionFresh.hasExpired()) {
             m_wantedMediaOrigin = origin;
-            warmForPlay(m_idleMpvHandle, origin);
+            connectIdleCore();
         }
         return;
     }
@@ -1213,6 +1221,12 @@ void PlayerController::preconnectMedia(const QUrl& origin, const QString& itemTy
     if (prepareMpvAsync(surface, embedded))
         m_unclaimedCoreTimer.start();
     m_wantedMediaOrigin = origin;
+}
+
+void PlayerController::connectIdleCore()
+{
+    m_mediaConnectionFresh.setRemainingTime(kMediaConnectionFreshMs);
+    warmForPlay(m_idleMpvHandle, m_wantedMediaOrigin);
 }
 
 mpv_handle *PlayerController::takeIdleMpvHandle()
@@ -2320,7 +2334,9 @@ void PlayerController::playSession(
     // transport chrome over a now playing stage instead of playing unseen.
     m_visible = true;
     m_sessionActive = true;
-    if (session.live)
+    // The server already works for these. Their stop is owed even if nothing
+    // was ever seen.
+    if (session.live || session.playMethod != QLatin1String("DirectPlay"))
         m_reporter.hold(session);
     if (m_logPlayerStats)
         m_playerStatsTimer.start();
