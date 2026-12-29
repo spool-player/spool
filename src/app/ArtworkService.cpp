@@ -493,6 +493,7 @@ private:
         if (m_network)
             return;
         m_network = new QNetworkAccessManager(this);
+        Http::ConnectionCaches::instance().watch(m_network);
         if (m_tlsTrust)
             m_tlsTrust->attachNetworkAccessManager(m_network, QStringLiteral("Artwork"));
         if (!m_cacheDirectory.isEmpty() && m_networkCacheBytes > 0) {
@@ -521,6 +522,7 @@ private:
             }
         }
         auto *network = new QNetworkAccessManager(this);
+        Http::ConnectionCaches::instance().watch(network);
         if (m_tlsTrust)
             m_tlsTrust->attachNetworkAccessManager(network, QStringLiteral("Artwork"));
         if (m_diskCache)

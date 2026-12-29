@@ -29,6 +29,7 @@
 #include "cache/StateCopy.h"
 #include "common/AsyncTask.h"
 #include "common/FileLock.h"
+#include "common/HttpRequest.h"
 #include "common/LogRotation.h"
 #include "common/OpenSslProviderPin.h"
 #include "common/StorageSpace.h"
@@ -1165,6 +1166,8 @@ int main(int argc, char **argv)
     // No disk cache: the update check and the provider store want the
     // server's answer, never a stored one.
     auto *networkAccessManager = new QNetworkAccessManager(&app);
+    auto& caches = Spool::Http::ConnectionCaches::instance();
+    caches.watch(networkAccessManager);
     const QString qmlImageCachePath = cachePath + QStringLiteral("/qml-image-cache");
     QDir().mkpath(cachePath);
     QObject *platformUpdateController = nullptr;
@@ -1339,6 +1342,7 @@ int main(int argc, char **argv)
         QObject::connect(controller.get(), &Spool::AppController::releasePreviewMemory, service,
             &Spool::TrickplayService::releaseMemory);
     appController = controller.get();
+    QObject::connect(controller.get(), &Spool::AppController::woke, &caches, &Spool::Http::ConnectionCaches::reset);
     if (!databaseInitError.isEmpty())
         controller->setStartupError(databaseInitError);
     controller->setDownloadOrigins([&downloads](const QString& id) { return downloads.originItemIds(id); });
@@ -1422,6 +1426,7 @@ int main(int argc, char **argv)
     });
     Spool::watchNetworkInUse(&firstPath, [&](bool metered, bool connected) {
         firstPath.stop();
+        emit caches.reset();
         providers.networkChanged(connected);
         if (restoreWithPath)
             std::exchange(restoreWithPath, {})();

@@ -368,6 +368,7 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     , m_volume(volume)
     , m_lookupTimeoutMs(lookupTimeoutMs)
 {
+    Http::ConnectionCaches::instance().watch(m_network);
     if (trust)
         trust->attachNetworkAccessManager(m_network, QStringLiteral("Download"));
     m_progressTimer = new QTimer(this);

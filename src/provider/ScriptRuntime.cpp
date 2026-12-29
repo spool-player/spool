@@ -1,4 +1,5 @@
 #include "ScriptRuntime.h"
+#include "common/HttpRequest.h"
 
 #include "MediaDomain.h"
 
@@ -687,6 +688,7 @@ private:
         removeWeakCollections(m_engine.get());
         m_watchdog = std::make_unique<ScriptWatchdog>(m_engine.get());
         m_network = std::make_unique<QNetworkAccessManager>();
+        Http::ConnectionCaches::instance().watch(m_network.get());
         if (m_hooks.network)
             m_hooks.network(m_network.get());
         // Queued calls, network replies and Promise continuations are posted

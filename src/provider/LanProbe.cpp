@@ -116,6 +116,7 @@ LanProbe::LanProbe(std::shared_ptr<LanProbeSession> session, Completion completi
     , m_completion(std::move(completion))
 {
     m_network.setProxy(QNetworkProxy::NoProxy);
+    Http::ConnectionCaches::instance().watch(&m_network);
     m_deadline.setSingleShot(true);
     m_deadline.setTimerType(Qt::PreciseTimer);
     connect(&m_deadline, &QTimer::timeout, this, [this] { finish(); });

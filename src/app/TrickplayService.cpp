@@ -111,6 +111,7 @@ TrickplayService::TrickplayService(const ArtworkSource *source, TlsTrustControll
     , m_source(source)
     , m_network(new QNetworkAccessManager(this))
 {
+    Http::ConnectionCaches::instance().watch(m_network);
     // Independent connections, decode pool, and delivery: never queue behind
     // posters or their rate-limited scene graph deliveries.
     m_pool.setMaxThreadCount(1);

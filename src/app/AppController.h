@@ -632,9 +632,9 @@ private:
     QVariantMap m_bufferingPrompt;
     QTimer m_bufferingPromptExpiry;
     QSet<QString> m_offeredSourcePrompts; // by the title's first copy
-    // Hands the attempt to the group and waits for it to start the title.
     void checkForWake(ClockSample now);
     void refreshAfterAway();
+    // Hands the attempt to the group and waits for it to start the title.
     void waitForGroup(const QString& busyText);
     // A row of the queue panel, or a step to it, while in a group.
     void playGroupRow(int index, bool autoAdvance = false, PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);

@@ -3,13 +3,38 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QTimer>
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 namespace Spool::Http {
+
+void ConnectionCaches::watch(QNetworkAccessManager *manager)
+{
+    // Qt clears live connections too. Wait for the last reply on this
+    // manager, including requests started while a transfer was finishing.
+    auto pending = std::make_shared<bool>(false);
+    const auto clearWhenIdle = [manager, pending] {
+        if (!*pending)
+            return;
+        for (auto *reply : manager->findChildren<QNetworkReply *>(Qt::FindDirectChildrenOnly)) {
+            if (!reply->isFinished())
+                return;
+        }
+        *pending = false;
+        manager->clearConnectionCache();
+    };
+    connect(this, &ConnectionCaches::reset, manager, [pending, clearWhenIdle] {
+        *pending = true;
+        clearWhenIdle();
+    });
+    connect(manager, &QNetworkAccessManager::finished, manager, clearWhenIdle);
+}
+
 namespace {
     constexpr auto kTimedOut = "spoolTransferTimedOut";
 
