@@ -2465,6 +2465,12 @@ void untrustedFilm(const QString& directory, NativeAppWindow& window)
     config.setLocalCertificate(QSslCertificate(cert.readAll()));
     config.setPrivateKey(QSslKey(key.readAll(), QSsl::Rsa));
     server.setSslConfiguration(config);
+    bool receivedRequest = false;
+    QObject::connect(&server, &QTcpServer::pendingConnectionAvailable, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::readyRead, &server, [&] { receivedRequest = true; });
+        receivedRequest |= socket->bytesAvailable() > 0;
+    });
     require(server.listen(QHostAddress::LocalHost), "the untrusted media server listens");
     PlayerController player(&window, nullptr, nullptr, {});
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
@@ -2472,8 +2478,8 @@ void untrustedFilm(const QString& directory, NativeAppWindow& window)
     session.url = QStringLiteral("https://127.0.0.1:%1/film.wav").arg(server.serverPort());
     player.play(session);
     waitUntil([&] { return !player.sessionActive(); }, "an untrusted film stops");
-    require(player.errorText().contains(QStringLiteral("certificate")) && !server.hasPendingConnections(),
-        "a failed certificate check is explained and never bypassed");
+    require(player.errorText().contains(QStringLiteral("certificate")), "a failed certificate check is explained");
+    require(!receivedRequest, "an untrusted server receives no HTTP request");
 }
 
 // Cases A, B, C and every "never" with real libmpv and a local HTTP server,
