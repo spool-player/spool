@@ -2529,7 +2529,7 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
         bool restart = false;
         bool collision = false;
     };
-    auto move = Async::background(
+    auto move = Async::driveTask(
         [part = job->temporary, path = job->path, bytes = job->received, folder = job->destination, storage = m_storage,
             lookup = m_findDocuments, check = job->restored || retry || attempt > 0]() -> Result {
             if (part.startsWith(QStringLiteral("content://"))) {
@@ -2852,7 +2852,7 @@ void DownloadManager::resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job
     if (paths.isEmpty())
         return;
     Async::runScoped(
-        this, Async::deferred(Async::background([paths]() {
+        this, Async::deferred(Async::driveTask([paths]() {
             QStringList resolved;
             resolved.reserve(paths.size());
             for (const QString& path : paths)

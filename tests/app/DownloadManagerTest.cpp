@@ -6,6 +6,7 @@
 #include "TestWait.h"
 #include "app/DownloadName.h"
 #include "cache/DatabaseManager.h"
+#include "common/DriveTask.h"
 #include "common/MediaPath.h"
 #include "common/UserErrorFormatter.h"
 #include "platform/AndroidDownloadStorage.h"
@@ -1445,8 +1446,9 @@ export function createSource(config, sourceHost) {
                     "a finished file is marked before the rename");
                 // The marker precedes the worker's move. Keep the destination blocked until
                 // that attempt returns, so opening the part cannot race MoveFile on Windows.
-                require(QThreadPool::globalInstance()->waitForDone(SpoolTests::kHangGuardMs),
-                    "the first publication attempt finishes");
+                const QDeadlineTimer deadline(SpoolTests::kHangGuardMs);
+                for (auto *thread : std::as_const(Async::driveThreads))
+                    require(thread->wait(deadline), "the first publication attempt finishes");
             } else
                 waitUntil([&] { return downloads->statusFor(film).value("state") == "failed"; },
                     "a persistent conflict offers Try again");
