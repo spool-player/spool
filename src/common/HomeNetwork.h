@@ -11,8 +11,9 @@ namespace Spool::HomeNetwork {
 
 // A host only the local network can reach, by its literal name: loopback,
 // private, link-local, unique-local and carrier-grade NAT (Tailscale)
-// addresses, also inside IPv4-mapped and NAT64 addresses, `localhost` and
-// mDNS `.local` names. A DNS name that leads to one is for locate() to find.
+// addresses, also inside IPv6 ones (mapped, compatible, NAT64, 6to4), 0.x.x.x,
+// `localhost` and mDNS `.local` names. A DNS name that leads to one is for
+// locate() to find.
 bool localHost(const QUrl& url);
 
 // Unknown: the name could not be looked up.

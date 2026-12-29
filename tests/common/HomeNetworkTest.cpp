@@ -11,6 +11,7 @@
 #include <QNetworkReply>
 #include <QTimer>
 
+#include <initializer_list>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -114,17 +115,45 @@ try {
     require(place("http://films.test/x") == Place::Elsewhere, "a public name leads elsewhere");
     require(place("http://gone.test/x") == Place::Unknown, "a name nobody knows leads nowhere known");
 
-    asked.clear();
-    const QUrl local(QStringLiteral("http://Media.LOCAL.:8096/"));
-    require(HomeNetwork::localHost(local) && place(local.toString()) == Place::Home,
-        "a local name is independent of case, the final dot and the port");
-    const QUrl mapped(QStringLiteral("http://[::ffff:10.0.0.7]/"));
-    require(HomeNetwork::localHost(mapped) && place(mapped.toString()) == Place::Home,
-        "a mapped address has the same place by name and in writing");
-    require(place("http://192.168.1.1/x") == Place::Home && place("http://nas.local/x") == Place::Home
-            && place("http://[64:ff9b::a00:7]/x") == Place::Home && place("http://203.0.113.7/x") == Place::Elsewhere
-            && asked.isEmpty(),
-        "an address as written needs no lookup");
+    // Every spelling QUrl takes, as written and as a name service may answer.
+    struct Spelling {
+        const char *host;
+        bool home;
+    };
+    for (const auto& [host, home] :
+        std::initializer_list<Spelling> { { "192.168.1.1", true }, { "192.168.257", true }, { "127.1", true },
+            { "10.7", true }, // short
+            { "2130706433", true }, { "3232235777", true }, // decimal
+            { "0177.0.0.1", true }, { "0300.0250.1.1", true }, { "000000000000177.1", true }, // octal
+            { "0x7f.1", true }, { "0XC0A80101", true }, { "0xc0.0xA8.0x1.0x1", true }, // hexadecimal
+            { "127.0.0.1.", true }, { "127.1.", true }, { "0x7f000001.", true }, // trailing dot
+            { "LOCALHOST", true }, { "Media.LOCAL.", true }, { "a.LocalHost.", true }, // upper case
+            { "\uff11\uff12\uff17.0.0.1", true }, { "192\u3002168\uff0e1.1", true }, // full width
+            { "\uff4cocalhost", true }, { "%31%32%37.0.0.1", true }, { "127%2e1", true }, { "%6cocalhost", true },
+            { "0", true }, { "0.0.0.0", true }, { "0.0.0.1", true }, { "[::]", true }, { "[::1]", true }, // zero
+            { "[::ffff:10.0.0.7]", true }, { "[::FFFF:C0A8:101]", true }, { "[0:0:0:0:0:ffff:7f00:1]", true }, // mapped
+            { "[::ffff:0.0.0.0]", true }, { "[::127.0.0.1]", true }, { "[::c0a8:101]", true }, // compatible
+            { "[64:ff9b::a00:7]", true }, { "[64:ff9b::192.168.1.1]", true }, // NAT64
+            { "[2002:c0a8:101::]", true }, { "[2002:7f00:1::1]", true }, // 6to4
+            { "[fe80::1%25eth0]", true }, { "[fe80::1%251]", true }, { "[fd00::1%25lan]", true }, { "[ff02::1]", true },
+            { "203.0.113.7", false }, { "3405803783", false }, { "0xcb.0.0x71.7", false }, { "0313.0.0161.7.", false },
+            { "[2001:db8::7]", false }, { "[::ffff:203.0.113.7]", false }, { "[::203.0.113.7]", false },
+            { "[64:ff9b::203.0.113.7]", false }, { "[2002:cb00:7107::1]", false }, { "[2001:db8::7f00:1]", false } }) {
+        const QString written = QStringLiteral("http://%1:8096/a.png").arg(QString::fromUtf8(host));
+        const QUrl url(written);
+        asked.clear();
+        require(url.isValid() && HomeNetwork::localHost(url) == home
+                && place(written) == (home ? Place::Home : Place::Elsewhere) && mayFetch(written) != home
+                && follows("http://203.0.113.7/a", written) != home && asked.isEmpty(),
+            std::string("judged as written, without a lookup: ") + host);
+        if (QHostAddress address; address.setAddress(url.host())) {
+            names.insert("spelled.test", { address.toString() });
+            answerNames(); // Forgets the previous one.
+            require(mayFetch("http://spelled.test/a.png") != home, std::string("judged as looked up: ") + host);
+        }
+    }
+    for (const char *host : { "", ".", "[]", "127.0.0.1..", "[::1", "%00", "127.0.0.1%00.films.test" })
+        require(!mayFetch(QStringLiteral("http://%1/a.png").arg(host)), std::string("no host at all: ") + host);
 
     require(!mayFetch("http://router.evil.test/reboot") && !mayFetch("http://192.168.1.1/reboot"),
         "nobody else's picture address reaches a device at home, by name or by number");
@@ -153,8 +182,9 @@ try {
     require(follows("http://films.test/a", "http://films.test/b"), "a redirect between public addresses is followed");
     require(!follows("http://films.test/a", "http://router.evil.test/reboot")
             && !follows("http://films.test/a", "http://192.168.1.1/reboot")
-            && !follows("http://films.test/a", "http://localhost/reboot"),
-        "a redirect does not lead from the internet to a device at home");
+            && !follows("http://films.test/a", "http://localhost/reboot")
+            && !follows("http://films.test/a", "http://gone.test/a"),
+        "a redirect does not lead from the internet to a device at home, or to a name that cannot be found");
     require(follows("http://nas.home.test:8096/a", "http://192.168.1.20:9000/a"),
         "a server at home may send on to another device at home");
     require(follows("http://films.test/a", "http://nas.home.test:8096/a"), "and anyone to the viewer's own server");
@@ -177,7 +207,8 @@ try {
     QHostInfo reply;
     reply.setAddresses({ QHostAddress::LocalHost });
     oldAnswer(reply);
-    require(!current.isFinished(), "a fresh lookup is needed on this network");
+    require(!current.isFinished() && !HomeNetwork::locate(QUrl("http://films.test")).isFinished(),
+        "an answer from the old network neither settles nor answers for this one");
     reply.setAddresses({ QHostAddress(QStringLiteral("203.0.113.7")) });
     late(reply);
     require(current.isFinished() && current.result() == Place::Elsewhere, "only the new network answers");

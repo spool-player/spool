@@ -3516,7 +3516,6 @@ QCoro::Task<void> ProviderRegistry::requestMediaOrigin(QString accountId, QUrl u
     // A name can lead to the local network too. The same rule holds for it,
     // but an own server may be known by a name as well. Over HTTPS the name
     // must be proven: a router cannot answer for it.
-    HomeNetwork::Place place = HomeNetwork::Place::Unknown;
     if (origin.scheme() == QStringLiteral("http") && !HomeNetwork::localHost(origin) && !m_ownPlayerConfiguration) {
         const quint64 generation = running->generation;
         const quint64 revision = running->networkRevision;
@@ -3529,7 +3528,7 @@ QCoro::Task<void> ProviderRegistry::requestMediaOrigin(QString accountId, QUrl u
                     servers.append(HomeNetwork::locate(approved));
             }
         }
-        place = co_await qCoro(film).result();
+        const HomeNetwork::Place place = co_await qCoro(film).result();
         for (auto& server : servers) {
             if (lan || place != HomeNetwork::Place::Home)
                 break;
@@ -3541,11 +3540,10 @@ QCoro::Task<void> ProviderRegistry::requestMediaOrigin(QString accountId, QUrl u
         if (place == HomeNetwork::Place::Home && !lan)
             throw std::runtime_error("origin_denied");
     }
-    co_await requestAccountOrigin(std::move(accountId), url, {}, true, place);
+    co_await requestAccountOrigin(std::move(accountId), url, {}, true);
 }
 
-QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(
-    QString accountId, QUrl url, QString scope, bool domain, std::optional<HomeNetwork::Place> place)
+QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl url, QString scope, bool domain)
 {
     QUrl origin = grantOrigin(url);
     const auto running = m_running.constFind(accountId);
@@ -3566,15 +3564,15 @@ QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(
     const quint64 capabilityRevision = running->capabilityRevisions.value(QStringLiteral("originGrants"));
     QPointer<ProviderRegistry> guard(this);
     const QString kind = grantedDomain(origin).isEmpty() ? QStringLiteral("origin") : QStringLiteral("domain");
-    if (!place && origin.scheme() == QStringLiteral("http") && !HomeNetwork::localHost(origin)
-        && !m_ownPlayerConfiguration) {
+    bool leadsHome = false;
+    if (origin.scheme() == QStringLiteral("http") && !HomeNetwork::localHost(origin) && !m_ownPlayerConfiguration) {
         auto host = HomeNetwork::locate(origin);
-        place = co_await qCoro(host).result();
+        leadsHome = co_await qCoro(host).result() == HomeNetwork::Place::Home;
         if (!guard || m_running.value(accountId).generation != generation
             || m_running.value(accountId).networkRevision != revision)
             throw std::runtime_error("source_changed");
     }
-    if (!co_await requestNetworkConsent(accountId, scope, kind, origin, place == HomeNetwork::Place::Home))
+    if (!co_await requestNetworkConsent(accountId, scope, kind, origin, leadsHome))
         throw std::runtime_error("origin_denied");
     if (!guard || m_running.value(accountId).generation != generation
         || m_running.value(accountId).networkRevision != revision)

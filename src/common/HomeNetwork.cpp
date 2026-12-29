@@ -10,6 +10,7 @@
 #include <QPromise>
 #include <QSet>
 #include <QTimer>
+#include <QtEndian>
 
 #include <algorithm>
 
@@ -36,18 +37,22 @@ namespace {
 
     bool localAddress(QHostAddress address)
     {
-        bool mapped = false;
-        if (const quint32 ipv4 = address.toIPv4Address(&mapped); mapped)
-            address.setAddress(ipv4);
-        else if (address.isInSubnet(QHostAddress(QStringLiteral("64:ff9b::")), 96)) {
+        // An IPv4 address inside an IPv6 one: 6to4, or mapped, compatible (so
+        // are :: and ::1) and NAT64.
+        if (address.protocol() == QAbstractSocket::IPv6Protocol) {
             const Q_IPV6ADDR bytes = address.toIPv6Address();
-            address.setAddress(
-                quint32(bytes[12]) << 24 | quint32(bytes[13]) << 16 | quint32(bytes[14]) << 8 | bytes[15]);
+            const auto within = [&address](const char *prefix, int length) {
+                return address.isInSubnet(QHostAddress(QLatin1String(prefix)), length);
+            };
+            if (within("2002::", 16))
+                address.setAddress(qFromBigEndian<quint32>(bytes.c + 2));
+            else if (within("::ffff:0:0", 96) || within("::", 96) || within("64:ff9b::", 96))
+                address.setAddress(qFromBigEndian<quint32>(bytes.c + 12));
         }
         return address.isLoopback() || address.isPrivateUse() || address.isLinkLocal() || address.isSiteLocal()
             || address.isUniqueLocalUnicast() || address.isMulticast() || address.isBroadcast()
-            || address.isInSubnet(QHostAddress(QStringLiteral("100.64.0.0")), 10) || address == QHostAddress::AnyIPv4
-            || address == QHostAddress::AnyIPv6;
+            || address.isInSubnet(QHostAddress(QStringLiteral("100.64.0.0")), 10)
+            || address.isInSubnet(QHostAddress(QHostAddress::AnyIPv4), 8);
     }
 
     bool proxied(const QUrl& url)

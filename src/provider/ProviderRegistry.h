@@ -1,7 +1,6 @@
 #pragma once
 
 #include "../cache/DatabaseManager.h"
-#include "../common/HomeNetwork.h"
 #include "../common/SavedChanges.h"
 #include "AccountState.h"
 #include "ProviderExtensionData.h"
@@ -305,10 +304,8 @@ public:
     QCoro::Task<void> allowSetupOrigin(QString draftId, QUrl origin);
     // Resolves with what was granted: the exact origin, or with `domain` the
     // registrable domain's entry (`https://example.com/*`) when there is one.
-    // The question says so when a plain HTTP name leads into the home network;
-    // `place` is where it leads, if that is known already.
-    QCoro::Task<QUrl> requestAccountOrigin(QString accountId, QUrl origin, QString scope = {}, bool domain = false,
-        std::optional<HomeNetwork::Place> place = {});
+    // The question says so when a plain HTTP name leads into the home network.
+    QCoro::Task<QUrl> requestAccountOrigin(QString accountId, QUrl origin, QString scope = {}, bool domain = false);
     // Playback resolved to an origin this account was not granted: the same
     // consent as a provider's own request, unless it could never be granted
     // or the provider's `*` origin covers it (public HTTPS).
