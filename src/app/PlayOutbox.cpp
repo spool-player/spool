@@ -19,6 +19,7 @@
 #include <QThread>
 
 #include <algorithm>
+#include <utility>
 
 namespace Spool {
 
@@ -374,53 +375,27 @@ QCoro::Task<void> PlayOutbox::sendAll()
         if (!guard)
             co_return;
     }
-    QSet<QString> away;
+    QSet<QString> tried;
     for (const auto& entry : entries) {
         const auto& account = entry.account;
-        const auto& play = entry.play;
         if (m_held || m_sources->offline())
             break;
+        if (tried.contains(account))
+            continue;
+        tried.insert(account);
         const QPointer<Provider> source = m_sources->source(account);
-        if (!source || !source->ready() || !m_sources->accountEnabled(account) || m_sources->signInExpired(account)
-            || away.contains(account))
+        if (!source || !source->ready() || !m_sources->accountEnabled(account) || m_sources->signInExpired(account))
             continue;
         if (const auto left = m_pauses.value(account).until - m_now(); left > 0) {
             if (left < m_retry.remainingTime())
                 m_retry.start(int(left));
             continue;
         }
-        const bool dated = source->capabilities().testFlag(Provider::PastPlays);
-        bool writing = false;
         try {
-            bool told = false;
-            if (dated) {
-                away.insert(account);
-                told = co_await tellDated(account, entries);
-            } else if (co_await check(entry)) {
-                writing = true;
-                co_await tell(entry);
-            }
-            if (guard && (dated ? told : entryOf(play.itemId) == m_entries.end()))
-                m_pauses.remove(account);
-        } catch (const std::exception& error) {
-            if (!guard)
-                co_return;
-            // Losing a runtime during a send says nothing about the play.
-            if (!source || source != m_sources->source(account) || m_sources->offline())
-                continue;
-            // A proxy can refuse every lookup. Only a refusal of the
-            // write after reading this title says anything about the play.
-            const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
-            if (dated || offline(error) || (!writing && !UserErrorFormatter::mayPass(family))) {
+            co_await sendAccount(account, entries, source->capabilities().testFlag(Provider::PastPlays));
+        } catch (const std::exception&) {
+            if (guard && source && source == m_sources->source(account) && !m_sources->offline())
                 postpone(account);
-                away.insert(account);
-                continue;
-            }
-            if (!UserErrorFormatter::mayPass(family))
-                settle(play);
-            // One item's own trouble does not hold up the rest.
-            else if (family != UserErrorFormatter::Family::Other)
-                away.insert(account);
         }
         if (!guard)
             co_return;
@@ -429,29 +404,121 @@ QCoro::Task<void> PlayOutbox::sendAll()
     co_await qCoro(savedWrites).waitForFinished();
 }
 
-QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vector<Entry>& entries)
+QCoro::Task<void> PlayOutbox::sendAccount(const QString& account, const std::vector<Entry>& entries, bool dated)
+{
+    using Family = UserErrorFormatter::Family;
+    const QPointer<PlayOutbox> guard(this);
+    const QPointer<Provider> source = m_sources->source(account);
+    const auto available = [&] {
+        return guard && source && source == m_sources->source(account) && !m_held && !m_sources->offline()
+            && m_sources->accountEnabled(account) && !m_sources->signInExpired(account);
+    };
+    std::vector<PastPlay> plays;
+    std::vector<const Entry *> missing;
+    int consecutive = 0;
+    int unresolved = 0;
+    for (const auto& entry : entries) {
+        if (entry.account != account)
+            continue;
+        if (!available())
+            co_return;
+        if (dated && !entry.checkpoint) {
+            plays.push_back(entry.play);
+            continue;
+        }
+        // A proxy can refuse every request. Only a successful lookup of
+        // another title earns an immediate second look at a missing one.
+        const Entry *next = &entry;
+        while (next) {
+            const auto& current = *next;
+            const bool confirming = next != &entry;
+            next = nullptr;
+            const auto result = co_await check(current);
+            if (!available())
+                co_return;
+            if (result == Read::Skipped)
+                break;
+            if (result == Read::Missing || result == Read::Forbidden) {
+                ++consecutive;
+                if (confirming && result == Read::Missing) {
+                    --unresolved;
+                    settle(current.play);
+                    if (!available())
+                        co_return;
+                } else {
+                    if (!confirming)
+                        ++unresolved;
+                    if (result == Read::Missing)
+                        missing.push_back(&current);
+                    // Reorder only the live queue. This round uses a snapshot.
+                    const auto held = entryOf(current.play.itemId);
+                    if (held != m_entries.end() && held->play.deviceAtMs == current.play.deviceAtMs)
+                        std::rotate(held, held + 1, m_entries.end());
+                }
+                break;
+            }
+            consecutive = 0;
+            if (confirming)
+                --unresolved;
+            if (result == Read::Send)
+                plays.push_back(current.play);
+            else if (!dated)
+                m_pauses.remove(account);
+            if (!missing.empty()) {
+                next = missing.back();
+                missing.pop_back();
+            }
+        }
+        if (consecutive >= 3)
+            break;
+        if (dated) {
+            // Deliver checked plays before a third refusal could stall the
+            // whole batch. With no refusals batching stays unchanged.
+            if (consecutive == 2 && !plays.empty()) {
+                co_await tellDated(account, std::exchange(plays, {}));
+            }
+            continue;
+        }
+        for (const auto& play : plays) {
+            if (!available())
+                co_return;
+            if (!mayTell(play))
+                continue;
+            try {
+                co_await tell(account, play);
+            } catch (const std::exception& error) {
+                if (!available())
+                    co_return;
+                if (offline(error))
+                    throw;
+                const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
+                if (!UserErrorFormatter::mayPass(family))
+                    settle(play);
+                else if (family != Family::Other)
+                    co_return;
+            }
+            if (guard && entryOf(play.itemId) == m_entries.end())
+                m_pauses.remove(account);
+        }
+        plays.clear();
+    }
+    if (!available())
+        co_return;
+    if (dated && !plays.empty()) {
+        co_await tellDated(account, std::move(plays));
+        if (!available())
+            co_return;
+    }
+    if (unresolved)
+        postpone(account);
+}
+
+QCoro::Task<void> PlayOutbox::tellDated(const QString& account, std::vector<PastPlay> plays)
 {
     const QPointer<PlayOutbox> guard(this);
     const QPointer<Provider> source = m_sources->source(account);
     const auto available
         = [&] { return guard && source && source == m_sources->source(account) && !m_sources->offline(); };
-    std::vector<PastPlay> plays;
-    for (const auto& entry : entries) {
-        if (entry.account != account)
-            continue;
-        try {
-            if (!entry.checkpoint || co_await check(entry))
-                plays.push_back(entry.play);
-        } catch (const std::exception& error) {
-            const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
-            if (!available())
-                co_return false;
-            if (offline(error) || family != UserErrorFormatter::Family::Other)
-                throw;
-        }
-        if (!available() || m_held)
-            co_return false;
-    }
     std::ranges::stable_sort(plays, {}, &PastPlay::deviceAtMs);
     // Give the plays behind a timeout the first turn, without filling a
     // short last batch from the one that timed out.
@@ -489,7 +556,7 @@ QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vecto
             reply = co_await m_sources->call(account, QStringLiteral("pastPlays"), args);
         } catch (const std::exception& error) {
             if (!available())
-                co_return told;
+                co_return;
             if (UserErrorFormatter::classify(QString::fromUtf8(error.what())) == UserErrorFormatter::Family::Timeout)
                 m_pauses[account].resumeAt = next != plays.end() ? next->itemId : QString();
             if (offline(error))
@@ -497,7 +564,7 @@ QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vecto
             continue; // Keep this batch. The next may still succeed.
         }
         if (!available())
-            co_return told;
+            co_return;
         const auto results = reply.value(QStringLiteral("results")).toList();
         if (results.size() < rows.size())
             qWarning() << "pastPlays: received" << results.size() << "results for" << rows.size() << "plays";
@@ -505,7 +572,7 @@ QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vecto
         qsizetype index = 0;
         for (const auto& play : batch) {
             if (!guard)
-                co_return told;
+                co_return;
             const auto answer = results.value(index++).toString();
             later |= answer == QLatin1String("later");
             if (answer == QLatin1String("rejected"))
@@ -517,37 +584,54 @@ QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vecto
     }
     if (guard && later)
         throw std::runtime_error("later");
-    co_return told;
+    if (guard && told)
+        m_pauses.remove(account);
 }
 
-QCoro::Task<bool> PlayOutbox::check(const Entry& entry)
+QCoro::Task<PlayOutbox::Read> PlayOutbox::check(const Entry& entry)
 {
     const auto& play = entry.play;
     if (!mayTell(play))
-        co_return false;
+        co_return Read::Skipped;
     const QPointer<PlayOutbox> guard(this);
     const QPointer<Provider> source = m_sources->source(entry.account);
     const QStringList ids { play.itemId };
-    const auto held = co_await m_sources->fetchSourceItems(ids);
-    if (!guard || !source || source != m_sources->source(entry.account) || !mayTell(play))
-        co_return false;
-    if (!held.empty() && leadsOver(entry, held.front()))
-        co_return true;
-    settle(play);
-    co_return false;
+    try {
+        const auto held = co_await m_sources->fetchSourceItems(ids);
+        if (!guard || !source || source != m_sources->source(entry.account) || !mayTell(play))
+            co_return Read::Skipped;
+        if (!held.empty() && leadsOver(entry, held.front()))
+            co_return Read::Send;
+        settle(play);
+        co_return Read::Settled;
+    } catch (const std::exception& error) {
+        if (!guard || !source || source != m_sources->source(entry.account) || !mayTell(play))
+            co_return Read::Skipped;
+        using Family = UserErrorFormatter::Family;
+        const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
+        // A generic "unavailable" message can also classify as NotFound.
+        // Only an explicit missing HTTP status can confirm a deletion.
+        const QByteArrayView code(error.what());
+        if (code == "http_404" || code == "http_410")
+            co_return Read::Missing;
+        if (family == Family::Permission || family == Family::NotFound)
+            co_return Read::Forbidden;
+        if (family == Family::Other && !offline(error))
+            co_return Read::Skipped;
+        throw;
+    }
 }
 
-QCoro::Task<void> PlayOutbox::tell(const Entry& entry)
+QCoro::Task<void> PlayOutbox::tell(const QString& account, const PastPlay& play)
 {
     const QPointer<PlayOutbox> guard(this);
-    const auto& play = entry.play;
-    const QPointer<Provider> source = m_sources->source(entry.account);
+    const QPointer<Provider> source = m_sources->source(account);
     const QFuture<void> told = m_itemState->writePlay(play);
     co_await qCoro(told).waitForFinished();
     QFuture<void>(told).waitForFinished();
     if (told.isCanceled())
         co_return;
-    if (guard && source && source == m_sources->source(entry.account) && !m_sources->offline())
+    if (guard && source && source == m_sources->source(account) && !m_sources->offline())
         settle(play);
 }
 

@@ -1138,6 +1138,102 @@ void wrongClocks()
     require(server.writes == QStringList { "position:free" }, "only the film nobody has played is told");
 }
 
+void refusedReads(bool dated)
+{
+    for (const QString scenario :
+        { "deleted", "several", "forbidden", "proxy", "login", "changed", "alone", "deniedAgain", "healthy" }) {
+        QTemporaryDir directory;
+        Server server;
+        QStringList reads, sent;
+        if (dated) {
+            server.pastPlays = [&](const QJsonArray& plays) {
+                QJsonArray answers;
+                for (const auto& play : plays) {
+                    sent.append(play.toObject()["itemId"].toString());
+                    answers.append("applied");
+                }
+                return answers;
+            };
+        }
+        qint64 ms = 0;
+        Run run(directory, server);
+        run.waitForStartup();
+        auto& box = run.outbox();
+        PlayOutboxTestAccess::clock(box, ms);
+        QStringList titles { "a", "b", "c", "d", "e" };
+        if (scenario == "deleted" || scenario == "forbidden" || scenario == "deniedAgain") {
+            titles = { "a", "b", "c" };
+            server.refuses["item:a"] = scenario == "forbidden" ? 403 : 404;
+        } else if (scenario == "several") {
+            for (const auto id : { "a", "b", "c", "d" })
+                server.refuses[QString("item:") + id] = 410;
+        } else if (scenario == "alone") {
+            titles = { "a" };
+            server.refuses["item"] = 404;
+        } else if (scenario != "changed" && scenario != "healthy") {
+            server.refuses["item"] = scenario == "login" ? 403 : 404;
+        }
+        server.onRequest = [&](const QString& what) {
+            if (what.startsWith("item:")) {
+                reads.append(what.mid(5));
+                if (scenario == "deniedAgain" && reads.size() == 1)
+                    server.refuses["item:a"] = 403;
+                if (scenario == "changed" && reads.size() == 1)
+                    server.refuses["item"] = 404;
+            } else if (what.startsWith("position:"))
+                sent.append(what.mid(9));
+        };
+        const auto send = [&] {
+            box.send();
+            waitUntil([&] { return !PlayOutboxTestAccess::sending(box); }, "the round finishes");
+        };
+        const auto at = now() - kMinuteMs;
+        for (const auto& id : titles)
+            box.add(run.at(id, 30, at + titles.indexOf(id)), 0, dated);
+        box.setHeld(false); // release the last checkpoint's lock
+        send();
+        if (scenario == "healthy") {
+            require(reads == titles && sent == titles && run.waiting().isEmpty(), "healthy reads need no probes");
+            continue;
+        }
+        if (scenario == "deleted") {
+            require(reads == QStringList { "a", "b", "a", "c" } && sent == QStringList { "b", "c" }
+                    && run.waiting().isEmpty(),
+                "a missing title is checked again immediately after another answers");
+            continue;
+        }
+        if (scenario == "forbidden" || scenario == "deniedAgain") {
+            require(sent == QStringList { "b", "c" } && run.waiting() == QStringList { "a" },
+                "a forbidden title stays without blocking the rest");
+        } else if (scenario == "alone") {
+            ms += 10'000;
+            send();
+            ms += 10'000;
+            send();
+            require(reads.size() == 2 && run.waiting() == titles, "a lone refusal waits with growing pauses");
+        } else {
+            const bool changed = scenario == "changed";
+            send();
+            require(reads.size() == (changed ? 4 : 3) && (changed || sent.isEmpty()),
+                "three consecutive refusals pause the account");
+            require(run.waiting().size() + sent.size() == titles.size(), "no play is lost when a proxy takes over");
+            if (scenario == "several") {
+                ms += kMinuteMs;
+                send();
+                require(sent == QStringList { "e" } && reads.at(3) == "d" && reads.at(4) == "e"
+                        && run.waiting() == QStringList { "a", "b", "c" },
+                    "refused titles move behind untried ones");
+                continue;
+            }
+        }
+        server.refuses.clear();
+        ms += kMinuteMs;
+        send();
+        sent.sort();
+        require(sent == titles && run.waiting().isEmpty(), "every saved play arrives once the server is back");
+    }
+}
+
 void errorKinds()
 {
     QTemporaryDir directory;
@@ -1157,7 +1253,7 @@ void errorKinds()
         };
         send();
         send();
-        require(reads == 1 && run.waiting().size() == 2, "a refused read postpones the entire account");
+        require(reads == 2 && run.waiting().size() == 2, "unconfirmed refusals wait for the next round");
         server.onRequest = {};
         server.refuses = { { "position", status } };
         server.writes.clear();
@@ -1715,14 +1811,13 @@ void interruptedRefused()
     PlayOutboxTestAccess::clock(next.outbox(), ms);
     next.outbox().send();
     waitUntil([&] { return !PlayOutboxTestAccess::sending(next.outbox()); }, "checkpoint read finishes");
-    require(sent.isEmpty() && next.waiting().size() == 3, "a 404 keeps the entire batch");
+    require(sent == QStringList { "film" } && next.waiting() == QStringList { "odd" },
+        "a successful read lets the server confirm the missing checkpoint, an unclassified error waits alone");
     ms += kMinuteMs;
-    server.refuses.remove("item:gone");
-    next.backUntil([&] { return next.waiting() == QStringList { "odd" }; }, "an unclassified error waits alone");
     server.refuses.clear();
     next.backUntil([&] { return next.waiting().isEmpty(); }, "and is told later");
     sent.sort();
-    require(sent == QStringList { "film", "gone", "odd" }, "each is told once");
+    require(sent == QStringList { "film", "odd" }, "the deleted title is never sent");
 }
 
 // Each streamed title has a lock file, which nothing else would ever remove.
@@ -1938,6 +2033,7 @@ void endedInBackground(QGuiApplication& application)
 
 void playOutboxReconnect(QGuiApplication&)
 {
+    refusedReads(true);
     clockBehind();
     interruptedOffline(false);
     interruptedOffline(true);
@@ -1973,6 +2069,7 @@ void playOutboxReconnect(QGuiApplication&)
 
 void playOutboxHistory(QGuiApplication&)
 {
+    refusedReads(false);
     datedPlays();
     sharedPlay();
     newerStays();
