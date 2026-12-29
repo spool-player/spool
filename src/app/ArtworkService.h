@@ -183,7 +183,8 @@ private:
     const ArtworkSource *m_source = nullptr;
     // The image provider receives just the URL. Remember recent choices so
     // the title being opened can pass other posters, whatever their provider.
-    mutable QCache<QUrl, QString> m_pictureItems { 1024 };
+    // Episodes of one series often share a picture, so an address can have many.
+    mutable QCache<QUrl, QSet<QString>> m_pictureItems { 1024 };
     QString m_artworkFormat;
     int m_webpQuality = 75;
     int m_jpegQuality = 82;

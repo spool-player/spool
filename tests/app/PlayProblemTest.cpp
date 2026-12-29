@@ -16,6 +16,7 @@
 #include "provider/SourceHub.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -28,6 +29,8 @@
 #include <QTemporaryDir>
 
 #include <functional>
+#include <iostream>
+#include <memory>
 #include <string_view>
 
 // A Play the viewer asked for that cannot start explains itself once, by
@@ -78,6 +81,7 @@ struct PlayProblemTestAccess {
 namespace {
 using SpoolTests::require;
 using SpoolTests::turn;
+using SpoolTests::waitForCondition;
 using SpoolTests::waitUntil;
 
 bool completeWav(const QString& path)
@@ -198,6 +202,7 @@ export function createSource(configuration, host) {
             return {item: String(args.itemId).startsWith('pilot') ? pilot() : film()}; },
         setListing(args) { listing = Boolean(args.listing); return {}; },
         setResume(args) { resume = args.resume; return {}; },
+        ping(args) { return host.http(args.url).then(answer => ({status: answer.status})); },
         holdNext() { holding = true; return {}; },
         release() { if (release) release(); release = null; return {}; },
         groupJoin(args) {
@@ -1227,10 +1232,58 @@ void aCalledOffPlaySaysNothing()
     }
 }
 
+// What happened to each request, printed only when a check on them fails.
+class RequestTimes {
+public:
+    RequestTimes()
+    {
+        m_clock.start();
+    }
+    void note(const QString& what)
+    {
+        m_lines.append(QStringLiteral("%1 ms: %2").arg(m_clock.elapsed(), 6).arg(what));
+    }
+    void require(bool condition, const char *message) const
+    {
+        if (!condition)
+            std::cerr << qPrintable(m_lines.join(QLatin1Char('\n'))) << '\n';
+        SpoolTests::require(condition, message);
+    }
+
+private:
+    QElapsedTimer m_clock;
+    QStringList m_lines;
+};
+
+// Notes each connection and the request on it, also of those no check looks at.
+class NotingServer final : public QTcpServer {
+public:
+    RequestTimes *times = nullptr;
+    QString name;
+
+protected:
+    void incomingConnection(qintptr descriptor) override
+    {
+        auto *socket = new QTcpSocket(this);
+        socket->setSocketDescriptor(descriptor);
+        const QString who = QStringLiteral("%1 connection %2").arg(name).arg(++m_connections);
+        times->note(who + QStringLiteral(" accepted"));
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket, who] {
+            if (socket->canReadLine())
+                times->note(who + QStringLiteral(" asks ")
+                    + QString::fromLatin1(socket->peek(64).split('\r').first().split(' ').value(1)));
+        });
+        addPendingConnection(socket);
+    }
+
+private:
+    int m_connections = 0;
+};
+
 void postersWaitForPlay()
 {
     struct Pictures : ArtworkSource {
-        QTcpServer server;
+        NotingServer server;
         ImageResource resolveImage(const QUrl&) const override
         {
             return { QUrl(imageUrl({ .maxWidth = 200 })), {} };
@@ -1242,46 +1295,91 @@ void postersWaitForPlay()
     };
     enum class End { Picture, Failure, Cancel, Silent };
     for (End end : { End::Picture, End::Failure, End::Cancel, End::Silent }) {
+        // The provider may answer when this round is over.
+        const auto times = std::make_shared<RequestTimes>();
         Pictures pictures;
+        pictures.server.times = times.get();
+        pictures.server.name = QStringLiteral("poster server:");
         require(pictures.server.listen(QHostAddress::LocalHost), "poster server listens");
+        // The provider asks its own server for something at the same time.
+        NotingServer source;
+        source.times = times.get();
+        source.name = QStringLiteral("provider server:");
+        require(source.listen(QHostAddress::LocalHost), "provider server listens");
+        QObject::connect(&source, &QTcpServer::newConnection, [&source] {
+            auto *socket = source.nextPendingConnection();
+            QObject::connect(socket, &QTcpSocket::readyRead, [socket] {
+                if (!socket->canReadLine())
+                    return;
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket->disconnectFromHost();
+            });
+        });
+        const QString origin = QStringLiteral("http://127.0.0.1:%1").arg(source.serverPort());
         ArtworkService art({}, 0, 4 * 1024 * 1024, 1, nullptr);
         art.setSource(&pictures);
         art.setDownloadLimit(1);
         // A slow start may outlast the real pause. Let only the silent case
         // reach the deadline, once the player has shown its first picture.
         PlayProblemTestAccess::posterPause(art, false);
-        Fixture f(
-            false, false, true, { QStringLiteral("http://127.0.0.1:%1").arg(pictures.server.serverPort()) }, &art);
+        Fixture f(false, false, true, { origin }, &art);
         MovieItem film;
         film.id = f.hub->scoped(f.den, QStringLiteral("a"));
         f.mode(f.den, end == End::Failure ? "http_500" : "play");
         f.configure(f.den, "holdNext", {});
+        times->note(QStringLiteral("Play"));
+        QObject::connect(f.app.get(), &AppController::playbackStartingChanged, f.app.get(), [&] {
+            times->note(f.app->playbackStarting() ? QStringLiteral("Play starts") : QStringLiteral("Play has ended"));
+        });
         f.app->playItemId(film.id);
         const auto request = [&](const QString& url) {
-            return std::unique_ptr<QQuickImageResponse>(art.requestImageResponse(url, QSize(32, 18)));
+            const QString path = QUrl(url).path();
+            times->note(path + QStringLiteral(" asked for"));
+            std::unique_ptr<QQuickImageResponse> image(art.requestImageResponse(url, QSize(32, 18)));
+            QObject::connect(
+                image.get(), &QQuickImageResponse::finished, image.get(), [times, path, image = image.get()] {
+                    times->note(path + QStringLiteral(" answered: ") + image->errorString());
+                });
+            return image;
         };
         const auto other = request(pictures.imageUrl({ .maxWidth = 320 }));
         const auto poster = request(art.itemUrl(film, false, 400));
+        // Home shows another title with the same picture before it is looked up.
+        MovieItem sibling;
+        sibling.id = f.hub->scoped(f.loft, QStringLiteral("sibling"));
+        art.itemUrl(sibling, false, 400);
+        times->note(QStringLiteral("provider request asked for"));
+        f.hub->call(f.den, QStringLiteral("ping"), { { QStringLiteral("url"), origin + QStringLiteral("/ping") } })
+            .then([times](const QVariantMap&) { times->note(QStringLiteral("provider request answered")); },
+                [times](const std::exception&) { times->note(QStringLiteral("provider request failed")); });
         const auto next = [&](const auto& image) {
             // A failed download never reaches the server. Waiting on the socket alone
             // would mistake the next poster after the pause expires for the failed one.
-            waitUntil([&] { return pictures.server.hasPendingConnections() || !image->errorString().isEmpty(); },
+            times->require(waitForCondition([&] {
+                return pictures.server.hasPendingConnections() || !image->errorString().isEmpty();
+            }),
                 "poster reaches the server");
-            require(image->errorString().isEmpty(),
+            times->require(image->errorString().isEmpty(),
                 qPrintable(QStringLiteral("poster failed before reaching the server: ") + image->errorString()));
             auto *socket = pictures.server.nextPendingConnection();
-            waitUntil([&] { return socket->canReadLine(); }, "poster requested");
+            times->require(waitForCondition([&] { return socket->canReadLine(); }), "poster requested");
             const auto line = socket->readLine();
             socket->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             socket->disconnectFromHost();
             return line;
         };
         const auto first = next(poster);
-        require(!first.startsWith("HEAD "), "a media preconnect reached the poster server");
-        require(!first.startsWith("GET /320 "),
+        // Whether the film's poster connects or fails now tells if it was
+        // held back or already on its way.
+        if (!first.startsWith("GET /400 "))
+            waitForCondition(
+                [&] { return pictures.server.hasPendingConnections() || !poster->errorString().isEmpty(); }, 2000);
+        times->require(!first.startsWith("HEAD "), "a media preconnect reached the poster server");
+        times->require(!first.startsWith("GET /320 "),
             f.app->playbackStarting() ? "the other poster passed while Play was still starting"
                                       : "Play ended before the film poster arrived");
-        require(first.startsWith("GET /400 "), "only the film poster passes while Play waits");
+        times->require(first.startsWith("GET /400 "), "only the film poster passes while Play waits");
         const auto path = f.directory.filePath(QStringLiteral("local.png"));
         QImage image(4, 4, QImage::Format_RGB32);
         image.fill(Qt::black);
@@ -1292,7 +1390,7 @@ void postersWaitForPlay()
         waitUntil([&] { return ready; }, "a local poster loads during Play");
         require(local->errorString().isEmpty(), "the local poster decoded");
         const auto preview = request(QStringLiteral("spool-artwork://fixture/preview/chapter"));
-        require(next(preview).startsWith("GET /200 "), "a chapter preview passes the waiting poster");
+        times->require(next(preview).startsWith("GET /200 "), "a chapter preview passes the waiting poster");
         waitUntil([&] { return f.resolves(f.den) == 1; }, "the film is opening");
         if (end == End::Cancel)
             f.app->stopPlayback();
@@ -1304,7 +1402,7 @@ void postersWaitForPlay()
             waitUntil([&] { return f.player->playbackStarted(); }, "the silent player starts");
             PlayProblemTestAccess::posterPause(art, true);
         }
-        require(next(other).startsWith("GET /320 "), "the waiting poster goes on by itself");
+        times->require(next(other).startsWith("GET /320 "), "the waiting poster goes on by itself");
         require(f.app->playbackStarting() == (end == End::Silent), "only a silent start outlasts the pause");
         if (end == End::Picture || end == End::Silent)
             require(f.player->playbackStarted(), "the player reached the first picture");

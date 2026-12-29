@@ -33,7 +33,8 @@ struct ArtworkRenderRequest {
     qint64 queuedNs = 0;
     QString key;
     QByteArray headers;
-    QString itemId = {};
+    // Every title known to show this picture.
+    QSet<QString> itemIds = {};
     bool preview = false;
 };
 
@@ -47,6 +48,8 @@ public:
 
     void enqueue(ArtworkRenderRequest request);
     bool cancel(int requestId);
+    // Another title now waits for a queued picture.
+    void addItems(int requestId, const QSet<QString>& itemIds);
     std::optional<ArtworkRenderRequest> takeNext(
         const std::function<bool(const QString&)>& eligible, const QString& opening = {});
     bool empty() const
