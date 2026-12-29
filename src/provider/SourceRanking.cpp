@@ -45,14 +45,6 @@ namespace {
             return 1;
         return 0;
     }
-
-    QString runtimeLabel(qint64 ticks)
-    {
-        const qint64 minutes = (ticks + 30 * kTicksPerSecond) / (60 * kTicksPerSecond);
-        if (minutes < 60)
-            return QStringLiteral("%1 min").arg(minutes);
-        return QStringLiteral("%1 h %2 min").arg(minutes / 60).arg(minutes % 60);
-    }
 } // namespace
 
 QString normalizedCodec(const QString& codec)
