@@ -220,6 +220,13 @@ try {
     const auto routing = HomeNetwork::locate(uncached);
     const auto second = HomeNetwork::locate(uncached);
     require(slow->started.tryAcquire(1, SpoolTests::kHangGuardMs), "the proxy lookup started");
+    for (const char *host : { "127.0.0.1", "[::1]", "localhost" }) {
+        bool direct = false;
+        QObject context;
+        HomeNetwork::playbackProxy(QUrl(QStringLiteral("http://%1/movie").arg(host)), &context,
+            [&](const QNetworkProxy& route) { direct = route.type() == QNetworkProxy::NoProxy; });
+        require(direct, "loopback playback never queues behind a blocked proxy lookup");
+    }
     HomeNetwork::networkChanged();
     const bool released = routing.isFinished() && second.isFinished();
     slow->resume.release();

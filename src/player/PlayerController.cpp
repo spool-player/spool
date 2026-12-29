@@ -2562,18 +2562,17 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
             return playlistEditAnswered(false);
         failLoad(reason);
     };
-    // Qt documents about 2.5 s per interface for Windows automatic detection.
-    // Allow four interfaces plus five seconds for the script. Qt owns the
-    // blocking call, so expire only this load and detach its watcher.
+    // A blocked system lookup cannot be cancelled. Resume the original
+    // load without a proxy and ignore any answer that arrives afterwards.
     auto *deadline = new QTimer(this);
     deadline->setSingleShot(true);
     deadline->setTimerType(Qt::PreciseTimer);
-    connect(deadline, &QTimer::timeout, this, [deadline, current, reject] {
+    connect(deadline, &QTimer::timeout, this, [deadline, current, command, submit] {
         deadline->deleteLater();
         if (current())
-            reject(tr("Finding the system proxy took too long. Check your network and try again."));
+            submit(command);
     });
-    deadline->start(15000);
+    deadline->start(HomeNetwork::proxyWaitMs);
     HomeNetwork::playbackProxy(url, deadline,
         [this, deadline, current, reject, command = std::move(command), submit = std::move(submit)](
             const QNetworkProxy& proxy) mutable {

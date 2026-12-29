@@ -178,10 +178,6 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
         return {};
     // Only complete, translated player sentences can pass the credential filter.
     if (text
-        == QCoreApplication::translate(
-            "Spool::PlayerController", "Finding the system proxy took too long. Check your network and try again."))
-        return text;
-    if (text
             == QCoreApplication::translate(
                 "Spool::PlayerController", "Playback needs an HTTP or SOCKS5 proxy that does not require a password.")
         || text

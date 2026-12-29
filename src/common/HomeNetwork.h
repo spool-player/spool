@@ -25,6 +25,9 @@ enum class Place { Elsewhere, Home, Unknown };
 QFuture<Place> locate(const QUrl& url);
 // PAC rules can depend on the whole URL. The player and the home-network
 // check share the answer, including while the system is still finding it.
+// One Windows automatic detection attempt (~2.5 s per interface), plus
+// a little time for the script before trying the film directly.
+inline constexpr int proxyWaitMs = 3000;
 bool environmentProxy(const QUrl& url);
 void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetworkProxy)> found);
 void networkChanged();

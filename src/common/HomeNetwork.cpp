@@ -125,7 +125,11 @@ static QFuture<ProxyDecision> proxyFor(const QUrl& url)
 
 void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetworkProxy)> found)
 {
-    if (environmentProxy(url))
+    // Qt always bypasses these hosts, but only after taking its global
+    // proxy lock. Other private addresses can still have explicit PAC rules.
+    const auto host = url.host();
+    if (environmentProxy(url) || host == QLatin1String("localhost") || host.startsWith(QLatin1String("localhost."))
+        || QHostAddress(host).isLoopback())
         return found(QNetworkProxy::NoProxy);
     QMutexLocker locker(&mutex);
     const auto revision = network;

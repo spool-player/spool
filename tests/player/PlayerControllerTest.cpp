@@ -150,6 +150,16 @@ namespace {
 } // namespace
 
 struct PlayerControllerTestAccess {
+    static void stalledProxy(PlayerController& player, const QUrl& url)
+    {
+        const QByteArrayList command { "loadfile", url.toEncoded(), "replace" };
+        QByteArrayList submitted;
+        player.routeLoad(command, [&](QByteArrayList load) { submitted = std::move(load); });
+        SpoolTests::require(
+            SpoolTests::waitForCondition([&] { return !submitted.isEmpty(); }, 6000) && submitted == command,
+            "a stalled proxy lookup submits the film unchanged for direct playback");
+    }
+
     static void retryVerifiedFilm(PlayerController& player)
     {
         player.teardownMpv(MpvCore::Retirement::Replace);
@@ -2499,13 +2509,12 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
     routes->proxy.setUser(QStringLiteral("private"));
     HomeNetwork::networkChanged();
     routes->slow = true;
-    failure.clear();
-    player.play(session);
-    waitUntil([&] { return !failure.isEmpty(); }, "a stalled proxy lookup has a deadline");
+    player.playLocalFiles({ QUrl(audioSession(directory, QStringLiteral("waiting"), 10).url) });
+    waitUntil([&] { return player.fileLoaded(); }, "a local film opens before the stalled lookup");
+    PlayerControllerTestAccess::stalledProxy(player, routes->film);
     routes->resume.release();
     waitUntil([&] { return routes->queries == 6; }, "the late proxy answer has returned");
-    const auto message = UserErrorFormatter::format(failure, UserErrorFormatter::Context::Playback);
-    require(message.contains("proxy") && message.contains("too long"), "the viewer learns the proxy lookup timed out");
+    require(player.fileLoaded() && failure.isEmpty(), "a late proxy refusal leaves the film playing");
     player.stop();
     const auto endpoint = QByteArrayLiteral("http://127.0.0.1:") + QByteArray::number(proxy.server.serverPort());
     qputenv("http_proxy", endpoint);

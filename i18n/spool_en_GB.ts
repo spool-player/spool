@@ -798,10 +798,6 @@
         <translation>The media server’s certificate could not be verified.</translation>
     </message>
     <message>
-        <source>Finding the system proxy took too long. Check your network and try again.</source>
-        <translation>Finding the system proxy took too long. Check your network and try again.</translation>
-    </message>
-    <message>
         <source>Playback needs an HTTP or SOCKS5 proxy that does not require a password.</source>
         <translation>Playback needs an HTTP or SOCKS5 proxy that does not require a password.</translation>
     </message>
