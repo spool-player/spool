@@ -176,6 +176,14 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
     const QString text = detail.trimmed();
     if (text.isEmpty())
         return {};
+    // Only complete, translated player sentences can pass the credential filter.
+    if (text
+            == QCoreApplication::translate(
+                "Spool::PlayerController", "Playback needs an HTTP proxy that does not require a password.")
+        || text
+            == QCoreApplication::translate("Spool::PlayerController",
+                "The film could not open through the system proxy. Check whether it requires a password."))
+        return text;
     const Family family = classify(text);
     if (context == Context::Download) {
         if (const QString sentence = downloadSentence(text, family); !sentence.isEmpty())
