@@ -156,7 +156,13 @@ quint64 PlaybackReporter::stop(
     details.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     details.transition = transition;
     m_stopTails.insert(report->session.itemId, report);
-    noteReached(report, positionTicks);
+    // A listen is dated at the end. No progress checkpoint or second
+    // notification on acknowledgement is needed for a song.
+    if (report->session.itemType == u"Audio" && watched && !report->stopFailed && !report->session.live)
+        emit reached({ report->session.itemId, details.deviceAtMs, 0, report->session.runtimeTicks, true },
+            report->kept ? report->id : 0, details.deviceAtMs);
+    else
+        noteReached(report, positionTicks);
     m_startRetryTimer.stop();
     m_progressRetryTimer.stop();
     m_progressPending = false;

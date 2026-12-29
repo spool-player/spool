@@ -136,7 +136,7 @@ private:
                        .toJson(QJsonDocument::Compact);
         } else if (what == "item") {
             const Item item = items.value(id);
-            QJsonObject row { { "id", id }, { "title", "Film " + id }, { "type", "Movie" },
+            QJsonObject row { { "id", id }, { "title", "Film " + id }, { "type", id == "song" ? "Audio" : "Movie" },
                 { "runtimeTicks", QString::number(runtime) }, { "played", item.played },
                 { "resumeTicks", QString::number(item.position) } };
             if (item.playedAtMs && item.dated)
@@ -1066,6 +1066,36 @@ void sharedPlay()
         "the other window sends it neither during the call nor afterwards");
     require(settled == QStringList { first.id("shared"), first.id("next") },
         "the first window releases both plays for a library refresh");
+}
+
+void anotherListen()
+{
+    QTemporaryDir directory;
+    Server server;
+    const QString origin = SourceHub::scoped("fixture", "song");
+    download(directory, { { origin } }, "Audio");
+    Run run(directory, server);
+    const QString id = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
+    const auto song = QCoro::waitFor(run.hub->fetchItemDetails(id));
+    const auto session = QCoro::waitFor(run.hub->playback()->resolvePlayback(song, false));
+    server.items["song"] = { 0, true, now() - kMinuteMs };
+    auto *reporter = run.player->reporter();
+    qint64 played = 0;
+    QObject::connect(
+        reporter, &PlaybackReporter::reached, reporter, [&](const PastPlay& play) { played = play.deviceAtMs; });
+    run.outbox().setHeld(true);
+    reporter->start(session, 1, 100, false);
+    reporter->reportProgress(30 * kSecond, false, 1, 100, false);
+    require(run.waiting().isEmpty(), "a song leaves no checkpoint");
+    reporter->stop(60 * kSecond, false, 1, true);
+    waitUntil(
+        [&] { return run.waiting() == QStringList { "song" }; }, "a finished downloaded song waits for its source");
+    require(played > 0, "the listen has a date");
+    run.outbox().setHeld(false);
+    run.backUntil([&] { return run.waiting().isEmpty(); }, "the song settles");
+    require(server.dates["played:song"] == QList<QString> { QString::number(played) }
+            && server.writes == QStringList { "played:song" },
+        "a song heard before gets another dated play with no position");
 }
 
 void newerStays()
@@ -2076,6 +2106,7 @@ void playOutboxHistory(QGuiApplication&)
     refusedReads(false);
     datedPlays();
     sharedPlay();
+    anotherListen();
     newerStays();
     wrongClocks();
     errorKinds();

@@ -542,13 +542,20 @@ void reachedPositions()
     auto channel = film;
     channel.live = true;
     auto song = film;
-    song.itemType.clear();
+    song.itemType = QStringLiteral("Audio");
     for (const auto& other : { channel, song }) {
         reporter.start(other, 1, 100, false);
         reporter.stop(50 * second, false);
         source.release(source.calls.size() - 1);
     }
     require(reached.empty(), "a channel or a song has no place to keep");
+    reporter.start(song, 1, 100, false);
+    reporter.stop(99 * second, false, 1, true);
+    const auto finished = QDateTime::currentMSecsSinceEpoch();
+    source.release(source.calls.size() - 1);
+    require(reached.size() == 1 && reached.front().first.played && !reached.front().first.positionTicks
+            && reached.front().first.deviceAtMs > 0 && reached.front().first.deviceAtMs <= finished,
+        "a finished song leaves one dated play and no checkpoint");
 }
 
 void retryOrdering()
