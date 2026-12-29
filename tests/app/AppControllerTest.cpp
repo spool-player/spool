@@ -988,7 +988,7 @@ void movieDetailsPrepareOnlyKnownUnmeteredMedia()
     QTcpServer origin;
     require(origin.listen(QHostAddress::LocalHost), "the movie server listens");
     const QUrl address(QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort()));
-    Fixture f(true, false, address.toString());
+    Fixture f(Fixture::Install::Private, true, false, address.toString());
     QList<QUrl> wanted;
     QObject::connect(f.hub->playback(), &PlaybackSource::mediaOriginWanted, f.app.get(),
         [&](const QUrl& url, const QString&) { wanted.append(url); });
@@ -1014,7 +1014,7 @@ void removedAccountGetsNoEarlyConnection()
     QTcpServer origin;
     require(origin.listen(QHostAddress::LocalHost), "the movie server listens");
     const QUrl address(QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort()));
-    Fixture f(true, false, address.toString());
+    Fixture f(Fixture::Install::Private, true, false, address.toString());
     f.registry->rememberPlaybackOrigin(f.account, address);
     // The builds wait for their thread until the test lets them go.
     auto& threads = MpvCore::threads();
@@ -1035,7 +1035,7 @@ void removedAccountGetsNoEarlyConnection()
 void movieDetailsPrepareOnlyForThisScreen()
 {
     const QUrl address(QStringLiteral("http://127.0.0.1:9"));
-    Fixture f(true, false, address.toString());
+    Fixture f(Fixture::Install::Private, true, false, address.toString());
     f.registry->rememberPlaybackOrigin(f.account, address);
     int wanted = 0;
     QObject::connect(f.hub->playback(), &PlaybackSource::mediaOriginWanted, f.app.get(),
