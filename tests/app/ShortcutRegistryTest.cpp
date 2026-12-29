@@ -66,8 +66,12 @@ SPOOL_TEST_MAIN("shortcut-registry")
         "remote play/pause toggles playback");
     const auto play = registry.action(Registry::Playback, Qt::Key_MediaPlay);
     const auto pause = registry.action(Registry::Playback, Qt::Key_MediaPause);
-    require(play == Registry::Play && pause == Registry::Pause
-            && registry.action(Registry::Playback, Qt::Key_Play) == play
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    require(play == Registry::TogglePlayback, "XKB maps Play/Pause to MediaPlay");
+#else
+    require(play == Registry::Play, "dedicated play key");
+#endif
+    require(pause == Registry::Pause && registry.action(Registry::Playback, Qt::Key_Play) == Registry::Play
             && registry.action(Registry::Playback, Qt::Key_Pause) == pause,
         "dedicated play and pause keys are distinct from the toggle");
     require(registry.action(Registry::Playback, Qt::Key_MediaStop) == Registry::Stop
