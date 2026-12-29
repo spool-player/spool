@@ -2506,7 +2506,7 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
     m_levelling = MpvOptionProfile::levelling(
         m_volumeLevelling, m_mediaKind == QLatin1String("audio"), session.albumInOrder, session.loudness);
-    if (!m_levelling.replaygain.isEmpty()) {
+    if (m_levelling.source != MpvOptionProfile::Levelling::Off) {
         if (!loadFileOptions.isEmpty())
             loadFileOptions += ',';
         loadFileOptions += m_levelling.options();
@@ -2632,7 +2632,7 @@ void PlayerController::loadLocalFiles(const QList<LocalFile>& files, std::option
         startSeconds = 0;
         const bool audio = namesAudio(entry.lent ? entry.lent.name : looseTitle(url));
         const auto level = MpvOptionProfile::levelling(m_volumeLevelling, audio, false, {});
-        if (!level.replaygain.isEmpty())
+        if (level.source != MpvOptionProfile::Levelling::Off)
             options.append(level.options());
         QByteArrayList command { playlist ? "loadlist" : "loadfile", path, "append" };
         if (!options.isEmpty())
@@ -3469,6 +3469,14 @@ void PlayerController::applyParsedTracks(ParsedPlaybackTracks tracks)
     PlaybackTrackParser::addSourceStreams(tracks, m_session);
     m_tracks.applyParsedTracks(tracks);
     m_replayGain = tracks.replayGain;
+    if (m_localPlaylist)
+        m_levelling
+            = MpvOptionProfile::levelling(m_volumeLevelling, !tracks.hasVideo && !tracks.audioIds.isEmpty(), false, {});
+    if (m_levelling.source == MpvOptionProfile::Levelling::Tags) {
+        const auto tags = MpvOptionProfile::levelling(true, true, m_levelling.album, m_replayGain);
+        if (auto *handle = m_mpvLifecycle.handle())
+            setAsyncMpvDoubleProperty(handle, "volume-gain", tags.gainDb);
+    }
     m_imageSubtitle = tracks.imageSubtitle;
     m_anyImageSubtitle = tracks.anyImageSubtitle;
     if (selectedSubtitleIndex() <= 0 && secondarySubtitleIndex() > 0)
@@ -4020,10 +4028,10 @@ void PlayerController::setAlsaBufferMs(int milliseconds)
 
 QString PlayerController::levellingInfo() const
 {
-    if (m_levelling.replaygain.isEmpty())
+    if (m_levelling.source == MpvOptionProfile::Levelling::Off)
         return {};
     const bool album = m_levelling.album;
-    if (m_levelling.replaygain == "no")
+    if (m_levelling.source == MpvOptionProfile::Levelling::Server)
         return (album ? tr("%1 dB (album, server)") : tr("%1 dB (track, server)")).arg(m_levelling.gainDb, 0, 'f', 1);
     if (!m_replayGain.trackGainDb)
         return {};

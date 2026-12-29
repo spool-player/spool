@@ -399,12 +399,23 @@ SPOOL_TEST_MAIN("mpv-option-profile")
         levels.trackPeak = 0.5;
         require(
             options(true, true, false).startsWith("replaygain=no,volume-gain=6.020"), "a linear peak limits the gain");
+        levels.trackGainDb = 60;
+        levels.trackPeak = 0.00001;
+        require(
+            Profile::levelling(true, true, false, levels).gainDb == 12, "tiny peaks cannot authorize extreme boosts");
+        levels.trackPeak = 0;
+        require(Profile::levelling(true, true, false, levels).gainDb == 6, "zero peak gives no extra headroom");
+        levels.trackPeak = qInf();
+        require(Profile::levelling(true, true, false, levels).gainDb == 6, "ignore infinite peak");
+        levels.trackGainDb = qQNaN();
+        require(Profile::levelling(true, true, false, levels).gainDb == 0, "ignore nonfinite gain");
         levels.albumGainDb.reset();
         levels.trackGainDb = 0;
         require(options(true, true, true) == "replaygain=no,volume-gain=0", "zero server gain overrides tags");
         levels.trackGainDb.reset();
-        require(options(true, true, false) == "replaygain=track,volume-gain=0"
-                && options(true, true, true) == "replaygain=album,volume-gain=0",
+        require(options(true, true, false) == "replaygain=no,volume-gain=0"
+                && Profile::levelling(true, true, true, levels).source == Profile::Levelling::Tags
+                && Profile::levelling(true, true, true, levels).album,
             "read tags only without server gain");
     }
     {

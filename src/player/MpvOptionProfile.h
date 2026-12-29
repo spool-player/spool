@@ -104,7 +104,7 @@ public:
     static bool isHdrOutput(bool starfishOutput, bool hdrInput, const QByteArray& targetTransfer);
     static QByteArray preloadedSubtitleStreams(const PlaybackSession& session, const QString& preferredLanguage);
     struct Levelling {
-        QByteArray replaygain;
+        enum Source { Off, Server, Tags } source = Off;
         double gainDb = 0;
         bool album = false;
         QByteArray options() const;

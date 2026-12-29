@@ -402,9 +402,10 @@ MpvOptionProfile::NetworkProfile MpvOptionProfile::networkProfile(Platform platf
 
 QByteArray MpvOptionProfile::Levelling::options() const
 {
-    if (replaygain.isEmpty())
+    if (source == Off)
         return {};
-    return "replaygain=" + replaygain + ",volume-gain=" + QByteArray::number(gainDb);
+    // mpv would otherwise apply unbounded file tags before we see the track list.
+    return "replaygain=no,volume-gain=" + QByteArray::number(gainDb);
 }
 
 MpvOptionProfile::Levelling MpvOptionProfile::levelling(
@@ -417,10 +418,14 @@ MpvOptionProfile::Levelling MpvOptionProfile::levelling(
     const bool album = albumInOrder && levels.albumGainDb.has_value();
     const auto gain = album ? levels.albumGainDb : levels.trackGainDb;
     if (!gain)
-        return { albumInOrder ? "album" : "track", 0, albumInOrder };
+        return { Levelling::Tags, 0, albumInOrder };
+    if (!std::isfinite(*gain))
+        return { Levelling::Server, 0, album };
     const auto peak = album ? levels.albumPeak : levels.trackPeak;
-    const double limit = peak && *peak > 0 ? -20 * std::log10(*peak) : 6;
-    return { "no", std::min(*gain, limit), album };
+    // Match mpv's default volume-gain-max even when a tiny peak claims
+    // there is more headroom. Keep the existing no-peak allowance.
+    const double limit = peak && std::isfinite(*peak) && *peak > 0 ? std::min(12., -20 * std::log10(*peak)) : 6.;
+    return { Levelling::Server, std::max(-96., std::min(*gain, limit)), album };
 }
 
 QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
