@@ -2177,7 +2177,7 @@ void PlayerController::playSession(
     if (m_sessionActive && !m_localPlaylist) {
         const auto previous = m_session;
         const qint64 position = playbackPositionTicks(m_positionTracker.confirmedPosition());
-        const bool watched = !previous.live && watchedOnStop(!continuing && landed, false);
+        const bool watched = !previous.live && !session.switchingSource && watchedOnStop(!continuing && landed, false);
         emitPlaybackCheckpoint(position, watched);
         const QString transition = continuing ? QStringLiteral("restart")
             : session.autoAdvance             ? QStringLiteral("advance")

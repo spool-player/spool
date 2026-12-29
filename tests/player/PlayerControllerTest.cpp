@@ -2065,6 +2065,14 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     itemState.setPlayed(item.id, false);
 
     startAt(player, 19.0);
+    auto copy = audioSession(directory, QStringLiteral("another-copy"), 20);
+    copy.switchingSource = true;
+    player.play(copy, true);
+    require(!watched && !details().played, "switching copies in the credits continues the same viewing");
+    player.stop();
+    player.teardownMpv();
+
+    startAt(player, 19.0);
     watched = false;
     player.play(audioSession(directory, QStringLiteral("following"), 20), true);
     require(watched && !reachedEnd && !autoAdvanceAllowed, "Next in the credits marks the old title without EOF");
