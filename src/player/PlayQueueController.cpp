@@ -958,7 +958,7 @@ bool PlayQueueController::hasPlaylistItems() const
 
 MovieItem PlayQueueController::nextUnplayedEpisode(const MovieItem& episode) const
 {
-    if (episode.seriesId.isEmpty())
+    if (episode.seriesId.isEmpty() || episode.seasonNumber == 0)
         return {};
     const MovieItem *successor = nullptr;
     const auto completedOrder = std::pair(episode.seasonNumber, effectiveEpisodeEnd(episode));
