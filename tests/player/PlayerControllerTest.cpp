@@ -8,6 +8,7 @@
 #include "app/SettingsController.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
+#include "common/DriveTask.h"
 #include "common/HomeNetwork.h"
 #include "common/TlsTrust.h"
 #include "common/UserErrorFormatter.h"
@@ -150,6 +151,15 @@ namespace {
 } // namespace
 
 struct PlayerControllerTestAccess {
+    static void folderScan(NativeAppWindow& window, const QString& path)
+    {
+        PlayerController player(&window, nullptr, nullptr, {});
+        const auto before = Async::driveThreads.size();
+        player.routeLoad({ "loadfile", path.toUtf8(), "replace" }, [](QByteArrayList) { });
+        SpoolTests::require(Async::driveThreads.size() == before + 1,
+            "a subtitle folder scan uses a drive thread so a dead mount cannot hold the global pool at exit");
+    }
+
     static void stalledProxy(PlayerController& player, const QUrl& url)
     {
         const QByteArrayList command { "loadfile", url.toEncoded(), "replace" };
@@ -5800,6 +5810,7 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+    PlayerControllerTestAccess::folderScan(window, directory.filePath("film.mkv"));
     untrustedFilm(directory.path(), window);
     PlayerControllerTestAccess::interruptedAudio(window);
     PlayerControllerTestAccess::androidVideoFocus(window);

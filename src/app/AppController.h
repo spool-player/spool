@@ -548,6 +548,7 @@ private:
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
     bool restorePreviousQuality();
+    void advanceBeyondQueue();
     // Whether the end of the playing item may move the queue on, and whether
     // it will, to an item already in the queue.
     bool mayAdvanceAtEnd(bool autoAdvanceAllowed) const;
@@ -719,6 +720,7 @@ private:
     std::optional<bool> m_listInGroup;
     struct PendingListStep {
         PlayAttempt::Asker asker;
+        bool local;
         bool afterEnd;
     };
     std::optional<PendingListStep> m_listStep;

@@ -1064,6 +1064,12 @@ SPOOL_TEST_MAIN("play-queue-controller")
     require(!episodicQueue.get(3).value(QStringLiteral("played")).toBool()
             && episodicQueue.nextUnplayedEpisode(completed).id == successor.id,
         "mark unwatched must restore queue successor eligibility without stale progress");
+    MovieItem extra = successor;
+    extra.id = QStringLiteral("0123abcd:extra");
+    extra.seasonNumber = -1;
+    require(episodicQueue.playNow({ laterSeason, extra }, 0)
+            && episodicQueue.nextUnplayedEpisode(laterSeason).id == extra.id,
+        "an unknown season follows the numbered seasons");
     MovieItem unavailable = successor;
     unavailable.id = QStringLiteral("0123abcd:missing");
     unavailable.itemType = QStringLiteral("Series");

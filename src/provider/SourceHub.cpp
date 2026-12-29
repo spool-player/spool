@@ -32,6 +32,14 @@ namespace {
         return ProviderRegistry::accountScope(accountId);
     }
 
+    void orderSeasons(std::vector<MovieItem>& items)
+    {
+        // Preserve the source's order within each run.
+        auto extras = std::stable_partition(
+            items.begin(), items.end(), [](const MovieItem& item) { return item.seasonNumber > 0; });
+        std::stable_partition(extras, items.end(), [](const MovieItem& item) { return item.seasonNumber < 0; });
+    }
+
     // Round-robin, so every account is represented near the top of a row.
     std::vector<MovieItem> interleave(std::vector<std::vector<MovieItem>> lists, int limit)
     {
@@ -1661,10 +1669,23 @@ void SourceHub::setPlaybackQueue(std::vector<ReportingQueueEntry> items, int ind
     }
     // Sources can repeat the snapshot on every progress report. Bound it after
     // splitting by account, keeping the current occurrence inside the window.
-    constexpr int limit = 200;
+    constexpr int limit = 1000;
+    constexpr int margin = 100;
+    constexpr int minShift = 250;
     for (auto it = m_accountQueueRows.cbegin(); it != m_accountQueueRows.cend(); ++it) {
         const int current = m_queueIndexes.value(it.key(), -1);
-        const int first = std::clamp(current - limit / 2, 0, std::max(0, int(it->size()) - limit));
+        int& first = m_queueWindowStarts[it.key()];
+        if (it->size() <= limit || first >= it->size())
+            first = 0;
+        if (current >= 0
+            && ((first > 0 && current < first + margin)
+                || (first + limit < it->size() && current >= first + limit - margin))) {
+            // Recenter in one jump. Near the ends allow a shorter last window
+            // and avoid leaving a tiny step back to the beginning.
+            first = current - limit / 2;
+            if (first < minShift)
+                first = 0;
+        }
         if (current >= 0)
             m_queueIndexes[it.key()] = current - first;
         const auto rows = it->mid(first, limit);
@@ -2132,6 +2153,7 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchSeasons(QString seriesId, QS
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
     auto items = co_await provider->catalog()->fetchSeasons(rawId(seriesId), std::move(scope));
+    orderSeasons(items);
     co_return guard ? scopedItems(std::move(items), account, read) : std::vector<MovieItem> {};
 }
 
@@ -2144,7 +2166,7 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchEpisodes(QString seriesId, Q
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
     auto items = co_await provider->catalog()->fetchEpisodes(rawId(seriesId), rawId(seasonId), std::move(scope));
-    std::stable_partition(items.begin(), items.end(), [](const MovieItem& item) { return item.seasonNumber != 0; });
+    orderSeasons(items);
     co_return guard ? scopedRows(std::move(items), account, read) : std::vector<MovieItem> {};
 }
 

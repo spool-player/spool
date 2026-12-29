@@ -318,6 +318,13 @@ public:
         guest2.seriesName = QStringLiteral("Guest Show");
         guest2.seasonNumber = 2;
         guest2.episodeNumber = 2;
+        for (int season : { -1, 0 }) {
+            MovieItem extra = guest2;
+            extra.id = QStringLiteral("extra-%1").arg(season);
+            extra.seasonId.clear();
+            extra.seasonNumber = season;
+            credits.items.push_back(std::move(extra));
+        }
         credits.items.push_back(std::move(guest2));
 
         for (int i = 1; i <= 3; ++i) {
@@ -797,7 +804,7 @@ SPOOL_TEST_MAIN("content-model-controller")
 
     require(waitForPersonRows(controller, 1000), "person credits did not finish loading");
     const QVariantList personRows = controller.personItemRows();
-    require(personRows.size() == 3, "person credits did not produce movies, shows, and guest-season rows");
+    require(personRows.size() == 5, "person credits did not produce movies, shows, and guest-season rows");
     require(personRows.at(0).toMap().value(QStringLiteral("title")).toString() == QStringLiteral("Movies"),
         "person credits did not prioritize movies");
     auto *personMovies
@@ -812,6 +819,9 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(
         personRows.at(2).toMap().value(QStringLiteral("title")).toString() == QStringLiteral("Guest Show · Season 2"),
         "guest episode credits were not grouped by show and season");
+    require(personRows.at(3).toMap().value("title") == "Guest Show · Episodes"
+            && personRows.at(4).toMap().value("title") == "Guest Show · Specials",
+        "unnumbered guest episodes follow numbered seasons and precede specials");
     require(guestSeason && guestSeason->rowCount() == 2, "guest season did not retain its matching episodes");
 
     PagedMovieItems playlistPage;

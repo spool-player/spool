@@ -453,6 +453,13 @@ SPOOL_TEST_MAIN("download-manager")
                 == windowsMediaPath("Z:/Movies", "//?/UNC/host/share/Movies").key,
             "mapped aliases compare by case and separators");
         require(windowsMediaPath("Z:/Missing", {}).path == "Z:/Missing", "retain the Qt spelling if resolution fails");
+        MovieItem episode;
+        episode.itemType = "Episode";
+        episode.seriesName = "Show";
+        episode.episodeNumber = 5;
+        episode.title = "Rain";
+        require(DownloadName::parts(episode, {}, 0) == QStringList { "Shows", "Show", "Show E05 Rain" },
+            "an unknown season adds neither a folder nor a season code");
         MovieItem movie;
         movie.title = QString(68, QLatin1Char('t'));
         movie.year = 2026;

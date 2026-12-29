@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #endif
 #include <QStandardPaths>
+#include <QTimeZone>
 #include <QUrl>
 #ifdef Q_OS_WIN
 #include <QWinEventNotifier>
@@ -728,6 +729,7 @@ void LocalProvider::updateGroups()
 void LocalProvider::restoreState(MovieItem& item, const QJsonObject& state)
 {
     item.resumeTicks = state.value(QStringLiteral("resumeTicks")).toString().toLongLong();
+    item.datePlayed = state.value(QStringLiteral("datePlayed")).toString();
     item.played = state.value(QStringLiteral("played")).toBool();
     item.favorite = state.value(QStringLiteral("favorite")).toBool();
     item.playCount = state.value(QStringLiteral("playCount")).toInt();
@@ -739,8 +741,8 @@ void LocalProvider::persistState(const Record& record)
         return;
     const auto stateOf = [](const MovieItem& item) {
         return QJsonObject { { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) },
-            { QStringLiteral("played"), item.played }, { QStringLiteral("favorite"), item.favorite },
-            { QStringLiteral("playCount"), item.playCount } };
+            { QStringLiteral("datePlayed"), item.datePlayed }, { QStringLiteral("played"), item.played },
+            { QStringLiteral("favorite"), item.favorite }, { QStringLiteral("playCount"), item.playCount } };
     };
     const auto& item = record.item;
     MovieItem before;
@@ -1183,10 +1185,8 @@ std::vector<const LocalProvider::Record *> LocalProvider::children(const QString
     }
     // Specials come after the seasons. What has no number stays in order of title.
     std::stable_sort(rows.begin(), rows.end(), [](const Record *a, const Record *b) {
-        const auto key = [](const MovieItem& item) {
-            return std::tuple(
-                item.seasonNumber == 0 && !item.seasonId.isEmpty(), item.seasonNumber, item.episodeNumber);
-        };
+        const auto key
+            = [](const MovieItem& item) { return std::pair(seasonOrder(item.seasonNumber), item.episodeNumber); };
         return key(a->item) < key(b->item);
     });
     return rows;
@@ -1422,15 +1422,18 @@ QCoro::Task<void> LocalProvider::setItemFavorite(QString itemId, bool favorite)
     co_return;
 }
 
-QCoro::Task<void> LocalProvider::setItemPlayed(QString itemId, bool played, qint64)
+QCoro::Task<void> LocalProvider::setItemPlayed(QString itemId, bool played, qint64 deviceAtMs)
 {
     if (itemId.isEmpty())
         co_return;
+    const auto viewed
+        = deviceAtMs > 0 ? QDateTime::fromMSecsSinceEpoch(deviceAtMs, QTimeZone::UTC) : QDateTime::currentDateTimeUtc();
     // A series, season or album stands for what is in it.
     for (Record& entry : m_records) {
         if (entry.path.isEmpty()
             || (entry.item.id != itemId && entry.parentId != itemId && entry.item.seriesId != itemId))
             continue;
+        entry.item.datePlayed = played ? viewed.toString(Qt::ISODateWithMs) : QString();
         entry.item.played = played;
         if (played) {
             entry.item.resumeTicks = 0;
@@ -1445,7 +1448,10 @@ QCoro::Task<void> LocalProvider::setItemPlayed(QString itemId, bool played, qint
 QCoro::Task<void> LocalProvider::setItemPlaybackPosition(QString itemId, qint64 positionTicks)
 {
     if (Record *entry = record(itemId)) {
-        entry->item.resumeTicks = std::max<qint64>(0, positionTicks);
+        positionTicks = std::max<qint64>(0, positionTicks);
+        if (positionTicks != entry->item.resumeTicks && positionTicks > 0)
+            entry->item.datePlayed = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+        entry->item.resumeTicks = positionTicks;
         persistState(*entry);
     }
     co_return;

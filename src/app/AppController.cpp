@@ -31,6 +31,7 @@
 #include "UserItemStateController.h"
 
 #include <QCoreApplication>
+#include <QCoroTimer>
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
@@ -1379,9 +1380,18 @@ void AppController::playList(const std::vector<MovieItem>& items, int start, boo
         generation,
         [this] {
             m_listInGroup.reset();
-            if (m_listStep && m_listStep->afterEnd)
-                setPlaybackTransition(false);
-            m_listStep.reset();
+            const auto step = std::exchange(m_listStep, {});
+            if (!step)
+                return;
+            if (step->afterEnd) {
+                advanceBeyondQueue();
+                return;
+            }
+            const auto current = m_playQueue->currentItem();
+            if (current.itemType == QStringLiteral("Episode") && !current.seriesId.isEmpty())
+                playAdjacentEpisode(1, step->local, step->asker);
+            else
+                showToast(tr("End of queue."));
         },
         [this](const std::exception_ptr&) { cancelListPages(); }, "queue pages");
 }
@@ -1404,6 +1414,11 @@ QCoro::Task<void> AppController::loadListPages(
         }
         PagedMovieItems page;
         for (int attempt = 0; attempt < 2; ++attempt) {
+            if (attempt > 0) {
+                co_await QCoro::sleepFor(std::chrono::seconds(2));
+                if (!guard || !m_listGeneration.isCurrent(generation))
+                    co_return;
+            }
             try {
                 page = co_await m_catalog->fetchBrowsePage(pages.descriptor, pages.offset,
                     std::min(kLibraryPageSize, limit - pages.offset), {}, pages.cursor, QueueScope);
@@ -1688,7 +1703,7 @@ void AppController::stepPlaybackQueue(int direction, bool local, PlayAttempt::As
             { { QStringLiteral("action"), next ? QStringLiteral("next") : QStringLiteral("previous") } });
     } else if (!(next ? m_playQueue->canGoNext() : m_playQueue->canGoPrevious())) {
         if (next && m_listInGroup == false)
-            m_listStep = PendingListStep { asker, false };
+            m_listStep = PendingListStep { asker, local, false };
         else
             playAdjacentEpisode(next ? 1 : -1, local, asker);
     } else if (inGroup()) {
@@ -3590,14 +3605,22 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
     if (continueQueue) {
         playQueueStep(repeatCurrent, !repeatCurrent, true);
     } else if (m_listInGroup == false) {
-        m_listStep = PendingListStep { PlayAttempt::Asker::Queue, true };
+        m_listStep = PendingListStep { PlayAttempt::Asker::Queue, true, true };
         setPlaybackTransition(true);
-    } else if (beginAttempt({ .asker = PlayAttempt::Asker::Queue,
-                   .itemId = itemId,
-                   .local = true,
-                   .autoAdvance = true,
-                   .afterEnd = true,
-                   .run = [this, ended = m_activePlaybackItem] { playEpisodeWithContext(ended, 1); } })) {
+    } else {
+        advanceBeyondQueue();
+    }
+}
+
+void AppController::advanceBeyondQueue()
+{
+    const QString itemId = m_activePlaybackItem.id;
+    if (beginAttempt({ .asker = PlayAttempt::Asker::Queue,
+            .itemId = itemId,
+            .local = true,
+            .autoAdvance = true,
+            .afterEnd = true,
+            .run = [this, ended = m_activePlaybackItem] { playEpisodeWithContext(ended, 1); } })) {
         setPlaybackTransition(true);
         m_playQueue->enqueueEpisodeSuccessors(m_activePlaybackItem, asking(m_provider->accountOf(itemId)));
     }
