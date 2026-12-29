@@ -160,7 +160,7 @@ TestCase {
         verify(!overlayDouble.scrubbing)
     }
 
-    function test_chapterTitleFollowsHoverAndExactBoundary() {
+    function test_hoverLeavesPlaybackTimeAndChapterAlone() {
         playerDouble.chapters = [
                     {
                         title: "Opening",
@@ -180,8 +180,8 @@ TestCase {
         compare(title.text, "Opening")
 
         mouseMove(seekBar, 300, 5)
-        compare(timestamp.text, "60")
-        compare(title.text, "Act II")
+        compare(timestamp.text, "30")
+        compare(title.text, "Opening")
         verify(title.visible)
         compare(previewLabel.text, "60")
         compare(overlayDouble.committedSeconds, -1)
@@ -229,12 +229,15 @@ TestCase {
         const title = findChild(seekBar, "seekChapterTitle")
         verify(!title.visible)
         mouseMove(seekBar, 450, 5)
-        compare(title.text, "Act II")
-        verify(title.visible)
-        verify(!preview.visible)
+        verify(!title.visible)
+        const bubble = findChild(preview, "trickplayCaptionPill")
+        tryVerify(() => bubble.visible)
+        verify(bubble.mapToItem(preview, 0, 0).x > preview.width / 2)
 
         playerDouble.chapters = []
         verify(!title.visible)
         compare(findChild(preview, "trickplayPositionLabel").text, "90")
+        mouseMove(testCase, 0, 0)
+        verify(!bubble.visible)
     }
 }

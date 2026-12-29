@@ -23,9 +23,7 @@ Item {
     readonly property bool hasLiveProgramme: liveMode && overlay.liveUntil.length > 0
     readonly property bool showElapsed: !hasLiveProgramme || overlay.canSeek
     readonly property double labelSeconds: !overlay ? position : overlay.scrubbing || overlay.remoteScrubbing
-                                                      ? overlay.scrubSeconds : overlay.timelineHovering
-                                                        && overlay.controlsReason !== "remote"
-                                                        ? overlay.timelineHoverSeconds : overlay.positionSeconds()
+                                                      ? overlay.scrubSeconds : overlay.positionSeconds()
     readonly property string chapterTitle: liveMode ? "" : ChapterNavigation.titleAt(hasPlayer ? overlay.player.chapters :
                                                                                                  [], labelSeconds)
     readonly property double ratio: {

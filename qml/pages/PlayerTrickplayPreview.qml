@@ -8,6 +8,8 @@ Item {
     objectName: "playerTrickplayPreview"
 
     required property var overlay
+    property Item timeline
+    readonly property bool thumbnail: ready && previewImage.ready
     readonly property var previewPlayer: overlay.hasPlayer ? overlay.player : null
     readonly property bool localHovering: overlay.timelineHovering && overlay.controlsReason !== "remote"
     readonly property bool active: previewPlayer !== null && overlay.controlsVisible
@@ -78,17 +80,19 @@ Item {
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.bottom: parent.bottom
-    anchors.bottomMargin: dp(200)
-    height: displayHeight
-    visible: active
+    anchors.bottomMargin: !thumbnail && timeline ? parent.height - timeline.mapToItem(parent, 0, 0).y : dp(200)
+    height: thumbnail ? displayHeight : captionPill.height + dp(8)
+    visible: active || (localHovering && overlay.controlsVisible && overlay.hasPlayer)
     z: 22
 
     Item {
-        visible: root.ready && previewImage.ready
-        readonly property real imageWidth: root.displayWidth
-        readonly property real imageHeight: root.displayHeight
-        x: Math.max(root.dp(52), Math.min(parent.width - imageWidth - root.dp(52), root.previewRatio * parent.width
-                                          - imageWidth / 2))
+        visible: root.thumbnail || root.localHovering
+        readonly property real imageWidth: root.thumbnail ? root.displayWidth : captionText.implicitWidth + root.dp(36)
+        readonly property real imageHeight: root.height
+        readonly property real center: root.timeline ? root.timeline.mapToItem(root, root.previewRatio
+                                                                               * root.timeline.width, 0).x :
+                                                       root.previewRatio * root.width
+        x: Math.max(0, Math.min(parent.width - imageWidth, center - imageWidth / 2))
         width: imageWidth
         height: imageHeight
 
@@ -99,7 +103,7 @@ Item {
             height: parent.imageHeight
             color: "transparent"
             border.color: Theme.borderStrong
-            border.width: 1
+            border.width: root.thumbnail ? 1 : 0
             radius: Theme.radiusLarge
             clip: true
 
