@@ -232,15 +232,15 @@ SPOOL_TEST_MAIN("playback-failure-policy")
         require(stall.update(235'000, true, 12.0, 12.0, 0), "fires 60 s after waking");
     }
 
-    // webOS (cache-pause=no): waiting with low buffer while position advances never fires;
-    // once position stands still, fires at 60 s.
+    // cache-pause=no: keep the cache end fixed so only the audio clock
+    // can restart the wait. Once it drains, small fluctuations do not count.
     {
         Stall stall;
         for (int s = 0; s <= 120; ++s)
-            require(!stall.update(s * 1000LL, true, 10.0 + s, 10.0 + s + 0.2, 0), "advancing position never fires");
+            require(!stall.update(s * 1000LL, true, s / 16.0, 7.5, 0), "62.5 ms per tick keeps playback alive");
         for (int s = 121; s < 180; ++s)
-            require(!stall.update(s * 1000LL, true, 130.0, 130.0, 0), "standstill under 60 s does not fire");
-        require(stall.update(180'000, true, 130.0, 130.0, 0), "standstill fires at 60 s");
+            require(!stall.update(s * 1000LL, true, 7.5 - (s % 2) / 32.0, 7.5, 0), "under 60 s does not fire");
+        require(stall.update(180'000, true, 7.5, 7.5, 0), "31.25 ms of jitter still fires at 60 s");
     }
 
     // Never: paused, background, live, or local (not waiting) resets the wait.
