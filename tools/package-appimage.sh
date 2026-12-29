@@ -422,12 +422,20 @@ ln -s "usr/share/applications/com.sachk.spool.desktop" "$APPDIR/com.sachk.spool.
 # uses ssh. secret-tool is part of the bundle and keeps its environment.
 install -Dm755 "$APP_ROOT/tools/lib/appimage-host-command.sh" "$APPDIR/usr/libexec/host-command"
 for command in xdg-open gdb ssh; do
-  ln -s ../libexec/host-command "$APPDIR/usr/bin/$command"
+  mkdir -p "$APPDIR/usr/libexec/$command"
+  ln -s ../host-command "$APPDIR/usr/libexec/$command/$command"
 done
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/usr/bin/env bash
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/usr/libexec/host-command"
+# An unconditional xdg-open wrapper prevents Qt trying other browsers when
+# the desktop has no xdg-open. Expose each wrapper only for an installed tool.
+for command in xdg-open gdb ssh; do
+  if type -P "$command" >/dev/null; then
+    PATH="$HERE/usr/libexec/$command:$PATH"
+  fi
+done
 export PATH="$HERE/usr/bin${PATH:+:$PATH}"
 if [[ -d /run/opengl-driver/lib ]]; then
   export LD_LIBRARY_PATH="$HERE/usr/lib:/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

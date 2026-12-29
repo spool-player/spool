@@ -5,7 +5,7 @@ appdir=$(realpath "${1:-build/appimage/AppDir}")
 tools=$(nix build --no-link --print-out-paths .#appimage-test-tools)
 work=$(mktemp -d)
 cd "$work"
-mkdir bin lib64 plugins
+mkdir bin lib64 plugins host
 # Give AppRun ordinary host tools, including a loader at the FHS path.
 for tool in bash env dirname readlink sort head; do
   cp -L "$(command -v "$tool")" "bin/$tool"
@@ -15,17 +15,17 @@ for tool in bash env dirname readlink sort head; do
 done
 cp "$(pkg-config --variable=libdir libpipewire-0.3)/alsa-lib/libasound_module_pcm_pipewire.so" plugins/
 cp "$tools/lib/alsa-lib/libasound_module_pcm_pulse.so" plugins/
-cat >bin/xdg-open <<'HOST'
+cat >host/xdg-open <<'HOST'
 #!/bin/bash
-[[ $PATH == /bin && $LD_LIBRARY_PATH == /viewer && $QT_PLUGIN_PATH == 'original path' &&
+[[ $PATH == /host:/bin && $LD_LIBRARY_PATH == /viewer && $QT_PLUGIN_PATH == 'original path' &&
    $QT_QPA_PLATFORM_PLUGIN_PATH == 'original path' && $QML2_IMPORT_PATH == 'original path' &&
    $QML_IMPORT_PATH == 'original path' && $SPA_PLUGIN_DIR == 'original path' &&
    $PIPEWIRE_MODULE_DIR == 'original path' && $PIPEWIRE_CONFIG_DIR == 'original path' &&
    ! -v SPOOL_ELF_LOADER && ! -v XLOCALEDIR && ! -v QT_QPA_PLATFORM ]]
 HOST
-chmod +x bin/xdg-open
-ln -s xdg-open bin/gdb
-ln -s xdg-open bin/ssh
+chmod +x host/xdg-open
+ln -s xdg-open host/gdb
+ln -s xdg-open host/ssh
 # A host manifest names a lib64 driver. Record discovery without using a GPU.
 cat >icd.c <<'C'
 #include <stdlib.h>
@@ -71,6 +71,12 @@ static void alsa_plugin(const char *name)
 }
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "missing")) {
+        execl("/bin/bash", "bash", "-c",
+            "for cmd in xdg-open gdb ssh; do "
+            "if type -P \"$cmd\"; then echo FAIL unexpected \"$cmd\"; exit 1; fi; done; echo PASS absent commands", NULL);
+        return 1;
+    }
     if (argc == 2 && !strcmp(argv[1], "xcb"))
         return !equal("QT_QPA_PLATFORM", "xcb");
     if (argc > 1) {
@@ -150,7 +156,7 @@ sandbox=("$tools/bin/bwrap" --unshare-all --die-with-parent --clearenv --proc /p
   --symlink /bin /usr/bin --ro-bind "$PWD/bin" /bin --ro-bind "$PWD/lib64" /lib64
   --ro-bind "$PWD/plugins" /usr/lib64/alsa-lib --dir /usr/lib64/vdpau
   --ro-bind "$(pkg-config --variable=prefix alsa)/share/alsa" /usr/share/alsa
-  --setenv PATH /bin --setenv HOME /tmp --setenv DISPLAY :99 --dir /tmp
+  --ro-bind "$PWD/host" /host --setenv PATH /host:/bin --setenv HOME /tmp --setenv DISPLAY :99 --dir /tmp
   --setenv XDG_DATA_HOME /tmp/data --setenv SPOOL_CREDENTIAL_STORE_DIR /tmp/store
   --setenv LD_LIBRARY_PATH /viewer)
 for key in QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH \
@@ -165,4 +171,5 @@ status=0
 timeout 15 "${sandbox[@]}" /app/AppRun || status=1
 timeout 15 "${sandbox[@]}" --symlink /nix/store/test-appimage-run-0-init /init "${overrides[@]}" /app/AppRun "${keys[@]}" || status=1
 timeout 15 "${sandbox[@]}" --symlink /nix/store/test-appimage-run-0-init /init /app/AppRun xcb || status=1
+timeout 15 "${sandbox[@]}" --setenv PATH /bin /app/AppRun missing || status=1
 exit "$status"
