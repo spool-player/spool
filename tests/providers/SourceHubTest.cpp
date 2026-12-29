@@ -1427,6 +1427,16 @@ SPOOL_TEST_MAIN("source-hub")
     const QVariantList afterRemoval = reports().last().toMap().value("queue").toMap().value("items").toList();
     require(afterRemoval.size() == 2 && afterRemoval.first().toMap().value("entryId").toString() == "opaque:first",
         "removing the second occurrence keeps the first occurrence of the same media ID");
+    std::vector<SourceHub::ReportingQueueEntry> longQueue;
+    for (int i = 0; i < 500; ++i)
+        longQueue.push_back({ song, QString::number(i), true });
+    hub.setPlaybackQueue(longQueue, 315);
+    progress();
+    const auto middle = reports().last().toMap();
+    const auto window = middle.value("queue").toMap().value("items").toList();
+    require(window.size() == 200 && middle.value("queueIndex").toInt() == 100
+            && window.at(100).toMap().value("entryId").toString() == "315",
+        "a progress report carries at most 200 entries around the current occurrence");
     hub.setPlaybackQueue({}, -1);
     progress();
     require(reports().last().toMap().contains("queue")

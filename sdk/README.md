@@ -797,7 +797,9 @@ results trigger a refresh, not an assumed rollback.
 
 `playbackQueueReporting` adds an immutable queue snapshot only on start,
 restart or membership/order revision. Ordinary progress can carry the current
-index without recopying the queue. Each account receives only its own entries.
+index without recopying the queue. Each account receives up to 200 of its own
+entries around the current occurrence. The index is relative to this window,
+and moving the window changes the snapshot revision.
 Unknown exact occurrence indexes are omitted rather than guessed.
 PMS queue preparation runs on the source host and emits sanitized
 `playbackQueueStatus` events; failure is nonfatal to ordinary playback reports.

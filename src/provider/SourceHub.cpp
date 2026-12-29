@@ -1621,7 +1621,7 @@ void SourceHub::setPlaybackQueue(std::vector<ReportingQueueEntry> items, int ind
 {
     if (items != m_reportingQueue) {
         m_reportingQueue = std::move(items);
-        QHash<QString, QVariantList> accountItems;
+        m_accountQueueRows.clear();
         m_queueLocations.clear();
         m_queueLocations.reserve(m_reportingQueue.size());
         for (const auto& item : m_reportingQueue) {
@@ -1639,7 +1639,7 @@ void SourceHub::setPlaybackQueue(std::vector<ReportingQueueEntry> items, int ind
                 m_queueLocations.emplace_back(QString(), -1);
                 continue;
             }
-            auto& rows = accountItems[account];
+            auto& rows = m_accountQueueRows[account];
             m_queueLocations.emplace_back(account, static_cast<int>(rows.size()));
             QVariantMap row { { QStringLiteral("itemId"), rawId(item.itemId) },
                 { QStringLiteral("mediaType"), item.audio ? QStringLiteral("audio") : QStringLiteral("video") } };
@@ -1649,15 +1649,8 @@ void SourceHub::setPlaybackQueue(std::vector<ReportingQueueEntry> items, int ind
         }
         // Keep an empty revision for accounts whose last entry was removed.
         for (auto it = m_queueSnapshots.cbegin(); it != m_queueSnapshots.cend(); ++it) {
-            if (!accountItems.contains(it.key()))
-                accountItems.insert(it.key(), {});
-        }
-        for (auto it = accountItems.cbegin(); it != accountItems.cend(); ++it) {
-            auto& snapshot = m_queueSnapshots[it.key()];
-            if (snapshot.isEmpty() || snapshot.value(QStringLiteral("items")).toList() != it.value()) {
-                snapshot = { { QStringLiteral("revision"), QString::number(++m_queueRevision) },
-                    { QStringLiteral("items"), it.value() } };
-            }
+            if (!m_accountQueueRows.contains(it.key()))
+                m_accountQueueRows.insert(it.key(), {});
         }
     }
     m_queueIndexes.clear();
@@ -1665,6 +1658,21 @@ void SourceHub::setPlaybackQueue(std::vector<ReportingQueueEntry> items, int ind
         const auto& [account, localIndex] = m_queueLocations[static_cast<size_t>(index)];
         if (!account.isEmpty())
             m_queueIndexes.insert(account, localIndex);
+    }
+    // Sources can repeat the snapshot on every progress report. Bound it after
+    // splitting by account, keeping the current occurrence inside the window.
+    constexpr int limit = 200;
+    for (auto it = m_accountQueueRows.cbegin(); it != m_accountQueueRows.cend(); ++it) {
+        const int current = m_queueIndexes.value(it.key(), -1);
+        const int first = std::clamp(current - limit / 2, 0, std::max(0, int(it->size()) - limit));
+        if (current >= 0)
+            m_queueIndexes[it.key()] = current - first;
+        const auto rows = it->mid(first, limit);
+        auto& snapshot = m_queueSnapshots[it.key()];
+        if (snapshot.isEmpty() || snapshot.value(QStringLiteral("items")).toList() != rows) {
+            snapshot = { { QStringLiteral("revision"), QString::number(++m_queueRevision) },
+                { QStringLiteral("items"), rows } };
+        }
     }
     for (const Entry& entry : std::as_const(m_entries)) {
         if (auto *portable = qobject_cast<PortableProvider *>(entry.provider.data()))
