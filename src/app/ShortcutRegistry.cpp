@@ -150,6 +150,8 @@ std::span<const ShortcutRegistry::Definition> ShortcutRegistry::definitions()
 
 bool ShortcutRegistry::acceptMediaKey(int key) const
 {
+    if (action(Playback, key) == TogglePlayback)
+        key = Qt::Key_MediaTogglePlayPause;
     return Spool::acceptMediaKey(key, false);
 }
 

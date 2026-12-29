@@ -10,6 +10,7 @@
 #include "app/SignIn.h"
 #include "app/TouchSpeed.h"
 #include "app/TrickplayPreviewItem.h"
+#include "common/MediaKeys.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "media/MediaTypes.h"
 #include "models/WatchHistoryModel.h"
@@ -299,6 +300,10 @@ public:
     Q_INVOKABLE void install(const QString& name, QObject *object)
     {
         m_engine->rootContext()->setContextProperty(name, object);
+    }
+    Q_INVOKABLE bool systemMediaKey(int key) const
+    {
+        return Spool::acceptMediaKey(key);
     }
     Q_INVOKABLE void advanceAnimations(int milliseconds)
     {

@@ -270,6 +270,20 @@ TestCase {
         compare(playerStub.stops, 1)
     }
 
+    function test_heldKeyPairsWithSystemAtPress() {
+        const key = Qt.Key_MediaTogglePlayPause
+        verify(input.pressed(key, false))
+        verify(!SurfaceFixture.systemMediaKey(key))
+        verify(input.pressed(key, true))
+        compare(playbackToggles, 0)
+        verify(input.released(key, false))
+        compare(playbackToggles, 1)
+        verify(SurfaceFixture.systemMediaKey(key))
+        verify(input.pressed(key, false))
+        verify(input.released(key, false))
+        compare(playbackToggles, 1)
+    }
+
     function test_siriRemotePlayPauseTogglesOnceOnRelease() {
         overlayStub.controlsVisible = false
         verify(input.pressed(Qt.Key_MediaTogglePlayPause, false))
