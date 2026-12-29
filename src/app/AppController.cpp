@@ -2365,8 +2365,13 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
 
     if (!forceTranscode)
         m_codecFallbackAttempted = false;
-    if (start == PlayStart::Fresh)
+    if (start == PlayStart::Fresh) {
         m_retryStart = PlayStart::Fresh;
+        if (std::exchange(m_loweredForBuffering, false)) {
+            m_quality->setOverride(0, 0);
+            emit streamingQualityChanged();
+        }
+    }
     clearPlaybackRetry();
     if (!m_player->localPlaylist())
         setLastLocalFiles({});
@@ -2609,8 +2614,10 @@ void AppController::onMemoryPressure(const QString& level)
 
     const bool aggressive = normalized == QStringLiteral("critical");
     qInfo() << "memory pressure:" << normalized << "aggressive=" << aggressive;
+    m_player->releaseStreamingMemory();
     if (m_artwork)
         m_artwork->releaseMemory(aggressive);
+    emit releasePreviewMemory();
     QPixmapCache::clear();
     if (aggressive)
         emit aggressiveMemoryPressure();
@@ -3241,6 +3248,7 @@ bool AppController::restorePreviousQuality()
 
 void AppController::selectStreamingQuality(qint64 bitrate, int height)
 {
+    m_loweredForBuffering = false;
     const qint64 previousBitrate = m_quality ? m_quality->bitrateOverride() : m_genericBitrateOverride;
     const int previousHeight = m_quality ? m_quality->heightOverride() : m_genericHeightOverride;
     if (previousBitrate == bitrate && previousHeight == height)

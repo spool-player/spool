@@ -1428,7 +1428,8 @@ void PlayerController::synchronizeWindowFullscreen(mpv_handle *handle)
 void PlayerController::observeMpvProperties(mpv_handle *handle)
 {
     mpv_observe_property(handle, 0, "pause", MPV_FORMAT_FLAG);
-    mpv_observe_property(handle, 0, "paused-for-cache", MPV_FORMAT_FLAG);
+    if (m_mpvOptionPlatform != MpvOptionProfile::Platform::WebOS)
+        mpv_observe_property(handle, 0, "paused-for-cache", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "seeking", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "seekable", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE);
@@ -2244,6 +2245,8 @@ void PlayerController::playSession(
     m_sessionStreamingOptions = m_streamingOptions;
     m_jointExtraGrantBytes = 0;
     m_streamingMemoryTimer.stop();
+    m_networkVideoBitrate = 0;
+    m_networkAudioBitrate = 0;
     m_loggedDemuxerTarget.reset();
     updateStreamingMemoryGrant();
     m_streamingMemoryTimer.start();
@@ -2251,8 +2254,6 @@ void PlayerController::playSession(
     m_previousCurlCpuSeconds = -1;
     m_previousCurlWallSeconds = -1;
     m_networkBufferSeconds = m_demuxedUntilSeconds = 0;
-    m_networkVideoBitrate = 0;
-    m_networkAudioBitrate = 0;
     m_networkOrigin = localFiles.isEmpty() && m_api ? m_api->mediaOrigin() : QUrl();
     m_sessionRequestHeaders = localFiles.isEmpty() && m_api ? m_api->mediaRequestHeaders() : QByteArray();
     m_sessionNetworkProfile = localFiles.isEmpty() && m_api ? m_api->playbackNetworkProfile() : QVariantMap();
@@ -3078,12 +3079,12 @@ void PlayerController::resyncForForeground()
 
 void PlayerController::seekBack()
 {
-    beginRelativeSeekCommand(-10.0);
+    beginRelativeSeekCommand(-kSeekStepSeconds);
 }
 
 void PlayerController::seekForward()
 {
-    beginRelativeSeekCommand(10.0);
+    beginRelativeSeekCommand(kSeekStepSeconds);
 }
 
 void PlayerController::seek(double seconds)
@@ -4374,18 +4375,24 @@ void PlayerController::setStreamingExplore(bool enabled)
     m_streamingOptions.explore = enabled;
 }
 
-void PlayerController::setStreamingMemoryLoan(bool enabled)
+void PlayerController::setManualStreamingMemory(bool enabled)
 {
-    if (m_streamingOptions.allowExtraMemory == enabled)
+    if (m_streamingOptions.manualMemory == enabled)
         return;
-    m_streamingOptions.allowExtraMemory = enabled;
+    m_streamingOptions.manualMemory = enabled;
     m_demuxerCacheScaler = StreamingCacheScaler {};
+    updateStreamingMemoryGrant();
+}
+
+void PlayerController::releaseStreamingMemory()
+{
+    m_memoryPressure.start();
     updateStreamingMemoryGrant();
 }
 
 void PlayerController::setMaxExtraStreamingMemoryMiB(int size)
 {
-    m_streamingOptions.maxExtraBytes = qBound(0, size, 128) * 1024LL * 1024;
+    m_streamingOptions.maxExtraBytes = qBound(0, size, 1024) * 1024LL * 1024;
 }
 
 void PlayerController::setStreamingReceiveWindowMode(const QString& mode)
@@ -4466,6 +4473,8 @@ void PlayerController::updateNetworkTransport()
         m_networkQueryPending
             = mpv_get_property_async(handle, kNetworkMetricsReply, "curl-transport-metrics", MPV_FORMAT_NODE) >= 0;
     }
+    if (m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS)
+        queryDemuxerUsage();
     checkBrokenStream();
 }
 
@@ -4948,6 +4957,7 @@ void PlayerController::handleMpvEvent(
         postMpvEvent(generation, [this, entryId] {
             // Every way an entry begins comes through here: what the last one
             // went through says nothing about this one.
+            m_queueStall = {};
             m_lastStall.invalidate();
             m_streamStall.reset();
             if (m_localPlaylist)
@@ -5035,6 +5045,7 @@ void PlayerController::handleMpvEvent(
         break;
     case MPV_EVENT_SEEK:
         postMpvEvent(generation, [this]() {
+            m_queueStall = {};
             m_lastStall.invalidate();
             m_streamStall.reset();
             m_positionTracker.seekStarted();
@@ -5263,20 +5274,43 @@ void PlayerController::handleMpvEvent(
         }
         if (event->reply_userdata == kDemuxerUsageReply) {
             const auto *property = static_cast<mpv_event_property *>(event->data);
-            qint64 bytes = -1;
+            qint64 bytes = -1, forward = -1;
+            bool underrun = false, eof = true;
+            double ahead = 0, end = 0;
             if (event->error >= 0 && property && property->data && property->format == MPV_FORMAT_NODE) {
                 const auto& node = *static_cast<const mpv_node *>(property->data);
-                if (node.format == MPV_FORMAT_NODE_MAP && node.u.list)
-                    for (int i = 0; i < node.u.list->num; ++i)
-                        if (strcmp(node.u.list->keys[i], "total-bytes") == 0
-                            && node.u.list->values[i].format == MPV_FORMAT_INT64)
-                            bytes = node.u.list->values[i].u.int64;
+                if (node.format == MPV_FORMAT_NODE_MAP && node.u.list) {
+                    for (int i = 0; i < node.u.list->num; ++i) {
+                        const auto key = QLatin1String(node.u.list->keys[i]);
+                        const auto& value = node.u.list->values[i];
+                        if (key == "total-bytes" && value.format == MPV_FORMAT_INT64)
+                            bytes = value.u.int64;
+                        else if (key == "fw-bytes" && value.format == MPV_FORMAT_INT64)
+                            forward = value.u.int64;
+                        else if (key == "underrun" && value.format == MPV_FORMAT_FLAG)
+                            underrun = value.u.flag;
+                        else if (key == "eof" && value.format == MPV_FORMAT_FLAG)
+                            eof = value.u.flag;
+                        else if (key == "cache-duration" && value.format == MPV_FORMAT_DOUBLE)
+                            ahead = value.u.double_;
+                        else if (key == "cache-end" && value.format == MPV_FORMAT_DOUBLE)
+                            end = value.u.double_;
+                    }
+                }
             }
-            postMpvEvent(generation, [this, bytes] {
+            postMpvEvent(generation, [this, bytes, forward, underrun, eof, ahead, end] {
                 m_demuxerUsagePending = false;
                 m_demuxerUsageKnown = bytes >= 0;
                 if (m_demuxerUsageKnown)
                     m_committedDemuxerBytes = bytes;
+                if (m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS && m_sessionActive && m_fileLoaded)
+                    setBuffering(m_queueStall.update(QDeadlineTimer::current().deadline(),
+                        { m_positionTracker.position(), m_positionTracker.duration(), ahead, forward, underrun, eof,
+                            pauseRequested() || m_paused,
+                            !m_seekDispatchReady || m_pendingSeek || m_seeking || m_scrubbing
+                                || m_positionTracker.seekInFlight(),
+                            m_session.live, m_mediaKind == QLatin1String("video") && isHttpUrl(m_session.url),
+                            end > 0 ? m_timeline.sourceSeconds(end) : 0 }));
             });
             break;
         }
@@ -5496,7 +5530,6 @@ void PlayerController::handleMpvEvent(
         } else if (strcmp(property->name, "paused-for-cache") == 0 && property->format == MPV_FORMAT_FLAG) {
             const bool buffering = *static_cast<int *>(property->data);
             postMpvEvent(generation, [this, buffering]() {
-                m_buffering = buffering;
                 if (buffering) {
                     // A link that runs dry again so soon is too slow for the
                     // film: gathering more stops it far less often for the same
@@ -5507,7 +5540,7 @@ void PlayerController::handleMpvEvent(
                         setAsyncMpvProperty(handle, "cache-pause-wait", again ? "4" : "1");
                     m_lastStall.start();
                 }
-                notifyPlaybackStateChanged();
+                setBuffering(buffering);
             });
         } else if (strcmp(property->name, "vo-delayed-frame-count") == 0 && property->format == MPV_FORMAT_INT64) {
             const qint64 count = *static_cast<int64_t *>(property->data);
@@ -5858,6 +5891,15 @@ void PlayerController::handleMpvEvent(
     }
 }
 
+void PlayerController::setBuffering(bool buffering)
+{
+    if (m_buffering == buffering)
+        return;
+    m_buffering = buffering;
+    qInfo() << "player: buffering" << buffering;
+    notifyPlaybackStateChanged();
+}
+
 void PlayerController::notifyPlaybackStateChanged()
 {
     const bool wasAdvancing = m_uiPositionTimer.isActive();
@@ -6131,31 +6173,30 @@ void PlayerController::applyStreamingMemory(
     const PlatformStreamingMemoryState& memory, const PlatformMemoryPolicy& policy)
 {
     constexpr qint64 mib = 1024LL * 1024;
+    const qint64 total = memory.totalBytes > 0 ? memory.totalBytes : policy.totalBytes;
     const bool constrained = platformMpvOptionProfile() == MpvOptionProfile::Platform::WebOS
-        || (policy.totalBytes > 0 && policy.totalBytes < policy.lowMemoryBytes);
+        || (total > 0 && total < policy.lowMemoryBytes);
     const auto& options = m_sessionActive ? m_sessionStreamingOptions : m_streamingOptions;
-    // Automatically scale demuxer readahead and behind cache up to
-    // 128 MiB behind / 512 MiB forward at a 1:2 growth ratio based on free RAM.
-    const qint64 effectiveTotal = policy.totalBytes > 0 ? policy.totalBytes : policy.fallbackBytes;
+    const qint64 effectiveTotal = total > 0 ? total : policy.fallbackBytes;
+    const bool pressed = m_memoryPressure.isValid() && m_memoryPressure.elapsed() < 60'000;
     StreamingCacheInput input {
         .totalMemoryBytes = effectiveTotal,
         .availableMemoryBytes = memory.availableBytes,
-        .availableMemoryKnown = memory.available,
+        .availableMemoryKnown = memory.available && !pressed,
         .constrainedDevice = constrained,
-        .autoScaleEnabled = options.allowExtraMemory,
+        .autoScaleEnabled = false,
         .configuredForwardBytes = m_forwardCacheSizeMiB > 0 ? qint64(m_forwardCacheSizeMiB) * mib : 0,
     };
-    const StreamingCacheTarget desiredCache = computeStreamingCacheTarget(input);
-    input.autoScaleEnabled = false;
     const StreamingCacheTarget baseline = computeStreamingCacheTarget(input);
-    const qint64 reserve = constrained ? std::clamp(effectiveTotal / 4, 256 * mib, 512 * mib)
-                                       : std::clamp(effectiveTotal / 8, 512 * mib, 2048 * mib);
-    const qint64 headroom
-        = memory.available ? std::max<qint64>(0, memory.availableBytes - reserve) / (constrained ? 5 : 4) : 0;
-    const qint64 allowance = options.allowExtraMemory
-        ? std::min(headroom, options.maxExtraBytes > 0 ? options.maxExtraBytes : 704 * mib)
-        : 0;
     const qint64 baselineBytes = baseline.forwardBytes + baseline.backBytes;
+    input.autoScaleEnabled = true;
+    if (m_demuxerUsageKnown && m_appliedDemuxerTarget) {
+        const qint64 limit = m_appliedDemuxerTarget->forwardBytes + m_appliedDemuxerTarget->backBytes;
+        input.residentExtraBytes = std::max<qint64>(0, std::min(m_committedDemuxerBytes, limit) - baselineBytes);
+    }
+    const StreamingCacheTarget desiredCache = computeStreamingCacheTarget(input);
+    const qint64 headroom = streamingMemoryAllowance(input);
+    const qint64 allowance = options.manualMemory ? std::min(headroom, options.maxExtraBytes) : headroom;
     qint64 committedCache = m_demuxerUsageKnown
         ? m_committedDemuxerBytes
         : (m_appliedDemuxerTarget ? m_appliedDemuxerTarget->forwardBytes + m_appliedDemuxerTarget->backBytes
@@ -6169,7 +6210,10 @@ void PlayerController::applyStreamingMemory(
         : 0;
     const auto allocation = allocateStreamingMemory(baseline, desiredCache, allowance,
         std::max<qint64>(0, committedCache - baselineBytes), committedCurl, (constrained ? 32 : 64) * mib);
-    const StreamingCacheTarget target = m_demuxerCacheScaler.update(allocation.cache);
+    const double estimate
+        = m_session.playMethod == QLatin1String("Transcode") ? m_session.deliveryBitrate : m_session.sourceBitrate;
+    const double bitrate = m_networkVideoBitrate > 0 ? m_networkVideoBitrate + m_networkAudioBitrate : estimate;
+    const auto target = m_demuxerCacheScaler.update(cacheForJump(allocation.cache, bitrate, m_backJumpSeconds));
     applyDemuxerCacheTarget(target, true);
     const qint64 desiredGrant = m_sessionThreadedStreaming ? allocation.curlGrantBytes : 0;
     const qint64 grant
@@ -6181,6 +6225,12 @@ void PlayerController::applyStreamingMemory(
     }
     m_extraMemoryAllowanceBytes = allowance;
     m_committedMemoryExcessBytes = allocation.committedExcessBytes;
+    if (m_mpvOptionPlatform != MpvOptionProfile::Platform::WebOS)
+        queryDemuxerUsage();
+}
+
+void PlayerController::queryDemuxerUsage()
+{
     if (auto *handle = m_mpvLifecycle.handle(); handle && m_fileLoaded && !m_demuxerUsagePending)
         m_demuxerUsagePending
             = mpv_get_property_async(handle, kDemuxerUsageReply, "demuxer-cache-state", MPV_FORMAT_NODE) >= 0;

@@ -9,6 +9,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QNetworkInformation>
 #include <QTemporaryDir>
 
 #include <algorithm>
@@ -165,10 +166,18 @@ export function createSource(configuration) {
         require(started == 0, "explicit refresh cannot compete with active playback");
         hub.setPlaybackActive(false);
         hub.refreshSpeedTests();
+        require(!SpoolTests::waitForEvent([&] { return started > 0; }, 500),
+            "even an explicit refresh waits for unmetered data");
+        hub.setMetered(false);
+        auto *transfer = new QObject(&hub);
+        hub.holdSpeedTests(transfer);
+        hub.refreshSpeedTests();
+        require(!SpoolTests::waitForEvent([&] { return started > 0; }, 500), "no test runs beside a download");
+        delete transfer;
         waitUntil(settled, "idle explicit probes complete serially and commit their results");
         require(active == 0, "all probes settle");
-        require(started == 3, "Measure again tests every account on metered data");
-        require(hub.speedTestDescription().contains("Measured limit"), "a measured limit is still shown");
+        require(started == 3, "Measure again tests every account when unmetered");
+        require(hub.speedTestDescription().contains("Connection speed"), "a measured limit is still shown");
         hub.setPlaybackActive(true);
         const auto resolve = [&](const QString& account) {
             MovieItem item;
@@ -216,6 +225,13 @@ export function createSource(configuration) {
                 && probePrior.value("ordered-bytes-per-second").toDouble() == 20'000'000,
             "probe priors carry unknown protocol/range identity and explicit provenance");
         const QUrl melbourneOrigin = hub.playback()->mediaOrigin();
+        const QString movie = hub.scoped(melbourne, "movie");
+        hub.noteDownloadSpeed(movie, QUrl(QStringLiteral("https://unrelated.invalid/film")), 300'000'000);
+        require(!hub.speedTestDescription().contains("At least"), "unrelated downloads teach nothing about a server");
+        hub.noteDownloadSpeed(movie, melbourneOrigin, 300'000'000);
+        require(hub.speedTestDescription().contains("At least 300 Mbps")
+                && hub.playback()->playbackNetworkProfile() == initial,
+            "a download establishes a lower bound without inventing transport measurements");
         auto measured = feedback(1, 20'000'000, 2);
         auto privatePoint = transportSample(20'000'000, 2);
         privatePoint["unexpected-private-field"] = "must-not-persist";
@@ -301,9 +317,9 @@ export function createSource(configuration) {
         }
         resolve(nj);
         const QUrl njOrigin = hub.playback()->mediaOrigin();
-        const auto probe = [&](double singleRate) {
+        const auto probe = [&](double singleRate, bool partial = false) {
             return registry.recordSpeedTest(nj,
-                { { "origin", njOrigin.toString() },
+                { { "origin", njOrigin.toString() }, { "lower-bound", partial },
                     { "concurrency-samples",
                         QVariantList { QVariantMap { { "requests", 1 }, { "capacity-bytes-per-second", singleRate },
                                            { "ttfb-ms", 5.0 } },
@@ -313,6 +329,18 @@ export function createSource(configuration) {
                                 { "ttfb-ms", 5.0 } } } } });
         };
         require(probe(40'000'000), "negative-scaling probe records");
+        require(probe(1'000'000, true), "a timed-out probe is a lower bound");
+        require(registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 320'000'000,
+            "a partial result cannot lower a known sustained speed or apply a quality discount to its display");
+        require(probe(1'000'000)
+                && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 320'000'000,
+            "one completed slow probe cannot lower a known speed");
+        require(probe(1'000'000)
+                && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 96'000'000,
+            "a second completed slow probe confirms a drop");
+        require(probe(40'000'000)
+                && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 320'000'000,
+            "an improved measurement applies immediately");
         hub.playback()->updatePlaybackNetworkProfile(njOrigin, feedback(3, 8'000'000, 4));
         require(hub.playback()->playbackNetworkProfile().value("last-selected-requests").toInt() == 4,
             "profile reports the actual count even when a probe demonstrated a faster count");
@@ -336,6 +364,9 @@ export function createSource(configuration) {
                         .toDouble()
                     == 30'000'000,
             "sixteen-request playback supplies learning and the last observed count");
+        const auto beforePlayback = QDateTime::currentMSecsSinceEpoch();
+        waitUntil([&] { return QDateTime::currentMSecsSinceEpoch() > beforePlayback; },
+            "playback samples must be newer than the completed probe");
         QVariantList full;
         for (int index = 0; index < 64; ++index)
             full.append(transportSample(10'000'000 + index * 1000, 1, 30, 0, 256 * 1024 + index * 64 * 1024));
@@ -345,6 +376,8 @@ export function createSource(configuration) {
         const auto learnedNj = hub.playback()->playbackNetworkProfile();
         require(learnedNj.value("transport-samples").toList().size() == 64,
             "an origin retains at most 64 effective profiles after merging new evidence");
+        require(registry.speedTestRecent(nj) && learnedNj.value("measured-bitrate").toLongLong() == 720'000'000,
+            "64 newer playback samples must retain the completed speed test and its peak");
         full.append(transportSample(11'000'000, 2, 30));
         bounded["stream-id"] = 7;
         bounded["transport-samples"] = full;
@@ -371,8 +404,9 @@ export function createSource(configuration) {
         QCoro::waitFor(registry.restore());
         hub.setPlaybackActive(true);
         waitUntil([&] { return hub.sources().size() == 3; }, "accounts restore after process lifetime");
+        require(registry.speedTestRecent(nj), "the completed speed test survives a restart after playback");
         hub.setMetered(true);
-        require(hub.speedTestDescription().contains("Measured limit"), "metered startup keeps saved limits");
+        require(hub.speedTestDescription().contains("Connection speed"), "metered startup keeps saved limits");
         int automatic = 0;
         QObject::connect(&hub, &SourceHub::accountEvent, &hub, [&](const QString& account, const QString& type) {
             if (type == "probeStarted") {
@@ -437,7 +471,7 @@ export function createSource(configuration) {
             "learning storage contains only endpoint hashes and numeric data, not addresses or credentials");
         auto profiles = root.value("networkProfiles").toObject();
         melbourneEndpoint = root.value("networkEndpoints").toObject().value(melbourne).toString();
-        require(profiles.value(melbourneEndpoint).toObject().value("format").toInt() == 2,
+        require(profiles.value(melbourneEndpoint).toObject().value("format").toInt() == 4,
             "the learned payload format is stored on each origin, independent of the account envelope");
         const QString njEndpoint = root.value("networkEndpoints").toObject().value(nj).toString();
         require(profiles.value(njEndpoint).toObject().value("transport-samples").toArray().size() == 64,
@@ -447,7 +481,7 @@ export function createSource(configuration) {
             auto samples = profile.value("transport-samples").toArray();
             for (qsizetype index = 0; index < samples.size(); ++index) {
                 auto sample = samples[index].toObject();
-                sample.insert("updated-at-ms", QDateTime::currentMSecsSinceEpoch() - 31LL * 24 * 60 * 60 * 1000);
+                sample.insert("updated-at-ms", QDateTime::currentMSecsSinceEpoch() - 2LL * 24 * 60 * 60 * 1000);
                 samples[index] = sample;
             }
             profile.insert("transport-samples", samples);
@@ -467,7 +501,7 @@ export function createSource(configuration) {
         SourceHub hub(&registry);
         QCoro::waitFor(registry.restore());
         hub.setPlaybackActive(true);
-        waitUntil([&] { return hub.source(melbourne) != nullptr; }, "aged account restores");
+        waitUntil([&] { return hub.source(melbourne) && hub.source(nj); }, "aged accounts restore");
         MovieItem item;
         item.id = hub.scoped(melbourne, "movie");
         QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
@@ -476,6 +510,19 @@ export function createSource(configuration) {
                 && profile.value("measured-bitrate").toLongLong() == 0
                 && profile.value("last-selected-requests").toInt() == 1,
             "expired measurements cannot seed capacity or retain an unsupported observed count");
+        QVariantList partial;
+        for (int requests : { 1, 2, 4 })
+            partial.append(QVariantMap {
+                { "requests", requests }, { "capacity-bytes-per-second", requests * 10e6 }, { "ttfb-ms", 50 } });
+        require(registry.recordSpeedTest(nj,
+                    { { "origin", "https://nj.invalid" }, { "lower-bound", true }, { "parallelRequests", 4 },
+                        { "concurrency-samples", partial } }),
+            "partial measurement accepted");
+        const auto prior = registry.playbackNetworkProfile(nj);
+        require(prior.value("last-selected-requests").toInt() == 4
+                && prior.value("transport-samples").toList().size() == 3 && registry.speedTestRecent(nj)
+                && prior.value("measured-bitrate").toLongLong() == 0,
+            "an at-least measurement seeds playback without limiting quality or requiring another test");
         auto root = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync("providers/accounts/2")).toUtf8())
                         .object();
         auto profiles = root.value("networkProfiles").toObject();
@@ -499,6 +546,12 @@ export function createSource(configuration) {
         QCoro::waitFor(registry.restore());
         hub.setPlaybackActive(true);
         waitUntil([&] { return hub.sources().size() == 3; }, "all accounts survive a learned-format reset");
+        const auto restored = registry.playbackNetworkProfile(nj);
+        require(restored.value("last-selected-requests").toInt() == 4
+                && restored.value("transport-samples").toList().size() == 3 && registry.speedTestRecent(nj)
+                && restored.value("measured-bitrate").toLongLong() == 0
+                && hub.speedTestDescription().contains("At least 320 Mbps"),
+            "the lower bound survives restart as a connection hint and a minimum speed");
         MovieItem item;
         item.id = hub.scoped(melbourne, "movie");
         QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
@@ -544,6 +597,48 @@ export function createSource(configuration) {
                                     { "ttfb-ms", 10.0 } },
                             } } }),
             "invalid http-version in probe sample must be rejected");
+    }
+    {
+        DatabaseManager database;
+        require(database.initialize(databasePath), "database opens for an earlier evening's speed");
+        auto root = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync("providers/accounts/2")).toUtf8())
+                        .object();
+        auto profiles = root.value("networkProfiles").toObject();
+        const qint64 measured = QDateTime::currentMSecsSinceEpoch() - 2LL * 60 * 60 * 1000;
+        QVariantMap sample = transportSample(330'000);
+        sample["source"] = 1;
+        sample["updated-at-ms"] = measured;
+        const int medium
+            = QNetworkInformation::instance() ? int(QNetworkInformation::instance()->transportMedium()) : 0;
+        profiles.insert(melbourneEndpoint,
+            QJsonObject { { "format", 4 }, { "medium", medium }, { "last-selected-requests", 1 },
+                { "updated-at-ms", measured },
+                { "transport-samples", QJsonArray { QJsonObject::fromVariantMap(sample) } } });
+        root.insert("networkProfiles", profiles);
+        QVariantMap settings { { "providers/accounts/2",
+            QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)) } };
+        QCoro::waitFor(database.saveSettings(std::move(settings)));
+    }
+    {
+        DatabaseManager database;
+        require(database.initialize(databasePath), "database reopens with an earlier evening's speed");
+        ProviderRegistry registry(&database);
+        registry.setInstallDirectory(installs);
+        registry.loadModules();
+        SourceHub hub(&registry);
+        QCoro::waitFor(registry.restore());
+        hub.setPlaybackActive(true);
+        waitUntil([&] { return hub.sources().size() == 3; }, "accounts restore with an earlier evening's speed");
+        require(hub.speedTestDescription().contains("Connection speed: 2.6 Mbps"), "it still counts until then");
+        require(registry.speedTestRecent(melbourne), "a completed speed test still counts after two hours");
+        bool again = false;
+        QObject::connect(&hub, &SourceHub::accountEvent, &hub, [&](const QString& account, const QString& type) {
+            again |= account == melbourne && type == "probeFinished";
+        });
+        hub.setPlaybackActive(false);
+        hub.refreshSpeedTests();
+        waitUntil([&] { return again && hub.speedTestDescription().contains("Connection speed: 168 Mbps"); },
+            "an explicit refresh replaces the earlier speed with the better one");
     }
     return 0;
 }

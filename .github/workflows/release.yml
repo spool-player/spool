@@ -32,6 +32,7 @@ jobs:
           }
           test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
           tools/check-release-version.sh "${RELEASE_TAG#v}"
+          tools/release-notes.sh "$RELEASE_TAG"
       - name: Check pinned Nix installer archives
         env:
           GH_TOKEN: ${{ github.token }}
@@ -192,7 +193,7 @@ jobs:
           add_row 'Android phone or TV — x86-64' 'spool-x86_64.apk'
 
           {
-            cat generated-notes.md
+            tools/release-notes.sh "$TAG" generated-notes.md update-notes.md
             echo
             if (( ${#rows[@]} )); then
               echo '## Downloads'
@@ -272,7 +273,7 @@ jobs:
               --arg version "$version" \
               --argjson versionCode "$version_code" \
               --arg releaseUrl "https://github.com/$REPO/releases/tag/$TAG" \
-              --rawfile notes generated-notes.md \
+              --rawfile notes update-notes.md \
               --argjson assets "$assets" \
               '{
                 schemaVersion: 1,
@@ -285,7 +286,19 @@ jobs:
                   assets: $assets
                 }]
               }' >"update-pages/updates/$platform.json"
-            jq -e '.schemaVersion == 1 and (.releases | length) == 1' "update-pages/updates/$platform.json"
+            manifest="update-pages/updates/$platform.json"
+            # UpdateController limits the entire JSON document to 512 KiB.
+            # Drop trailing Markdown sections only if the encoded file is too big.
+            if (( $(stat -c%s "$manifest") > 512 * 1024 )); then
+              jq -c 'until((tojson | utf8bytelength) < 524288;
+                .releases[0].notes |= (
+                  if . == "" then error("assets exceed manifest limit")
+                  else split("\n## ") | .[:-1] | join("\n## ")
+                  end))' \
+                "$manifest" >"$manifest.tmp"
+              mv "$manifest.tmp" "$manifest"
+            fi
+            jq -e '.schemaVersion == 1 and (.releases | length) == 1' "$manifest"
           done
 
           # The universal APK is for people choosing a download by hand. An

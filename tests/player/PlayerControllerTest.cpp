@@ -1330,7 +1330,7 @@ struct PlayerControllerTestAccess {
         PlayerController player(&window, nullptr, nullptr, {});
         player.m_idleStreamingMemoryTimer.stop();
         player.m_idleMpvPreparationEnabled = false;
-        player.m_streamingOptions.allowExtraMemory = true;
+        player.m_streamingOptions.manualMemory = false;
         const auto settle = [&] {
             QElapsedTimer deadline;
             deadline.start();
@@ -1359,6 +1359,19 @@ struct PlayerControllerTestAccess {
             "a periodic sample reads free memory off the interface thread");
         require(player.m_extraMemoryAllowanceBytes > 0, "a periodic sample still reaches the memory budget");
 
+        player.m_memoryProbe = [] { return PlatformStreamingMemoryState { 64 * gib, true }; };
+        player.setMaxExtraStreamingMemoryMiB(32);
+        player.setManualStreamingMemory(true);
+        require(player.m_extraMemoryAllowanceBytes == 32 * 1024 * 1024, "manual memory caps the shared allowance");
+        player.setMaxExtraStreamingMemoryMiB(0);
+        player.updateStreamingMemoryGrant();
+        require(player.m_extraMemoryAllowanceBytes == 0, "None turns off extra borrowing");
+        player.setManualStreamingMemory(false);
+        require(player.m_extraMemoryAllowanceBytes > 0, "automatic ignores the last manual amount");
+        player.m_memoryProbe = [&] {
+            release.acquire();
+            return PlatformStreamingMemoryState { 64 * gib, true };
+        };
         player.sampleStreamingMemory();
         player.m_memoryProbe = [] { return PlatformStreamingMemoryState {}; };
         player.updateStreamingMemoryGrant();
@@ -1367,6 +1380,21 @@ struct PlayerControllerTestAccess {
         settle();
         require(player.m_extraMemoryAllowanceBytes == 0,
             "a sample that was already on its way cannot replace the newer reading");
+
+        // The same free memory means less on a larger machine. What was free
+        // when asked must not pass for its size.
+        const auto allowanceOf = [&player](qint64 total) {
+            player.m_memoryProbe = [total] { return PlatformStreamingMemoryState { 5 * gib / 2, true, total }; };
+            player.updateStreamingMemoryGrant();
+            return player.m_extraMemoryAllowanceBytes;
+        };
+        require(allowanceOf(4 * gib) == 2 * gib / 3 && allowanceOf(16 * gib) == gib / 6,
+            "the reserve follows physical memory");
+        player.releaseStreamingMemory();
+        require(player.m_extraMemoryAllowanceBytes == 0 && player.m_activeDemuxerTarget.backBytes <= 32 * 1024 * 1024,
+            "a low memory warning returns both packet queues to the floor at once");
+        player.updateStreamingMemoryGrant();
+        require(player.m_extraMemoryAllowanceBytes == 0, "the next sample does not take the memory straight back");
     }
 };
 }

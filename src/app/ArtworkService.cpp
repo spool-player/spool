@@ -887,7 +887,13 @@ private:
 
 ArtworkByteCache::ArtworkByteCache(int maximumBytes)
 {
-    m_cache.setMaxCost(std::max(1, maximumBytes));
+    setMaximumBytes(maximumBytes);
+}
+
+void ArtworkByteCache::setMaximumBytes(int bytes)
+{
+    QMutexLocker locker(&m_mutex);
+    m_cache.setMaxCost(std::max(1, bytes));
 }
 
 QByteArray ArtworkByteCache::get(const QString& key)
@@ -924,6 +930,7 @@ ArtworkService::ArtworkService(QString cacheRoot, qint64 networkCacheBytes, int 
     : QObject(parent)
     , m_thumbnailDirectory(
           cacheRoot.isEmpty() ? QString() : QDir(cacheRoot).filePath(QStringLiteral("local-thumbnails")))
+    , m_byteCacheBytes(byteCacheBytes)
     , m_byteCache(std::make_shared<ArtworkByteCache>(byteCacheBytes))
 {
     m_decodePool.setMaxThreadCount(std::max(1, decodeThreads));
@@ -1268,6 +1275,12 @@ void ArtworkService::clearCache()
     // The thumbnail pool has one thread. Run behind any last writer.
     if (!m_thumbnailDirectory.isEmpty())
         m_thumbnailPool->start([directory = m_thumbnailDirectory] { QDir(directory).removeRecursively(); });
+}
+
+void ArtworkService::setVideoExpanded(bool expanded)
+{
+    if (m_lowMemory)
+        m_byteCache->setMaximumBytes(expanded ? std::min(m_byteCacheBytes, 8 * 1024 * 1024) : m_byteCacheBytes);
 }
 
 void ArtworkService::releaseMemory(bool aggressive)

@@ -94,6 +94,7 @@
 #include <QMessageLogContext>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
+#include <QNetworkInformation>
 #include <QPointer>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -1290,6 +1291,7 @@ int main(int argc, char **argv)
     auto artworkService
         = std::make_unique<Spool::ArtworkService>(qmlImageCachePath, memoryBudget.qmlImageDiskCacheBytes,
             memoryBudget.artworkByteCacheBytes, cpuTopology.artworkDecodeThreads, &tlsTrust);
+    artworkService->setLowMemory(memoryBudget.lowMemory);
     artworkService->setUiWidth(window.width());
     artworkService->setSource(hub.artwork());
     artworkService->setNetworkProfileLookup(
@@ -1325,6 +1327,9 @@ int main(int argc, char **argv)
     updateApplicationIcon();
 #endif
     auto controller = std::make_unique<Spool::AppController>(&database, &hub, artworkService.get(), player.get());
+    for (auto *service : { &trickplay, &remoteTrickplay })
+        QObject::connect(controller.get(), &Spool::AppController::releasePreviewMemory, service,
+            &Spool::TrickplayService::releaseMemory);
     appController = controller.get();
     if (!databaseInitError.isEmpty())
         controller->setStartupError(databaseInitError);
@@ -1410,14 +1415,17 @@ int main(int argc, char **argv)
         providers.networkChanged(connected);
         if (restoreWithPath)
             std::exchange(restoreWithPath, {})();
+        hub.setMetered(metered);
         if (monitorsDataCost) {
             artworkService->setMetered(metered);
-            hub.setMetered(metered);
             downloads.setMetered(metered);
             if (!providers.offline())
                 downloads.retryWaiting();
         }
     });
+    if (auto *network = QNetworkInformation::instance())
+        QObject::connect(
+            network, &QNetworkInformation::transportMediumChanged, &hub, &Spool::SourceHub::refreshSpeedTests);
     const auto updateTrickplayDecoding = [&hub, &trickplay, &remoteTrickplay, settings = controller->settings()] {
         const bool accurate = settings->value(QStringLiteral("playback/accurateTrickplay")).toBool();
         const bool enabled = settings->value(QStringLiteral("playback/seekPreviews")).toBool();

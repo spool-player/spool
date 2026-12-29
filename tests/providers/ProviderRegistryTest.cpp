@@ -301,8 +301,8 @@ void networkProfileCleanupDuringRestore()
     const QString accountId = QStringLiteral("ffeeddcc-aaaa-bbbb-cccc-0123456789ab");
     const QJsonArray accounts { QJsonObject {
         { "id", accountId }, { "module", "fixture.test" }, { "enabled", false } } };
-    const QJsonObject profiles { { "old", QJsonObject { { "format", 1 } } },
-        { "current", QJsonObject { { "format", 2 } } } };
+    const QJsonObject profiles { { "old", QJsonObject { { "format", 3 } } },
+        { "current", QJsonObject { { "format", 4 } } } };
     const QString saved = QString::fromUtf8(
         QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", accounts }, { "networkProfiles", profiles } })
             .toJson(QJsonDocument::Compact));

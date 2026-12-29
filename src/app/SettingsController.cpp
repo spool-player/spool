@@ -135,6 +135,17 @@ SettingsController::SettingsController(
         });
     }
     if (m_player) {
+        connect(this, &SettingsController::buttonRemapChanged, this, [this] {
+            int step = kSeekStepSeconds;
+            for (const auto& action :
+                { m_redButtonAction, m_greenButtonAction, m_yellowButtonAction, m_blueButtonAction }) {
+                if (action == QLatin1String("skipBack90"))
+                    step = 90;
+                else if (action == QLatin1String("skipBack30"))
+                    step = std::max(step, 30);
+            }
+            m_player->setBackJumpSeconds(step);
+        });
         connect(m_player, &PlayerController::audioFilterOutputChanged, this, [this] {
             refreshAudioFilterChain();
             emit audioFiltersChanged();
@@ -327,10 +338,12 @@ QVariantList SettingsController::settingsSchema() const
     // is fixed once the provider is chosen.
     if (m_schema.isEmpty()) {
         m_schema = settingSchemaModel();
-        // The player itself is the editor for these two settings.
+        // Volume and mute are edited directly in the player.
         m_schema.removeIf([](const QVariant& row) {
             const auto key = row.toMap().value(QStringLiteral("key"));
-            return key == QLatin1String("playback/volume") || key == QLatin1String("playback/muted");
+            return key == QLatin1String("playback/volume") || key == QLatin1String("playback/muted")
+                || (key == QLatin1String("subtitles/releaseBitmapMemory")
+                    && !MpvOptionProfile::supportsBitmapRelease());
         });
     }
     return m_schema;
@@ -368,6 +381,10 @@ namespace {
             || key == QLatin1String("playback/maxStreamingBitrateMbps"))
             return { QStringLiteral("playback/manualStreamingBitrate"),
                 QStringLiteral("playback/maxStreamingBitrateMbps") };
+        if (key == QLatin1String("playback/manualStreamingMemory")
+            || key == QLatin1String("playback/maxExtraStreamingMemoryMiB"))
+            return { QStringLiteral("playback/manualStreamingMemory"),
+                QStringLiteral("playback/maxExtraStreamingMemoryMiB") };
         return { key };
     }
 }
@@ -430,10 +447,16 @@ QString SettingsController::serverPlaybackSummary(const QString& accountId) cons
         if ((key == QLatin1String("playback/maxStreamingBitrateMbps") && !manual)
             || (key == QLatin1String("playback/manualStreamingBitrate") && manual))
             continue;
+        const bool manualMemory = effectiveValue(QStringLiteral("playback/manualStreamingMemory"), accountId).toBool();
+        if ((key == QLatin1String("playback/maxExtraStreamingMemoryMiB") && !manualMemory)
+            || (key == QLatin1String("playback/manualStreamingMemory") && manualMemory))
+            continue;
         const QVariant current = rows.value(key);
         QString label;
         if (key == QLatin1String("playback/manualStreamingBitrate"))
             label = tr("Automatic bitrate limit");
+        if (key == QLatin1String("playback/manualStreamingMemory"))
+            label = tr("Automatic streaming memory");
         for (qsizetype i = 0; i < spec.choiceCount; ++i)
             if (current.toString() == QLatin1String(spec.choices[i].value))
                 label = settingText(spec.choices[i].label);
@@ -458,7 +481,7 @@ void SettingsController::preparePlayback(const QString& accountId)
     m_player->setMaxStreamingThreads(get("playback/maxStreamingThreads").toInt());
     m_player->setForceStreamingThreads(get("playback/forceStreamingThreads").toBool());
     m_player->setStreamingExplore(get("playback/streamingExplore").toBool());
-    m_player->setStreamingMemoryLoan(get("playback/streamingMemoryLoan").toBool());
+    m_player->setManualStreamingMemory(get("playback/manualStreamingMemory").toBool());
     m_player->setMaxExtraStreamingMemoryMiB(get("playback/maxExtraStreamingMemoryMiB").toInt());
     m_player->setStreamingHttpVersion(get("playback/streamingHttpVersion").toString());
     m_player->setStreamingReceiveWindowMode(get("playback/streamingReceiveWindowMode").toString());
@@ -1704,9 +1727,9 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
         if (m_player)
             m_player->setStreamingExplore(value.toBool());
         break;
-    case SettingTarget::StreamingMemoryLoan:
+    case SettingTarget::ManualStreamingMemory:
         if (m_player)
-            m_player->setStreamingMemoryLoan(value.toBool());
+            m_player->setManualStreamingMemory(value.toBool());
         break;
     case SettingTarget::MaxExtraStreamingMemory:
         if (m_player)
@@ -1936,6 +1959,11 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
         break;
     case SettingTarget::SubtitleRecolorImages:
         m_subtitlePreferences.recolorImageSubtitles = value.toBool();
+        if (apply)
+            applySubtitlePreferencesToPlayer();
+        break;
+    case SettingTarget::SubtitleReleaseBitmapMemory:
+        m_subtitlePreferences.releaseBitmapMemory = value.toBool();
         if (apply)
             applySubtitlePreferencesToPlayer();
         break;

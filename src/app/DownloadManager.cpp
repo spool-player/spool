@@ -16,6 +16,7 @@
 #include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
@@ -1851,6 +1852,22 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
     job->reply = reply;
     reply->setReadBufferSize(64 * 1024);
     Http::watchDownloadStall(reply, 60000);
+    if (m_sources)
+        m_sources->holdSpeedTests(reply);
+    // Downloads may be throttled by the server or storage. They can prove
+    // the link is faster than a probe, never that it is slower.
+    connect(reply, &QNetworkReply::downloadProgress, this,
+        [this, job, reply, timer = QElapsedTimer(), start = qint64(0)](qint64 bytes, qint64) mutable {
+            if (!timer.isValid()) {
+                timer.start();
+                start = bytes;
+            } else if (m_sources && reply && job->reply == reply && timer.elapsed() >= 3000
+                && bytes - start >= 512 * 1024) {
+                m_sources->noteDownloadSpeed(job->itemId, reply->url(), (bytes - start) * 8000 / timer.elapsed());
+                timer.restart();
+                start = bytes;
+            }
+        });
     connect(reply, &QNetworkReply::readyRead, this, [this, job, reply, discarded = qint64(0)]() mutable {
         const int status = Http::status(reply);
         if (status == 200 || status == 206)
@@ -1912,6 +1929,9 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
             || (job->plan.size > 0 && job->received != job->plan.size)
             || (job->responseEnd >= 0 && job->received != job->responseEnd + 1))
             finish(job, tr("The server returned an incomplete file. Resume to try again."), job->received > 0);
+        // The last buffered bytes can be the first write to hit ENOSPC.
+        else if (!job->file.flush())
+            writeFailed(job);
         else
             finish(job);
     });
@@ -2122,7 +2142,7 @@ void DownloadManager::stopForSpace(const std::shared_ptr<Job>& job, qint64 neede
         if (!guard)
             return;
     }
-    if (available < 0) {
+    if (available < 0 || needed == 0) {
         finish(job, tr("Not enough space in the download folder."), true, paused);
         return;
     }
@@ -2196,8 +2216,6 @@ void DownloadManager::finish(
     if (job->error.isEmpty() && !job->temporary.isEmpty()) {
         if (job->wrongContainer())
             job->error = tr("The provider did not offer an approved complete media file.");
-        if (!job->file.flush())
-            job->error = tr("Could not finish writing the media file.");
         job->file.close();
         if (job->file.error() != QFileDevice::NoError && job->error.isEmpty())
             job->error = tr("Could not close the downloaded media file safely.");
