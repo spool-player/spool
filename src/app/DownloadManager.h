@@ -62,6 +62,8 @@ public:
     // Inventory rows are a snapshot of the last change: constructed once per
     // change (not per progress-driven status read) and shared implicitly.
     QVariantList jobs() const;
+    // Steady clock, or -1 when no running transfer has written a byte.
+    qint64 lastTransferProgressMs() const;
     QString destination() const
     {
         return m_destination;

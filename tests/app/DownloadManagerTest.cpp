@@ -1980,10 +1980,12 @@ export function createSource(config, sourceHost) {
             "server output is stored exactly, not a playlist or client encode");
         require(downloads.offlineItemId(completedId).startsWith(hub.scoped("spool-downloads", "")),
             "offline id crosses the existing scoped provider seam");
+        require(downloads.lastTransferProgressMs() < 0, "a completed transfer releases sleep");
         const QString cancelItem = hub.scoped(account, "cancel");
         downloads.start(cancelItem, hub.downloadOptions(cancelItem).front().toMap());
         waitUntil([&] { return downloads.statusFor(cancelItem).value("received").toLongLong() > 0; },
             "cancel transfer starts");
+        require(downloads.lastTransferProgressMs() >= 0, "only actual writes mark a transfer active");
         const QString cancelledId = downloads.statusFor(cancelItem).value("id").toString();
         const auto received = downloads.statusFor(cancelItem).value("received");
         downloads.setEnabled(false);
@@ -1991,6 +1993,7 @@ export function createSource(config, sourceHost) {
         require(downloads.statusFor(cancelItem).value("state") == "paused"
                 && downloads.statusFor(cancelItem).value("received") == received,
             "turning downloads off pauses a transfer and blocks resume without losing progress");
+        require(downloads.lastTransferProgressMs() < 0, "pausing releases sleep even with partial data");
         downloads.cancel(cancelledId);
         require(downloads.statusFor(cancelItem).value("state").toString() == "cancelled",
             "cancel is explicit and terminal");

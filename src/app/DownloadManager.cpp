@@ -17,6 +17,7 @@
 #include <QBuffer>
 #include <QByteArrayView>
 #include <QCryptographicHash>
+#include <QDeadlineTimer>
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
@@ -75,6 +76,7 @@ struct DownloadManager::Job {
     mutable QString canonicalPath;
     mutable QString canonicalSource;
     QString temporary;
+    qint64 lastProgressMs = -1;
     QString state = QStringLiteral("queued");
     QString error;
     qint64 received = 0;
@@ -1883,6 +1885,7 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
         }
         return;
     }
+    job->lastProgressMs = -1;
     job->reply = reply;
     reply->setReadBufferSize(64 * 1024);
     Http::watchDownloadStall(reply, 60000);
@@ -2087,6 +2090,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
             }
             written += bytes;
             job->received += bytes;
+            job->lastProgressMs = QDeadlineTimer::current().deadline();
         }
         if ((job->total >= 0 && job->received > job->total)
             || (job->responseEnd >= 0 && job->received > job->responseEnd + 1)) {
@@ -2106,6 +2110,16 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
     }
     reportProgress();
 }
+qint64 DownloadManager::lastTransferProgressMs() const
+{
+    qint64 last = -1;
+    for (const auto& job : m_jobs) {
+        if (!job->stopped && job->reply && !job->reply->isFinished())
+            last = std::max(last, job->lastProgressMs);
+    }
+    return last;
+}
+
 void DownloadManager::notifyChanged()
 {
     // QML bindings run before any connection to changed(), so what they read

@@ -1328,6 +1328,31 @@ int main(int argc, char **argv)
     QObject::connect(player.get(), &Spool::PlayerController::playbackStateChanged, &app, updateScreenSaver);
     QObject::connect(player.get(), &Spool::PlayerController::sessionActiveChanged, &app, updateScreenSaver);
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    std::unique_ptr<QObject> downloadSleep;
+    QTimer checkPower;
+    checkPower.setInterval(5000);
+    const auto updateDownloadSleep = [&] {
+        const auto last = downloads.lastTransferProgressMs();
+        if (last < 0) {
+            checkPower.stop();
+            downloadSleep.reset();
+            return;
+        }
+        // Progress notifications are frequent. Read power only at the
+        // start and on the timer, including when bytes stop arriving.
+        if (checkPower.isActive())
+            return;
+        checkPower.start();
+        if (!Spool::inhibitDownloadSleep(last, QDeadlineTimer::current().deadline(), Spool::powerSupply()))
+            downloadSleep.reset();
+        else if (!downloadSleep)
+            downloadSleep = Spool::preventDownloadSleep();
+    };
+    checkPower.setSingleShot(true);
+    QObject::connect(&checkPower, &QTimer::timeout, &checkPower, updateDownloadSleep);
+    QObject::connect(&downloads, &Spool::DownloadManager::changed, &checkPower, updateDownloadSleep);
+    updateDownloadSleep();
+
     const auto updateApplicationIcon
         = [&app, &window, player = player.get(), &defaultApplicationIcon, &playerApplicationIcon] {
               const QIcon& icon = player->sessionActive() ? playerApplicationIcon : defaultApplicationIcon;

@@ -1,10 +1,22 @@
 #pragma once
 
 #include <QByteArray>
+#include <QObject>
 
 #include <memory>
 
 namespace Spool {
+
+enum class PowerSupply { Mains, Battery, Unknown, NoBattery };
+inline bool inhibitDownloadSleep(qint64 lastProgressMs, qint64 nowMs, PowerSupply supply)
+{
+    return lastProgressMs >= 0 && nowMs - lastProgressMs < 30'000
+        && (supply == PowerSupply::Mains || supply == PowerSupply::NoBattery);
+}
+
+// Desktop only. Destroying the lease releases the system sleep request.
+PowerSupply powerSupply();
+std::unique_ptr<QObject> preventDownloadSleep();
 
 class ScreenSaverBackend {
 public:

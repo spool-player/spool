@@ -2,8 +2,11 @@
 
 #include <QDBusConnection>
 #include <QDBusInterface>
+#include <QDBusPendingCallWatcher>
 #include <QDBusReply>
 #include <QDebug>
+#include <QDir>
+#include <QFile>
 #include <QGuiApplication>
 #include <QWindow>
 #include <qpa/qplatformwindow_p.h>
@@ -123,6 +126,44 @@ namespace {
 std::unique_ptr<ScreenSaverBackend> createPlatformScreenSaverBackend()
 {
     return std::make_unique<LinuxScreenSaverBackend>();
+}
+
+PowerSupply powerSupply()
+{
+    const QDir supplies(QStringLiteral("/sys/class/power_supply"));
+    if (!supplies.isReadable())
+        return PowerSupply::Unknown;
+    bool battery = false;
+    for (const auto& name : supplies.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QDir device(supplies.filePath(name));
+        const auto read = [&](const QString& field) {
+            QFile file(device.filePath(field));
+            return file.open(QIODevice::ReadOnly) ? file.readLine().trimmed() : QByteArray {};
+        };
+        if (read(QStringLiteral("scope")) == "Device")
+            continue;
+        const auto type = read(QStringLiteral("type"));
+        if (type.isEmpty())
+            return PowerSupply::Unknown;
+        if (type == "Battery" || type == "UPS") {
+            if (read(QStringLiteral("present")) != "0")
+                battery = true;
+        } else if (read(QStringLiteral("online")) == "1") {
+            return PowerSupply::Mains;
+        }
+    }
+    return battery ? PowerSupply::Unknown : PowerSupply::NoBattery;
+}
+
+std::unique_ptr<QObject> preventDownloadSleep()
+{
+    auto request = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.login1"),
+        QStringLiteral("/org/freedesktop/login1"), QStringLiteral("org.freedesktop.login1.Manager"),
+        QStringLiteral("Inhibit"));
+    request << QStringLiteral("sleep") << QStringLiteral("Spool")
+            << QCoreApplication::translate("Downloads", "Downloading media") << QStringLiteral("block");
+    // The reply owns logind's file descriptor until the watcher is destroyed.
+    return std::make_unique<QDBusPendingCallWatcher>(QDBusConnection::systemBus().asyncCall(request));
 }
 
 } // namespace Spool

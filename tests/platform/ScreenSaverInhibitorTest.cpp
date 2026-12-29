@@ -67,6 +67,14 @@ SPOOL_TEST_MAIN("screensaver-inhibitor")
     require(screenSaverShouldBeInhibited(false, false, true),
         "an advancing slideshow should inhibit independently of media playback");
 
+    for (const auto power : { PowerSupply::Mains, PowerSupply::NoBattery }) {
+        require(inhibitDownloadSleep(100, 200, power), "a moving transfer keeps a plugged-in computer awake");
+        require(!inhibitDownloadSleep(-1, 200, power), "an inactive transfer releases sleep immediately");
+        require(!inhibitDownloadSleep(100, 60'100, power), "a stalled transfer releases sleep");
+    }
+    for (const auto power : { PowerSupply::Unknown, PowerSupply::Battery })
+        require(!inhibitDownloadSleep(100, 200, power), "a laptop needs confirmed mains power");
+
     BackendState state;
     {
         ScreenSaverInhibitor inhibitor(std::make_unique<MockBackend>(state));
