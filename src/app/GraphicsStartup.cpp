@@ -7,10 +7,16 @@
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
 #include "platform/linux/WaylandColorInfo.h"
 #if QT_CONFIG(vulkan)
+#include <QCryptographicHash>
+#include <QDir>
 #include <QLibrary>
+#include <QProcessEnvironment>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
@@ -43,7 +49,7 @@ namespace {
 
     // Before Qt starts threads, isolate driver initialization in a short-lived
     // child. A driver can crash or deadlock even while listing its adapters.
-    bool hasVulkanDevice()
+    bool probeVulkanDevice()
     {
         int ends[2];
         if (pipe2(ends, O_CLOEXEC) != 0)
@@ -64,6 +70,66 @@ namespace {
             kill(child, SIGKILL);
         int status = 0;
         return waitpid(child, &status, 0) == child && finished && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+
+    // Driver initialization can take over 100 ms. Remember only success,
+    // only for this login, and always probe explicit loader/driver overrides.
+    QByteArray driverState()
+    {
+        if (qEnvironmentVariableIsEmpty("XDG_RUNTIME_DIR") || qEnvironmentVariableIsSet("QT_VULKAN_LIB")
+            || qEnvironmentVariableIsSet("LD_PRELOAD"))
+            return {};
+        const auto env = QProcessEnvironment::systemEnvironment();
+        for (const auto& name : env.keys())
+            if (name.startsWith(QLatin1String("VK_")))
+                return {};
+
+        QByteArray state;
+        for (const char *name : { "LD_LIBRARY_PATH", "DRI_PRIME", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS" })
+            state += qgetenv(name) + '\0';
+        // Package updates, NixOS switches, hotplug and device access changes.
+        QStringList paths { QStringLiteral("/etc/ld.so.cache"), QStringLiteral("/run/opengl-driver"),
+            QStringLiteral("/dev/nvidiactl"), QStringLiteral("/dev/dri") };
+        for (const auto& node : QDir(QStringLiteral("/dev/dri")).entryInfoList(QDir::System))
+            paths.append(node.absoluteFilePath());
+        for (auto location : { QStandardPaths::GenericDataLocation, QStandardPaths::GenericConfigLocation }) {
+            for (const auto& root : QStandardPaths::standardLocations(location)) {
+                const QDir dir(root + QStringLiteral("/vulkan/icd.d"));
+                paths.append(dir.absolutePath());
+                for (const auto& file : dir.entryInfoList(QDir::Files))
+                    paths.append(file.absoluteFilePath());
+            }
+        }
+        for (const auto& path : paths) {
+            struct stat info {};
+            if (stat(QFile::encodeName(path).constData(), &info) == 0) {
+                state += path.toUtf8() + '\0';
+                state += QByteArray::number(qulonglong(info.st_ino)) + ':';
+                state += QByteArray::number(qlonglong(info.st_ctim.tv_sec)) + ':';
+                state += QByteArray::number(qlonglong(info.st_ctim.tv_nsec)) + '\n';
+            }
+        }
+        return QCryptographicHash::hash(state, QCryptographicHash::Sha256);
+    }
+
+    bool hasVulkanDevice()
+    {
+        const auto state = driverState();
+        if (state.isEmpty())
+            return probeVulkanDevice();
+        const auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+        if (runtime.isEmpty())
+            return probeVulkanDevice();
+        QFile marker(runtime + QStringLiteral("/spool-vulkan"));
+        if (marker.open(QIODevice::ReadOnly) && marker.read(state.size() + 1) == state)
+            return true;
+        marker.close();
+        if (!probeVulkanDevice())
+            return false;
+        QSaveFile save(marker.fileName());
+        if (save.open(QIODevice::WriteOnly) && save.write(state) == state.size())
+            save.commit();
+        return true;
     }
 }
 #endif

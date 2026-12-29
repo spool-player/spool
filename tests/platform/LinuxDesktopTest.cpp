@@ -12,8 +12,11 @@
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDBusConnectionInterface>
+#include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QSettings>
 #include <QSocketNotifier>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QThreadPool>
 #include <QWindow>
@@ -99,7 +102,26 @@ int main(int argc, char **argv)
         configurePlatformEnvironment({});
         return qgetenv("QT_QPA_PLATFORM") != "xcb";
     }
-    if (test == "graphics") {
+    QTemporaryDir settings;
+    if (!settings.isValid())
+        return 2;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    if (test == "cache") {
+        QElapsedTimer timer;
+        timer.start();
+        if (GraphicsStartup::configureBeforeApplication(false) != QSGRendererInterface::Vulkan)
+            return 1;
+        const auto first = timer.nsecsElapsed();
+        timer.restart();
+        if (GraphicsStartup::configureBeforeApplication(false) != QSGRendererInterface::Vulkan)
+            return 1;
+        printf("Vulkan selection in microseconds, first %lld, repeat %lld\n", static_cast<long long>(first / 1000),
+            static_cast<long long>(timer.nsecsElapsed() / 1000));
+        if (!QFileInfo::exists(qEnvironmentVariable("XDG_RUNTIME_DIR") + QStringLiteral("/spool-vulkan")))
+            return 2;
+    }
+    if (test == "graphics" || test == "cache") {
         qputenv("VK_DRIVER_FILES", "/dev/null");
         qunsetenv("SPOOL_RENDER_API");
         if (GraphicsStartup::configureBeforeApplication(false) != QSGRendererInterface::OpenGL)
