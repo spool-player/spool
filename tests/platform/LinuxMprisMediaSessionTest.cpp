@@ -2,6 +2,8 @@
 
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
+#include "platform/ScreenSaverInhibitor.h"
 
 #include <QCoreApplication>
 #include <QDBusArgument>
@@ -20,6 +22,54 @@
 namespace {
 using SpoolTests::require;
 using namespace Spool;
+
+class SleepService final : public QObject {
+    Q_OBJECT
+public:
+    int acquired = 0;
+    int released = 0;
+public slots:
+    uint Inhibit(QString app, uint window, QString reason, uint flags)
+    {
+        require(!window && flags == 4, "GNOME inhibits suspend alone");
+        return Inhibit(app, reason);
+    }
+    uint Inhibit(QString app, QString reason)
+    {
+        require(app == "Spool" && !reason.isEmpty(), "identify transfer");
+        ++acquired;
+        return 37;
+    }
+    void Uninhibit(uint cookie)
+    {
+        require(cookie == 37, "release the session cookie");
+        ++released;
+    }
+    void UnInhibit(uint cookie)
+    {
+        Uninhibit(cookie);
+    }
+};
+
+void downloadSleep(QDBusConnection bus)
+{
+    for (const auto service : { "org.gnome.SessionManager", "org.freedesktop.PowerManagement.Inhibit" }) {
+        qputenv("XDG_CURRENT_DESKTOP", service == QStringLiteral("org.gnome.SessionManager") ? "GNOME" : "KDE");
+        SleepService fake;
+        const auto path = "/" + QString(service).replace('.', '/');
+        require(
+            bus.registerService(service) && bus.registerObject(path, service, &fake, QDBusConnection::ExportAllSlots),
+            "register desktop stand-in");
+        auto lease = preventDownloadSleep();
+        SpoolTests::waitForCondition([&] { return fake.acquired == 1; });
+        require(fake.acquired == 1 && !fake.released, "request automatic sleep inhibition on the private bus");
+        lease.reset();
+        SpoolTests::waitForCondition([&] { return fake.released == 1; });
+        require(fake.released == 1, "release even if transfer stopped before reply");
+        bus.unregisterObject(path);
+        require(bus.unregisterService(service), "release stand-in");
+    }
+}
 
 class SignalRecorder final : public QObject {
     Q_OBJECT
@@ -258,6 +308,8 @@ void privateBus()
             QStringLiteral("--print-address=1") });
     require(daemon.waitForStarted(3000) && daemon.waitForReadyRead(3000), "private session bus must start");
     const QString address = QString::fromUtf8(daemon.readLine()).trimmed();
+    qputenv("DBUS_SESSION_BUS_ADDRESS", address.toUtf8());
+    qputenv("DBUS_SYSTEM_BUS_ADDRESS", address.toUtf8());
     const auto server = QDBusConnection::connectToBus(address, QStringLiteral("spool-mpris-server"));
     const auto secondServer = QDBusConnection::connectToBus(address, QStringLiteral("spool-mpris-second-server"));
     auto client = QDBusConnection::connectToBus(address, QStringLiteral("spool-mpris-client"));
@@ -350,6 +402,7 @@ void privateBus()
         require(replacement.registered() && replacement.serviceName() == service,
             "destruction must release both the service and object for reuse");
     }
+    downloadSleep(server);
     QDBusConnection::disconnectFromBus(QStringLiteral("spool-mpris-client"));
     QDBusConnection::disconnectFromBus(QStringLiteral("spool-mpris-second-server"));
     QDBusConnection::disconnectFromBus(QStringLiteral("spool-mpris-server"));

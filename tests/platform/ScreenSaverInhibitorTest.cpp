@@ -10,7 +10,7 @@
 #include <iostream>
 #include <memory>
 
-#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE) && (!defined(Q_OS_LINUX) || defined(SPOOL_WEBOS))
 namespace Spool {
 
 std::unique_ptr<ScreenSaverBackend> createPlatformScreenSaverBackend()
