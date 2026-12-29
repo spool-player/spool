@@ -100,6 +100,7 @@ public:
         capabilities.append(QStringLiteral("itemActions"));
         capabilities.append(QStringLiteral("remoteTargets"));
         capabilities.append(QStringLiteral("liveTv"));
+        capabilities.append(QStringLiteral("segments"));
         if (!capabilities.contains(QStringLiteral("userState")))
             capabilities.append(QStringLiteral("userState"));
         if (!reporting)
@@ -143,7 +144,7 @@ export function createSource(configuration, sourceHost) {
     let away = false;
     const remoteState = {state: 'playing', positionTicks: '0', runtimeTicks: '600000000', commands: ['play', 'stop', 'seek']};
     return {
-        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, groupPlayback: true, search: true}}; },
+        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, segments: true, groupPlayback: true, search: true}}; },
         groupJoin() { return {}; },
         groupSend() { return {}; },
         clock() { return {received: Date.now(), sent: Date.now()}; },
@@ -1001,23 +1002,31 @@ void movieDetailsPrepareOnlyKnownUnmeteredMedia()
     require(wanted == QList<QUrl> { address }, "details prepare only the last approved media origin");
 }
 
-void movieStartUsesDetailsAndSegmentsOnce()
+void movieStartUsesPageCredits()
 {
     Fixture f;
-    const auto audio = SpoolTests::audioSession(f.directory.path(), "silent", 60);
-    f.configureSilentPlayback();
-    f.setMedia(audio.url, { "m1", "m2" }, false);
     MovieGridModel model(nullptr);
-    model.setMovies(f.movies(3));
+    model.setMovies(f.movies(2));
     f.app->content()->loadItemDetail(f.scoped("m1"));
     waitUntil([&] { return f.app->content()->detailItem().id == f.scoped("m1"); }, "the movie details load");
     f.hold("details:m1");
-    f.hold("segments");
+    f.hold("resolve:m1");
     f.app->playFromModel(&model, 1);
-    waitUntil([&] { return f.player->playbackStarted(); }, "the movie starts");
+    waitUntil([&] { return f.heldCalls("resolve:m1") == 1; }, "the movie is being negotiated");
     require(f.heldCalls("details:m1") == 0, "the page already supplied the credits, even when empty");
+    f.app->cancelPendingPlayback();
+    f.release("resolve:m1");
+}
+
+void playbackAsksOnlyForMissingSegments()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { "m1", "m2" });
+    f.hold("segments");
+    f.app->playItemId(f.scoped("m1"));
+    waitUntil([&] { return f.player->playbackStarted(); }, "the first item starts");
     require(f.heldCalls("segments") == 0, "resolve already supplied the segments, even when empty");
-    f.app->playFromModel(&model, 2);
+    f.app->playItemId(f.scoped("m2"));
     waitUntil([&] { return f.heldCalls("segments") == 1; }, "a missing segment list is requested");
     f.release("segments");
 }
@@ -3181,7 +3190,8 @@ SPOOL_TEST_MAIN("app-controller")
     editedPlaylistRefreshesInPlace();
     backShowsTheListingLeft();
     movieDetailsPrepareOnlyKnownUnmeteredMedia();
-    movieStartUsesDetailsAndSegmentsOnce();
+    movieStartUsesPageCredits();
+    playbackAsksOnlyForMissingSegments();
     itemChangesRefreshOpenDetails();
     pullingHomeDownReloadsIt();
     refreshOfflineKeepsTheListing();
