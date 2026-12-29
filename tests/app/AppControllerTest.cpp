@@ -189,7 +189,7 @@ export function createSource(configuration, sourceHost) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
             if (offline) throw new Error('offline');
             const all = Object.values(items).filter(item => item.type !== 'TvChannel');
-            if (missingPage) return {items: [], total: all.length, exhausted: true};
+            if (missingPage) return asAsked('browse', () => ({items: [], total: all.length, exhausted: true}));
             const start = Number(args.offset || args.cursor || 0);
             const end = start + Number(args.limit || 100);
             return asAsked(start === 200 && held.page3 ? 'page3' : 'browse', () => end < all.length
@@ -3274,6 +3274,32 @@ void playlistEpisode()
     require(f.queue().size() == 20 && f.queue().at(1) == "m1", "an episode keeps its playlist successor");
 }
 
+void emptyLastPage(bool episode)
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 101 } }));
+    if (episode) {
+        f.set("m99", { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", 1 } });
+        f.set("m100", { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", 2 } });
+    }
+    bool ended = false;
+    QObject observer;
+    QObject::connect(f.app.get(), &AppController::toastMessage, &observer,
+        [&](const QString& text, bool) { ended |= text == AppController::tr("End of queue."); });
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m99"); }, "the first page opens");
+    QCoro::waitFor(f.hub->call(f.account, "setMissingPage", { { "enabled", true } }));
+    f.hold("browse");
+    f.app->playFromModel(f.app->browse()->items(), 99);
+    waitUntil([&] { return f.current() == "m99" && f.heldCalls("browse") == 1; }, "the final page is pending");
+    QMetaObject::invokeMethod(f.app.get(), "playQueueNext");
+    f.release("browse");
+    if (episode)
+        waitUntil([&] { return f.current() == "m100"; }, "Next on an empty final page finds the series successor");
+    else
+        waitUntil([&] { return ended && f.current() == "m99"; }, "Next at the last film explains the end of the queue");
+}
+
 void pageBoundary(bool offline)
 {
     Fixture f;
@@ -3293,9 +3319,12 @@ void pageBoundary(bool offline)
     QObject::connect(f.app.get(), &AppController::toastMessage, &observer, [&](const QString& text, bool) {
         warned |= text == AppController::tr("Could not load the rest of the queue.");
     });
+    QElapsedTimer outage;
+    outage.start();
     f.release("browse");
     if (offline) {
         waitUntil([&] { return warned; }, "a failed page is reported");
+        require(outage.elapsed() >= 1000, "a brief outage gets time to clear before retrying");
         require(f.browses() == before + 3 && f.queue().size() == 200 && f.current() == "m100",
             "retry the failed third page once and keep the loaded rows");
     } else {
@@ -3452,6 +3481,8 @@ void appBrowseAndQueue(QGuiApplication&)
     longPlaylist();
     pageBoundary(false);
     pageBoundary(true);
+    emptyLastPage(true);
+    emptyLastPage(false);
     stopDuringShuffle();
     longGroupPlaylist();
     lateAlbumTrack();
