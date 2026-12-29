@@ -467,6 +467,7 @@ export ALSA_CONFIG_PATH="${ALSA_CONFIG_PATH-/usr/share/alsa/alsa.conf}"
 export SPA_PLUGIN_DIR="${SPA_PLUGIN_DIR-$HERE/usr/lib/spa-0.2}"
 export PIPEWIRE_MODULE_DIR="${PIPEWIRE_MODULE_DIR-$HERE/usr/lib/pipewire-0.3}"
 export PIPEWIRE_CONFIG_DIR="${PIPEWIRE_CONFIG_DIR-$HERE/usr/share/pipewire}"
+export XLOCALEDIR="${XLOCALEDIR-$HERE/usr/share/X11/locale}"
 export QT_PLUGIN_PATH="$HERE/usr/plugins"
 export QT_QPA_PLATFORM_PLUGIN_PATH="$HERE/usr/plugins/platforms"
 export QML2_IMPORT_PATH="$HERE/usr/qml"
@@ -601,6 +602,11 @@ strip_appdir_elfs
 audit_and_sweep_appdir_elfs
 audit_ffmpeg_closure
 audit_image_formats
+
+# libxkbcommon and Xlib otherwise look in the build machine's store.
+x11_lib="$(ldd "$APP_INSTALL/lib/libmpv.so" | awk '$1 == "libX11.so.6" {print $3}')"
+mkdir -p "$APPDIR/usr/share/X11"
+cp -RL "$(dirname "$x11_lib")/../share/X11/locale" "$APPDIR/usr/share/X11/"
 
 rm -f "$DWARFS_IMAGE" "$ARTIFACT_DIR/$OUTPUT.tmp"
 mkdwarfs \
