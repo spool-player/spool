@@ -1345,6 +1345,10 @@ void postersWaitForPlay()
         };
         const auto other = request(pictures.imageUrl({ .maxWidth = 320 }));
         const auto poster = request(art.itemUrl(film, false, 400));
+        // Home shows another title with the same picture before it is looked up.
+        MovieItem sibling;
+        sibling.id = f.hub->scoped(f.loft, QStringLiteral("sibling"));
+        art.itemUrl(sibling, false, 400);
         times->note(QStringLiteral("provider request asked for"));
         f.hub->call(f.den, QStringLiteral("ping"), { { QStringLiteral("url"), origin + QStringLiteral("/ping") } })
             .then([times](const QVariantMap&) { times->note(QStringLiteral("provider request answered")); },
@@ -1366,6 +1370,11 @@ void postersWaitForPlay()
             return line;
         };
         const auto first = next(poster);
+        // Whether the film's poster connects or fails now tells if it was
+        // held back or already on its way.
+        if (!first.startsWith("GET /400 "))
+            waitForCondition(
+                [&] { return pictures.server.hasPendingConnections() || !poster->errorString().isEmpty(); }, 2000);
         times->require(!first.startsWith("HEAD "), "a media preconnect reached the poster server");
         times->require(!first.startsWith("GET /320 "),
             f.app->playbackStarting() ? "the other poster passed while Play was still starting"

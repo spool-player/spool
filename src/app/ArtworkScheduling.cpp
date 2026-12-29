@@ -105,6 +105,12 @@ bool ArtworkRenderQueue::cancel(int requestId)
     return true;
 }
 
+void ArtworkRenderQueue::addItems(int requestId, const QSet<QString>& itemIds)
+{
+    if (const auto handle = m_index.constFind(requestId); handle != m_index.cend())
+        handle->position->request.itemIds.unite(itemIds);
+}
+
 std::optional<ArtworkRenderRequest> ArtworkRenderQueue::takeNext(
     const std::function<bool(const QString&)>& eligible, const QString& opening)
 {
@@ -114,8 +120,8 @@ std::optional<ArtworkRenderRequest> ArtworkRenderQueue::takeNext(
             continue;
         for (Pending& entry : **it) {
             const auto& picture = entry.request;
-            if (!opening.isEmpty() && !picture.preview && picture.itemId != opening && !picture.url.isLocalFile()
-                && picture.url.scheme() != QLatin1String("qrc"))
+            if (!opening.isEmpty() && !picture.preview && !picture.itemIds.contains(opening)
+                && !picture.url.isLocalFile() && picture.url.scheme() != QLatin1String("qrc"))
                 continue;
             if (!selected || entry.sequence < selected->sequence)
                 selected = &entry;

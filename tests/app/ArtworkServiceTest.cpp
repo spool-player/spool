@@ -83,6 +83,23 @@ void renderCancellation()
     require(queue.cancel(2) && queue.empty(), "cleared IDs can be reused and the last origin removed");
 }
 
+void openingTitle()
+{
+    const auto any = [](const QString&) { return true; };
+    ArtworkRenderQueue queue;
+    queue.enqueue(poster(1, 0));
+    auto shared = poster(2, 0);
+    shared.itemIds = { QStringLiteral("episode-1"), QStringLiteral("episode-2") };
+    queue.enqueue(shared);
+    require(!queue.takeNext(any, QStringLiteral("episode-3")), "other pictures wait while a title opens");
+    queue.addItems(2, { QStringLiteral("episode-3") });
+    queue.addItems(3, { QStringLiteral("episode-3") });
+    const auto next = queue.takeNext(any, QStringLiteral("episode-3"));
+    require(next && next->requestId == 2, "a queued picture passes for a title that joined it");
+    queue.enqueue(shared);
+    require(queue.takeNext(any, QStringLiteral("episode-1")).has_value(), "a shared picture passes for each title");
+}
+
 void renderFairness()
 {
     // Compare against the previous global FIFO scan while capacities change,
@@ -1013,6 +1030,7 @@ SPOOL_TEST_MAIN("artwork-service")
     QCoreApplication app(argc, argv);
     playbackBudget();
     renderCancellation();
+    openingTitle();
     renderFairness();
     prefetchWindow();
     deliveryTicks();
