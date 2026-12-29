@@ -1,4 +1,5 @@
 #include "app/GraphicsStartup.h"
+#include "platform/PlatformStartup.h"
 #include "player/RenderTargetProfile.h"
 
 #include <QByteArray>
@@ -10,6 +11,15 @@ int main(int argc, char **argv)
     if (argc != 2)
         return 2;
     const QByteArray test(argv[1]);
+    if (test == "platform") {
+        qunsetenv("QT_QPA_PLATFORM");
+        configurePlatformEnvironment({});
+        if (qgetenv("QT_QPA_PLATFORM") != "wayland;xcb")
+            return 1;
+        qputenv("QT_QPA_PLATFORM", "xcb");
+        configurePlatformEnvironment({});
+        return qgetenv("QT_QPA_PLATFORM") != "xcb";
+    }
     if (test == "graphics") {
         qputenv("VK_DRIVER_FILES", "/dev/null");
         qunsetenv("SPOOL_RENDER_API");
