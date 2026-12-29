@@ -2519,7 +2519,7 @@ void DownloadManager::clearFinished(const QStringList& listOnly)
 namespace {
     QString canonicalOfflinePath(const QString& path)
     {
-        return path.startsWith(QStringLiteral("content://")) ? path : mediaPath(QFileInfo(path));
+        return path.startsWith(QStringLiteral("content://")) ? path : mediaPath(QFileInfo(path)).key;
     }
 }
 
@@ -2618,7 +2618,7 @@ void DownloadManager::setDestination(const QUrl& folder)
         const QString previous = m_destination;
         m_destination = path;
 #ifdef Q_OS_WIN
-        if (const auto resolved = mediaPath(QFileInfo(path)); !resolved.isEmpty())
+        if (const auto resolved = mediaPath(QFileInfo(path)).path; !resolved.isEmpty())
             m_destination = resolved;
 #endif
         if (!persist())

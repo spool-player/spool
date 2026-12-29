@@ -6,6 +6,7 @@
 #include "TestWait.h"
 #include "app/DownloadName.h"
 #include "cache/DatabaseManager.h"
+#include "common/MediaPath.h"
 #include "common/UserErrorFormatter.h"
 #include "platform/AndroidDownloadStorage.h"
 #include "platform/CredentialStore.h"
@@ -380,6 +381,17 @@ SPOOL_TEST_MAIN("download-manager")
     std::setlocale(LC_NUMERIC, "C");
     using namespace Spool;
     {
+        require(windowsMediaPath("d:/movies", "//?/D:/Movies").path == "D:/Movies", "same drive takes disk case");
+        require(windowsMediaPath("D:/MYMOVI~1", "//?/D:/My Movies").path == "D:/My Movies", "expand short names");
+        require(windowsMediaPath("Z:/Movies", "//?/UNC/host/share/Movies").path == "Z:/Movies", "retain mapped drive");
+        require(windowsMediaPath("S:/Films", "//?/D:/Media/Films").path == "S:/Films", "retain substituted drive");
+        require(windowsMediaPath("//host/share/Films", "//?/UNC/host/share/Films").path == "//host/share/Films",
+            "retain UNC");
+        require(windowsMediaPath({}, {}).path.isEmpty(), "absent files have no canonical path");
+        require(windowsMediaPath("z:\\MOVIES", "//?/UNC/host/share/Movies").key
+                == windowsMediaPath("Z:/Movies", "//?/UNC/host/share/Movies").key,
+            "mapped aliases compare by case and separators");
+        require(windowsMediaPath("Z:/Missing", {}).path == "Z:/Missing", "retain the Qt spelling if resolution fails");
         MovieItem movie;
         movie.title = QString(68, QLatin1Char('t'));
         movie.year = 2026;

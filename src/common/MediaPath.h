@@ -8,9 +8,28 @@
 
 namespace Spool {
 
-// Use the filesystem's spelling for both the library key and offline lookup.
+struct MediaPath {
+    QString path;
+    QString key;
+};
+
+// A handle to a mapped or substituted drive can name its target instead.
+// Keep the chosen path for I/O and fold only case and separators for lookup.
+inline MediaPath windowsMediaPath(const QString& path, QString resolved)
+{
+    if (path.isEmpty())
+        return {};
+    resolved.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (resolved.startsWith(QStringLiteral("//?/")))
+        resolved.remove(0, 4);
+    if (path.size() >= 3 && path.at(1) == QLatin1Char(':') && resolved.size() >= 3 && resolved.at(1) == QLatin1Char(':')
+        && path.front().toUpper() == resolved.front().toUpper())
+        return { resolved, resolved };
+    return { path, path.toCaseFolded().replace(QLatin1Char('\\'), QLatin1Char('/')) };
+}
+
 // Qt alone can retain the caller's capitalization and DOS short names.
-inline QString mediaPath(const QFileInfo& info)
+inline MediaPath mediaPath(const QFileInfo& info)
 {
     const QString path = info.canonicalFilePath();
 #ifdef Q_OS_WIN
@@ -21,7 +40,7 @@ inline QString mediaPath(const QFileInfo& info)
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS,
         nullptr);
     if (handle == INVALID_HANDLE_VALUE)
-        return path;
+        return windowsMediaPath(path, {});
     const DWORD size = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED);
     QString resolved(size, Qt::Uninitialized);
     const DWORD length = size
@@ -30,14 +49,12 @@ inline QString mediaPath(const QFileInfo& info)
     CloseHandle(handle);
     if (length && length < size) {
         resolved.truncate(length);
-        resolved = QDir::fromNativeSeparators(resolved);
-        if (resolved.startsWith(QStringLiteral("//?/UNC/")))
-            return QStringLiteral("//") + resolved.mid(8);
-        if (resolved.size() > 5 && resolved.startsWith(QStringLiteral("//?/")) && resolved.at(5) == QLatin1Char(':'))
-            return resolved.mid(4);
+        return windowsMediaPath(path, resolved);
     }
+    return windowsMediaPath(path, {});
+#else
+    return { path, path };
 #endif
-    return path;
 }
 
 } // namespace Spool
