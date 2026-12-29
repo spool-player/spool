@@ -1309,6 +1309,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_TESTS_platform update-controller tests/platform/UpdateControllerTest.cpp)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(spool-linux-desktop-tests EXCLUDE_FROM_ALL
+            tests/platform/LinuxDesktopTest.cpp
+            src/app/GraphicsStartup.cpp
+            src/platform/linux/LinuxPlatformStartup.cpp)
+        target_link_libraries(spool-linux-desktop-tests PRIVATE spool-core)
         list(APPEND SPOOL_TESTS_platform
             linux-memory-policy tests/platform/LinuxMemoryPolicyTest.cpp
             linux-cpu-topology tests/platform/LinuxCpuTopologyTest.cpp

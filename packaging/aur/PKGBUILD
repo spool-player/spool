@@ -12,6 +12,7 @@ license=('MPL-2.0')
 # is the one thing that reliably breaks: libGLESv2 comes from libglvnd, and
 # libgbm and libglapi from mesa.
 depends=('bash' 'glibc' 'libglvnd' 'mesa')
+optdepends=('vulkan-driver: Vulkan rendering and HDR')
 provides=("spool=${pkgver}")
 conflicts=('spool')
 # Already stripped, and patchelf has set the RPATHs the bundle needs.

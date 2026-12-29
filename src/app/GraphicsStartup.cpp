@@ -6,6 +6,15 @@
 #include "player/RenderTargetProfile.h"
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
 #include "platform/linux/WaylandColorInfo.h"
+#if QT_CONFIG(vulkan)
+#include <QLibrary>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vulkan/vulkan.h>
+#endif
 #endif
 
 #include <QDebug>
@@ -15,6 +24,49 @@
 #include <QSurfaceFormat>
 
 namespace Spool {
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS) && QT_CONFIG(vulkan)
+namespace {
+    bool enumerateDevices()
+    {
+        QLibrary loader(qEnvironmentVariable("QT_VULKAN_LIB", QStringLiteral("libvulkan.so.1")));
+        const auto create = reinterpret_cast<PFN_vkCreateInstance>(loader.resolve("vkCreateInstance"));
+        const auto enumerate
+            = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(loader.resolve("vkEnumeratePhysicalDevices"));
+        VkInstanceCreateInfo info {};
+        info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+        VkInstance instance {};
+        uint32_t count = 0;
+        return create && enumerate && create(&info, nullptr, &instance) == VK_SUCCESS
+            && enumerate(instance, &count, nullptr) == VK_SUCCESS && count > 0;
+    }
+
+    // Before Qt starts threads, isolate driver initialization in a short-lived
+    // child. A driver can crash or deadlock even while listing its adapters.
+    bool hasVulkanDevice()
+    {
+        int ends[2];
+        if (pipe2(ends, O_CLOEXEC) != 0)
+            return false;
+        const pid_t child = fork();
+        if (child == 0) {
+            prctl(PR_SET_DUMPABLE, 0);
+            close(ends[0]);
+            _exit(enumerateDevices() ? 0 : 1);
+        }
+        close(ends[1]);
+        pollfd done { ends[0], POLLIN, 0 };
+        const bool finished = child > 0 && poll(&done, 1, 1500) > 0;
+        close(ends[0]);
+        if (child <= 0)
+            return false;
+        if (!finished)
+            kill(child, SIGKILL);
+        int status = 0;
+        return waitpid(child, &status, 0) == child && finished && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+}
+#endif
 
 QSGRendererInterface::GraphicsApi GraphicsStartup::configureBeforeApplication(bool launchTest)
 {
@@ -68,6 +120,10 @@ QSGRendererInterface::GraphicsApi GraphicsStartup::configureBeforeApplication(bo
         qInfo("startup: SPOOL_RENDER_API asked for Vulkan, which this build has no support for");
 #endif
     }
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS) && QT_CONFIG(vulkan)
+    if (graphicsApi == QSGRendererInterface::Vulkan && requestedApi != "vulkan" && !hasVulkanDevice())
+        graphicsApi = QSGRendererInterface::OpenGL;
+#endif
 #if defined(Q_OS_MACOS)
     if (graphicsApi == QSGRendererInterface::Vulkan) {
         // QTBUG-149443: MoltenVK must present through a plain CAMetalLayer.
