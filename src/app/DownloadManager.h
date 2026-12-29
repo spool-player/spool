@@ -176,7 +176,8 @@ private:
     struct Job;
     QCoro::Task<void> prepare(std::shared_ptr<Job> job, int generation);
     void startQueued();
-    bool driveConnected(const QString& folder) const;
+    QString volumeIdentity(QString folder) const;
+    bool driveConnected(const QString& folder);
     void waitForDrive(const QString& folder);
     void stop(const std::shared_ptr<Job>& job);
     // Says why nothing may start, or false.
@@ -217,7 +218,7 @@ private:
     bool cancelJob(const std::shared_ptr<Job>& job);
     bool removeJob(const std::shared_ptr<Job>& job, bool listOnly);
     using DocumentFolders = QHash<QString, QList<std::shared_ptr<Job>>>;
-    void checkAvailability(const std::shared_ptr<Job>& job, DocumentFolders *folders = nullptr) const;
+    void checkAvailability(const std::shared_ptr<Job>& job, DocumentFolders *folders = nullptr);
     // Reading a folder of thousands of files takes a while. It is read once for
     // all of its downloads, on another thread. Until that is done none of them
     // starts, and none counts as gone.
@@ -272,6 +273,7 @@ private:
     // Runs until this window owns the transfers and its last change is saved.
     QTimer *m_tryAgain;
     QJsonObject m_saved;
+    QJsonObject m_volumes;
     // The last save has to wait for another window.
     bool m_busy = false;
     QString m_destination;

@@ -11,6 +11,7 @@ struct DownloadVolume {
     bool connected = true;
     QByteArray fileSystem;
     qint64 fatLimit = 1LL << 32;
+    QString identity = {};
 
     bool tooLarge(qint64 bytes) const
     {

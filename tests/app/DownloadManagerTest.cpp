@@ -854,6 +854,61 @@ export function createSource(config, sourceHost) {
             episodes.remove(row.toMap().value("id").toString());
     }
     titledDownloads(hub, account, root);
+    if (!DownloadManager::mobile()) {
+        const auto ledger = root.filePath("share-ledger");
+        const auto share = root.filePath("share");
+        const auto films = share + "/Films";
+        const auto film = hub.scoped(account, "resume-share");
+        const auto done = hub.scoped(account, "share-complete");
+        static QString device = "mounted";
+        const auto volume = [](const QString&) {
+            DownloadVolume result { true, "nfs" };
+            result.identity = device;
+            return result;
+        };
+        QString id;
+        qint64 bytes = 0;
+        {
+            DownloadManager manager(
+                &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+            manager.setDestination(QUrl::fromLocalFile(films));
+            manager.start(done, hub.downloadOptions(done).front().toMap());
+            waitUntil([&] { return manager.statusFor(done).value("state") == "complete"; }, "film on share");
+            manager.start(film, hub.downloadOptions(film).front().toMap());
+            waitUntil([&] { return manager.statusFor(film).value("received").toLongLong() >= 256; }, "prefix on share");
+            id = manager.statusFor(film).value("id").toString();
+            manager.pause(id);
+            bytes = manager.statusFor(film).value("received").toLongLong();
+        }
+        require(QDir().rename(share, share + "-away") && QDir().mkdir(share), "expose writable mount point");
+        device = "system";
+        DownloadManager manager(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+        manager.resume(id);
+        require(manager.statusFor(film).value("waiting") == "drive"
+                && manager.statusFor(film).value("received").toLongLong() == bytes,
+            "an unmounted share keeps the saved offset and waits");
+        const auto next = hub.scoped(account, "share-next");
+        manager.start(next, hub.downloadOptions(next).front().toMap());
+        require(!QFileInfo::exists(films) && requests["/resume-share.mp4"].size() == 1,
+            "starting and resuming leave the wrong disk alone");
+        require(QDir().mkpath(films + "/unrelated"), "unrelated folder on system disk");
+        manager.open();
+        require(manager.statusFor(done).value("missing") == "drive", "a different drive cannot prove deletion");
+        require(QDir().rename(share, share + "-system") && QDir().rename(share + "-away", share), "return share");
+        device = "remounted";
+        for (auto *timer : manager.findChildren<QTimer *>())
+            if (timer->isActive() && timer->interval() == 3000 && !timer->isSingleShot())
+                require(QMetaObject::invokeMethod(timer, "timeout"), "check remounted share");
+        waitUntil(
+            [&] {
+                return manager.statusFor(film).value("state") == "complete"
+                    && manager.statusFor(next).value("state") == "complete";
+            },
+            "own files identify remounted share");
+        require(requests["/resume-share.mp4"].last().value("range").toByteArray()
+                == "bytes=" + QByteArray::number(bytes) + '-',
+            "share resumes from saved bytes");
+    }
     queueRequests.clear();
     {
         const auto ledger = root.filePath("usb-ledger");
