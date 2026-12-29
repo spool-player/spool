@@ -786,6 +786,18 @@ TestCase {
         return grid
     }
 
+    function test_longWelcomeRowGrows() {
+        useProfile("phone")
+        const grid = openWelcome()
+        const row = grid.itemAtIndex(3)
+        const detail = findChild(row, "providerDetail")
+        detail.text = "Deine Mediathek, Erweiterungen und dein Fortschritt mit deinem eigenen Streamingserver"
+        tryVerify(() => detail.lineCount === 3 && !detail.truncated)
+        verify(row.height > grid.itemAtIndex(2).height)
+        verify(row.y + row.height <= grid.itemAtIndex(4).y)
+        verify(detail.mapToItem(row, 0, detail.height).y <= row.height)
+    }
+
     function test_welcomeFitsAPhone() {
         useProfile("phone")
         const grid = openWelcome()
