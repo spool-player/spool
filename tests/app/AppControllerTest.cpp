@@ -48,6 +48,11 @@ using namespace Spool;
 
 namespace Spool {
 struct AppControllerTestAccess {
+    static void wake(AppController& app, qint64 steady)
+    {
+        app.m_lastTick = { 1000, 1000 };
+        app.checkForWake({ 3'601'000, steady + 1000 });
+    }
     static void interruptStream(PlayerController& player)
     {
         mpv_event_end_file end {};
@@ -1970,6 +1975,24 @@ void reportAnswersReachTheCards()
 
 // However often a source says it may have missed changes, its lists are read
 // at once and then at most every few seconds.
+void refreshAfterSleep()
+{
+    for (const auto elapsed : { 30'000, 3'600'000 }) {
+        Fixture f;
+        f.position(100'000'000);
+        f.app->home()->refreshPlaybackRows();
+        auto *rows = f.app->home()->resumeItems();
+        waitUntil([&] { return rows->count() == 1 && !f.app->home()->loading(); }, "resume shelf loaded");
+        f.position(200'000'000);
+        int wakes = 0;
+        QObject::connect(f.app.get(), &AppController::woke, f.app.get(), [&] { ++wakes; });
+        AppControllerTestAccess::wake(*f.app, elapsed);
+        require(wakes == 1, "one wake is reported even with the window still active");
+        waitUntil([&] { return rows->count() == 1 && rows->get(0).resumeTicks == 200'000'000; },
+            "a gap refreshes the still active window");
+    }
+}
+
 void staleSourcesAreReadOnceABurst()
 {
     Fixture f;
@@ -3318,6 +3341,7 @@ void appStateRefresh(QGuiApplication&)
     laterRowsGetWhatWasAnnounced();
     continueWatchingWaitsWithWhatWasAnnounced();
     reportAnswersReachTheCards();
+    refreshAfterSleep();
     staleSourcesAreReadOnceABurst();
 }
 
