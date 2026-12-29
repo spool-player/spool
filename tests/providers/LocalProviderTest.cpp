@@ -31,6 +31,9 @@
 #include <QTimer>
 #include <QUrl>
 
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include <sys/resource.h>
+#endif
 #include <atomic>
 #include <clocale>
 #include <cstdio>
@@ -864,6 +867,29 @@ SPOOL_TEST_MAIN("local-provider")
         require(poll && poll->isActive() && poll->interval() == 30000, "even a watched folder checks for a late mount");
     }
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    {
+        // A recursive iterator holds a descriptor for every ancestor. Exhaust
+        // its budget below either branch, leaving the other branch readable.
+        QTemporaryDir deep;
+        for (const auto name : { "first", "second" }) {
+            auto path = deep.filePath(name);
+            require(QDir().mkpath(path), "create branch");
+            writeMedia(path + "/film.mkv");
+            for (int i = 0; i < 70; ++i)
+                path += "/child";
+            require(QDir().mkpath(path), "create deep subfolder");
+        }
+        struct rlimit limit {};
+        require(getrlimit(RLIMIT_NOFILE, &limit) == 0, "read descriptor budget");
+        auto reduced = limit;
+        reduced.rlim_cur = std::min<rlim_t>(64, limit.rlim_cur);
+        LocalProvider branches(
+            "deep", { deep.path() }, nullptr, {}, combined.filePath("deep-state"), [](const QString&) { return true; });
+        require(setrlimit(RLIMIT_NOFILE, &reduced) == 0, "limit open directories");
+        branches.scan();
+        require(setrlimit(RLIMIT_NOFILE, &limit) == 0, "restore descriptor budget");
+        require(QCoro::waitFor(branches.fetchLatestItems()).size() == 2, "one deep branch cannot hide its sibling");
+    }
     {
         QTemporaryDir raw;
         const auto bad = QFile::encodeName(raw.path()) + "/Am\xe9lie.mkv";

@@ -799,67 +799,74 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         // bytes until we know the media path can make a round trip.
         namespace fs = std::filesystem;
         std::error_code error;
-        for (fs::recursive_directory_iterator
-                 it(folder.toStdString(), fs::directory_options::skip_permission_denied, error),
-            end;
-            it != end; it.increment(error)) {
-            if (it->path().filename().native().front() == '.') {
-                it.disable_recursion_pending();
-                continue;
-            }
-            if (!it->is_regular_file(error))
-                continue;
-            const auto& raw = it->path().native();
-            const QFileInfo info(QString::fromUtf8(raw.data(), raw.size()));
+        std::vector<fs::path> pending { folder.toStdString() };
+        while (!pending.empty()) {
+            const auto directory = std::move(pending.back());
+            pending.pop_back();
+            // Opening a vanished or unreadable child must not end its parent's walk.
+            for (fs::directory_iterator it(directory, error), end; it != end; it.increment(error)) {
+                if (it->path().filename().native().front() == '.')
+                    continue;
+                if (fs::is_directory(it->symlink_status(error))) {
+                    pending.push_back(it->path());
+                    continue;
+                }
+                if (!it->is_regular_file(error))
+                    continue;
+                const auto& raw = it->path().native();
+                const QFileInfo info(QString::fromUtf8(raw.data(), raw.size()));
 #else
         QDirIterator files(folder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
         while (files.hasNext()) {
             const QFileInfo info(files.next());
 #endif
-            const QString suffix = info.suffix().toLower();
-            const bool video = videoSuffixes().contains(suffix);
-            if (!video && !audioSuffixes().contains(suffix))
-                continue;
+                const QString suffix = info.suffix().toLower();
+                const bool video = videoSuffixes().contains(suffix);
+                if (!video && !audioSuffixes().contains(suffix))
+                    continue;
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
-            if (!QByteArrayView(raw).isValidUtf8()) {
-                ++result.skipped;
-                continue;
-            }
-            if (!info.isReadable())
-                continue;
+                if (!QByteArrayView(raw).isValidUtf8()) {
+                    ++result.skipped;
+                    continue;
+                }
+                if (!info.isReadable())
+                    continue;
 #endif
-            Record record;
-            const auto media = mediaPath(info);
-            if (media.path.isEmpty() || seen.contains(media.key))
-                continue;
-            seen.insert(media.key);
-            record.path = media.path;
+                Record record;
+                const auto media = mediaPath(info);
+                if (media.path.isEmpty() || seen.contains(media.key))
+                    continue;
+                seen.insert(media.key);
+                record.path = media.path;
 #ifndef Q_OS_WIN
-            watch(record.path);
+                watch(record.path);
 #endif
-            record.modified = info.lastModified();
-            MovieItem& item = record.item;
-            item.id
-                = QString::fromLatin1(QCryptographicHash::hash(media.key.toUtf8(), QCryptographicHash::Sha256).toHex());
-            item.title = info.completeBaseName();
-            item.itemType = video ? QStringLiteral("Movie") : QStringLiteral("Audio");
-            item.path = record.path;
-            item.dateCreated = record.modified.toString(Qt::ISODate);
-            if (video) {
-                item.posterTag = QString::number(info.size()) + QLatin1Char('-')
-                    + QString::number(record.modified.toMSecsSinceEpoch());
-                item.thumbTag = item.posterTag;
+                record.modified = info.lastModified();
+                MovieItem& item = record.item;
+                item.id = QString::fromLatin1(
+                    QCryptographicHash::hash(media.key.toUtf8(), QCryptographicHash::Sha256).toHex());
+                item.title = info.completeBaseName();
+                item.itemType = video ? QStringLiteral("Movie") : QStringLiteral("Audio");
+                item.path = record.path;
+                item.dateCreated = record.modified.toString(Qt::ISODate);
+                if (video) {
+                    item.posterTag = QString::number(info.size()) + QLatin1Char('-')
+                        + QString::number(record.modified.toMSecsSinceEpoch());
+                    item.thumbTag = item.posterTag;
+                }
+                MediaSourceInfo source;
+                source.id = item.id;
+                source.name = info.fileName();
+                source.path = record.path;
+                source.container = suffix;
+                source.protocol = QStringLiteral("File");
+                source.size = info.size();
+                item.mediaSources.push_back(source);
+                result.records.push_back(std::move(record));
             }
-            MediaSourceInfo source;
-            source.id = item.id;
-            source.name = info.fileName();
-            source.path = record.path;
-            source.container = suffix;
-            source.protocol = QStringLiteral("File");
-            source.size = info.size();
-            item.mediaSources.push_back(source);
-            result.records.push_back(std::move(record));
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
         }
+#endif
     }
     QHash<QString, Record> parents;
     const auto groupId = [](const QString& key) {
