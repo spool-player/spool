@@ -24,19 +24,23 @@ def main(dmg):
     def wait():
         time.sleep(min(pause, remaining()))
 
+    def diagnostic(message):
+        for value in (key_id, issuer, private_key, *private_key.splitlines()):
+            if value:
+                message = message.replace(value, "[redacted]")
+        print(message.rstrip(), file=sys.stderr)
+        if "403" in message and "agreement" in message.lower():
+            print("The account holder must accept Apple's agreement.", file=sys.stderr)
+
     def run(*args):
         try:
-            return subprocess.run(args, capture_output=True, timeout=remaining())
-        except subprocess.TimeoutExpired:
+            result = subprocess.run(args, capture_output=True, timeout=remaining())
+        except subprocess.TimeoutExpired as error:
+            diagnostic(((error.stderr or b"") + (error.stdout or b"")).decode(errors="replace"))
             raise SystemExit("Notarization timed out") from None
-
-    def print_issue(issue):
-        message = issue["message"]
-        for value in (key_id, issuer, private_key):
-            message = message.replace(value, "[redacted]")
-        if re.search(r"@|password|issuer|team|apple.?id|private key|(?-i:\b[A-Z0-9]{10}\b)", message, re.I):
-            message = "See the private notary log for details"
-        print(message)
+        if result.returncode:
+            diagnostic((result.stderr + result.stdout).decode(errors="replace"))
+        return result
 
     def request(action, *args):
         while True:
@@ -50,8 +54,9 @@ def main(dmg):
                 raise SystemExit("Unexpected notary response")
             if not result.returncode:
                 return data
-            # Diagnostics can contain account details. Never echo them.
             error = (result.stderr + result.stdout).decode(errors="replace")
+            if "403" in error and "agreement" in error.lower():
+                raise SystemExit(1)
             if re.search(r"\b40[13]\b|unauthorized|forbidden|credentials|authentication failed", error, re.I):
                 raise SystemExit("Notary authentication failed")
             if data.get("status") in ("Invalid", "Rejected") or (action == "submit" and data.get("id")):
@@ -95,7 +100,7 @@ def main(dmg):
             if status in ("Invalid", "Rejected"):
                 print(f"Notarization {status}", flush=True)
                 for issue in request("log", submission).get("issues") or []:
-                    print_issue(issue)
+                    diagnostic(issue["message"])
                 raise SystemExit(1)
             if status != "In Progress":
                 raise SystemExit("Unexpected notary status")
