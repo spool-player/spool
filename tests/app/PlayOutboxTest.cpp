@@ -1147,8 +1147,23 @@ void errorKinds()
     PlayOutboxTestAccess::clock(run.outbox(), ms);
     for (const int status : { 403, 404, 410 }) {
         server.refuses = { { "item", status } };
-        run.outbox().add(run.at("gone", 30, now() - kMinuteMs));
-        run.backUntil([&] { return run.waiting().isEmpty(); }, "a refusal for good ends it");
+        int reads = 0;
+        server.onRequest = [&](const QString& what) { reads += what.startsWith("item:"); };
+        for (const auto id : { "one", "two" })
+            run.outbox().add(run.at(id, 30, now() - kMinuteMs));
+        const auto send = [&] {
+            run.outbox().send();
+            waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "the send finishes");
+        };
+        send();
+        send();
+        require(reads == 1 && run.waiting().size() == 2, "a refused read postpones the entire account");
+        server.onRequest = {};
+        server.refuses = { { "position", status } };
+        server.writes.clear();
+        ms += kMinuteMs;
+        send();
+        require(server.writes.size() == 2 && run.waiting().isEmpty(), "only a refused write ends each play");
     }
     for (const int status : { 500, 503, 429 }) {
         ms += kMinuteMs;
@@ -1671,7 +1686,7 @@ void interruptedGivesWay()
         "a place cleared since stays cleared, and the others are told");
 }
 
-// One title its server will not show says nothing about the rest of the account.
+// A failed checkpoint lookup can be a proxy refusing every request.
 void interruptedRefused()
 {
     QTemporaryDir directory;
@@ -1696,11 +1711,18 @@ void interruptedRefused()
     server.refuses = { { "item:gone", 404 }, { "item:odd", 402 } };
     server.away = false;
     Run next(directory, server);
-    next.backUntil([&] { return sent.contains("film"); }, "the title that can be told is told");
-    waitUntil([&] { return next.waiting() == QStringList { "odd" }; }, "a refusal for good ends, another waits");
+    qint64 ms = 0;
+    PlayOutboxTestAccess::clock(next.outbox(), ms);
+    next.outbox().send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(next.outbox()); }, "checkpoint read finishes");
+    require(sent.isEmpty() && next.waiting().size() == 3, "a 404 keeps the entire batch");
+    ms += kMinuteMs;
+    server.refuses.remove("item:gone");
+    next.backUntil([&] { return next.waiting() == QStringList { "odd" }; }, "an unclassified error waits alone");
     server.refuses.clear();
     next.backUntil([&] { return next.waiting().isEmpty(); }, "and is told later");
-    require(sent == QStringList { "film", "odd" }, "each is told once");
+    sent.sort();
+    require(sent == QStringList { "film", "gone", "odd" }, "each is told once");
 }
 
 // Each streamed title has a lock file, which nothing else would ever remove.

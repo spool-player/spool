@@ -390,13 +390,16 @@ QCoro::Task<void> PlayOutbox::sendAll()
             continue;
         }
         const bool dated = source->capabilities().testFlag(Provider::PastPlays);
+        bool writing = false;
         try {
             bool told = false;
             if (dated) {
                 away.insert(account);
                 told = co_await tellDated(account, entries);
-            } else
+            } else if (co_await check(entry)) {
+                writing = true;
                 co_await tell(entry);
+            }
             if (guard && (dated ? told : entryOf(play.itemId) == m_entries.end()))
                 m_pauses.remove(account);
         } catch (const std::exception& error) {
@@ -405,12 +408,14 @@ QCoro::Task<void> PlayOutbox::sendAll()
             // Losing a runtime during a send says nothing about the play.
             if (!source || source != m_sources->source(account) || m_sources->offline())
                 continue;
-            if (dated || offline(error)) {
+            // A proxy can refuse every lookup. Only a refusal of the
+            // write after reading this title says anything about the play.
+            const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
+            if (dated || offline(error) || (!writing && !UserErrorFormatter::mayPass(family))) {
                 postpone(account);
                 away.insert(account);
                 continue;
             }
-            const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
             if (!UserErrorFormatter::mayPass(family))
                 settle(play);
             // One item's own trouble does not hold up the rest.
@@ -441,11 +446,8 @@ QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vecto
             const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
             if (!available())
                 co_return false;
-            if (offline(error) || (UserErrorFormatter::mayPass(family) && family != UserErrorFormatter::Family::Other))
+            if (offline(error) || family != UserErrorFormatter::Family::Other)
                 throw;
-            // One title's own trouble does not hold up the rest.
-            if (!UserErrorFormatter::mayPass(family))
-                settle(entry.play);
         }
         if (!available() || m_held)
             co_return false;
@@ -539,22 +541,14 @@ QCoro::Task<void> PlayOutbox::tell(const Entry& entry)
 {
     const QPointer<PlayOutbox> guard(this);
     const auto& play = entry.play;
-    if (co_await check(entry)) {
-        const QPointer<Provider> source = m_sources->source(entry.account);
-        const QFuture<void> told = m_itemState->writePlay(play);
-        co_await qCoro(told).waitForFinished();
-        // Refused, or never sent. Only a source in trouble holds up the rest.
-        try {
-            QFuture<void>(told).waitForFinished();
-        } catch (const std::exception& error) {
-            if (offline(error))
-                throw;
-        }
-        if (told.isCanceled())
-            co_return;
-        if (guard && source && source == m_sources->source(entry.account) && !m_sources->offline())
-            settle(play);
-    }
+    const QPointer<Provider> source = m_sources->source(entry.account);
+    const QFuture<void> told = m_itemState->writePlay(play);
+    co_await qCoro(told).waitForFinished();
+    QFuture<void>(told).waitForFinished();
+    if (told.isCanceled())
+        co_return;
+    if (guard && source && source == m_sources->source(entry.account) && !m_sources->offline())
+        settle(play);
 }
 
 bool PlayOutbox::mayTell(const PastPlay& play) const
