@@ -469,7 +469,8 @@ for dir in /run/opengl-driver/lib /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib;
     export VDPAU_DRIVER_PATH="$dir/vdpau"
   fi
 done
-export ALSA_CONFIG_PATH="${ALSA_CONFIG_PATH-/usr/share/alsa/alsa.conf}"
+export ALSA_CONFIG_DIR="${ALSA_CONFIG_DIR-/usr/share/alsa}"
+export ALSA_CONFIG_PATH="${ALSA_CONFIG_PATH-$ALSA_CONFIG_DIR/alsa.conf}"
 export SPA_PLUGIN_DIR="${SPA_PLUGIN_DIR-$HERE/usr/lib/spa-0.2}"
 export PIPEWIRE_MODULE_DIR="${PIPEWIRE_MODULE_DIR-$HERE/usr/lib/pipewire-0.3}"
 export PIPEWIRE_CONFIG_DIR="${PIPEWIRE_CONFIG_DIR-$HERE/usr/share/pipewire}"
@@ -578,6 +579,7 @@ export OUTPUT="${OUTPUT:-Spool-${APP_VERSION}-x86_64.AppImage}"
 
 # Take client.conf and its dynamically loaded modules from the same output
 # that supplied libmpv's PipeWire library. No daemon or device backends.
+x11_lib="$(ldd "$APP_INSTALL/lib/libmpv.so" | awk '$1 == "libX11.so.6" {print $3}')"
 pw_lib="$(ldd "$APPDIR/usr/lib/libmpv.so" | awk '$1 == "libpipewire-0.3.so.0" {print $3}')"
 pw_dir="$(dirname "$pw_lib")"
 mkdir -p "$APPDIR/usr/share/pipewire" "$APPDIR/usr/lib/pipewire-0.3"
@@ -615,7 +617,6 @@ audit_ffmpeg_closure
 audit_image_formats
 
 # libxkbcommon and Xlib otherwise look in the build machine's store.
-x11_lib="$(ldd "$APP_INSTALL/lib/libmpv.so" | awk '$1 == "libX11.so.6" {print $3}')"
 mkdir -p "$APPDIR/usr/share/X11"
 cp -RL "$(dirname "$x11_lib")/../share/X11/locale" "$APPDIR/usr/share/X11/"
 
