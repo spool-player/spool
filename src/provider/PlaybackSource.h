@@ -86,9 +86,8 @@ signals:
     // The media request headers are no longer valid; the player drops the
     // ones it handed to mpv.
     void credentialsChanged();
-    // A play of an item of this type is being resolved, so media will be
-    // requested from this origin within moments. The player may build its
-    // core and connect ahead of the URL.
+    // A movie page opened or a play is being resolved. The player may
+    // prepare its core and connection before it knows the file URL.
     void mediaOriginWanted(const QUrl& origin, const QString& itemType);
 };
 

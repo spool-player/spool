@@ -1402,8 +1402,10 @@ int main(int argc, char **argv)
     QTimer firstPath;
     firstPath.setSingleShot(true);
     firstPath.start(350);
-    if (monitorsDataCost)
+    if (monitorsDataCost) {
+        hub.setMetered(true);
         downloads.setMetered(true);
+    }
     std::function<void()> restoreWithPath;
     QObject::connect(&firstPath, &QTimer::timeout, &providers, [&] {
         providers.networkChanged(true);

@@ -567,6 +567,7 @@ struct PlaybackSession {
     qint64 runtimeTicks = 0;
     QList<MediaStreamInfo> mediaStreams;
     std::vector<MediaSegment> segments;
+    bool segmentsProvided = false;
     TrickplayInfo trickplay;
     std::vector<PlaybackQueueItem> nowPlayingQueue;
     int audioStreamIndex = -1;

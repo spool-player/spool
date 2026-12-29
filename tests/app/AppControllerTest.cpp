@@ -19,6 +19,7 @@
 #include "player/PlayQueueController.h"
 #include "player/PlayerController.h"
 #include "provider/ItemStateLedger.h"
+#include "provider/PlaybackSource.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 
@@ -256,14 +257,18 @@ export function createSource(configuration, sourceHost) {
                 playable.forEach(id => items[id].type = 'Audio');
             return {};
         },
+        segments() { return gated("segments", () => ({segments: []})); },
         resolve(args) {
             starts.push(args.positionTicks);
             advances.push(args.itemId + (args.autoAdvance ? ' advance' : ''));
             resolved.push(args.itemId + '@' + String(args.positionTicks));
             if (media && playable.includes(args.itemId))
-                return gated('resolve:' + args.itemId, () => ({
-                    url: media, playMethod: 'DirectPlay', streams: [{index: 0, type: 'Audio'}]
-                }));
+                return gated('resolve:' + args.itemId, () => {
+                    const result = {url: media, playMethod: 'DirectPlay', streams: [{index: 0, type: 'Audio'}]};
+                    if (args.itemId === 'm1')
+                        result.segments = [];
+                    return result;
+                });
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
             return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
@@ -970,6 +975,51 @@ void backShowsTheListingLeft()
         "a playlist returns as an editable list");
     require(!f.app->returnToBrowse({}) && shows(QStringLiteral("playlist"), QStringLiteral("Road trip")),
         "a route with no recorded place changes nothing");
+}
+
+void movieDetailsPrepareOnlyKnownUnmeteredMedia()
+{
+    QTcpServer origin;
+    require(origin.listen(QHostAddress::LocalHost), "the movie server listens");
+    const QUrl address(QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort()));
+    Fixture f(true, false, address.toString());
+    QList<QUrl> wanted;
+    QObject::connect(f.hub->playback(), &PlaybackSource::mediaOriginWanted, f.app.get(),
+        [&](const QUrl& url, const QString&) { wanted.append(url); });
+    const auto open = [&](const QString& id) {
+        f.app->content()->loadItemDetail(f.scoped(id));
+        waitUntil([&] { return f.app->content()->detailItem().id == f.scoped(id); }, "movie details load");
+    };
+    open("m0");
+    require(wanted.isEmpty(), "a server never used for playback is not guessed");
+    f.registry->rememberPlaybackOrigin(f.account, address);
+    f.hub->setMetered(true);
+    open("m1");
+    require(wanted.isEmpty(), "metered browsing opens no media connection");
+    f.hub->setMetered(false);
+    open("m2");
+    require(wanted == QList<QUrl> { address }, "details prepare only the last approved media origin");
+}
+
+void movieStartUsesDetailsAndSegmentsOnce()
+{
+    Fixture f;
+    const auto audio = SpoolTests::audioSession(f.directory.path(), "silent", 60);
+    f.configureSilentPlayback();
+    f.setMedia(audio.url, { "m1", "m2" }, false);
+    MovieGridModel model(nullptr);
+    model.setMovies(f.movies(3));
+    f.app->content()->loadItemDetail(f.scoped("m1"));
+    waitUntil([&] { return f.app->content()->detailItem().id == f.scoped("m1"); }, "the movie details load");
+    f.hold("details:m1");
+    f.hold("segments");
+    f.app->playFromModel(&model, 1);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the movie starts");
+    require(f.heldCalls("details:m1") == 0, "the page already supplied the credits, even when empty");
+    require(f.heldCalls("segments") == 0, "resolve already supplied the segments, even when empty");
+    f.app->playFromModel(&model, 2);
+    waitUntil([&] { return f.heldCalls("segments") == 1; }, "a missing segment list is requested");
+    f.release("segments");
 }
 
 // An item changed on another device while its details are open.
@@ -3130,6 +3180,8 @@ SPOOL_TEST_MAIN("app-controller")
     itemChangesRefreshOnlyTheGridOnScreen();
     editedPlaylistRefreshesInPlace();
     backShowsTheListingLeft();
+    movieDetailsPrepareOnlyKnownUnmeteredMedia();
+    movieStartUsesDetailsAndSegmentsOnce();
     itemChangesRefreshOpenDetails();
     pullingHomeDownReloadsIt();
     refreshOfflineKeepsTheListing();

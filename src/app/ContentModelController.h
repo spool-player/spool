@@ -108,6 +108,7 @@ public:
 signals:
     void detailRowsChanged();
     void detailItemChanged();
+    void movieDetailsLoaded(const QString& itemId);
     void personItemsChanged();
     void errorOccurred(const QString& message);
     // These loaded while sources changed something, and can be older than that.

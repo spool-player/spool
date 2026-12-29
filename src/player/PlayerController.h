@@ -813,7 +813,7 @@ private:
     bool m_deferPlaylistHook = false;
     quint64 m_playGeneration = 0;
     mpv_handle *m_idleMpvHandle = nullptr;
-    // Where a play being resolved will fetch from, held while its core is built.
+    // The one origin this waiting core is preparing or has connected to.
     QUrl m_wantedMediaOrigin;
     // Retires a core built for a play that then never started.
     QTimer m_unclaimedCoreTimer;

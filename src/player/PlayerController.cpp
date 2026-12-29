@@ -1118,11 +1118,10 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         m_mpvPreparationContinuation = {};
         // A play that is already waiting loads at once; a connection
         // opened now would only stand in its way.
-        const QUrl wanted = std::exchange(m_wantedMediaOrigin, {});
         if (continuation)
             continuation();
-        else if (!wanted.isEmpty())
-            warmForPlay(m_idleMpvHandle, wanted);
+        else if (!m_wantedMediaOrigin.isEmpty())
+            warmForPlay(m_idleMpvHandle, m_wantedMediaOrigin);
     });
     watcher->setFuture(std::move(prepared));
     return true;
@@ -1192,7 +1191,12 @@ void PlayerController::preconnectMedia(const QUrl& origin, const QString& itemTy
     if (m_unclaimedCoreTimer.isActive())
         m_unclaimedCoreTimer.start();
     if (m_idleMpvHandle && m_idleMpvNeedsVideoSurface == surface && m_idleMpvEmbeddedVideo == embedded) {
-        warmForPlay(m_idleMpvHandle, origin);
+        // The details page and Play can both name the origin. One HEAD
+        // per waiting core, even if the first one has already completed.
+        if (m_wantedMediaOrigin.isEmpty()) {
+            m_wantedMediaOrigin = origin;
+            warmForPlay(m_idleMpvHandle, origin);
+        }
         return;
     }
     // Only the first play of a launch finds a core waiting: idle preparation
@@ -1215,6 +1219,7 @@ mpv_handle *PlayerController::takeIdleMpvHandle()
 {
     mpv_handle *handle = m_idleMpvHandle;
     m_idleMpvHandle = nullptr;
+    m_wantedMediaOrigin.clear();
     m_unclaimedCoreTimer.stop();
     m_adoptedMpvMetadata = std::exchange(m_idleMpvMetadata, std::nullopt);
     if (handle)

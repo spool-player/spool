@@ -1750,6 +1750,17 @@ void SourceHub::noteDownloadSpeed(const QString& itemId, const QUrl& url, qint64
     emit streamingQualityChanged();
 }
 
+void SourceHub::prepareMoviePlayback(const QString& itemId)
+{
+    // mpv sends a HEAD. Never speculate on a metered link or guess a
+    // media host from the catalogue server. The registry checks consent.
+    if (m_metered || offline())
+        return;
+    const QUrl origin = m_registry->lastPlaybackOrigin(accountOf(itemId));
+    if (!origin.isEmpty())
+        emit m_playback->mediaOriginWanted(origin, QStringLiteral("Movie"));
+}
+
 void SourceHub::setMetered(bool metered)
 {
     if (std::exchange(m_metered, metered) == metered)

@@ -280,6 +280,10 @@ AppController::AppController(
     m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
+    connect(m_content, &ContentModelController::movieDetailsLoaded, this, [this](const QString& id) {
+        if (!m_busy && !m_player->sessionActive())
+            m_provider->prepareMoviePlayback(id);
+    });
     m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);
     m_itemState = new UserItemStateController(provider->itemState(), m_ledger, m_catalog, this, player->reporter());
     m_outbox = new PlayOutbox(database, provider, m_itemState, this);
@@ -2214,12 +2218,18 @@ void AppController::playQueueCurrent()
     m_activePlaybackItem = item;
     if (item.itemType == QStringLiteral("Movie") && item.people.isEmpty()) {
         const QString itemId = item.id;
-        Async::runScoped(
-            this, m_catalog->fetchItemDetails(itemId),
-            [this, itemId](const MovieItem& details) { m_playQueue->updatePeople(itemId, details.people); },
-            [quiet = asking(m_provider->accountOf(itemId))](
-                const std::exception_ptr&) { qInfo("app: movie credits unavailable"); },
-            "movie credits");
+        const MovieItem details = m_content->detailItem();
+        if (details.id == itemId) {
+            // The page already asked for credits. An empty cast is an answer too.
+            m_playQueue->updatePeople(itemId, details.people);
+        } else {
+            Async::runScoped(
+                this, m_catalog->fetchItemDetails(itemId),
+                [this, itemId](const MovieItem& movie) { m_playQueue->updatePeople(itemId, movie.people); },
+                [quiet = asking(m_provider->accountOf(itemId))](
+                    const std::exception_ptr&) { qInfo("app: movie credits unavailable"); },
+                "movie credits");
+        }
     }
     setBusy(true, QStringLiteral("Starting…"));
     Async::runScoped(
@@ -2595,6 +2605,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
             co_return;
     }
 
+    // A provider can return the skip markers with the stream, including
+    // an empty list when there are none. Only ask if it omitted the list.
+    if (session.segmentsProvided)
+        co_return;
     const QString itemId = playItem.id;
     Async::runScoped(
         this, m_playback->fetchMediaSegments(itemId),
