@@ -2382,6 +2382,8 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
         {
             if (query.url() != film)
                 return { QNetworkProxy::NoProxy };
+            if (changeNetwork.exchange(false))
+                HomeNetwork::networkChanged();
             ++queries;
             onMain = QThread::isMainThread();
             return { proxy };
@@ -2389,6 +2391,7 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
         QUrl film { QStringLiteral("http://film.invalid/movie.wav?part=2") };
         QNetworkProxy proxy;
         std::atomic_int queries = 0;
+        std::atomic_bool changeNetwork = false;
         std::atomic_bool onMain = false;
     };
     const auto environment = QProcessEnvironment::systemEnvironment();
@@ -2424,6 +2427,12 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
     require(failure.isEmpty() && !proxy.replies.isEmpty(), "the film plays through the system proxy");
     require(routes->queries == 1 && !routes->onMain, "one off-thread lookup uses the complete film URL");
     player.stop();
+    routes->changeNetwork = true;
+    HomeNetwork::networkChanged();
+    player.play(session);
+    waitUntil([&] { return player.positionSeconds() > 0 || !failure.isEmpty(); }, "the new network answers");
+    require(failure.isEmpty() && routes->queries == 3, "a network change retries the route and plays");
+    player.stop();
     routes->proxy.setUser(QStringLiteral("private"));
     HomeNetwork::networkChanged();
     player.play(session);
@@ -2452,7 +2461,7 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     session.url = QStringLiteral("http://127.0.0.1:%1/direct.wav").arg(proxy.server.serverPort());
     plays("a bypassed local file plays directly");
-    require(routes->queries == 2, "the new network was queried once and explicit proxies bypassed it");
+    require(routes->queries == 4, "the new network was queried once and explicit proxies bypassed it");
 }
 
 void untrustedFilm(const QString& directory, NativeAppWindow& window)

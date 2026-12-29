@@ -119,7 +119,17 @@ void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetwor
 {
     if (environmentProxy(url))
         return found(QNetworkProxy::NoProxy);
-    whenReady(proxyFor(url), context, std::move(found));
+    QMutexLocker locker(&mutex);
+    const auto revision = network;
+    locker.unlock();
+    whenReady(proxyFor(url), context, [url, context, revision, found = std::move(found)](const QNetworkProxy& proxy) {
+        QMutexLocker lock(&mutex);
+        const bool changed = revision != network;
+        lock.unlock();
+        if (changed)
+            return playbackProxy(url, context, found);
+        found(proxy);
+    });
 }
 
 static QFuture<Place> resolve(const QUrl& url, const QNetworkProxy& proxy)
