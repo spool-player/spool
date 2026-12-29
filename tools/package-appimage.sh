@@ -402,7 +402,7 @@ cp -f "$APP_ROOT/app/notices/OPEN_SOURCE_NOTICES.txt" "$APP_ROOT/LICENSE" \
 ln -s "usr/share/icons/hicolor/256x256/apps/com.sachk.spool.png" "$APPDIR/com.sachk.spool.png"
 ln -s "usr/share/applications/com.sachk.spool.desktop" "$APPDIR/com.sachk.spool.desktop"
 # Qt opens links through xdg-open, diagnostics can invoke gdb and spoolet
-# uses ssh. secret-tool is part of the bundle and keeps its environment.
+# uses ssh.
 install -Dm755 "$APP_ROOT/tools/lib/appimage-host-command.sh" "$APPDIR/usr/libexec/host-command"
 for command in xdg-open gdb ssh; do
   mkdir -p "$APPDIR/usr/libexec/$command"
@@ -474,7 +474,7 @@ export QML_IMPORT_PATH="$HERE/usr/qml"
 # NixOS appimage-run's FHS container cannot initialize the host Wayland EGL
 # vendor stack reliably. XWayland uses GLX and avoids that mixed-driver path.
 if [[ ! -v QT_QPA_PLATFORM ]]; then
-  if [[ -n "${DISPLAY:-}" && "$(readlink /init 2>/dev/null)" == /nix/store/*-appimage-run-*-init ]]; then
+  if [[ -n "${DISPLAY:-}" && "$(readlink /init 2>/dev/null)" == /nix/store/*-appimage-run*-init ]]; then
     export QT_QPA_PLATFORM=xcb
   else
     export QT_QPA_PLATFORM='wayland;xcb'

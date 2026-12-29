@@ -171,5 +171,6 @@ status=0
 timeout 15 "${sandbox[@]}" /app/AppRun || status=1
 timeout 15 "${sandbox[@]}" --symlink /nix/store/test-appimage-run-0-init /init "${overrides[@]}" /app/AppRun "${keys[@]}" || status=1
 timeout 15 "${sandbox[@]}" --symlink /nix/store/test-appimage-run-0-init /init /app/AppRun xcb || status=1
+timeout 15 "${sandbox[@]}" --symlink /nix/store/test-appimage-run-init /init /app/AppRun xcb || status=1
 timeout 15 "${sandbox[@]}" --setenv PATH /bin /app/AppRun missing || status=1
 exit "$status"
