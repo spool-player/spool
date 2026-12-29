@@ -165,6 +165,9 @@ export function createSource(configuration, sourceHost) {
             return asAsked('search', () => ({items: Object.values(items).filter(item => item.title === args.query), exhausted: true}));
         },
         onNow() { return asAsked('onNow', () => ({items: [items['ch1']], exhausted: true})); },
+        episodes() {
+            return {items: Object.values(items).filter(item => item.type === 'Episode'), exhausted: true};
+        },
         setListing(args) { listing = args.state; return {}; },
         fill(args) {
             for (let i = 20; i < args.count; ++i)
@@ -3252,6 +3255,27 @@ void groupOwnsPlaybackRetry()
         "group interruptions show a plain error without a local retry");
 }
 
+void specialQueues()
+{
+    Fixture f;
+    for (int i = 0; i < 4; ++i)
+        f.set(QStringLiteral("m%1").arg(i),
+            { { "type", "Episode" }, { "seriesId", "show" }, { "season", i % 2 }, { "episode", i / 2 + 1 } });
+    const auto show = f.scoped("show");
+    const auto rows = QCoro::waitFor(f.hub->fetchEpisodes(show));
+    require(rows.size() == 4 && rows[0].id == f.scoped("m1") && rows[1].id == f.scoped("m3")
+            && rows[2].id == f.scoped("m0") && rows[3].id == f.scoped("m2"),
+        "the catalog puts specials last and keeps each run in provider order");
+    f.app->playEpisodicContainer(show);
+    waitUntil([&] { return !f.busy(); }, "series play settles");
+    require(f.queue() == QStringList({ "m1", "m3" }), "regular playback ends before specials");
+    MovieGridModel list(f.ledger);
+    list.setMovies(rows);
+    f.app->playFromModel(&list, 2);
+    waitUntil([&] { return !f.busy(); }, "special play settles");
+    require(f.queue() == QStringList({ "m0", "m2" }), "a deliberately played special stays among specials");
+}
+
 void appBrowseAndQueue(QGuiApplication&)
 {
     {
@@ -3267,6 +3291,7 @@ void appBrowseAndQueue(QGuiApplication&)
         db = {};
         QSqlDatabase::removeDatabase("startup-read");
     }
+    specialQueues();
     sleepTimerDeadlines();
     episodeDelays();
     minimizedQueueGap();

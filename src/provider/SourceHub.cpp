@@ -2136,6 +2136,7 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchEpisodes(QString seriesId, Q
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
     auto items = co_await provider->catalog()->fetchEpisodes(rawId(seriesId), rawId(seasonId), std::move(scope));
+    std::stable_partition(items.begin(), items.end(), [](const MovieItem& item) { return item.seasonNumber != 0; });
     co_return guard ? scopedRows(std::move(items), account, read) : std::vector<MovieItem> {};
 }
 

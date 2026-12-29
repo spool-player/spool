@@ -74,6 +74,12 @@ namespace {
     // What a refused track is to UserErrorFormatter, whatever the server said.
     constexpr auto kTrackUnavailable = "track_unavailable";
 
+    // Series navigation stays in the run the viewer chose, even at its ends.
+    void keepEpisodeRun(std::vector<MovieItem>& episodes, bool specials)
+    {
+        std::erase_if(episodes, [specials](const MovieItem& item) { return (item.seasonNumber == 0) != specials; });
+    }
+
     bool isBrowseContainer(const MovieItem& item)
     {
         return item.itemType == QStringLiteral("Playlist") || item.itemType == QStringLiteral("BoxSet")
@@ -2078,6 +2084,9 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
                  [this, quiet = asking(m_provider->accountOf(seriesId))](std::vector<MovieItem> episodes) {
                      if (!attemptGoesOn())
                          return;
+                     const bool regular = std::any_of(episodes.begin(), episodes.end(),
+                         [](const MovieItem& item) { return item.seasonNumber != 0 && isPlayableItem(item); });
+                     keepEpisodeRun(episodes, !regular);
                      const int startIndex = episodicPlaybackStartIndex(episodes);
                      if (startIndex < 0) {
                          endAttempt();
@@ -2124,6 +2133,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
         [this, episode, direction, quiet = asking(m_provider->accountOf(episode.id))](std::vector<MovieItem> episodes) {
             if (!attemptGoesOn())
                 return;
+            keepEpisodeRun(episodes, episode.seasonNumber == 0);
             auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
                 return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
             });

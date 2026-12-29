@@ -1472,7 +1472,8 @@ void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode, con
             std::vector<MovieItem> successors;
             std::copy_if(++current, episodes.end(), std::back_inserter(successors),
                 [&episode, completedSeason, completedEnd](const MovieItem& item) {
-                    if (item.id.isEmpty() || !isPlayableItem(item))
+                    if (item.id.isEmpty() || !isPlayableItem(item)
+                        || (item.seasonNumber == 0) != (completedSeason == 0))
                         return false;
                     if (itemCoversId(episode, item.id) || itemCoversId(item, episode.id)
                         || itemsShareMediaFile(episode, item))
