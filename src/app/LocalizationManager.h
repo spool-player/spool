@@ -27,11 +27,7 @@ public:
     explicit LocalizationManager(QObject *parent = nullptr);
 
     static QLocale formattingLocale(const QLocale& system, const QLocale& texts);
-    QString shortTimeFormat() const
-    {
-        const auto system = QLocale::system();
-        return (system.language() == QLocale::C ? QLocale(m_currentLocale) : system).timeFormat(QLocale::ShortFormat);
-    }
+    QString shortTimeFormat() const;
     QString currentLocale() const;
     QStringList availableLocales() const;
     bool useSystemLocale() const
