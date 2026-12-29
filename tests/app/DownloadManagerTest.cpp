@@ -327,8 +327,8 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
 {
     using namespace Spool;
     const QString ledger = root.filePath("titled-ledger");
-    const QString movies = root.filePath("downloads/Movies");
     auto downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
+    const QString movies = QDir(downloads->destination()).filePath("Movies");
     const auto fetch = [&](const char *name, bool converted = false) {
         const QString item = hub.scoped(account, QString::fromLatin1(name));
         downloads->start(item, hub.downloadOptions(item).at(converted ? 1 : 0).toMap());
