@@ -4,6 +4,7 @@ import "ScreenshotUtils.js" as Screens
 import Spool
 import "../../qml/pages" as Pages
 import "../../qml/shell" as Shell
+import "../../qml/shell/LiveTvKeys.js" as LiveTvKeys
 import "../../qml/theme" as ThemeModule
 
 TestCase {
@@ -95,6 +96,8 @@ TestCase {
                 property real guideEndMs: 0
                 property int refreshCalls: 0
                 function refresh() { ++refreshCalls }
+                property int rangeChecks: 0
+                function refreshGuideRangeIfStale() { ++rangeChecks }
                 property int plays: 0
                 property string playedId
                 property int requests: 0
@@ -670,6 +673,27 @@ TestCase {
         }
     }
 
+    function test_returnChecksGuideRange() {
+        openGuide()
+        page.visible = false
+        const before = source.rangeChecks
+        page.visible = true
+        tryCompare(source, "rangeChecks", before + 1)
+    }
+
+    function test_numberBeforeRows() {
+        openGuide(Screens.sizes[2], true)
+        press(Qt.Key_1)
+        compare(source.pendingNumber, "1")
+    }
+
+    function test_playerSubchannel() {
+        openGuide()
+        for (const key of [Qt.Key_1, Qt.Key_1, Qt.Key_Minus])
+            verify(LiveTvKeys.route(source, key, "press", false, Qt.NoModifier))
+        compare(source.pendingNumber, "11.")
+    }
+
     function test_subchannel() {
         openGuide()
         for (const tab of ["guide", "channels"]) {
@@ -678,6 +702,11 @@ TestCase {
             press(Qt.Key_1)
             press(Qt.Key_1)
             press(Qt.Key_Period)
+            compare(source.pendingNumber, "11.")
+            source.cancelNumber()
+            press(Qt.Key_1)
+            press(Qt.Key_1)
+            press(Qt.Key_Minus)
             compare(source.pendingNumber, "11.")
             press(Qt.Key_1)
             compare(tab === "guide" ? rows.currentIndex : findChild(page, "liveTvChannelList").currentIndex, 7)

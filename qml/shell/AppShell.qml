@@ -6,6 +6,7 @@ import "../theme"
 import "../primitives"
 import "DownloadStatus.js" as DownloadStatus
 import "RoutePolicy.js" as RoutePolicy
+import "LiveTvKeys.js" as LiveTvKeys
 
 KeyRouter {
     id: root
@@ -354,6 +355,11 @@ KeyRouter {
             lastLostFocus = null
             restoreInputFocus()
         }
+        // Between live streams the busy overlay owns input. A channel
+        // change still supersedes the pending rejoin, even in its grace period.
+        if (App.reconnectingLive && (activeTarget === busyOverlayLoader.item || activeTarget === navigationTarget)
+                && LiveTvKeys.route(LiveTv, key, phase, repeat, modifiers))
+            return true
         return root.globalShortcut(key, phase, repeat, modifiers)
     }
     readonly property var player: Player
@@ -1910,7 +1916,7 @@ KeyRouter {
 
             asynchronous: true
             sourceComponent: BusyOverlay {
-                text: App.playbackTransition ? qsTr("Loading next item…") : root.busyTextValue
+                text: App.playbackTransition && !App.reconnectingLive ? qsTr("Loading next item…") : root.busyTextValue
                 // Between songs Back minimizes playback, leaving the queue running.
                 cancellable: App.playbackStarting && !(App.playbackTransition && miniPlayer.canMinimize)
                 onCancelled: {

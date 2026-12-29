@@ -119,12 +119,12 @@ FocusScope {
             return sheet.routeKey(key, phase)
         if (guide.choosingDay)
             return guide.routeKey(key, phase, repeat)
-        if (modifiers === Qt.NoModifier && key === Qt.Key_Period && LiveTv.pendingNumber) {
+        if (modifiers === Qt.NoModifier && (key === Qt.Key_Period || key === Qt.Key_Minus) && LiveTv.pendingNumber) {
             if (phase === "press" && !repeat)
                 LiveTv.enterSeparator()
             return true
         }
-        if (modifiers === Qt.NoModifier && key >= Qt.Key_0 && key <= Qt.Key_9 && LiveTv.channels.count) {
+        if (modifiers === Qt.NoModifier && key >= Qt.Key_0 && key <= Qt.Key_9) {
             if (phase === "press" && !repeat) {
                 missing.stop()
                 LiveTv.enterDigit(key - Qt.Key_0, true)
@@ -179,6 +179,8 @@ FocusScope {
             LiveTv.accountId = accountId
         LiveTv.refresh()
     }
+    onVisibleChanged: if (visible)
+                          LiveTv.refreshGuideRangeIfStale()
     onActiveFocusChanged: {
         if (activeFocus && !sheet.visible && !guide.choosingDay)
             focusEntry()

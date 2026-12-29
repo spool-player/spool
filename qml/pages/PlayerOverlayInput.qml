@@ -1,6 +1,7 @@
 import QtQuick
 import Spool
 import "../primitives"
+import "../shell/LiveTvKeys.js" as LiveTvKeys
 
 Item {
     id: root
@@ -363,27 +364,13 @@ Item {
     // A live stream's channel keys: CH+/- (PageUp/PageDown on webOS), the
     // number keys, and Guide. They act on press, once.
     function routeLiveKey(key, phase, repeat, modifiers) {
-        const step = key === Qt.Key_PageUp || key === Qt.Key_ChannelUp ? 1 : key === Qt.Key_PageDown || key
-                                                                         === Qt.Key_ChannelDown ? -1 : 0
-        const digit = modifiers === Qt.NoModifier && key >= Qt.Key_0 && key <= Qt.Key_9 ? key - Qt.Key_0 : -1
-        const separator = modifiers === Qt.NoModifier && key === Qt.Key_Period && LiveTv.pendingNumber
-        if (step === 0 && digit < 0 && !separator && key !== Qt.Key_Guide && key !== Qt.Key_LastNumberRedial)
-            return false
-        if (phase === "press" && !repeat) {
-            if (step > 0)
-                LiveTv.channelUp()
-            else if (step < 0)
-                LiveTv.channelDown()
-            else if (separator)
-                LiveTv.enterSeparator()
-            else if (digit >= 0)
-                LiveTv.enterDigit(digit)
-            else if (key === Qt.Key_LastNumberRedial)
-                LiveTv.lastChannel()
-            else
+        if (key === Qt.Key_Guide) {
+            if (phase === "press" && !repeat)
                 overlay.openGuide()
+        } else if (!LiveTvKeys.route(LiveTv, key, phase, repeat, modifiers))
+            return false
+        if (phase === "press" && !repeat)
             overlay.showLiveBanner()
-        }
         return true
     }
 

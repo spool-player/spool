@@ -129,6 +129,8 @@ TestCase {
         property string pendingNumber: ""
         function refresh() {
         }
+        function refreshGuideRangeIfStale() {
+        }
         function refreshOnNow() {
         }
         function cancelNumber() {
