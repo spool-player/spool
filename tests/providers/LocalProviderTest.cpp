@@ -32,6 +32,7 @@
 #include <QUrl>
 
 #include <clocale>
+#include <cstdio>
 #include <iostream>
 #include <stdexcept>
 
@@ -851,6 +852,25 @@ SPOOL_TEST_MAIN("local-provider")
                 && QCoro::waitFor(partial.fetchItemDetails(id)).resumeTicks == 12345,
             "return clears the notice and keeps the saved place");
     }
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    {
+        QTemporaryDir raw;
+        const auto bad = QFile::encodeName(raw.path()) + "/Am\xe9lie.mkv";
+        auto *file = std::fopen(bad.constData(), "w");
+        require(file, "create Latin-1 media name");
+        std::fclose(file);
+        writeMedia(raw.filePath(QStringLiteral("电影.mkv")));
+        LocalProvider local("raw", { raw.path() }, nullptr, {}, combined.filePath("raw-state"));
+        local.scan();
+        const auto items = QCoro::waitFor(local.fetchLatestItems());
+        require(std::remove(bad.constData()) == 0, "remove raw fixture");
+        require(items.size() == 1 && items.front().title == QStringLiteral("电影") && local.folderNotice().contains("1")
+                && local.folderNotice().contains("UTF-8"),
+            "skip and count unrepresentable file names");
+        local.scan();
+        require(local.folderNotice().isEmpty(), "the notice clears after a rename or removal");
+    }
+#endif
     LocalProvider multi(
         "combined", { combined.filePath("one"), combined.filePath("two"), combined.filePath("one/nested") });
     multi.scan();

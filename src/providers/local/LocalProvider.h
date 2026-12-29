@@ -139,6 +139,7 @@ private:
         std::vector<Record> records;
         QJsonObject states;
         QStringList missing;
+        qsizetype skipped = 0;
 #ifndef Q_OS_WIN
         QStringList watchPaths;
         bool watchOverflow = false;

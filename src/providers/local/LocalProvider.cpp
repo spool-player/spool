@@ -445,6 +445,11 @@ bool LocalProvider::setRecords(ScanResult result)
         notice = result.missing.size() == m_roots.size()
             ? tr("A selected media folder is unavailable.")
             : tr("Unavailable folders: %1").arg(result.missing.join(QStringLiteral(", ")));
+    if (result.skipped) {
+        if (!notice.isEmpty())
+            notice += QLatin1Char('\n');
+        notice += tr("Files skipped because their names aren’t UTF-8: %1").arg(result.skipped);
+    }
     if (m_folderNotice != notice) {
         m_folderNotice = notice;
         emit folderNoticeChanged();
@@ -704,6 +709,8 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
                 continue;
             Record record;
             const auto media = mediaPath(info);
+            if (media.path.isEmpty() && info.filePath().contains(QChar::ReplacementCharacter))
+                ++result.skipped;
             if (media.path.isEmpty() || seen.contains(media.key))
                 continue;
             seen.insert(media.key);
