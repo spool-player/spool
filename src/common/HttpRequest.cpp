@@ -1,4 +1,5 @@
 #include "HttpRequest.h"
+#include "HomeNetwork.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -6,6 +7,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <utility>
 
 namespace Spool::Http {
 namespace {
@@ -117,8 +119,17 @@ void verifyRedirects(QNetworkReply *reply, Redirects policy, std::function<bool(
                 reply->abort();
                 return;
             }
-            from = to;
-            reply->redirectAllowed();
+            HomeNetwork::mayFetch(
+                to, reply,
+                [reply](bool may) {
+                    if (reply->isFinished())
+                        return;
+                    if (may)
+                        reply->redirectAllowed();
+                    else
+                        reply->abort();
+                },
+                std::exchange(from, to));
         });
 }
 

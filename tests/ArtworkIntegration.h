@@ -3,6 +3,7 @@
 #include "app/ArtworkImageProvider.h"
 #include "app/ArtworkService.h"
 #include "app/BrowseSessionController.h"
+#include "common/HomeNetwork.h"
 #include "models/LibraryListModel.h"
 #include "models/MovieGridModel.h"
 #include "provider/ArtworkSource.h"
@@ -41,6 +42,7 @@ public:
             qFatal("Artwork fixture could not encode its image");
         if (!server.listen(QHostAddress::LocalHost))
             qFatal("Artwork fixture could not listen");
+        Spool::HomeNetwork::setApprovedServers({ QUrl(QStringLiteral("http://127.0.0.1")) });
         QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
             while (auto *socket = server.nextPendingConnection()) {
                 QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] {

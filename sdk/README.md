@@ -741,8 +741,11 @@ continues once they allow it. The host refuses it with
 is plain HTTP and the account has no HTTP origin, or the host is on the local
 network and the account has no local origin. The local-network rule reads the
 literal host (loopback, private, link-local, unique-local and carrier-grade NAT
-addresses, `localhost`, `.local`): a DNS name that resolves to a private address
-asks like any other.
+addresses, `localhost`, `.local`). Over plain HTTP it also covers a DNS name that
+leads to such an address, and any question about one says so; over HTTPS a name
+asks like any other. A picture on the local network is fetched over plain HTTP
+only from a host the viewer allowed for an account, and a redirect from the
+internet to one is not followed.
 
 A `resolve` URL that plays from the device needs no origin: a `file:` URL without
 a host, or a path with no scheme. Paths are opened as local files and are never

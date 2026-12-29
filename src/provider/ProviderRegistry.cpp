@@ -2,6 +2,7 @@
 
 #include "../common/AsyncTask.h"
 #include "../common/FileLock.h"
+#include "../common/HomeNetwork.h"
 #include "../common/SavedChanges.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/CredentialStore.h"
@@ -404,33 +405,23 @@ namespace {
         return origin;
     }
 
-    // A host only the local network can reach, by its literal name: loopback,
-    // private, link-local, unique-local and carrier-grade NAT (Tailscale)
-    // addresses, also inside IPv4-mapped and NAT64 addresses, `localhost` and
-    // mDNS `.local` names. A DNS name that resolves to one is not recognised.
-    bool localHost(const QUrl& url)
+    // Where a name leads, for a question about it. A slow name service does not
+    // hold the question up for longer than a viewer would wait.
+    QCoro::Task<HomeNetwork::Place> placeOf(QUrl url)
     {
-        QString host = url.host().toLower();
-        if (host.endsWith(QLatin1Char('.')))
-            host.chop(1);
-        if (host == QStringLiteral("localhost") || host.endsWith(QStringLiteral(".localhost"))
-            || host.endsWith(QStringLiteral(".local")))
-            return true;
-        QHostAddress address;
-        if (!address.setAddress(host))
-            return false;
-        bool mapped = false;
-        if (const quint32 ipv4 = address.toIPv4Address(&mapped); mapped)
-            address.setAddress(ipv4);
-        else if (address.isInSubnet(QHostAddress(QStringLiteral("64:ff9b::")), 96)) {
-            const Q_IPV6ADDR bytes = address.toIPv6Address();
-            address.setAddress(
-                quint32(bytes[12]) << 24 | quint32(bytes[13]) << 16 | quint32(bytes[14]) << 8 | bytes[15]);
-        }
-        return address.isLoopback() || address.isPrivateUse() || address.isLinkLocal() || address.isSiteLocal()
-            || address.isUniqueLocalUnicast() || address.isMulticast() || address.isBroadcast()
-            || address.isInSubnet(QHostAddress(QStringLiteral("100.64.0.0")), 10) || address == QHostAddress::AnyIPv4
-            || address == QHostAddress::AnyIPv6;
+        auto promise = std::make_shared<QPromise<HomeNetwork::Place>>();
+        promise->start();
+        auto future = promise->future();
+        const auto settle = [promise](HomeNetwork::Place place) {
+            if (promise->future().isFinished())
+                return;
+            promise->addResult(place);
+            promise->finish();
+        };
+        HomeNetwork::locate(url, qApp, settle);
+        if (!future.isFinished())
+            QTimer::singleShot(5000, qApp, [settle] { settle(HomeNetwork::Place::Unknown); });
+        co_return co_await qCoro(future).result();
     }
 
     QJsonObject toJson(const ProviderAccount& account)
@@ -584,6 +575,7 @@ ProviderRegistry::ProviderRegistry(DatabaseManager *database, QObject *parent)
     // An account on this device may have come or gone. Whoever says so can be
     // in the middle of a start.
     connect(this, &ProviderRegistry::accountsChanged, this, &ProviderRegistry::updateOffline, Qt::QueuedConnection);
+    connect(this, &ProviderRegistry::accountsChanged, this, &ProviderRegistry::shareApprovedServers);
     m_credentialPool.setMaxThreadCount(1);
     m_networkSaveTimer.setSingleShot(true);
     m_networkSaveTimer.setInterval(30000);
@@ -3394,6 +3386,7 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
     draft.draft = true;
     draft.setupConfiguration = setupConfiguration;
     m_running.insert(draftId, draft);
+    shareApprovedServers();
     m_runtimeSources.insert(draftId, draftId);
     m_running[draftId].declaredCapabilities = ProviderCapabilityContract::declarations(grantedCapabilities(moduleId));
     if (!owner->native) {
@@ -3447,9 +3440,27 @@ QCoro::Task<void> ProviderRegistry::allowSetupOrigin(QString draftId, QUrl url)
     approval->store(true);
     if (!m_running[draftId].origins.contains(origin))
         m_running[draftId].origins.append(origin);
+    shareApprovedServers();
 }
 
-QCoro::Task<bool> ProviderRegistry::requestNetworkConsent(QString sourceId, QString scope, QString kind, QUrl origin)
+// Pictures are fetched by an address that no longer names its account.
+void ProviderRegistry::shareApprovedServers()
+{
+    QList<QUrl> servers;
+    const auto add = [&servers](const QList<QUrl>& origins) {
+        std::ranges::copy_if(origins, std::back_inserter(servers), [](const QUrl& origin) {
+            return origin.toString() != QStringLiteral("*") && grantedDomain(origin).isEmpty();
+        });
+    };
+    for (const ProviderAccount& account : m_accounts)
+        add(account.origins);
+    for (const Running& running : std::as_const(m_running))
+        add(running.origins);
+    HomeNetwork::setApprovedServers(servers);
+}
+
+QCoro::Task<bool> ProviderRegistry::requestNetworkConsent(
+    QString sourceId, QString scope, QString kind, QUrl origin, bool leadsHome)
 {
     // One host prompt at a time. A competing request never replaces what the
     // viewer is considering, and absence of a shell cannot imply approval.
@@ -3472,7 +3483,8 @@ QCoro::Task<bool> ProviderRegistry::requestNetworkConsent(QString sourceId, QStr
         { QStringLiteral("account"), entry ? plainLine(entry->label) : QString() },
         { QStringLiteral("origin"), origin.toString(QUrl::FullyEncoded) },
         { QStringLiteral("domain"), grantedDomain(origin) },
-        { QStringLiteral("unencrypted"), origin.scheme() == QStringLiteral("http") } };
+        { QStringLiteral("unencrypted"), origin.scheme() == QStringLiteral("http") },
+        { QStringLiteral("leadsHome"), leadsHome } };
     emit networkConsentChanged();
     co_return co_await qCoro(future).result();
 }
@@ -3511,18 +3523,41 @@ QCoro::Task<void> ProviderRegistry::requestMediaOrigin(QString accountId, QUrl u
     bool plain = false;
     for (const QUrl& approved : running->origins) {
         any = any || approved.toString() == QStringLiteral("*");
-        lan = lan || localHost(approved);
+        lan = lan || HomeNetwork::localHost(approved);
         plain = plain || approved.scheme() == QStringLiteral("http");
     }
-    if (any && origin.scheme() == QStringLiteral("https") && !localHost(origin))
+    if (any && origin.scheme() == QStringLiteral("https") && !HomeNetwork::localHost(origin))
         co_return;
-    if ((localHost(origin) && !lan) || (origin.scheme() == QStringLiteral("http") && !plain)
+    if ((HomeNetwork::localHost(origin) && !lan) || (origin.scheme() == QStringLiteral("http") && !plain)
         || !hasCapability(accountId, QStringLiteral("originGrants")))
         throw std::runtime_error("origin_denied");
-    co_await requestAccountOrigin(std::move(accountId), url, {}, true);
+    // A name can lead to the local network too. The same rule holds for it,
+    // but an own server may be known by a name as well. Over HTTPS the name
+    // must be proven: a router cannot answer for it.
+    HomeNetwork::Place place = HomeNetwork::Place::Unknown;
+    if (origin.scheme() == QStringLiteral("http") && !HomeNetwork::localHost(origin) && !m_ownPlayerConfiguration) {
+        const quint64 generation = running->generation;
+        const quint64 revision = running->networkRevision;
+        const QList<QUrl> origins = running->origins;
+        const QPointer<ProviderRegistry> guard(this);
+        place = co_await placeOf(origin);
+        for (const QUrl& approved : origins) {
+            if (lan || place != HomeNetwork::Place::Home)
+                break;
+            if (approved.toString() != QStringLiteral("*") && grantedDomain(approved).isEmpty())
+                lan = co_await placeOf(approved) == HomeNetwork::Place::Home;
+        }
+        if (!guard || m_running.value(accountId).generation != generation
+            || m_running.value(accountId).networkRevision != revision)
+            throw std::runtime_error("source_changed");
+        if (place == HomeNetwork::Place::Home && !lan)
+            throw std::runtime_error("origin_denied");
+    }
+    co_await requestAccountOrigin(std::move(accountId), url, {}, true, place);
 }
 
-QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl url, QString scope, bool domain)
+QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(
+    QString accountId, QUrl url, QString scope, bool domain, std::optional<HomeNetwork::Place> place)
 {
     QUrl origin = grantOrigin(url);
     const auto running = m_running.constFind(accountId);
@@ -3531,7 +3566,7 @@ QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl
         throw std::runtime_error("unsupported_capability");
     // A registrable domain and its servers where one exists: never a bare
     // public suffix, an address, plain HTTP or a local-network name.
-    if (const QString registrable = domain && !localHost(origin) ? registrableDomain(origin) : QString();
+    if (const QString registrable = domain && !HomeNetwork::localHost(origin) ? registrableDomain(origin) : QString();
         !registrable.isEmpty())
         origin = domainGrant(registrable);
     // A domain request is settled only by the domain's own entry: an exact
@@ -3543,7 +3578,14 @@ QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl
     const quint64 capabilityRevision = running->capabilityRevisions.value(QStringLiteral("originGrants"));
     QPointer<ProviderRegistry> guard(this);
     const QString kind = grantedDomain(origin).isEmpty() ? QStringLiteral("origin") : QStringLiteral("domain");
-    if (!co_await requestNetworkConsent(accountId, scope, kind, origin))
+    if (!place && origin.scheme() == QStringLiteral("http") && !HomeNetwork::localHost(origin)
+        && !m_ownPlayerConfiguration) {
+        place = co_await placeOf(origin);
+        if (!guard || m_running.value(accountId).generation != generation
+            || m_running.value(accountId).networkRevision != revision)
+            throw std::runtime_error("source_changed");
+    }
+    if (!co_await requestNetworkConsent(accountId, scope, kind, origin, place == HomeNetwork::Place::Home))
         throw std::runtime_error("origin_denied");
     if (!guard || m_running.value(accountId).generation != generation
         || m_running.value(accountId).networkRevision != revision)
@@ -3571,6 +3613,7 @@ QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl
         entry->origins.append(origin);
     if (!m_running[accountId].origins.contains(origin))
         m_running[accountId].origins.append(origin);
+    shareApprovedServers();
     persist();
     co_return origin;
 }

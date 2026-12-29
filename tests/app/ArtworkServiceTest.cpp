@@ -2,6 +2,7 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "app/ArtworkScheduling.h"
+#include "common/HomeNetwork.h"
 #include "player/MpvCore.h"
 
 #include <QBuffer>
@@ -11,8 +12,10 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QHash>
+#include <QHostAddress>
 #include <QHttp1Configuration>
 #include <QImage>
+#include <QMutex>
 #include <QNetworkProxy>
 #include <QPointer>
 #include <QQuickImageResponse>
@@ -1000,11 +1003,66 @@ void quitsWhileAThumbnailHangs()
 }
 #endif
 
+// Pictures at an address somebody else named never reach a device at home.
+void strangersPictures()
+{
+    ImageServer router;
+    QHash<QString, int> lookups;
+    QList<std::function<void()>> held;
+    bool hold = false;
+    QMutex mutex;
+    HomeNetwork::setLookup([&](const QString& name, QObject *context, std::function<void(const QHostInfo&)> found) {
+        QHostInfo info;
+        info.setAddresses({ QHostAddress(QStringLiteral("192.168.1.1")) });
+        const auto answer = [context, found, info] {
+            QMetaObject::invokeMethod(context, [found, info] { found(info); }, Qt::QueuedConnection);
+        };
+        QMutexLocker locker(&mutex);
+        ++lookups[name];
+        if (hold)
+            held.append(answer);
+        else
+            answer();
+    });
+    HomeNetwork::setApprovedServers({});
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    service.setDownloadLimit(2);
+    const auto errors = finish(request(service, { router.url("reboot"), "http://poster.evil.test/a.png" }));
+    require(!errors.contains(QString()) && router.total() == 0 && router.connections == 0
+            && lookups.value("poster.evil.test") == 1 && lookups.size() == 1,
+        "a device at home gets no request for a picture, by number or by name");
+
+    // Tiles that go while their names are looked up give their slots back.
+    hold = true;
+    const auto gone = request(service, { "http://slow.evil.test/b.png", "http://slow.evil.test/c.png" });
+    SpoolTests::waitUntil(
+        [&] {
+            QMutexLocker locker(&mutex);
+            return held.size() == 2;
+        },
+        "the name is being looked up for two tiles");
+    service.cancelRequests();
+    finish(gone);
+    hold = false;
+    require(!finish(request(service, { "http://slow.evil.test/d.png" })).first().isEmpty(),
+        "the next picture from there still gets its turn");
+    for (const auto& answer : std::as_const(held))
+        answer();
+
+    HomeNetwork::setApprovedServers({ QUrl(router.url("a")) });
+    const int before = lookups.size();
+    require(finish(request(service, { router.url("a"), router.url("b") })).count(QString()) == 2
+            && lookups.size() == before,
+        "the viewer's own server shows its pictures without a lookup");
+    HomeNetwork::setLookup({});
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("artwork-service")
 {
     QCoreApplication app(argc, argv);
+    strangersPictures(); // Leaves this device's servers approved.
     playbackBudget();
     renderCancellation();
     renderFairness();

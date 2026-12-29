@@ -1464,10 +1464,12 @@ int main(int argc, char **argv)
         &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showAccountProblem);
     player->setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
     QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::showProblem);
-    // The update schedule hears the preference, the foreground and playback.
+    // The update schedule hears the preference, the foreground and playback;
+    // consent for a film's server hears whose player configuration it is.
     const auto updateProviderPolicy = [&store, &providers, settings = controller->settings()] {
         store.setUpdatePolicy(providers.offline() ? QStringLiteral("manual")
                                                   : settings->value(QStringLiteral("providers/updates")).toString());
+        providers.setOwnPlayerConfiguration(settings->mpvConfigMode() != QStringLiteral("disabled"));
     };
     QObject::connect(
         controller->settings(), &Spool::SettingsController::settingsValuesChanged, &store, updateProviderPolicy);

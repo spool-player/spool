@@ -7,6 +7,7 @@
 #include "cache/DatabaseManager.h"
 #include "cache/DatabaseManagerTestAccess.h"
 #include "common/AsyncTask.h"
+#include "common/HomeNetwork.h"
 #include "platform/CredentialStore.h"
 #include "provider/Provider.h"
 #include "provider/ProviderUiContext.h"
@@ -14,7 +15,9 @@
 
 #include <QCoreApplication>
 #include <QDirIterator>
+#include <QHostAddress>
 #include <QLocale>
+#include <QNetworkProxy>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTcpServer>
@@ -2011,6 +2014,91 @@ export function createSource(config, sourceHost) {
     waitUntil([&] { return suffix->settled; }, "denying the suffix host settles the play");
     registry.removeAccount(dora);
     waitUntil([&] { return !find(registry, QStringLiteral("Dora")); }, "the media-origin account is removed");
+
+    stage("a name that leads into the home network");
+    // A name service of the test's own: no name here leaves the process.
+    QHash<QString, QString> names { { "films.outside.test", "203.0.113.7" }, { "films.evil.test", "192.168.1.1" },
+        { "addon.outside.test", "203.0.113.8" }, { "nas.home.test", "192.168.1.20" } };
+    QStringList lookups;
+    HomeNetwork::setLookup([&](const QString& name, QObject *context, std::function<void(const QHostInfo&)> found) {
+        lookups.append(name);
+        QHostInfo info;
+        if (names.contains(name))
+            info.setAddresses({ QHostAddress(names.value(name)) });
+        QTimer::singleShot(0, context, [found, info] { found(info); });
+    });
+    const auto answer = [&](bool approved) {
+        registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), approved);
+    };
+    const auto refuse = [&](const std::shared_ptr<Play>& asked) {
+        answer(false);
+        waitUntil([&] { return asked->settled; }, "a refused film settles");
+    };
+    // Finn's only server is a public add-on, entered at sign-in.
+    const QString finn = signIn(registry, "finn", "capability-f", "http://addon.outside.test:7000",
+        QVariantMap {
+            { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "finn-secret" } });
+    const auto stolen = play(finn, QStringLiteral("http://films.evil.test/reboot"));
+    require(stolen->settled && stolen->error == "origin_denied" && registry.networkConsent().isEmpty(),
+        "a name leading home is refused like the address it stands for");
+    const auto outside = play(finn, QStringLiteral("http://films.outside.test/film.mp4"));
+    require(!outside->settled && !registry.networkConsent().value("leadsHome").toBool(),
+        "a public plain-HTTP host is asked about as before");
+    refuse(outside);
+    lookups.clear();
+    const auto unfound = play(finn, QStringLiteral("http://gone.test/film.mp4"));
+    require(!unfound->settled && registry.networkConsent().value("origin") == "http://gone.test"
+            && lookups == QStringList { "gone.test" },
+        "a name that cannot be looked up is asked about as before, after one lookup");
+    refuse(unfound);
+    registry.setOwnPlayerConfiguration(true);
+    lookups.clear();
+    const auto unseen = play(finn, QStringLiteral("http://films.evil.test/film.mp4"));
+    require(!unseen->settled && lookups.isEmpty(), "no name is looked up beside a proxy of the player's own");
+    refuse(unseen);
+    registry.setOwnPlayerConfiguration(false);
+    QNetworkProxy::setApplicationProxy({ QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), 9 });
+    const auto proxied = play(finn, QStringLiteral("http://films.evil.test/film.mp4"));
+    require(!proxied->settled && lookups.isEmpty(), "nor beside one of the system's");
+    refuse(proxied);
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    // The provider's own request, as from its picker.
+    bool pickerSettled = false;
+    registry.requestAccountOrigin(finn, QUrl("http://films.evil.test"), {}, true)
+        .then([&](const QUrl&) { pickerSettled = true; }, [&](const std::exception&) { pickerSettled = true; });
+    waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "a provider's request asks");
+    require(registry.networkConsent().value("leadsHome").toBool()
+            && registry.networkConsent().value("origin") == "http://films.evil.test",
+        "the question says that the name leads home");
+    answer(false);
+    waitUntil([&] { return pickerSettled; }, "the provider's request settles");
+    // Gwen entered her NAS by its name. It leads home, like *.plex.direct, a
+    // Tailscale name or, from inside, a dynamic DNS one.
+    const QString gwen = signIn(registry, "gwen", "capability-g", "http://nas.home.test:8096",
+        QVariantMap {
+            { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "gwen-secret" } });
+    lookups.clear();
+    const auto own = play(gwen, QStringLiteral("http://nas.home.test:8096/film.mp4"));
+    require(own->settled && own->error.isEmpty() && lookups.isEmpty(),
+        "the viewer's own server plays without a question or a lookup");
+    std::optional<bool> picture;
+    HomeNetwork::mayFetch(QUrl("http://nas.home.test:8096/a.png"), &app, [&](bool may) { picture = may; });
+    require(picture == true && lookups.isEmpty(), "and shows its pictures");
+    const auto second = play(gwen, QStringLiteral("http://films.evil.test/film.mp4"));
+    require(!second->settled && registry.networkConsent().value("leadsHome").toBool()
+            && lookups == QStringList { "nas.home.test" },
+        "an account at home by name is asked about another device there, whose name is known by now");
+    refuse(second);
+    registry.removeAccount(finn);
+    registry.removeAccount(gwen);
+    waitUntil([&] { return !find(registry, QStringLiteral("Finn")) && !find(registry, QStringLiteral("Gwen")); },
+        "the accounts are removed");
+    picture.reset();
+    HomeNetwork::mayFetch(QUrl("http://nas.home.test:8096/a.png"), &app, [&](bool may) { picture = may; });
+    waitUntil([&] { return picture.has_value(); }, "a picture is judged");
+    require(picture == false, "a removed account's server is nobody's any more");
+    HomeNetwork::setLookup({});
+
     // Signing in again names the account's server, never a granted domain.
     const QString erin = signIn(registry, "erin", "capability-e", {},
         QVariantMap {

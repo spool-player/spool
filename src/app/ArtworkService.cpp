@@ -1,5 +1,6 @@
 #include "ArtworkService.h"
 #include "../common/AsyncTask.h"
+#include "../common/HomeNetwork.h"
 #include "../common/HttpRequest.h"
 #include "../common/StorageSpace.h"
 #include "../common/TlsTrust.h"
@@ -178,7 +179,7 @@ public:
             fetch->preview = preview;
             m_renderQueue.enqueue(
                 { requestId, std::move(url), queuedNs, key, std::move(headers), fetch->itemId, preview });
-        } else if (fetch->reply && !fetch->token) {
+        } else if (fetch->prefetch && !fetch->token) {
             // A prefetch the screen now waits for takes a download slot.
             holdSlot(*fetch);
         }
@@ -226,7 +227,7 @@ public:
         m_prefetchQueue.retarget();
         QStringList idle;
         for (auto fetch = m_fetches.cbegin(); fetch != m_fetches.cend(); ++fetch) {
-            if (fetch->reply && fetch->waiters.isEmpty())
+            if (fetch->waiters.isEmpty())
                 idle.push_back(fetch.key());
         }
         for (const QString& key : std::as_const(idle))
@@ -301,10 +302,7 @@ public:
         for (const QString& key : keys) {
             const auto fetch = m_fetches.find(key);
             fetch->waiters.clear();
-            if (fetch->reply)
-                abandon(fetch);
-            else
-                m_fetches.erase(fetch);
+            abandon(fetch);
         }
     }
 
@@ -529,10 +527,14 @@ private:
             Qt::QueuedConnection);
     }
 
-    QNetworkReply *get(const QUrl& url, const QByteArray& headers = {})
+    // Not `online`: only from the disk cache, without a word to the network.
+    QNetworkReply *get(const QUrl& url, const QByteArray& headers, bool online)
     {
         QNetworkAccessManager *network = artworkKept(url) ? networkFor(url.fragment()) : m_network;
-        QNetworkReply *reply = network->get(artworkNetworkRequest(url, headers));
+        QNetworkRequest request = artworkNetworkRequest(url, headers);
+        if (!online)
+            request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysCache);
+        QNetworkReply *reply = network->get(request);
         trackNetworkReply(reply);
         Http::verifyRedirects(
             reply, headers.isEmpty() && !url.hasQuery() ? Http::Redirects::Public : Http::Redirects::SameOrigin);
@@ -566,10 +568,22 @@ private:
         fetch->headers = headers;
         fetch->prefetch = prefetch;
         fetch->startedNs = monotonicNs();
-        QNetworkReply *reply = get(url, headers);
-        fetch->reply = reply;
         if (!prefetch)
             holdSlot(*fetch);
+        // Decided at once unless a name has to be looked up first. The tiles
+        // may have gone by then, or gone and come back to a new fetch.
+        HomeNetwork::mayFetch(url, this, [this, key, startedNs = fetch->startedNs](bool may) {
+            const auto fetch = m_fetches.find(key);
+            if (fetch != m_fetches.end() && !fetch->reply && fetch->startedNs == startedNs)
+                send(fetch, may);
+        });
+    }
+
+    void send(QHash<QString, Fetch>::iterator fetch, bool online)
+    {
+        const QString key = fetch.key();
+        QNetworkReply *reply = get(fetch->url, fetch->headers, online);
+        fetch->reply = reply;
         connect(reply, &QNetworkReply::requestSent, this, [this, key, reply] { sent(key, reply); });
         connect(reply, &QNetworkReply::metaDataChanged, this, [this, key, reply] {
             auto active = m_fetches.find(key);

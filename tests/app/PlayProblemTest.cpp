@@ -1234,7 +1234,8 @@ void postersWaitForPlay()
         ArtworkService art({}, 0, 4 * 1024 * 1024, 1, nullptr);
         art.setSource(&pictures);
         art.setDownloadLimit(1);
-        Fixture f(false, false, true, {}, &art);
+        Fixture f(
+            false, false, true, { QStringLiteral("http://127.0.0.1:%1").arg(pictures.server.serverPort()) }, &art);
         MovieItem film;
         film.id = f.hub->scoped(f.den, QStringLiteral("a"));
         f.mode(f.den, end == End::Failure ? "http_500" : "play");

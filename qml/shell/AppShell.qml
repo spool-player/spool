@@ -2252,9 +2252,11 @@ KeyRouter {
                         return qsTr(
                                     "%1 wants permission to connect to %2 and every server under it, over HTTPS, for this account.\n\nAllow only if you trust this destination.").arg(
                                     owner).arg(String(consent.domain || ""))
+                    const home = consent.leadsHome ? "\n\n" + qsTr("This name leads to a device in your home network.") :
+                                                     ""
                     return consent.unencrypted ? qsTr(
                                                      "%1 wants permission to connect to this exact origin:\n\n%2\n\nThis connection is unencrypted. Other people on the network may be able to read or change its traffic.\n\nAllow only if you trust this destination.").arg(
-                                                     owner).arg(String(consent.origin || "")) : qsTr(
+                                                     owner).arg(String(consent.origin || "")) + home : qsTr(
                                                      "%1 wants permission to connect to this exact origin:\n\n%2\n\nAllow only if you trust this destination.").arg(
                                                      owner).arg(String(consent.origin || ""))
                 }
