@@ -29,7 +29,6 @@ QFuture<Place> locate(const QUrl& url, Purpose purpose = Purpose::Other);
 // One Windows automatic detection attempt (~2.5 s per interface), plus
 // a little time for the script before trying the film directly.
 inline constexpr int proxyWaitMs = 3000;
-bool environmentProxy(const QUrl& url);
 void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetworkProxy)> found);
 void networkChanged();
 

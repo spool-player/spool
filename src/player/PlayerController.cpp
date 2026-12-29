@@ -40,7 +40,6 @@ extern "C" {
 #include <QSGRendererInterface>
 #include <QScopeGuard>
 #include <QSet>
-#include <QSslSocket>
 #include <QStandardPaths>
 #include <QThread>
 #include <QThreadPool>
@@ -2145,8 +2144,7 @@ void PlayerController::playSession(
 {
     const quint64 generation = ++m_playGeneration;
     m_liveStreamReleased = false;
-    m_systemProxy = QNetworkProxy::NoProxy;
-    m_checkedCertificate = false;
+    m_usingSystemProxy = false;
     // Run any PAC script alongside core and surface preparation.
     if (isHttpUrl(session.url) && !usesUserMpvConfig())
         HomeNetwork::playbackProxy(QUrl(session.url), this, [](const QNetworkProxy&) { });
@@ -2293,6 +2291,8 @@ void PlayerController::playSession(
     m_networkVideoBitrate = 0;
     m_networkAudioBitrate = 0;
     m_loggedDemuxerTarget.reset();
+    updateStreamingMemoryGrant();
+    m_streamingMemoryTimer.start();
     m_streamingPerformanceSampler.reset();
     m_previousCurlCpuSeconds = -1;
     m_previousCurlWallSeconds = -1;
@@ -2385,10 +2385,6 @@ void PlayerController::finishPlaySession(const PlaybackSession& session, bool st
 {
     if (generation != m_playGeneration)
         return;
-    if (!m_streamingMemoryTimer.isActive()) {
-        updateStreamingMemoryGrant();
-        m_streamingMemoryTimer.start();
-    }
     const bool needsVideoSurface = MpvOptionProfile::needsVideoSurface(session);
     const bool embeddedVideo = needsVideoSurface && platformUsesEmbeddedVideo(session, m_directVideoOutput);
     if (!m_idleMpvHandle || m_idleMpvNeedsVideoSurface != needsVideoSurface
@@ -2601,7 +2597,7 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
                 if (!command.last().isEmpty())
                     command.last() += ',';
                 command.last() += "http-proxy=" + endpoint.toEncoded();
-                m_systemProxy = proxy;
+                m_usingSystemProxy = true;
             }
             submit(std::move(command));
         });
@@ -2655,41 +2651,6 @@ void PlayerController::submitTransportLoad(quint64 serial)
 void PlayerController::failTransportLoad(bool configuration)
 {
     failLoad(configuration ? tr("libmpv rejected the streaming policy.") : tr("libmpv rejected the playback URL."));
-}
-
-void PlayerController::checkPlaybackCertificate()
-{
-    const auto failure = tr("The media server’s certificate could not be verified.");
-    const QUrl url(m_session.url);
-    // Schannel can obtain a root Windows trusts on demand. Curl's OpenSSL
-    // backend only sees the roots already installed when it builds its store.
-    // Never open a separate connection around a proxy only the player knows.
-    if (m_checkedCertificate || url.scheme() != QLatin1String("https") || !m_sessionTrustCertificate.isNull()
-        || (m_adoptedMpvMetadata && m_adoptedMpvMetadata->explicitProxy) || HomeNetwork::environmentProxy(url)
-        || QSslSocket::activeBackend() != QLatin1String("schannel"))
-        return failLoad(failure);
-    m_checkedCertificate = true;
-    const auto generation = m_playGeneration;
-    auto *watcher = new QFutureWatcher<bool>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, failure] {
-        watcher->deleteLater();
-        if (generation != m_playGeneration || !m_sessionActive)
-            return;
-        if (!watcher->result())
-            return failLoad(failure);
-        // A new core imports the updated store. Its own verification still
-        // has to succeed, including the server name, before the film opens.
-        teardownMpv(MpvCore::Retirement::Replace);
-        if (generation == m_playGeneration && m_sessionActive)
-            finishPlaySession(m_session, pauseRequested(), generation);
-    });
-    watcher->setFuture(Async::background([url, proxy = m_systemProxy] {
-        QSslSocket socket;
-        socket.setProxy(proxy);
-        socket.setPeerVerifyMode(QSslSocket::VerifyPeer);
-        socket.connectToHostEncrypted(url.host(), url.port(443));
-        return socket.waitForEncrypted(10000);
-    }));
 }
 
 void PlayerController::failLoad(const QString& message)
@@ -5980,7 +5941,7 @@ void PlayerController::handleMpvEvent(
                 return;
             }
             if (certificateFailed && !m_fileLoaded)
-                return checkPlaybackCertificate();
+                return failLoad(tr("The media server’s certificate could not be verified."));
             m_mpvLifecycle.cancelFileLoad();
             const double positionSeconds = m_positionTracker.position();
             const double durationSeconds = m_positionTracker.duration();
@@ -6001,7 +5962,7 @@ void PlayerController::handleMpvEvent(
                 m_errorText = endFileError == MPV_ERROR_LOADING_FAILED && !live && isHttpUrl(m_session.url)
                     ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
                     : tr("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(endFileError)));
-                if (m_systemProxy.type() != QNetworkProxy::NoProxy && endFileError == MPV_ERROR_LOADING_FAILED)
+                if (m_usingSystemProxy && endFileError == MPV_ERROR_LOADING_FAILED)
                     m_errorText
                         = tr("The film could not open through the system proxy. Check whether it requires a password.");
                 // Which stream mpv could not open is the first thing anyone

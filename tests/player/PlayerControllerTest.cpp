@@ -160,11 +160,9 @@ struct PlayerControllerTestAccess {
             "a stalled proxy lookup submits the film unchanged for direct playback");
     }
 
-    static void retryVerifiedFilm(PlayerController& player)
+    static bool watchingMemory(const PlayerController& player)
     {
-        player.teardownMpv(MpvCore::Retirement::Replace);
-        player.finishPlaySession(player.m_session, player.pauseRequested(), player.m_playGeneration);
-        SpoolTests::require(player.m_streamingMemoryTimer.isActive(), "a replacement core resumes the memory watch");
+        return player.m_streamingMemoryTimer.isActive();
     }
 
     static void interruptedAudio(NativeAppWindow& window)
@@ -2459,6 +2457,11 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
     QString failure;
     QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
         [&](const QString&, qint64, const QString& message, bool, std::optional<bool>) { failure = message; });
+    bool watchingAtStart = false;
+    QObject::connect(&player, &PlayerController::sessionActiveChanged, &player, [&] {
+        if (player.sessionActive())
+            watchingAtStart = PlayerControllerTestAccess::watchingMemory(player);
+    });
     const auto place = HomeNetwork::locate(routes->film);
     player.play(session);
     waitUntil(
@@ -2467,7 +2470,8 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
         "the home-network check shares the film's route");
     require(failure.isEmpty() && !proxy.replies.isEmpty(), "the film plays through the system proxy");
     require(routes->queries == 1 && !routes->onMain, "one off-thread lookup uses the complete film URL");
-    PlayerControllerTestAccess::retryVerifiedFilm(player);
+    require(watchingAtStart && PlayerControllerTestAccess::watchingMemory(player),
+        "the memory watch is running from the first active session notification through playback");
     player.stop();
     routes->changeNetwork = true;
     HomeNetwork::networkChanged();

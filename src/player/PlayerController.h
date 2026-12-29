@@ -22,7 +22,6 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QMargins>
-#include <QNetworkProxy>
 #include <QObject>
 #include <QPointer>
 #include <QSemaphore>
@@ -851,9 +850,7 @@ private:
     QVariantMap m_transportCapabilities;
     QVariantMap m_streamingPerformanceMetrics;
     QUrl m_networkOrigin;
-    QNetworkProxy m_systemProxy { QNetworkProxy::NoProxy };
-    bool m_checkedCertificate = false;
-    void checkPlaybackCertificate();
+    bool m_usingSystemProxy = false;
     QByteArray m_sessionRequestHeaders;
     QByteArray m_appliedRequestHeaders;
     QVariantMap m_sessionNetworkProfile;
