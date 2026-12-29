@@ -49,6 +49,7 @@
 #include <QSettings>
 #include <QSslKey>
 #include <QSslServer>
+#include <QSslSocket>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTcpServer>
@@ -2525,6 +2526,7 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
 
 void untrustedFilm(const QString& directory, NativeAppWindow& window)
 {
+    std::cout << "Qt TLS backend: " << QSslSocket::activeBackend().toStdString() << std::endl;
     QFile cert(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem"));
     QFile key(SpoolTests::fixturePath("tests/fixtures/tls-test-key.pem"));
     require(cert.open(QIODevice::ReadOnly) && key.open(QIODevice::ReadOnly), "the TLS fixture opens");

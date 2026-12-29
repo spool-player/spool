@@ -119,6 +119,7 @@ RequestResult request(QNetworkAccessManager& manager, const QUrl& url, const cha
 SPOOL_TEST_MAIN("tls-trust")
 {
     QCoreApplication app(argc, argv);
+    std::cout << "Qt TLS backend: " << QSslSocket::activeBackend().toStdString() << std::endl;
     QCoreApplication::setOrganizationName(QStringLiteral("SpoolTests"));
     QCoreApplication::setApplicationName(QStringLiteral("TlsTrustTest"));
 
