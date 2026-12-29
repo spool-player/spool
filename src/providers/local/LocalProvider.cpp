@@ -2,6 +2,7 @@
 
 #include "../../app/BrowseIndex.h"
 #include "../../common/AsyncTask.h"
+#include "../../common/MediaPath.h"
 #include "../../common/SavedChanges.h"
 #include "../../common/StateFile.h"
 #include "../../common/StorageSpace.h"
@@ -231,7 +232,7 @@ LocalProvider::LocalProvider(
         throw std::runtime_error("Choose at least one media folder.");
     for (QString& folder : m_roots) {
         const QUrl url(folder);
-        folder = QFileInfo(url.isLocalFile() ? url.toLocalFile() : folder).canonicalFilePath();
+        folder = mediaPath(QFileInfo(url.isLocalFile() ? url.toLocalFile() : folder));
         if (folder.isEmpty() || !QFileInfo(folder).isDir())
             throw std::runtime_error("A selected media folder is unavailable.");
     }
@@ -678,7 +679,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
             if (!video && !audioSuffixes().contains(suffix))
                 continue;
             Record record;
-            record.path = info.canonicalFilePath();
+            record.path = mediaPath(info);
             if (record.path.isEmpty() || seen.contains(record.path))
                 continue;
             seen.insert(record.path);
@@ -722,7 +723,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         const QUrl url(path);
         const bool content = url.scheme() == QStringLiteral("content");
         if (!content)
-            path = QFileInfo(path).canonicalFilePath();
+            path = mediaPath(QFileInfo(path));
         if (path.isEmpty() || existing.contains(path))
             continue;
         const QVariantMap meta = file.value(QStringLiteral("metadata")).toMap();
