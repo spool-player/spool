@@ -694,8 +694,9 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     m_idleStreamingMemoryTimer.setInterval(5000);
     if (m_window) {
         const auto updateIdleSampling = [this] {
-            if (m_sessionActive || QGuiApplication::applicationState() != Qt::ApplicationActive
-                || !m_window->isVisible() || m_window->visibility() == QWindow::Minimized) {
+            if (m_memorySamplingStopped || m_sessionActive
+                || QGuiApplication::applicationState() != Qt::ApplicationActive || !m_window->isVisible()
+                || m_window->visibility() == QWindow::Minimized) {
                 m_idleStreamingMemoryTimer.stop();
             } else if (!m_idleStreamingMemoryTimer.isActive()) {
                 m_idleStreamingMemoryTimer.start();
@@ -846,6 +847,10 @@ PlayerController::~PlayerController()
 
 void PlayerController::prepareForShutdown()
 {
+    m_memorySamplingStopped = true;
+    m_idleStreamingMemoryTimer.stop();
+    m_streamingMemoryTimer.stop();
+    delete std::exchange(m_memorySamplePending, nullptr);
     m_trimAfterStart = false;
     m_openingTimer.stop();
     ++m_playGeneration;
@@ -6187,20 +6192,26 @@ void PlayerController::sampleStreamingMemory()
     // periodic sample is in no hurry, so it does that off the interface thread;
     // only a change that has to take effect now (updateStreamingMemoryGrant)
     // reads in place, and it outranks a sample still on its way.
-    if (m_memorySamplePending)
+    if (m_memorySamplingStopped || m_memorySamplePending)
         return;
-    m_memorySamplePending = true;
     struct Sample {
         PlatformStreamingMemoryState memory;
         PlatformMemoryPolicy policy;
     };
-    Async::background([probe = m_memoryProbe] {
-        return Sample { probe(), platformMemoryPolicy() };
-    }).then(this, [this, serial = m_memorySampleSerial](const Sample& sample) {
-        m_memorySamplePending = false;
-        if (serial == m_memorySampleSerial)
+    // Only the watcher belongs to the player. Removing it disconnects
+    // delivery without waiting for a running system probe.
+    auto *watcher = new QFutureWatcher<Sample>(this);
+    m_memorySamplePending = watcher;
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, serial = m_memorySampleSerial] {
+        m_memorySamplePending = nullptr;
+        watcher->deleteLater();
+        if (serial == m_memorySampleSerial && !watcher->isCanceled()) {
+            const auto sample = watcher->result();
             applyStreamingMemory(sample.memory, sample.policy);
+        }
     });
+    watcher->setFuture(
+        Async::background([probe = m_memoryProbe] { return Sample { probe(), platformMemoryPolicy() }; }));
 }
 
 void PlayerController::applyStreamingMemory(

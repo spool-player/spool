@@ -960,7 +960,8 @@ private:
     std::function<PlatformStreamingMemoryState()> m_memoryProbe = platformStreamingMemoryState;
     std::function<int(mpv_handle *, quint64, const char *, qint64)> m_cachePropertyWriter;
     quint64 m_memorySampleSerial = 0;
-    bool m_memorySamplePending = false;
+    QObject *m_memorySamplePending = nullptr;
+    bool m_memorySamplingStopped = false;
     void updateStreamingMemoryGrant();
     void sampleStreamingMemory();
     void applyStreamingMemory(const PlatformStreamingMemoryState& memory, const PlatformMemoryPolicy& policy);

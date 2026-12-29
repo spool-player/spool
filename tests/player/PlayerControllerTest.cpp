@@ -1420,6 +1420,23 @@ struct PlayerControllerTestAccess {
         require(player.m_extraMemoryAllowanceBytes == 0,
             "a sample that was already on its way cannot replace the newer reading");
 
+        {
+            PlayerController quitting(&window, nullptr, nullptr, {});
+            quitting.m_idleStreamingMemoryTimer.stop();
+            SpoolTests::waitUntil([&] { return !quitting.m_memorySamplePending; }, "startup probe finishes");
+            auto gate = std::make_shared<QSemaphore>();
+            quitting.m_memoryProbe = [gate] {
+                gate->acquire();
+                return PlatformStreamingMemoryState { 64 * gib, true };
+            };
+            quitting.sampleStreamingMemory();
+            quitting.prepareForShutdown();
+            quitting.sampleStreamingMemory();
+            const bool pending = quitting.m_memorySamplePending;
+            gate->release();
+            require(!pending, "shutdown detaches a delayed sample and prevents new ones");
+        }
+
         // The same free memory means less on a larger machine. What was free
         // when asked must not pass for its size.
         const auto allowanceOf = [&player](qint64 total) {
