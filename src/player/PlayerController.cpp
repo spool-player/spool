@@ -2293,8 +2293,6 @@ void PlayerController::playSession(
     m_networkVideoBitrate = 0;
     m_networkAudioBitrate = 0;
     m_loggedDemuxerTarget.reset();
-    updateStreamingMemoryGrant();
-    m_streamingMemoryTimer.start();
     m_streamingPerformanceSampler.reset();
     m_previousCurlCpuSeconds = -1;
     m_previousCurlWallSeconds = -1;
@@ -2387,6 +2385,10 @@ void PlayerController::finishPlaySession(const PlaybackSession& session, bool st
 {
     if (generation != m_playGeneration)
         return;
+    if (!m_streamingMemoryTimer.isActive()) {
+        updateStreamingMemoryGrant();
+        m_streamingMemoryTimer.start();
+    }
     const bool needsVideoSurface = MpvOptionProfile::needsVideoSurface(session);
     const bool embeddedVideo = needsVideoSurface && platformUsesEmbeddedVideo(session, m_directVideoOutput);
     if (!m_idleMpvHandle || m_idleMpvNeedsVideoSurface != needsVideoSurface

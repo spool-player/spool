@@ -149,6 +149,13 @@ namespace {
 } // namespace
 
 struct PlayerControllerTestAccess {
+    static void retryVerifiedFilm(PlayerController& player)
+    {
+        player.teardownMpv(MpvCore::Retirement::Replace);
+        player.finishPlaySession(player.m_session, player.pauseRequested(), player.m_playGeneration);
+        SpoolTests::require(player.m_streamingMemoryTimer.isActive(), "a replacement core resumes the memory watch");
+    }
+
     static void interruptedAudio(NativeAppWindow& window)
     {
         using SpoolTests::require;
@@ -2445,6 +2452,7 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
         "the home-network check shares the film's route");
     require(failure.isEmpty() && !proxy.replies.isEmpty(), "the film plays through the system proxy");
     require(routes->queries == 1 && !routes->onMain, "one off-thread lookup uses the complete film URL");
+    PlayerControllerTestAccess::retryVerifiedFilm(player);
     player.stop();
     routes->changeNetwork = true;
     HomeNetwork::networkChanged();
