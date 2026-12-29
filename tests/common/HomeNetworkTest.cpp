@@ -9,6 +9,7 @@
 #include <QHostAddress>
 #include <QNetworkProxy>
 #include <QNetworkReply>
+#include <QSemaphore>
 #include <QTimer>
 
 #include <initializer_list>
@@ -202,6 +203,29 @@ try {
     for (int i = 0; i < 12; ++i)
         require(!mayFetch("http://missing.test/poster"), "a failed lookup sends no request");
     require(asked.size() == 1, "one failure covers the whole row");
+
+    class SlowProxy final : public QNetworkProxyFactory {
+    public:
+        QSemaphore started, resume;
+        QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery&) override
+        {
+            started.release();
+            resume.tryAcquire(1, SpoolTests::kHangGuardMs);
+            return { QNetworkProxy::NoProxy };
+        }
+    };
+    auto *slow = new SlowProxy;
+    QNetworkProxyFactory::setApplicationProxyFactory(slow);
+    const QUrl uncached("http://films.test/uncached");
+    const auto routing = HomeNetwork::locate(uncached);
+    const auto second = HomeNetwork::locate(uncached);
+    require(slow->started.tryAcquire(1, SpoolTests::kHangGuardMs), "the proxy lookup started");
+    HomeNetwork::networkChanged();
+    const bool released = routing.isFinished() && second.isFinished();
+    slow->resume.release();
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    require(released && routing.result() == Place::Unknown && second.result() == Place::Unknown,
+        "a network change immediately releases callers still waiting for a route");
 
     // The old network can still answer after the new one is in use.
     std::function<void(const QHostInfo&)> late;

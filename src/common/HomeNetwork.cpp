@@ -25,6 +25,7 @@ namespace {
     QHash<QString, Answer> answers;
     using Pending = std::shared_ptr<QPromise<Place>>;
     QHash<QString, Pending> pending;
+    QSet<Pending> locating;
     QSet<QString> approvedHosts;
     Lookup replacedLookup;
 
@@ -195,13 +196,25 @@ QFuture<Place> locate(const QUrl& url)
         return QtFuture::makeReadyValueFuture(Place::Home);
     if (QHostAddress().setAddress(plainHost(url)))
         return QtFuture::makeReadyValueFuture(Place::Elsewhere);
-    const auto route = proxyFor(url);
-    if (route.isFinished())
-        return resolve(url, route.result().proxy);
     auto request = std::make_shared<QPromise<Place>>();
     request->start();
+    {
+        QMutexLocker locker(&mutex);
+        locating.insert(request);
+    }
+    const auto route = proxyFor(url);
     whenReady(route, qApp, [request, url](const ProxyDecision& decision) {
+        {
+            QMutexLocker locker(&mutex);
+            if (!locating.contains(request))
+                return;
+        }
         whenReady(resolve(url, decision.proxy), qApp, [request](Place place) {
+            {
+                QMutexLocker locker(&mutex);
+                if (!locating.remove(request))
+                    return;
+            }
             request->addResult(place);
             request->finish();
         });
@@ -211,13 +224,16 @@ QFuture<Place> locate(const QUrl& url)
 
 void networkChanged()
 {
-    QHash<QString, Pending> previous;
+    QSet<Pending> previous;
     {
         QMutexLocker locker(&mutex);
         answers.clear();
         ++network;
         routes.clear();
-        previous.swap(pending);
+        previous.swap(locating);
+        for (const auto& request : std::as_const(pending))
+            previous.insert(request);
+        pending.clear();
     }
     for (const auto& request : std::as_const(previous)) {
         request->addResult(Place::Unknown);
