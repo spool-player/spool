@@ -72,6 +72,11 @@ void testPersistence()
         require(database.initialize(databasePath), "queue state database initializes");
         require(QCoro::waitFor(database.loadSettingAsync(key)).isEmpty(), "new queue state starts empty");
         PlayQueueController queue(nullptr);
+        require(queue.playNow(entries, 0), "first album plays");
+        queue.setRepeatMode(QStringLiteral("RepeatAll"));
+        require(queue.addToQueue(entries.front()) && queue.repeatMode() == "RepeatAll", "adding keeps repeat");
+        require(queue.playNow(entries, 1) && queue.repeatMode() == "RepeatNone", "another list ends repeat");
+        queue.clear();
         queue.setPersistenceDatabase(&database);
         require(queue.playNow(entries, 2, true), "persistent queue accepts duplicate occurrences");
         queue.setShuffled(true);
