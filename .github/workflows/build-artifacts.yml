@@ -822,6 +822,7 @@ jobs:
             elf_args+=(--allow-system "$soname")
           done
           python3 tools/package-audit.py "${elf_args[@]}"
+          bash tests/tools/AppImageRuntimeTest.sh "$extracted"
 
       # The same audited AppDir, extracted rather than mounted: a distro
       # package unpacks it once instead of starting the AppImage runtime and
