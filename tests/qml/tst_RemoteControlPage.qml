@@ -185,6 +185,14 @@ TestCase {
         verify(item.focusedIndex >= 0, "Missing row: " + key)
         item.activate()
     }
+    function test_oneLocalChoice() {
+        remote.selectTarget("account/target")
+        const item = page()
+        tryVerify(() => item.rows.some(row => row.key === "target:"))
+        verify(!item.rows.some(row => row.key === "disconnect"))
+        activate(item, "target:")
+        compare(remote.selectedTargetId, "")
+    }
     function test_selectionNeverTransfers() {
         const item = page()
         compare(item.rows[1].targetId, "")
@@ -325,6 +333,7 @@ TestCase {
         }
         verify(!findChild(item, "remoteSeekBar").visible)
         verify(item.focusedIndex >= 0)
+        item.choosing = false
         remote.busy = true
         activate(item, "disconnect")
         compare(remote.selectedTargetId, "")
