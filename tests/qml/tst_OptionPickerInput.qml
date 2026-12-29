@@ -125,20 +125,29 @@ TestCase {
         const under = list.itemAtIndex(1)
         const background = findChild(under, "menuRowBackground")
         const spot = under.mapToItem(testCase, under.width / 2, under.height / 2)
+        // Leave the second row selected. Its background already has colour
+        // before the next opening has chosen a row.
+        list.currentIndex = 1
         picker.visible = false
         stage.forceActiveFocus()
+        mouseMove(testCase, 20, 20)
         mouseMove(testCase, spot.x, spot.y)
         tryCompare(picker.metrics, "pointerActive", true)
         keyClick(Qt.Key_Menu)
         compare(picker.metrics.pointerActive, false)
         picker.visible = true
+        tryVerify(() => picker.placementReady && list.activeFocus)
         tryVerify(() => background.color.a > 0, 5000, "the row that opened under the mouse is hovered")
+        // The window can lose and regain hover without the mouse moving.
+        mouseMove(testCase, -10, -10)
+        mouseMove(testCase, spot.x, spot.y)
         compare(list.currentIndex, 0, "a mouse at rest takes no row from the keys")
         keyClick(Qt.Key_Down)
         keyClick(Qt.Key_Down)
         keyClick(Qt.Key_Return)
         compare(selectedSpy.count, 1)
         compare(selectedSpy.signalArguments[0][0], 2)
+        mouseMove(testCase, -10, -10)
         mouseMove(testCase, spot.x + 8, spot.y)
         tryCompare(list, "currentIndex", 1, 5000, "a mouse that moves takes the row it is on")
     }
