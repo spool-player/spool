@@ -388,6 +388,7 @@ public:
     void forgetAwaitedTracks()
     {
         m_tracks.awaited() = {};
+        m_rememberAwaitedSubtitle = true;
     }
     // What a new stream of this film should have: what is awaited, else what
     // plays, else what the server was last asked for.
@@ -397,6 +398,7 @@ public:
     }
     // The one of these subtitles that comes on by itself, as the film marks it
     // and, for some settings, as the audio stream beside it needs.
+    std::optional<int> audioBySetting(const QList<MediaStreamInfo>& streams, std::optional<int> delivered) const;
     std::optional<int> subtitleBySetting(const QList<MediaStreamInfo>& streams, std::optional<int> audio) const;
     Q_INVOKABLE void selectSubtitleStreamIndex(int streamIndex);
     Q_INVOKABLE void cycleAudio();
@@ -640,12 +642,13 @@ private:
     bool applyTrackSelection(TrackKind kind, int index, bool overrideSubtitleDefaults);
     void requestInitialTrackList();
     void applyParsedTracks(ParsedPlaybackTracks tracks);
-    void restoreInitialTrackSelection();
+    void restoreInitialTrackSelection(int automaticAudio);
     void selectStream(TrackKind kind, int streamIndex);
     void settleAwaitedTrack(TrackKind kind);
     void noteChosenTrack(TrackKind kind, int index, bool remember);
     bool choosesSubtitle() const;
     std::optional<int> subtitleBySetting(const PlaybackTrackState& tracks) const;
+    void chooseAudio(int row);
     void chooseSubtitle();
     enum class MpvOptionApplyMode {
         Initial,
@@ -986,6 +989,7 @@ private:
     Picture m_picture = Picture::None;
     std::weak_ptr<MpvCore> m_withoutRenderer;
     PlaybackTrackState m_tracks;
+    bool m_rememberAwaitedSubtitle = true;
     std::vector<MpvOption> m_savedSubtitleLayout;
     int m_subtitleLayoutReads = 0;
     QString m_pictureMode = QStringLiteral("fit");

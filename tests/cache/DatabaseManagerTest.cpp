@@ -976,7 +976,8 @@ SPOOL_TEST_MAIN("database-manager")
     const SeriesTrackScope unrelated { a.accountId, QStringLiteral("c0111ded:another-series") };
     const SeriesTrackPreference japanese { QStringLiteral("lang:ja"), 1, false };
     const SeriesTrackPreference english { QStringLiteral("lang:en"), 1, false };
-    const SeriesTrackPreference forced { QStringLiteral("lang:en"), 1, true };
+    const SeriesTrackPreference forced { QStringLiteral("lang:en"), 1, true, "English SDH",
+        SeriesTrackPreference::HearingImpaired };
     const SeriesTrackPreference off;
     database.saveSeriesTrackPreference(a, TrackKind::Audio, english);
     database.saveSeriesTrackPreference(a, TrackKind::Subtitle, forced);

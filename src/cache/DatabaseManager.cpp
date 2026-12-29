@@ -355,8 +355,9 @@ public:
         if (query.exec()) {
             while (query.next()) {
                 auto& track = query.value(0).toString() == QLatin1String("audio") ? result.audio : result.subtitle;
-                track = SeriesTrackPreference { query.value(1).toString(), query.value(2).toInt(),
-                    query.value(3).toBool() };
+                const QString key = query.value(1).toString();
+                track = SeriesTrackPreference { key.section(u'\n', 0, 0), query.value(2).toInt(),
+                    query.value(3).toBool(), key.section(u'\n', 2), key.section(u'\n', 1, 1).toInt() };
             }
         }
         return result;
@@ -390,7 +391,9 @@ public:
         query.addBindValue(scope.accountId);
         query.addBindValue(scope.seriesId);
         query.addBindValue(kindName);
-        query.addBindValue(preference->key.isEmpty() ? QStringLiteral("") : preference->key);
+        // The opaque key includes the role and title. Language codes and
+        // normalized title keys are single lines.
+        query.addBindValue(preference->key + u'\n' + QString::number(preference->roles) + u'\n' + preference->title);
         query.addBindValue(preference->occurrence);
         query.addBindValue(preference->forced);
         if (!query.exec()) {

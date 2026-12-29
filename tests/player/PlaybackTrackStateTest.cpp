@@ -120,6 +120,11 @@ void testTrackBoundaries()
     require(!state.audioCommand(2) && state.selectedSubtitleIndex() == 2 && state.selectedAudioIndex() == 1,
         "invalid commands and selections preserve the last valid track indices");
 
+    state.explicitTrackPreference(TrackKind::Subtitle, 2);
+    state.applySubtitleSelection(0);
+    require(state.lastSubtitleChosen(), "a manual choice stays the viewer's own");
+    require(state.toggleSubtitleTarget() == 2 && state.enableSubtitleTarget() == 2,
+        "turning subtitles back on restores the last track shown");
     state.resetForPlayback();
     require(state.selectedSubtitleIndex() == 0 && state.subtitlesEnabled() && state.selectedAudioIndex() == -1
             && !state.subtitleCommand(1) && !state.audioCommand(0),
@@ -340,6 +345,21 @@ void testConvertedStream()
             && !state.needsNewStream(TrackKind::Audio, 0) && !state.needsNewStream(TrackKind::Subtitle, 0),
         "direct play lists what mpv found");
 
+    require(
+        PlaybackTrackParser::streamFor(session.mediaStreams, TrackKind::Audio, { QStringLiteral("lang:fr"), 2, false })
+            == 2,
+        "a missing occurrence falls back to the remaining French track");
+    auto sounds = QList { stream(1, "Audio", "eng"), stream(2, "Audio", "eng"), stream(3, "Audio", "eng") };
+    sounds[0].title = "Stereo";
+    sounds[1].title = "Director's commentary";
+    sounds[2].title = "Main";
+    const SeriesTrackPreference main { "lang:en", 2, false, "main" };
+    require(PlaybackTrackParser::streamFor(sounds, TrackKind::Audio, main) == 3,
+        "the same title beats an earlier ordinary track and a commentary with the old number");
+    sounds.removeLast();
+    require(PlaybackTrackParser::streamFor(sounds, TrackKind::Audio, main) == 1, "fall back by order");
+    sounds.removeFirst();
+    require(!PlaybackTrackParser::streamFor(sounds, TrackKind::Audio, main), "only commentary remains");
     const auto remembered = [&](TrackKind kind, const char *key, int occurrence) {
         return PlaybackTrackParser::streamFor(
             session.mediaStreams, kind, SeriesTrackPreference { QLatin1String(key), occurrence, false });
@@ -388,6 +408,17 @@ SPOOL_TEST_MAIN("playback-track-state")
     require(!state.subtitlesEnabled(), "off subtitle selection should disable subtitles");
     require(state.enableSubtitleTarget() == 1, "enable subtitles should select first real track");
 
+    state.resetForPlayback();
+    tracks.selectedSubtitleIndex = 0;
+    tracks.subtitlePreferences = { {}, { "lang:ar", 1 }, { "lang:en", 1 } };
+    state.applyParsedTracks(tracks);
+    require(
+        state.toggleSubtitleTarget("eng") == 2 && state.enableSubtitleTarget("eng") == 2 && !state.lastSubtitleChosen(),
+        "the preferred language is an automatic choice");
+    tracks.subtitlePreferences[2].key = PlaybackTrackParser::languageKey("nor");
+    state.applyParsedTracks(tracks);
+    require(state.enableSubtitleTarget("nno") == 2 && state.enableSubtitleTarget("nob") == 2,
+        "both Norwegian standards accept generic Norwegian");
     testChapterBoundaries();
     testTrackBoundaries();
 
@@ -423,8 +454,8 @@ SPOOL_TEST_MAIN("playback-track-state")
 
     state.resetForPlayback({ secondJapanese, forcedEnglish });
     state.applyParsedTracks(nextEpisode);
-    require(!state.takeRememberedTrackTarget(TrackKind::Audio) && state.selectedAudioIndex() == 1,
-        "missing numbered audio preserves the selected default rather than picking a different track");
+    require(state.takeRememberedTrackTarget(TrackKind::Audio) == 0 && state.selectedAudioIndex() == 1,
+        "missing numbered audio offers the remaining Japanese track without changing the selection itself");
     require(state.takeRememberedTrackTarget(TrackKind::Subtitle) == 2,
         "forced subtitles match the forced track regardless of same-language full subtitles");
 

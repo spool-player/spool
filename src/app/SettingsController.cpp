@@ -213,8 +213,12 @@ int SettingsController::audioLanguageIndex() const
 void SettingsController::setAudioLanguageIndex(int index)
 {
     loadSubtitleLanguages();
-    if (index >= 0 && index < m_subtitleLanguageCodes.size())
-        setValue(QStringLiteral("audio/language"), m_subtitleLanguageCodes.at(index));
+    if (index < 0 || index >= m_subtitleLanguageCodes.size())
+        return;
+    QVariantMap values { { QStringLiteral("audio/language"), m_subtitleLanguageCodes.at(index) } };
+    if (index > 0)
+        values.insert(QStringLiteral("audio/trackMode"), QStringLiteral("Smart"));
+    submitValues(std::move(values), ChangeOrigin::User);
 }
 
 void SettingsController::attachLocalization(LocalizationManager *localization)

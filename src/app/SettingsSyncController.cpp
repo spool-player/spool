@@ -847,8 +847,7 @@ QVariantMap SettingsSyncController::settingConflicts() const
             const auto text = value.toString();
             if (spec.target == SettingTarget::AudioLanguage || spec.target == SettingTarget::SubtitleLanguage) {
                 if (text.isEmpty())
-                    return spec.target == SettingTarget::AudioLanguage ? tr("Use subtitle language")
-                                                                       : tr("Any language");
+                    return tr("Any language");
                 return QLocale::languageToString(QLocale::codeToLanguage(text));
             }
             for (qsizetype i = 0; i < spec.choiceCount; ++i)

@@ -136,6 +136,27 @@ SPOOL_TEST_MAIN("playback-track-parser")
     const mpv_node tracksNode = listNode(MPV_FORMAT_NODE_ARRAY, &trackList);
 
     const ParsedPlaybackTracks tracks = PlaybackTrackParser::parseTracks(&tracksNode);
+    {
+        subtitleKeys[6] = const_cast<char *>("hearing-impaired");
+        subtitleValues[6] = flagNode(true);
+        auto marked = PlaybackTrackParser::parseTracks(&tracksNode);
+        marked.subtitleIds.append(4);
+        marked.subtitlePreferences.append(tracks.subtitlePreferences.last());
+        marked.markedSubtitles.append(2);
+        Spool::PlaybackTrackState state;
+        state.applyParsedTracks(marked);
+        require(state.markedSubtitleTarget("eng") == 2, "ordinary subtitles win over hearing-impaired when both fit");
+        Spool::SubtitlePreferences prefs;
+        prefs.mode = "Always";
+        prefs.language = "eng";
+        require(state.automaticSubtitleTarget(prefs) == 2, "Always prefers the ordinary subtitle too");
+        marked.subtitlePreferences.removeLast();
+        marked.subtitleIds.removeLast();
+        state.applyParsedTracks(marked);
+        require(state.automaticSubtitleTarget(prefs) == 1, "SDH is available when it is the only fit");
+        subtitleKeys[6] = const_cast<char *>("external");
+        subtitleValues[6] = flagNode(false);
+    }
     require(tracks.subtitleIds == QList<int>({ -1, 3 }), "subtitle ids were not parsed");
     require(tracks.imageSubtitle, "the PGS subtitle shown is an image");
     require(tracks.subtitleLabels == QStringList({ QStringLiteral("Off"), QStringLiteral("English (Forced) - PGS") }),
@@ -156,6 +177,36 @@ SPOOL_TEST_MAIN("playback-track-parser")
     audioValues[6] = flagNode(true);
     require(tracks.selectedAudioIndex == 0, "selected audio track was not preserved");
 
+    {
+        Spool::SubtitlePreferences prefs;
+        prefs.audioMode = "Smart";
+        prefs.audioLanguage = "jpn";
+        const auto check = [&](ParsedPlaybackTracks list) {
+            list.audioPreferences.append({ "lang:de", 1 });
+            list.audioPreferences.append({ "lang:fr", 1 });
+            list.defaultAudio = 0;
+            list.originalAudio = 2;
+            require(list.automaticAudio(prefs) == 2, "original sound beats a special track in the preferred language");
+            list.audioPreferences.append({ "lang:ja", 2 });
+            require(list.automaticAudio(prefs) == 3, "an ordinary dub wins when available");
+        };
+        for (const char *flag : { "commentary", "visual-impaired" }) {
+            audioKeys[6] = const_cast<char *>(flag);
+            check(PlaybackTrackParser::parseTracks(&tracksNode));
+        }
+        audioKeys[6] = const_cast<char *>("selected");
+        for (const char *title :
+            { "Director's Commentary", "Audiokommentar", "Commentaire audio", "Comentarios", "Commento del regista",
+                "Audio Description", "Audiodeskription", "Audiodescripción", "Audiodescrizione", "Français [AD]" }) {
+            audioValues[3] = stringNode(title);
+            check(PlaybackTrackParser::parseTracks(&tracksNode));
+        }
+        audioValues[3] = stringNode("Main");
+        prefs.audioLanguage = "nno";
+        auto norwegian = tracks;
+        norwegian.audioPreferences.append({ PlaybackTrackParser::languageKey("no"), 1 });
+        require(norwegian.automaticAudio(prefs) == 1, "generic Norwegian sound matches Nynorsk");
+    }
     auto laterEpisodeTracks = [&] {
         audioValues[2] = stringNode("JA_jp");
         subtitleValues[2] = stringNode("en-US");

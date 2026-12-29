@@ -1,6 +1,7 @@
 #include "player/MpvOptionProfile.h"
 #include "player/AndroidVideoPolicy.h"
 #include "player/MpvPath.h"
+#include "player/PlaybackTrackParser.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -469,8 +470,61 @@ void subtitlesKeepClearOfEdges()
 
 } // namespace
 
+void neighbouringSubtitles()
+{
+    const auto check = [](const QString& name, const QString& neighbour, const QStringList& files,
+                           const QStringList& expected) {
+        QTemporaryDir folder;
+        const auto film = folder.filePath(name + ".mkv");
+        require(QFile::copy(SpoolTests::fixturePath("tests/fixtures/local-thumbnail.mkv"), film), "copy local film");
+        if (!neighbour.isEmpty())
+            require(QFile::copy(film, folder.filePath(neighbour + ".MP4")), "copy neighbouring film");
+        for (const auto& file : files) {
+            QFile subtitle(folder.filePath(file));
+            require(subtitle.open(QIODevice::WriteOnly)
+                    && subtitle.write("1\n00:00:00,000 --> 00:00:05,000\nHello\n\n") > 0,
+                "write subtitle");
+        }
+        auto *handle = mpv_create();
+        const auto automatic = valueFor(MpvOptionProfile::subtitleOptions({}, true), "sub-auto");
+        require(handle && mpv_set_option_string(handle, "config", "no") >= 0
+                && mpv_set_option_string(handle, "vo", "null") >= 0 && mpv_set_option_string(handle, "ao", "null") >= 0
+                && mpv_set_option_string(handle, "pause", "yes") >= 0
+                && mpv_set_option_string(handle, "sub-auto", automatic.constData()) >= 0 && mpv_initialize(handle) >= 0,
+            "initialize headless player for neighbouring subtitles");
+        PlaybackSession session;
+        session.url = QUrl::fromLocalFile(film).toString();
+        const auto options = MpvOptionProfile::loadFileOptions(session);
+        const auto path = film.toUtf8();
+        const char *load[] = { "loadfile", path.constData(), "replace", "-1", options.constData(), nullptr };
+        require(mpv_command(handle, load) >= 0, "open film");
+        QDeadlineTimer limit(15000);
+        while (mpv_wait_event(handle, 0.1)->event_id != MPV_EVENT_FILE_LOADED)
+            require(!limit.hasExpired(), "film opens");
+        mpv_node node {};
+        require(mpv_get_property(handle, "track-list", MPV_FORMAT_NODE, &node) >= 0, "read tracks");
+        QStringList found;
+        for (const auto& file : PlaybackTrackParser::parseTracks(&node).subtitleFiles)
+            if (!file.isEmpty())
+                found.append(QFileInfo(file).fileName());
+        mpv_free_node_contents(&node);
+        mpv_terminate_destroy(handle);
+        found.sort();
+        require(found == expected, "only this film's subtitle files should appear");
+    };
+    check("Show S01E01", "Show S01E02", { "Show S01E01.srt", "Show S01E02.eng.srt" }, { "Show S01E01.srt" });
+    check("Film", "Another", { "Another.srt", "Film.en.forced.srt" }, { "Film.en.forced.srt" });
+    check("Фильм [01]", "Фильм [02]", { "Фильм [01].ru.srt", "Фильм [02].srt" }, { "Фильм [01].ru.srt" });
+    check("Film", {}, { "English.srt" }, { "English.srt" });
+}
+
 SPOOL_TEST_MAIN("mpv-option-profile")
 {
+    SubtitlePreferences sound;
+    sound.audioMode = QStringLiteral("Smart");
+    sound.language = QStringLiteral("eng");
+    require(valueFor(MpvOptionProfile::subtitleOptions(sound, true), "alang").isEmpty(),
+        "Smart without an audio language never requests a dub in the subtitle language");
     const auto share = QStringLiteral("//nas/share/film %23 #? 字.mkv");
     require(mpvPath(QUrl::fromLocalFile(share).toString()) == share,
         "mpv gets both leading slashes and literal filename characters");
@@ -545,6 +599,15 @@ SPOOL_TEST_MAIN("mpv-option-profile")
             "missing delivered metadata uses the rendered path");
     }
     setlocale(LC_NUMERIC, "C");
+    neighbouringSubtitles();
+    sound.mode = QStringLiteral("Always");
+    for (const auto& code : { QStringLiteral("nob"), QStringLiteral("nno") }) {
+        sound.audioLanguage = sound.language = code;
+        const auto options = MpvOptionProfile::subtitleOptions(sound, true);
+        for (const auto& name : { "alang", "slang" })
+            require(valueFor(options, name).startsWith(code.toUtf8() + ",nor"),
+                "Norwegian accepts a generic language after the preferred written standard");
+    }
     taggedQueueLevels();
     queuedToneLevels(false);
     queuedToneLevels(true);
