@@ -378,10 +378,17 @@ void pressedChannelsExplainThemselves(Fixture& f)
     };
     require(problemOf([&] { live->playChannel(0); }) == one.id && toasts.isEmpty(),
         "a channel pressed in the lineup explains itself");
+    const auto summary = [&] {
+        return f.app->playProblem().value(QStringLiteral("issue")).toMap().value(QStringLiteral("summary")).toString();
+    };
+    require(summary().contains(QStringLiteral("tuners")), "a refused channel explains a busy tuner");
+    QCoro::waitFor(f.hub->call(f.live, QStringLiteral("timeoutOnce")));
     require(problemOf([&] { f.app->playFromModel(&row, 0); }) == row.movieAt(0).id && toasts.isEmpty(),
         "a programme on now explains itself, not its channel");
+    require(summary().contains(QStringLiteral("tuners")), "an unanswered On now start explains a busy tuner");
     Access::playing(*f.app, *f.player, one);
     require(problemOf([&] { live->channelUp(); }).isEmpty() && toasts.size() == 1, "zapping toasts once");
+    require(toasts.last().contains(QStringLiteral("tuners")), "a refused zap explains a busy tuner");
     QObject::disconnect(listening);
     QObject::disconnect(retries);
 }
