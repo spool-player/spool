@@ -36,6 +36,19 @@ using namespace Spool;
 
 namespace Spool {
 struct PlayProblemTestAccess {
+    static void posterPause(ArtworkService& art, bool expire)
+    {
+        auto *timer = art.openingTimer();
+        bool active = false;
+        QMetaObject::invokeMethod(
+            timer,
+            [timer, expire, &active] {
+                active = timer->isActive();
+                timer->setInterval(expire ? 0 : 10 * SpoolTests::kHangGuardMs);
+            },
+            Qt::BlockingQueuedConnection);
+        SpoolTests::require(!expire || active, "the poster pause lasts until its deadline");
+    }
     static void setStallClock(PlayerController& player, std::function<qint64()> clock)
     {
         player.m_stallClock = std::move(clock);
@@ -1234,6 +1247,9 @@ void postersWaitForPlay()
         ArtworkService art({}, 0, 4 * 1024 * 1024, 1, nullptr);
         art.setSource(&pictures);
         art.setDownloadLimit(1);
+        // A slow start may outlast the real pause. Let only the silent case
+        // reach the deadline, once the player has shown its first picture.
+        PlayProblemTestAccess::posterPause(art, false);
         Fixture f(
             false, false, true, { QStringLiteral("http://127.0.0.1:%1").arg(pictures.server.serverPort()) }, &art);
         MovieItem film;
@@ -1284,6 +1300,10 @@ void postersWaitForPlay()
         if (end == End::Silent)
             QObject::disconnect(f.player.get(), &PlayerController::playbackStateChanged, f.app.get(), nullptr);
         f.configure(f.den, "release", {});
+        if (end == End::Silent) {
+            waitUntil([&] { return f.player->playbackStarted(); }, "the silent player starts");
+            PlayProblemTestAccess::posterPause(art, true);
+        }
         require(next(other).startsWith("GET /320 "), "the waiting poster goes on by itself");
         require(f.app->playbackStarting() == (end == End::Silent), "only a silent start outlasts the pause");
         if (end == End::Picture || end == End::Silent)
