@@ -23,10 +23,25 @@ namespace {
 using SpoolTests::require;
 using namespace Spool;
 
+class Shell final : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.gnome.Shell")
+    Q_PROPERTY(QString ShellVersion READ version)
+public:
+    QString number;
+    int queries = 0;
+    QString version()
+    {
+        ++queries;
+        return number;
+    }
+};
+
 class SleepService final : public QObject {
     Q_OBJECT
 public:
     bool gnome = false;
+    uint issued = 37;
     int acquired = 0;
     int released = 0;
 public slots:
@@ -34,28 +49,31 @@ public slots:
     {
         require(gnome && !window && flags == 4 && app == "Spool" && !reason.isEmpty(), "GNOME inhibits suspend alone");
         ++acquired;
-        return 37;
+        return issued;
     }
     uint Inhibit(QString app, QString reason)
     {
         require(!gnome && app == "Spool" && !reason.isEmpty(), "identify transfer");
         ++acquired;
-        return 37;
+        return issued;
     }
     void Uninhibit(uint cookie)
     {
-        require(gnome && cookie == 37, "release the GNOME session cookie");
+        require(gnome && cookie == issued, "release the GNOME session cookie");
         ++released;
     }
     void UnInhibit(uint cookie)
     {
-        require(!gnome && cookie == 37, "release the power management cookie");
+        require(!gnome && cookie == issued, "release the power management cookie");
         ++released;
     }
 };
 
-void downloadSleep(QDBusConnection bus)
+void downloadSleep(QDBusConnection bus, QDBusConnection other)
 {
+    const QString shellName = "org.gnome.Shell", shellPath = "/org/gnome/Shell";
+    Shell shell;
+    shell.number = "50.1";
     for (const auto service : { "org.gnome.SessionManager", "org.freedesktop.PowerManagement.Inhibit" }) {
         qputenv("XDG_CURRENT_DESKTOP", service == QStringLiteral("org.gnome.SessionManager") ? "GNOME" : "KDE");
         SleepService fake;
@@ -64,6 +82,26 @@ void downloadSleep(QDBusConnection bus)
         require(
             bus.registerService(service) && bus.registerObject(path, service, &fake, QDBusConnection::ExportAllSlots),
             "register desktop stand-in");
+        if (fake.gnome) {
+            Shell old;
+            old.number = "49.3";
+            for (bool known : { false, true }) {
+                if (known)
+                    require(other.registerService(shellName)
+                            && other.registerObject(shellPath, shellName, &old, QDBusConnection::ExportAllProperties),
+                        "register old shell");
+                auto skip = preventDownloadSleep();
+                SpoolTests::waitUntil(
+                    [] { return QCoreApplication::instance()->findChildren<QDBusPendingCallWatcher *>().isEmpty(); },
+                    "finish shell check");
+                require(fake.acquired == 0, "unknown and old GNOME must allow manual Suspend");
+            }
+            require(old.queries == 1 && other.unregisterService(shellName), "ask the old shell once");
+            other.unregisterObject(shellPath);
+            require(bus.registerService(shellName)
+                    && bus.registerObject(shellPath, shellName, &shell, QDBusConnection::ExportAllProperties),
+                "register current shell");
+        }
         auto lease = preventDownloadSleep();
         SpoolTests::waitForCondition([&] { return fake.acquired == 1; });
         require(fake.acquired == 1 && !fake.released, "request automatic sleep inhibition on the private bus");
@@ -77,9 +115,28 @@ void downloadSleep(QDBusConnection bus)
                 return QCoreApplication::instance()->findChildren<QDBusPendingCallWatcher *>().isEmpty();
             }) && fake.acquired == 1,
                 "Xfce would disable blanking, so leave it alone");
+            qputenv("XDG_CURRENT_DESKTOP", "KDE");
         }
+        lease = preventDownloadSleep();
+        SpoolTests::waitUntil([&] { return fake.acquired == 2; }, "another transfer acquires a lease");
+        SleepService replacement;
+        replacement.gnome = fake.gnome;
+        replacement.issued = 53;
+        require(bus.unregisterService(service)
+                && other.registerObject(path, service, &replacement, QDBusConnection::ExportAllSlots)
+                && other.registerService(service),
+            "restart desktop service");
+        SpoolTests::waitUntil([&] { return replacement.acquired == 1; }, "reacquire after service restart");
+        require(!replacement.released, "the replacement never receives an old cookie");
+        lease.reset();
+        SpoolTests::waitUntil([&] { return replacement.released == 1; }, "release replacement cookie");
+        require(other.unregisterService(service), "release replacement");
+        other.unregisterObject(path);
         bus.unregisterObject(path);
-        require(bus.unregisterService(service), "release stand-in");
+        if (fake.gnome) {
+            require(shell.queries == 1 && bus.unregisterService(shellName), "one check per shell owner");
+            bus.unregisterObject(shellPath);
+        }
     }
 }
 
@@ -414,7 +471,7 @@ void privateBus()
         require(replacement.registered() && replacement.serviceName() == service,
             "destruction must release both the service and object for reuse");
     }
-    downloadSleep(server);
+    downloadSleep(server, secondServer);
     QDBusConnection::disconnectFromBus(QStringLiteral("spool-mpris-client"));
     QDBusConnection::disconnectFromBus(QStringLiteral("spool-mpris-second-server"));
     QDBusConnection::disconnectFromBus(QStringLiteral("spool-mpris-server"));

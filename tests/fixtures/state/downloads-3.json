@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "destination": "/example/downloads",
+  "selecting": "/example/pending",
+  "jobs": [
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "itemId": "0123abcd:pending",
+      "title": "Example Film",
+      "destination": "/example/pending",
+      "pendingFolder": true,
+      "state": "queued"
+    }
+  ]
+}

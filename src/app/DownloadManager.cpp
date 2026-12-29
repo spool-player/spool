@@ -64,6 +64,7 @@ struct DownloadManager::Job {
     QString itemId;
     QString title;
     QString destination;
+    bool pendingFolder = false;
     QString tree;
     QStringList createdFolders;
     QVariantMap option;
@@ -363,6 +364,8 @@ namespace {
             closedir(dir);
 #endif
         for (;;) {
+            if (Async::driveStopping())
+                return {};
             const QFileInfo info(folder);
             if (const auto resolved = info.canonicalFilePath(); !resolved.isEmpty()) {
                 const QStorageInfo storage(resolved);
@@ -382,7 +385,7 @@ bool DownloadManager::needsProbe(const QString& folder) const
     return !mount.isEmpty() && mount != QStringLiteral("/");
 }
 
-QFuture<DownloadManager::Mount> DownloadManager::inspectMount(const QString& folder, bool choose) const
+QFuture<DownloadManager::Mount> DownloadManager::inspectMount(const QString& folder, Probe probe) const
 {
     const auto remembered = m_mounts.value(folder).toString();
     QList<QPair<QString, qint64>> files;
@@ -394,48 +397,59 @@ QFuture<DownloadManager::Mount> DownloadManager::inspectMount(const QString& fol
         if ((job->readyToPublish || job->state == QStringLiteral("complete")) && job->received > 0)
             files.append({ job->path, job->received });
     }
-    return Async::driveTask(
-        [folder, remembered, files, choose, volume = m_volume, returning = m_away.contains(folder)] {
-            Mount drive;
-            if (volume) {
-                const auto info = volume(folder);
-                drive.mountPoint = info.mountPoint;
-                drive.connected = info.connected;
-            } else {
-                drive.mountPoint = mountedAt(folder);
-                drive.connected = !drive.mountPoint.isEmpty();
-            }
-            if (!drive.connected)
-                return drive;
-            // Explicitly choosing an existing directory establishes a new boundary.
-            const auto expected = choose && QFileInfo(folder).isDir() ? QString() : remembered;
-            // A more specific mount under the chosen one (e.g. a new home
-            // partition) is fine. Keep the original mount as the boundary.
-            const auto prefix = expected.endsWith(QLatin1Char('/')) ? expected : expected + QLatin1Char('/');
-            if (!expected.isEmpty() && (drive.mountPoint == expected || drive.mountPoint.startsWith(prefix))) {
-                drive.mountPoint = expected;
-            } else if (!choose || !expected.isEmpty()) {
-                // A UUID part or a finished file at its recorded size identifies
-                // the library after a move, including choices made before tracking.
-                const bool found = std::ranges::any_of(files, [](const auto& entry) {
-                    const QFileInfo file(entry.first);
-                    return file.isFile() && (entry.second < 0 || file.size() == entry.second);
-                });
-                if (!found && !expected.isEmpty())
-                    drive.connected = false;
-                if (!found && expected.isEmpty() && !choose)
-                    drive.mountPoint.clear();
-            }
-            if (returning && drive.connected) {
-                for (const auto& [path, bytes] : files) {
-                    if (bytes < 0 && QFileInfo(path).isFile())
-                        drive.partSizes.insert(path, QFileInfo(path).size());
-                }
-            }
-            if (choose && drive.connected && !makeDownloadPath(folder))
-                drive.writable = false;
+    return Async::driveTask([folder, remembered, files, probe, volume = m_volume, returning = m_away.contains(folder)] {
+        Mount drive;
+        if (Async::driveStopping())
             return drive;
-        });
+        if (volume) {
+            const auto info = volume(folder);
+            drive.mountPoint = info.mountPoint;
+            drive.connected = info.connected;
+        } else {
+            drive.mountPoint = mountedAt(folder);
+            drive.connected = !drive.mountPoint.isEmpty();
+        }
+        if (!drive.connected || Async::driveStopping())
+            return drive;
+        // A restart is not permission to recreate a vanished share on its parent disk.
+        if (probe == Probe::Restore && !QFileInfo(folder).isDir()) {
+            drive.connected = false;
+            return drive;
+        }
+        const bool choose = probe != Probe::Refresh;
+        // Explicitly choosing an existing directory establishes a new boundary.
+        const auto expected = probe == Probe::Choose && QFileInfo(folder).isDir() ? QString() : remembered;
+        // A more specific mount under the chosen one (e.g. a new home
+        // partition) is fine. Keep the original mount as the boundary.
+        const auto prefix = expected.endsWith(QLatin1Char('/')) ? expected : expected + QLatin1Char('/');
+        if (!expected.isEmpty() && (drive.mountPoint == expected || drive.mountPoint.startsWith(prefix))) {
+            drive.mountPoint = expected;
+        } else if (!choose || !expected.isEmpty()) {
+            // A UUID part or a finished file at its recorded size identifies
+            // the library after a move, including choices made before tracking.
+            const bool found = std::ranges::any_of(files, [](const auto& entry) {
+                if (Async::driveStopping())
+                    return true;
+                const QFileInfo file(entry.first);
+                return file.isFile() && (entry.second < 0 || file.size() == entry.second);
+            });
+            if (!found && !expected.isEmpty())
+                drive.connected = false;
+            if (!found && expected.isEmpty() && !choose)
+                drive.mountPoint.clear();
+        }
+        if (returning && drive.connected) {
+            for (const auto& [path, bytes] : files) {
+                if (Async::driveStopping())
+                    return drive;
+                if (bytes < 0 && QFileInfo(path).isFile())
+                    drive.partSizes.insert(path, QFileInfo(path).size());
+            }
+        }
+        if (choose && drive.connected && !Async::driveStopping() && !makeDownloadPath(folder))
+            drive.writable = false;
+        return drive;
+    });
 }
 
 QCoro::Task<void> DownloadManager::refreshDrive(QString folder)
@@ -443,11 +457,18 @@ QCoro::Task<void> DownloadManager::refreshDrive(QString folder)
     if (m_checkingDrives.contains(folder))
         co_return;
     m_checkingDrives.insert(folder);
+    const auto revision = m_folderRevision.value(folder);
     const QPointer<DownloadManager> guard(this);
     const auto drive = co_await Async::deferred(inspectMount(folder));
-    if (!guard)
+    if (!guard || revision != m_folderRevision.value(folder))
         co_return;
     m_checkingDrives.remove(folder);
+    applyDrive(folder, drive);
+}
+
+void DownloadManager::applyDrive(const QString& folder, const Mount& drive)
+{
+    const QPointer<DownloadManager> guard(this);
     if (drive.connected) {
         m_away.remove(folder);
         if (auto *timer = m_missingDrives.take(folder)) {
@@ -795,11 +816,11 @@ void DownloadManager::findDocuments(const DocumentFolders& folders)
     auto *thread = QThread::create([find = m_findDocuments, tree = QUrl(folder.key()), keys, cancel, files, recheck] {
         const auto read
             = [&] { return find ? find(tree, keys) : AndroidDownloadStorage::findFiles(tree, keys, cancel.get()); };
-        *files = read();
-        if (recheck && files->isEmpty())
+        if (!Async::driveStopping())
+            *files = read();
+        if (recheck && files->isEmpty() && !Async::driveStopping())
             *files = read();
     });
-    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     connect(thread, &QThread::finished, deadline, [this, deadline, jobs = folder.value(), files] {
         if (!deadline->isActive())
             return;
@@ -813,7 +834,7 @@ void DownloadManager::findDocuments(const DocumentFolders& folders)
     });
     deadline->start(m_lookupTimeoutMs);
     m_pendingFolders.erase(folder);
-    thread->start();
+    Async::startDriveThread(thread);
 }
 
 void DownloadManager::documentsFound(const QList<std::shared_ptr<Job>>& jobs, const QHash<QString, QUrl>& files)
@@ -1134,6 +1155,7 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::addJob(
     job->itemId = itemId;
     job->title = about.value(QStringLiteral("title"), tr("Preparing download…")).toString();
     job->destination = destination();
+    job->pendingFolder = checkingDestination();
     job->option = option;
     job->metadata = about;
     m_jobs.insert(job->id, job);
@@ -1761,21 +1783,24 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         finish(job, tr("The provider did not offer an approved complete media file."), true);
         co_return;
     }
-    if (needsProbe(destination)) {
+    while (needsProbe(destination)) {
+        const auto revision = m_folderRevision.value(destination);
         const auto drive = co_await Async::deferred(inspectMount(destination));
         if (!guard || job->stopped || job->generation != generation) {
             co_await release(sources, std::move(plan));
             co_return;
         }
-        if (!drive.connected) {
-            m_away.insert(destination);
-            job->plan = std::move(plan);
-            waitForDrive(destination);
-            requeue(job);
-            if (guard)
-                settle();
-            co_return;
-        }
+        if (revision != m_folderRevision.value(destination))
+            continue;
+        if (drive.connected)
+            break;
+        m_away.insert(destination);
+        job->plan = std::move(plan);
+        waitForDrive(destination);
+        requeue(job);
+        if (guard)
+            settle();
+        co_return;
     }
     if (!job->temporary.isEmpty()) {
         if (job->path.isEmpty() || job->metadata.value(QStringLiteral("container")).toString() != plan.container) {
@@ -2504,7 +2529,7 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
         bool restart = false;
         bool collision = false;
     };
-    auto move = Async::background(
+    auto move = Async::driveTask(
         [part = job->temporary, path = job->path, bytes = job->received, folder = job->destination, storage = m_storage,
             lookup = m_findDocuments, check = job->restored || retry || attempt > 0]() -> Result {
             if (part.startsWith(QStringLiteral("content://"))) {
@@ -2687,6 +2712,10 @@ void DownloadManager::resume(const QString& id)
         finish(job, m_problem, true);
         return;
     }
+    if (job->pendingFolder) {
+        selectFolder(job->destination, Probe::Restore);
+        return;
+    }
     if (job->restored && !job->looking)
         findDocuments({ { job->destination, { job } } });
     const QPointer<DownloadManager> guard(this);
@@ -2823,7 +2852,7 @@ void DownloadManager::resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job
     if (paths.isEmpty())
         return;
     Async::runScoped(
-        this, Async::deferred(Async::background([paths]() {
+        this, Async::deferred(Async::driveTask([paths]() {
             QStringList resolved;
             resolved.reserve(paths.size());
             for (const QString& path : paths)
@@ -2894,19 +2923,27 @@ void DownloadManager::setDestination(const QUrl& folder)
             return;
     }
     if (!QFileInfo(path).isAbsolute()) {
+        const QPointer<DownloadManager> guard(this);
         m_problem = tr("The download folder is unavailable.");
+        emit toastRequested(m_problem, true);
+        if (!guard)
+            return;
         notifyChanged();
         return;
     }
     selectFolder(path);
 }
 
-QCoro::Task<void> DownloadManager::selectFolder(QString path)
+QCoro::Task<void> DownloadManager::selectFolder(QString path, Probe probe)
 {
     const QPointer<DownloadManager> guard(this);
     // Show the selection immediately. Even a path under / can cross a
     // symlink or trigger an automount, so validate it off the UI thread.
-    m_selecting = path;
+    if (probe == Probe::Choose) {
+        m_selecting = path;
+        if (!mobile())
+            persist();
+    }
     if (m_folderChecks.contains(path)) {
         notifyChanged();
         co_return;
@@ -2916,7 +2953,7 @@ QCoro::Task<void> DownloadManager::selectFolder(QString path)
     if (mobile()) {
         drive.writable = makeDownloadPath(path);
     } else {
-        auto check = inspectMount(path, true);
+        auto check = inspectMount(path, probe);
         notifyChanged();
         drive = co_await Async::deferred(check);
     }
@@ -2928,13 +2965,13 @@ QCoro::Task<void> DownloadManager::selectFolder(QString path)
     // Reset or a later choice affects only future downloads. Jobs already
     // queued for this path still need the result of their own check.
     QList<std::shared_ptr<Job>> waiting;
-    for (const auto& id : std::as_const(m_queue)) {
-        const auto job = m_jobs.value(id);
-        if (job && job->destination == path)
+    for (const auto& job : std::as_const(m_jobs)) {
+        if (job->pendingFolder && job->destination == path)
             waiting.append(job);
     }
     if (!current && waiting.isEmpty()) {
         m_folderChecks.remove(path);
+        startQueued();
         co_return;
     }
     QString error;
@@ -2951,31 +2988,41 @@ QCoro::Task<void> DownloadManager::selectFolder(QString path)
         const auto previousMounts = m_mounts;
         if (!mobile() && !drive.mountPoint.isEmpty())
             m_mounts.insert(folder, drive.mountPoint);
-        for (const auto& job : waiting)
-            job->destination = folder;
-        if (current ? saveDestination(folder) : persist()) {
-            m_away.remove(folder);
-            if (auto *timer = m_missingDrives.take(folder)) {
-                timer->stop();
-                timer->deleteLater();
-            }
-        } else {
-            error = m_problem;
-            m_mounts = previousMounts;
-            for (const auto& job : waiting)
-                job->destination = path;
-        }
-    }
-    if (!error.isEmpty()) {
         for (const auto& job : waiting) {
-            finish(job, error, true);
-            if (!guard)
-                co_return;
+            job->destination = folder;
+            job->pendingFolder = false;
         }
-        if (current)
-            m_problem = error;
+        if (current ? saveDestination(folder) : persist()) {
+            // An old probe may still be blocked on the previous drive.
+            ++m_folderRevision[path];
+            m_checkingDrives.remove(path);
+            if (folder != path) {
+                ++m_folderRevision[folder];
+                m_checkingDrives.remove(folder);
+            }
+            m_folderChecks.remove(path);
+            applyDrive(folder, drive);
+            co_return;
+        }
+        error = m_problem;
+        m_mounts = previousMounts;
+        for (const auto& job : waiting) {
+            job->destination = path;
+            job->pendingFolder = true;
+        }
     }
+    for (const auto& job : waiting) {
+        finish(job, error, true);
+        if (!guard)
+            co_return;
+    }
+    persist();
+    if (current)
+        m_problem = error;
     m_folderChecks.remove(path);
+    emit toastRequested(error, true);
+    if (!guard)
+        co_return;
     startQueued();
     if (guard)
         notifyChanged();
@@ -3052,7 +3099,8 @@ QJsonObject DownloadManager::list() const
         rows.push_back(QJsonObject::fromVariantMap({ { QStringLiteral("id"), id },
             { QStringLiteral("itemId"), job->itemId }, { QStringLiteral("title"), job->title },
             { QStringLiteral("option"), job->option }, { QStringLiteral("destination"), job->destination },
-            { QStringLiteral("tree"), job->tree }, { QStringLiteral("createdFolders"), job->createdFolders },
+            { QStringLiteral("pendingFolder"), job->pendingFolder }, { QStringLiteral("tree"), job->tree },
+            { QStringLiteral("createdFolders"), job->createdFolders },
             { QStringLiteral("etag"), QString::fromLatin1(job->etag) },
             { QStringLiteral("lastModified"), QString::fromLatin1(job->lastModified) },
             { QStringLiteral("path"), job->path }, { QStringLiteral("temporary"), job->temporary },
@@ -3063,8 +3111,8 @@ QJsonObject DownloadManager::list() const
             { QStringLiteral("total"), QString::number(job->total) } }));
     }
     return { { QStringLiteral("version"), listVersion }, { QStringLiteral("destination"), m_destination },
-        { QStringLiteral("mounts"), m_mounts }, { QStringLiteral("answered"), m_answered },
-        { QStringLiteral("jobs"), rows } };
+        { QStringLiteral("selecting"), m_selecting }, { QStringLiteral("mounts"), m_mounts },
+        { QStringLiteral("answered"), m_answered }, { QStringLiteral("jobs"), rows } };
 }
 bool DownloadManager::persist(int waitMs)
 {
@@ -3200,6 +3248,9 @@ void DownloadManager::restore()
     if (!m_television && m_storage == Storage::Selectable && !savedDestination.isEmpty()
         && (QFileInfo(savedDestination).isAbsolute() || AndroidDownloadStorage::isTree(QUrl(savedDestination))))
         m_destination = savedDestination;
+    const bool checkFolders = m_storage == Storage::Selectable && !m_television && !mobile();
+    const auto selecting = root.value(QStringLiteral("selecting")).toString();
+    m_selecting = m_owner && checkFolders && QFileInfo(selecting).isAbsolute() ? selecting : QString();
     // The sandbox can move between launches. Each job keeps its own choice.
     const auto relocated = [this](const QString& old) {
 #if defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
@@ -3243,6 +3294,8 @@ void DownloadManager::restore()
             job->destination = relocated(job->destination);
         if (job->destination.isEmpty())
             job->destination = m_destination;
+        job->pendingFolder = checkFolders && row.value(QStringLiteral("pendingFolder")).toBool()
+            && QFileInfo(job->destination).isAbsolute();
         job->etag = row.value(QStringLiteral("etag")).toString().toLatin1();
         job->lastModified = row.value(QStringLiteral("lastModified")).toString().toLatin1();
         job->option = row.value(QStringLiteral("option")).toObject().toVariantMap();
@@ -3267,11 +3320,15 @@ void DownloadManager::restore()
         m_order.push_back(job->id);
     }
     // Inspect the whole folder's inventory before deciding any file is gone.
-    QSet<QString> probes;
+    QSet<QString> probes, choices;
+    if (checkingDestination())
+        choices.insert(m_selecting);
     for (const auto& id : std::as_const(m_order)) {
         const auto job = m_jobs.value(id);
         const bool document = job->temporary.startsWith(QStringLiteral("content://"));
         job->restored = document;
+        if (job->pendingFolder && (job->state == QStringLiteral("queued") || job->state == QStringLiteral("paused")))
+            choices.insert(job->destination);
         const bool away = needsProbe(job->destination);
         if (away)
             m_away.insert(job->destination);
@@ -3331,6 +3388,10 @@ void DownloadManager::restore()
         }
     }
     m_saved = list();
+    if (m_owner) {
+        for (const auto& folder : choices)
+            selectFolder(folder, Probe::Restore);
+    }
     for (const auto& folder : probes)
         refreshDrive(folder);
     findDocuments(documents);

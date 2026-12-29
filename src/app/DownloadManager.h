@@ -189,10 +189,12 @@ private:
         bool writable = true;
         QHash<QString, qint64> partSizes;
     };
-    QFuture<Mount> inspectMount(const QString& folder, bool choose = false) const;
-    QCoro::Task<void> selectFolder(QString path);
+    enum class Probe { Refresh, Choose, Restore };
+    QFuture<Mount> inspectMount(const QString& folder, Probe probe = Probe::Refresh) const;
+    QCoro::Task<void> selectFolder(QString path, Probe probe = Probe::Choose);
     bool saveDestination(const QString& path);
     QCoro::Task<void> refreshDrive(QString folder);
+    void applyDrive(const QString& folder, const Mount& drive);
     bool needsProbe(const QString& folder) const;
     bool driveConnected(const QString& folder);
     void waitForDrive(const QString& folder);
@@ -292,6 +294,7 @@ private:
     QJsonObject m_saved;
     QJsonObject m_mounts;
     QSet<QString> m_checkingDrives;
+    QHash<QString, quint64> m_folderRevision;
     QSet<QString> m_away;
     QString m_selecting;
     QSet<QString> m_folderChecks;

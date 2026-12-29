@@ -820,14 +820,12 @@ private:
                     // even if the profile has since moved to a local disk.
                     query = QSqlQuery();
                     database.close();
-                    database.setConnectOptions(QStringLiteral("QSQLITE_OPEN_URI"));
-                    database.setDatabaseName(QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded) + "?mode=rw");
+                    database.setConnectOptions();
                     if (database.open()) {
                         QSqlQuery recover(database);
                         recover.exec(QStringLiteral("PRAGMA user_version"));
                     }
                     database.close();
-                    database.setDatabaseName(path);
                     database.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
                     if (database.open()) {
                         query = QSqlQuery(database);

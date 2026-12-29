@@ -1,9 +1,11 @@
 #include "CrashReport.h"
 #include "TestMain.h"
 #if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
+#include "common/DriveTask.h"
 #include "common/OpenSslProviderPin.h"
 #include "common/TrimHeap.h"
 #include <QSqlDatabase>
+#include <QThreadPool>
 #endif
 
 #include <QCoreApplication>
@@ -990,7 +992,7 @@ int supervise(QCoreApplication& app)
 #endif
 } // namespace
 
-int main(int argc, char **argv)
+static int runTests(int argc, char **argv)
 {
 #if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
     Spool::limitHeapArenas();
@@ -1182,6 +1184,21 @@ int main(int argc, char **argv)
     finishReceipt();
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
     SpoolTests::cleanupMobileFixtures();
+#endif
+    return result;
+}
+
+int main(int argc, char **argv)
+{
+    const int result = runTests(argc, argv);
+#if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
+    if (!Spool::Async::stopDriveThreads()) {
+        QThreadPool::globalInstance()->waitForDone();
+        if (!std::ranges::all_of(Spool::Async::driveThreads, [](auto *thread) { return thread->wait(0); })) {
+            std::cerr << "shutdown: drive still blocked, skipping static destruction\n";
+            std::_Exit(result);
+        }
+    }
 #endif
     return result;
 }

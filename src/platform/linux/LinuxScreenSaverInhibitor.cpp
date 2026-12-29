@@ -4,6 +4,8 @@
 #include <QDBusInterface>
 #include <QDBusPendingCallWatcher>
 #include <QDBusReply>
+#include <QDBusServiceWatcher>
+#include <QDBusVariant>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -157,51 +159,120 @@ PowerSupply powerSupply()
 }
 
 namespace {
-    void requestSleepInhibit(QPointer<QObject> lease, bool gnome)
+    template <typename Done> void call(QDBusMessage request, Done done)
     {
-        // Xfce couples its PowerManagement inhibitor to screen blanking.
-        if (!gnome && qgetenv("XDG_CURRENT_DESKTOP").toUpper().split(':').contains("XFCE"))
-            return;
-        const auto service = gnome ? QStringLiteral("org.gnome.SessionManager")
-                                   : QStringLiteral("org.freedesktop.PowerManagement.Inhibit");
-        const auto path = gnome ? QStringLiteral("/org/gnome/SessionManager")
-                                : QStringLiteral("/org/freedesktop/PowerManagement/Inhibit");
-        auto request = QDBusMessage::createMethodCall(service, path, service, QStringLiteral("Inhibit"));
         request.setAutoStartService(false);
-        request << QStringLiteral("Spool");
-        if (gnome)
-            request << 0u;
-        request << QCoreApplication::translate("Downloads", "Downloading media");
-        if (gnome)
-            request << 4u; // Suspend only. Idle is a separate flag.
-        const auto bus = QDBusConnection::sessionBus();
-        auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(request), QCoreApplication::instance());
-        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [=] {
+        auto *watcher = new QDBusPendingCallWatcher(
+            QDBusConnection::sessionBus().asyncCall(request), QCoreApplication::instance());
+        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [watcher, done] {
             watcher->deleteLater();
             const auto reply = watcher->reply();
-            if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().size() != 1) {
-                if (gnome && lease)
-                    requestSleepInhibit(lease, false);
-                return;
-            }
-            // A short transfer can finish before the desktop sends its cookie.
-            auto release = QDBusMessage::createMethodCall(
-                service, path, service, gnome ? QStringLiteral("Uninhibit") : QStringLiteral("UnInhibit"));
-            release.setAutoStartService(false);
-            release.setArguments(reply.arguments());
-            const auto send = [bus, release] { bus.send(release); };
-            if (lease)
-                QObject::connect(lease, &QObject::destroyed, send);
-            else
-                send();
+            if (reply.type() == QDBusMessage::ReplyMessage && reply.arguments().size() == 1)
+                done(reply.arguments().first());
         });
     }
+
+    QDBusMessage ownerOf(const QString& service)
+    {
+        auto request = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.DBus"),
+            QStringLiteral("/org/freedesktop/DBus"), QStringLiteral("org.freedesktop.DBus"),
+            QStringLiteral("GetNameOwner"));
+        request << service;
+        return request;
+    }
+
+    class SleepLease final : public QDBusServiceWatcher {
+    public:
+        void watch(bool gnome)
+        {
+            const auto service = gnome ? QStringLiteral("org.gnome.SessionManager")
+                                       : QStringLiteral("org.freedesktop.PowerManagement.Inhibit");
+            setConnection(QDBusConnection::sessionBus());
+            setWatchMode(WatchForOwnerChange);
+            addWatchedService(service);
+            const QPointer<SleepLease> lease(this);
+            const auto acquire = [lease, service, gnome](const QString& owner) {
+                if (!lease)
+                    return;
+                // An owner change retires both a cookie and any outstanding request.
+                QObject::disconnect(lease->release);
+                const auto revision = ++lease->generation;
+                if (owner.isEmpty())
+                    return;
+                const auto path = gnome ? QStringLiteral("/org/gnome/SessionManager")
+                                        : QStringLiteral("/org/freedesktop/PowerManagement/Inhibit");
+                auto request = QDBusMessage::createMethodCall(owner, path, service, QStringLiteral("Inhibit"));
+                request << QStringLiteral("Spool");
+                if (gnome)
+                    request << 0u;
+                request << QCoreApplication::translate("Downloads", "Downloading media");
+                if (gnome)
+                    request << 4u; // Suspend only. Idle is a separate flag.
+                call(request, [=](const QVariant& cookie) {
+                    if (lease && lease->generation != revision)
+                        return;
+                    // Address the unique owner even if the name changes before
+                    // the bus delivers its notification.
+                    auto message = QDBusMessage::createMethodCall(
+                        owner, path, service, gnome ? QStringLiteral("Uninhibit") : QStringLiteral("UnInhibit"));
+                    message << cookie;
+                    const auto send = [message] { QDBusConnection::sessionBus().send(message); };
+                    if (lease)
+                        lease->release = QObject::connect(lease, &QObject::destroyed, send);
+                    else
+                        send(); // The transfer ended before its cookie arrived.
+                });
+            };
+            connect(this, &QDBusServiceWatcher::serviceOwnerChanged, this,
+                [acquire](const QString&, const QString&, const QString& owner) { acquire(owner); });
+            call(ownerOf(service), [lease, acquire](const QVariant& owner) {
+                if (lease && !lease->generation)
+                    acquire(owner.toString());
+            });
+        }
+
+        void checkShell()
+        {
+            // Older session managers also block the viewer's own Suspend.
+            const QPointer<SleepLease> lease(this);
+            const auto shell = QStringLiteral("org.gnome.Shell");
+            call(ownerOf(shell), [lease, shell](const QVariant& value) {
+                static QString checked;
+                static bool supported = false;
+                const auto owner = value.toString();
+                if (!lease || owner.isEmpty())
+                    return;
+                if (checked == owner) {
+                    if (supported)
+                        lease->watch(true);
+                    return;
+                }
+                auto get = QDBusMessage::createMethodCall(owner, QStringLiteral("/org/gnome/Shell"),
+                    QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
+                get << shell << QStringLiteral("ShellVersion");
+                call(get, [lease, owner](const QVariant& version) {
+                    checked = owner;
+                    supported = version.value<QDBusVariant>().variant().toString().section('.', 0, 0).toInt() >= 50;
+                    if (supported && lease)
+                        lease->watch(true);
+                });
+            });
+        }
+
+    private:
+        quint64 generation = 0;
+        QMetaObject::Connection release;
+    };
 }
 
 std::unique_ptr<QObject> preventDownloadSleep()
 {
-    auto lease = std::make_unique<QObject>();
-    requestSleepInhibit(lease.get(), true);
+    auto lease = std::make_unique<SleepLease>();
+    const auto desktops = qgetenv("XDG_CURRENT_DESKTOP").toUpper().split(':');
+    if (desktops.contains("GNOME"))
+        lease->checkShell();
+    else if (!desktops.contains("XFCE")) // Xfce also disables screen blanking.
+        lease->watch(false);
     return lease;
 }
 

@@ -28,6 +28,7 @@
 #include "cache/DatabaseManager.h"
 #include "cache/StateCopy.h"
 #include "common/AsyncTask.h"
+#include "common/DriveTask.h"
 #include "common/FileLock.h"
 #include "common/HttpRequest.h"
 #include "common/LogRotation.h"
@@ -1178,6 +1179,20 @@ int main(int argc, char **argv)
     platformUpdateController = updateController.get();
 #endif
 
+    // Unwind the controllers and database first. Keep Qt and translations
+    // alive until even a late scan has stopped using them.
+    std::unique_ptr<Spool::LocalizationManager> localization;
+    int result = 1;
+    const auto stopDrives = qScopeGuard([&] {
+        if (!Spool::Async::stopDriveThreads()) {
+            // Local playback state is saved on the global pool.
+            QThreadPool::globalInstance()->waitForDone();
+            if (std::ranges::all_of(Spool::Async::driveThreads, [](auto *thread) { return thread->wait(0); }))
+                return;
+            logLine("shutdown: drive still blocked, skipping static destruction");
+            std::_Exit(result);
+        }
+    });
     Spool::DatabaseManager database;
     bool databaseInitFailed = false;
     QString databaseInitError;
@@ -1244,7 +1259,7 @@ int main(int argc, char **argv)
     if (providerSources != Spool::ProviderSources::Bundled)
         providers.setInstallDirectory(QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("providers")));
     providers.loadModules();
-    auto localization = std::make_unique<Spool::LocalizationManager>();
+    localization = std::make_unique<Spool::LocalizationManager>();
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     {
         Spool::ProviderManifest folder;
@@ -2019,5 +2034,6 @@ int main(int argc, char **argv)
     Spool::Diagnostics::setInstanceState(
         QStringLiteral("app_exec_returned"), { { QStringLiteral("exitCode"), exitCode } });
     Spool::Diagnostics::shutdown();
-    return failedAtStartup ? 1 : exitCode;
+    result = failedAtStartup ? 1 : exitCode;
+    return result;
 }

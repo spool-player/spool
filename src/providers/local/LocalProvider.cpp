@@ -458,13 +458,19 @@ void LocalProvider::scanRoot(const QString& root, bool poll)
     watcher->setFuture(Async::driveTask([root, previous, networkDrive = m_networkDrive, downloads = m_downloadedFiles,
                                             stateRoot = m_stateRoot, writes = m_writes->result,
                                             opening = !m_initialScanApplied]() mutable {
+        if (Async::driveStopping())
+            return ScanResult {};
         if (opening)
             QDir().mkpath(stateRoot);
         if (opening && writes.isValid())
             writes.waitForFinished();
+        if (Async::driveStopping())
+            return ScanResult {};
         if (root.isEmpty())
             return scanFolders({}, downloads, stateRoot, false);
         const bool network = networkDrive(root);
+        if (Async::driveStopping())
+            return ScanResult {};
         QByteArray device;
 #ifdef Q_OS_UNIX
         struct stat info {};
@@ -816,20 +822,26 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         result.watchPaths.push_back(path);
     };
     for (const QString& folder : folders) {
+        if (Async::driveStopping())
+            return {};
         // Renaming a directory may leave its native watch attached to the old
         // inode without reporting removal. Its parent observes both moves.
         watch(QFileInfo(folder).absolutePath());
         watch(folder);
     }
     for (const QString& folder : folders) {
+        if (Async::driveStopping())
+            return {};
         if (network)
             continue;
         QDirIterator directories(folder, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-        while (directories.hasNext())
+        while (!Async::driveStopping() && directories.hasNext())
             watch(directories.next());
     }
 #endif
     for (const QString& folder : folders) {
+        if (Async::driveStopping())
+            return {};
         if (!QFileInfo(folder).isDir()) {
             result.missing.append(folder);
             continue;
@@ -841,11 +853,13 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         namespace fs = std::filesystem;
         std::error_code error;
         std::vector<fs::path> pending { folder.toStdString() };
-        while (!pending.empty()) {
+        while (!pending.empty() && !Async::driveStopping()) {
             const auto directory = std::move(pending.back());
             pending.pop_back();
             // Opening a vanished or unreadable child must not end its parent's walk.
             for (fs::directory_iterator it(directory, error), end; it != end; it.increment(error)) {
+                if (Async::driveStopping())
+                    return {};
                 if (it->path().filename().native().front() == '.')
                     continue;
                 if (fs::is_directory(it->symlink_status(error))) {
@@ -858,7 +872,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
                 const QFileInfo info(QString::fromUtf8(raw.data(), raw.size()));
 #else
         QDirIterator files(folder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
-        while (files.hasNext()) {
+        while (!Async::driveStopping() && files.hasNext()) {
             const QFileInfo info(files.next());
 #endif
                 const QString suffix = info.suffix().toLower();
@@ -916,6 +930,8 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
     };
     for (const QVariant& value : downloads) {
+        if (Async::driveStopping())
+            return {};
         const QVariantMap file = value.toMap();
         const auto sourcePath = file.value(QStringLiteral("path")).toString();
         const QUrl url(sourcePath);
@@ -1014,11 +1030,15 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         result.records.push_back(std::move(record));
         seen.insert(media.key);
     }
+    if (Async::driveStopping())
+        return {};
     for (auto& group : parents)
         result.records.push_back(std::move(group));
     std::sort(result.records.begin(), result.records.end(),
         [](const Record& left, const Record& right) { return titleLess(left.item, right.item); });
     for (const Record& record : result.records) {
+        if (Async::driveStopping())
+            return {};
         const StateFile file
             = StateFile::read(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
         auto state = file.status == StateFile::Status::Ready ? file.root : QJsonObject {};

@@ -762,7 +762,12 @@ void recoverJournal()
         DatabaseManager reader;
         if (network)
             DatabaseManagerTestAccess::useNetworkDrive(reader);
-        require(reader.initialize(cache) && QCoro::waitFor(reader.loadSettingAsync("place")) == "kept"
+        auto location = cache;
+#ifdef Q_OS_LINUX
+        if (network)
+            location.prepend('/'); // A leading // must survive SQLite recovery as a path.
+#endif
+        require(reader.initialize(location) && QCoro::waitFor(reader.loadSettingAsync("place")) == "kept"
                 && reader.unsavedReason().isEmpty(),
             "roll back hot journal before inspection");
     }

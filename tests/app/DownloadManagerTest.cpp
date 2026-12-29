@@ -6,6 +6,7 @@
 #include "TestWait.h"
 #include "app/DownloadName.h"
 #include "cache/DatabaseManager.h"
+#include "common/DriveTask.h"
 #include "common/MediaPath.h"
 #include "common/UserErrorFormatter.h"
 #include "platform/AndroidDownloadStorage.h"
@@ -186,6 +187,33 @@ private:
 };
 }
 
+static QByteArray savedBy012(const QByteArray& data)
+{
+    const auto current = QJsonDocument::fromJson(data).object();
+    // Round-trip through 0.12.0, which writes only the fields it knows.
+    const int version = current.value("version").toInt();
+    require(version == 1 || version == 2, "0.12 accepts the saved list");
+    QJsonArray rows;
+    QSet<QString> ids;
+    for (const auto& value : current.value("jobs").toArray()) {
+        const auto row = value.toObject();
+        const auto key = row.value("id").toString();
+        require(!QUuid(key).isNull() && !row.value("itemId").toString().isEmpty() && !ids.contains(key),
+            "0.12 accepts each download");
+        ids.insert(key);
+        QJsonObject old;
+        for (const auto field : { "id", "itemId", "title", "option", "destination", "etag", "lastModified", "path",
+                 "temporary", "metadata", "state", "error", "received", "total" })
+            old.insert(field, row.value(field));
+        if (old.value("state") == "queued")
+            old.insert("state", "paused");
+        rows.append(old);
+    }
+    return QJsonDocument(
+        QJsonObject { { "version", 2 }, { "destination", current.value("destination") }, { "jobs", rows } })
+        .toJson(QJsonDocument::Compact);
+}
+
 static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie, Spool::DownloadManager::Storage storage)
 {
     using namespace Spool;
@@ -230,6 +258,14 @@ static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie, Spo
         LocalProvider local("spool-downloads", {}, nullptr, downloads.libraryFiles(), first + "/offline-state");
         local.scan();
         QCoro::waitFor(local.setItemPlaybackPosition(SourceHub::rawId(offline), 34567));
+    }
+    write(first + "/downloads.json", savedBy012(readFile(first + "/downloads.json")));
+    {
+        DownloadManager reopened(&hub, first, nullptr, nullptr, storage);
+        require(reopened.jobs().size() == 2 && !reopened.checkingDestination()
+                && reopened.statusFor(movie).value("state") == "complete"
+                && reopened.statusFor("other").value("state") == "paused",
+            "both rows survive a save without optional fields");
     }
     require(QThreadPool::globalInstance()->waitForDone(10000), "the first launch finishes saving playback progress");
     require(QDir().rename(first, second), "the app container moves");
@@ -949,8 +985,115 @@ export function createSource(config, sourceHost) {
                 require(manager.destination() == previous && manager.problem().contains("Plug in")
                         && !QFileInfo::exists(folder),
                     "restore the previous choice and report refusal");
+                QString toast;
+                QObject::connect(&manager, &DownloadManager::toastRequested, [&](const QString& message, bool error) {
+                    if (error)
+                        toast = message;
+                });
+                manager.setDestination(QUrl::fromLocalFile(folder));
+                waitUntil([&] { return !manager.checkingDestination(); }, "refuse without a waiting job");
+                require(toast.contains("Plug in"), "refusing a folder explains why in a toast");
             }
         }
+    }
+    if (!DownloadManager::mobile()) {
+        static QSemaphore entered, release;
+        static std::atomic_int checks;
+        const auto volume = [](const QString&) {
+            const int check = ++checks;
+            if (check <= 2) {
+                entered.release();
+                release.acquire();
+            }
+            DownloadVolume drive { check != 1, "nfs" };
+            drive.mountPoint = "/";
+            return drive;
+        };
+        for (bool present : { true, false }) {
+            checks = 0;
+            const auto folder = root.filePath(present ? "pending-choice" : "vanished-choice");
+            const auto ledger = folder + "-ledger";
+            const auto item = hub.scoped(account, present ? "pending-choice" : "vanished-choice");
+            require(QDir().mkdir(folder), "create selected folder");
+            QString previous;
+            {
+                DownloadManager manager(
+                    &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+                previous = manager.destination();
+                manager.setDestination(QUrl::fromLocalFile(folder));
+                manager.start(item, hub.downloadOptions(item).front().toMap());
+                waitUntil([&] { return entered.available() == 1; }, "first check is in flight");
+                DownloadManager reader(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
+                require(!reader.checkingDestination() && reader.destination() == previous,
+                    "another window shows the accepted folder while the owner checks a new one");
+            }
+            {
+                QTemporaryDir copy;
+                QFile file(copy.filePath("downloads.json"));
+                const auto old = savedBy012(readFile(ledger + "/downloads.json"));
+                require(copy.isValid() && file.open(QIODevice::WriteOnly) && file.write(old) == old.size(),
+                    "save the pending list with 0.12");
+                file.close();
+                DownloadManager reopened(&hub, copy.path(), nullptr, nullptr, DownloadManager::Storage::Selectable);
+                require(!reopened.checkingDestination() && reopened.destination() == previous
+                        && reopened.statusFor(item).value("state") == "paused",
+                    "losing the folder check leaves its job paused and keeps the accepted folder");
+            }
+            if (!present)
+                require(QDir().rmdir(folder), "remove share before restart");
+            const auto before = downloadFiles(previous);
+            DownloadManager restored(
+                &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+            require(
+                restored.checkingDestination() && restored.destination() == folder, "restart checks the open choice");
+            waitUntil([&] { return entered.available() == 2; }, "second check is in flight");
+            require(restored.statusFor(item).value("state") == "queued" && downloadFiles(folder).isEmpty()
+                    && downloadFiles(previous) == before,
+                "neither folder receives a transfer during validation");
+            entered.acquire(2);
+            release.release(2);
+            waitUntil([&] { return restored.statusFor(item).value("state") == (present ? "complete" : "failed"); },
+                "settle the restarted selection");
+            require(downloadFiles(previous) == before && restored.destination() == (present ? folder : previous),
+                "restore the previous choice only on refusal");
+            if (present)
+                require(downloadFiles(folder, { "*.mp4" }).size() == 1, "download after rechecking the folder");
+            else
+                require(!QFileInfo::exists(folder), "never recreate a vanished share on the parent disk");
+        }
+    }
+    if (!DownloadManager::mobile()) {
+        static QSemaphore entered, release;
+        static std::atomic_bool stale;
+        const auto volume = [](const QString& path) {
+            DownloadVolume drive { true, "ext4" };
+            if (stale.exchange(false)) {
+                entered.release();
+                release.acquire();
+                drive.connected = false;
+            }
+            drive.mountPoint = path;
+            return drive;
+        };
+        const auto folder = root.filePath("stale-probe");
+        const auto item = hub.scoped(account, "stale-probe");
+        DownloadManager manager(
+            &hub, folder + "-ledger", nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+        manager.setDestination(QUrl::fromLocalFile(folder));
+        waitUntil([&] { return !manager.checkingDestination(); }, "choose removable drive");
+        stale = true;
+        manager.start(item, hub.downloadOptions(item).front().toMap());
+        waitUntil([&] { return entered.available() > 0; }, "hold an old probe");
+        manager.setDestination(QUrl::fromLocalFile(folder));
+        waitUntil([&] { return !manager.checkingDestination(); }, "accept newer choice");
+        release.release();
+        waitUntil(
+            [&] {
+                const auto row = manager.statusFor(item);
+                return row.value("state") == "complete" || row.value("waiting") == "drive";
+            },
+            "settle older drive probe");
+        require(manager.statusFor(item).value("state") == "complete", "late drive answer cannot undo a choice");
     }
     if (!DownloadManager::mobile()) {
         static QString mount;
@@ -995,6 +1138,11 @@ export function createSource(config, sourceHost) {
                 waitUntil(
                     [&] { return manager.statusFor(pending).value("waiting") == "drive"; }, "missing mount waits");
                 require(QDir(folder).isEmpty(), "do not create a folder on the shorter mount");
+                manager.setDestination(QUrl::fromLocalFile(films));
+                waitUntil([&] { return !manager.checkingDestination(); }, "refuse the missing folder");
+                require(manager.statusFor(pending).value("waiting") == "drive"
+                        && manager.statusFor(pending).value("state") == "queued",
+                    "refusing the current folder preserves earlier waiting jobs");
                 manager.pause(manager.statusFor(pending).value("id").toString());
                 bool stopped = false;
                 for (auto *timer : manager.findChildren<QTimer *>()) {
@@ -1298,8 +1446,9 @@ export function createSource(config, sourceHost) {
                     "a finished file is marked before the rename");
                 // The marker precedes the worker's move. Keep the destination blocked until
                 // that attempt returns, so opening the part cannot race MoveFile on Windows.
-                require(QThreadPool::globalInstance()->waitForDone(SpoolTests::kHangGuardMs),
-                    "the first publication attempt finishes");
+                const QDeadlineTimer deadline(SpoolTests::kHangGuardMs);
+                for (auto *thread : std::as_const(Async::driveThreads))
+                    require(thread->wait(deadline), "the first publication attempt finishes");
             } else
                 waitUntil([&] { return downloads->statusFor(film).value("state") == "failed"; },
                     "a persistent conflict offers Try again");
