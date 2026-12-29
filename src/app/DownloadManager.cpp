@@ -3250,7 +3250,7 @@ void DownloadManager::restore()
         m_destination = savedDestination;
     const bool checkFolders = m_storage == Storage::Selectable && !m_television && !mobile();
     const auto selecting = root.value(QStringLiteral("selecting")).toString();
-    m_selecting = checkFolders && QFileInfo(selecting).isAbsolute() ? selecting : QString();
+    m_selecting = m_owner && checkFolders && QFileInfo(selecting).isAbsolute() ? selecting : QString();
     // The sandbox can move between launches. Each job keeps its own choice.
     const auto relocated = [this](const QString& old) {
 #if defined(Q_OS_IOS) && !defined(Q_OS_TVOS)

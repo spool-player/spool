@@ -186,6 +186,33 @@ private:
 };
 }
 
+static QByteArray savedBy012(const QByteArray& data)
+{
+    const auto current = QJsonDocument::fromJson(data).object();
+    // Round-trip through 0.12.0, which writes only the fields it knows.
+    const int version = current.value("version").toInt();
+    require(version == 1 || version == 2, "0.12 accepts the saved list");
+    QJsonArray rows;
+    QSet<QString> ids;
+    for (const auto& value : current.value("jobs").toArray()) {
+        const auto row = value.toObject();
+        const auto key = row.value("id").toString();
+        require(!QUuid(key).isNull() && !row.value("itemId").toString().isEmpty() && !ids.contains(key),
+            "0.12 accepts each download");
+        ids.insert(key);
+        QJsonObject old;
+        for (const auto field : { "id", "itemId", "title", "option", "destination", "etag", "lastModified", "path",
+                 "temporary", "metadata", "state", "error", "received", "total" })
+            old.insert(field, row.value(field));
+        if (old.value("state") == "queued")
+            old.insert("state", "paused");
+        rows.append(old);
+    }
+    return QJsonDocument(
+        QJsonObject { { "version", 2 }, { "destination", current.value("destination") }, { "jobs", rows } })
+        .toJson(QJsonDocument::Compact);
+}
+
 static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie, Spool::DownloadManager::Storage storage)
 {
     using namespace Spool;
@@ -221,15 +248,23 @@ static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie, Spo
         downloads.pause(partId);
         const auto saved = QJsonDocument::fromJson(readFile(first + "/downloads.json")).object();
         const auto part = saved.value("jobs").toArray().at(1).toObject();
-        require(saved.value("version") == 3 && saved.value("destination") == folder && part.value("state") == "paused"
+        require(saved.value("version") == 2 && saved.value("destination") == folder && part.value("state") == "paused"
                 && part.value("destination") == folder && part.value("path") == partial
                 && part.value("temporary") == partial + ".part",
-            "version 3 keeps the absolute folder, film and part paths");
+            "version 2 keeps the absolute folder, film and part paths");
         offline = downloads.offlineItemId(id);
         require(!offline.isEmpty(), "the finished film has an identity");
         LocalProvider local("spool-downloads", {}, nullptr, downloads.libraryFiles(), first + "/offline-state");
         local.scan();
         QCoro::waitFor(local.setItemPlaybackPosition(SourceHub::rawId(offline), 34567));
+    }
+    write(first + "/downloads.json", savedBy012(readFile(first + "/downloads.json")));
+    {
+        DownloadManager reopened(&hub, first, nullptr, nullptr, storage);
+        require(reopened.jobs().size() == 2 && !reopened.checkingDestination()
+                && reopened.statusFor(movie).value("state") == "complete"
+                && reopened.statusFor("other").value("state") == "paused",
+            "both rows survive a save without optional fields");
     }
     require(QThreadPool::globalInstance()->waitForDone(10000), "the first launch finishes saving playback progress");
     require(QDir().rename(first, second), "the app container moves");
@@ -987,6 +1022,21 @@ export function createSource(config, sourceHost) {
                 manager.setDestination(QUrl::fromLocalFile(folder));
                 manager.start(item, hub.downloadOptions(item).front().toMap());
                 waitUntil([&] { return entered.available() == 1; }, "first check is in flight");
+                DownloadManager reader(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
+                require(!reader.checkingDestination() && reader.destination() == previous,
+                    "another window shows the accepted folder while the owner checks a new one");
+            }
+            {
+                QTemporaryDir copy;
+                QFile file(copy.filePath("downloads.json"));
+                const auto old = savedBy012(readFile(ledger + "/downloads.json"));
+                require(copy.isValid() && file.open(QIODevice::WriteOnly) && file.write(old) == old.size(),
+                    "save the pending list with 0.12");
+                file.close();
+                DownloadManager reopened(&hub, copy.path(), nullptr, nullptr, DownloadManager::Storage::Selectable);
+                require(!reopened.checkingDestination() && reopened.destination() == previous
+                        && reopened.statusFor(item).value("state") == "paused",
+                    "losing the folder check leaves its job paused and keeps the accepted folder");
             }
             if (!present)
                 require(QDir().rmdir(folder), "remove share before restart");

@@ -325,7 +325,7 @@ private:
     static constexpr int progressIntervalMs = 200;
     // Tries in a row that brought nothing although the server could be reached.
     static constexpr int maximumDrops = 3;
-    static constexpr int listVersion = 3;
+    static constexpr int listVersion = 2;
     bool m_startingQueued = false;
     mutable QVariantList m_jobsSnapshot;
     mutable QVariantList m_libraryFilesSnapshot;
