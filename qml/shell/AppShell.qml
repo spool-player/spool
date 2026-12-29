@@ -359,7 +359,7 @@ KeyRouter {
     readonly property var player: Player
     readonly property bool playerSessionActive: player.sessionActive
     readonly property bool playerExpanded: miniPlayer.playerExpanded
-    readonly property bool videoExpanded: playerExpanded && !miniPlayer.localMinimized && player.mediaKind === "video"
+    readonly property bool videoExpanded: player.visible && player.mediaKind === "video"
     onVideoExpandedChanged: Art.setVideoExpanded(videoExpanded)
     // The player owns the screen for a whole queue step, not only while a file
     // is decoding. mpv drops the surface the instant it reports end-of-file and
@@ -854,7 +854,7 @@ KeyRouter {
         if (playerExpanded || miniPlayer.localMinimized || !(betweenItems || App.playbackStarting && busyValue))
             return false
         if (miniPlayer.canMinimize) {
-            minimizeAudioPlayback()
+            minimizePlayback()
             return true
         }
         if (!App.cancelPendingPlayback())
@@ -872,15 +872,16 @@ KeyRouter {
 
     property bool miniPlayerHintShown: false
 
-    function minimizeAudioPlayback() {
-        if (!miniPlayer.minimizeLocal())
-            return
+    function minimizePlayback(forGuide = false) {
+        if (!miniPlayer.minimizeLocal(forGuide))
+            return false
         if (Platform.isTV && !miniPlayerHintShown) {
             miniPlayerHintShown = true
             toast.show(qsTr("Still playing. Press Up past the menu for the controls."))
         }
         pendingPlaybackBackItem = ({})
         focusContent()
+        return true
     }
 
     function preparePlaybackBackNavigation(item) {
@@ -1099,7 +1100,12 @@ KeyRouter {
             return
         }
         if (action === "guide" && ProviderCapabilities.liveTv) {
-            exitPlaybackForRemoteNavigation("remote-guide")
+            if (minimizePlayback(true)) {
+                if (chromeRoute === "liveTv" && activePage?.tab === "guide")
+                    return
+            } else {
+                exitPlaybackForRemoteNavigation("remote-guide")
+            }
             pushRoute("liveTv", {
                           "tab": "guide"
                       })
@@ -1277,7 +1283,7 @@ KeyRouter {
             return updatePrompt.back()
         if (root.playerExpanded) {
             if (miniPlayer.canMinimize) {
-                root.minimizeAudioPlayback()
+                root.minimizePlayback()
                 return true
             }
             if (root.player.backAllowed || Platform.touchscreen || Platform.isTV) {
@@ -1285,6 +1291,13 @@ KeyRouter {
                                                                                  ({}))
                 root.player.stopWithReason("shell-back-fallback", true)
             }
+            return true
+        }
+        if (miniPlayer.localMinimized && miniPlayer.liveVideo && chromeRoute === "liveTv" && activePage?.tab
+                === "guide") {
+            if (!pageAsked && routeStack.back())
+                return true
+            miniPlayer.expand()
             return true
         }
         return callOffNextItem() || pageBack.back(pageAsked)
@@ -1733,6 +1746,9 @@ KeyRouter {
         id: videoSurface
         anchors.fill: parent
         active: root.playerExpanded
+        miniPicture: miniPlayer.showVideo ? Qt.rect(contentLayer.x + miniPlayer.x + Metrics.scaled(16), contentLayer.y
+                                                    + miniPlayer.y + Metrics.scaled(8), miniPlayer.pictureWidth,
+                                                    miniPlayer.pictureHeight) : Qt.rect(0, 0, 0, 0)
         notice: toast.playerNotice
         canMinimize: miniPlayer.canMinimize
         shellFocused: root.activeFocus
@@ -1741,7 +1757,7 @@ KeyRouter {
         mediaInfoVisible: root.mediaInfoVisible
         diagnosticsVisible: root.diagnosticsVisible
         onPlaybackBackRequested: item => root.preparePlaybackBackNavigation(item)
-        onMinimizeRequested: root.minimizeAudioPlayback()
+        onMinimizeRequested: root.minimizePlayback()
         onGuideRequested: root.handleRemoteUiAction("guide")
         z: 19
     }
