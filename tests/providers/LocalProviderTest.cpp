@@ -31,6 +31,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <atomic>
 #include <clocale>
 #include <cstdio>
 #include <iostream>
@@ -852,6 +853,16 @@ SPOOL_TEST_MAIN("local-provider")
                 && QCoro::waitFor(partial.fetchItemDetails(id)).resumeTicks == 12345,
             "return clears the notice and keeps the saved place");
     }
+    {
+        LocalProvider absent("absent", { combined.filePath("absent") }, nullptr, {}, combined.filePath("empty-state"));
+        absent.scan();
+        require(
+            absent.folderNotice() == "A selected media folder is unavailable.", "all missing keeps the explanation");
+        LocalProvider late("late", { combined.filePath("one") }, nullptr, {}, combined.filePath("late-state"));
+        late.scan();
+        auto *poll = late.findChild<QTimer *>("folderPoll");
+        require(poll && poll->isActive() && poll->interval() == 30000, "even a watched folder checks for a late mount");
+    }
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     {
         QTemporaryDir raw;
@@ -871,6 +882,35 @@ SPOOL_TEST_MAIN("local-provider")
         require(local.folderNotice().isEmpty(), "the notice clears after a rename or removal");
     }
 #endif
+    {
+        QTemporaryDir fixture;
+        const auto slow = fixture.filePath("share"), fast = fixture.filePath("local");
+        require(QDir().mkdir(slow) && QDir().mkdir(fast), "two independent roots");
+        writeMedia(fast + "/Local.mkv");
+        writeMedia(slow + "/Remote.mkv");
+        QSemaphore entered, release;
+        std::atomic_int probes = 0;
+        LocalProvider folders(
+            "shares", { slow, fast }, nullptr, {}, fixture.filePath("state"), [&](const QString& path) {
+                if (path != slow)
+                    return false;
+                if (++probes == 1) {
+                    entered.release();
+                    release.acquire();
+                }
+                return true;
+            });
+        const auto rows = [&] { return QCoro::waitFor(folders.fetchLatestItems()); };
+        waitUntil([&] { return entered.available() && hasTitle(rows(), "Local"); },
+            "a stalled share does not hold up another folder");
+        release.release();
+        waitUntil([&] { return hasTitle(rows(), "Remote"); }, "share joins the library");
+        writeMedia(slow + "/New.mkv");
+        auto *poll = folders.findChild<QTimer *>("folderPoll");
+        require(poll && QMetaObject::invokeMethod(poll, "timeout"), "poll network root");
+        waitUntil([&] { return hasTitle(rows(), "New"); }, "poll picks up remote changes without a watch");
+        require(probes == 2, "one scan per poll");
+    }
     LocalProvider multi(
         "combined", { combined.filePath("one"), combined.filePath("two"), combined.filePath("one/nested") });
     multi.scan();
@@ -982,7 +1022,8 @@ SPOOL_TEST_MAIN("local-provider")
         "reenabling uses only the newly selected folder set");
     require(reconfigured.front().resumeTicks == 24680, "a replacement reads the progress left by the retired source");
     auto *liveSettings = qobject_cast<ProviderUiContext *>(registry.openSettings(localAccount));
-    require(liveSettings, "enabled account settings opens");
+    require(liveSettings && liveSettings->arguments().value("nativeProvider").value<Provider *>() == activeLocal,
+        "enabled folder settings receive the live library status");
     QCoro::waitFor(activeLocal->setItemPlaybackPosition(reconfigured.front().id, 13579));
     liveSettings->complete(
         { { "configuration", QVariantMap { { "folders", QStringList { combined.filePath("two") } } } } });
