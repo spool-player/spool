@@ -162,11 +162,10 @@ FocusScope {
                                                                          || []) : ({})
     }
     property int downloadSupportRevision: 0
-    readonly property bool downloadsEpisodes: item.itemType === "Season" || item.itemType === "Series"
+    readonly property bool downloadsList: ["Season", "Series", "MusicAlbum", "Playlist"].includes(item.itemType)
     readonly property var downloadOptions: {
         void downloadSupportRevision
-        return Downloads.supported && Downloads.enabled && item.movieId && (ItemTypes.isPlayable(item)
-                                                                            || downloadsEpisodes)
+        return Downloads.supported && Downloads.enabled && item.movieId && (ItemTypes.isPlayable(item) || downloadsList)
                 ? Sources.downloadOptions(String(item.movieId)) : []
     }
     readonly property bool showDownload: item.itemType !== "Series" && (DownloadStatus.phase(downloadJob) !== ""
@@ -1520,7 +1519,7 @@ FocusScope {
     // One version of one title needs no question, unless a phone still has to ask where it
     // goes; anything already under way opens where it can be paused, played or deleted.
     function activateDownload() {
-        if (DownloadStatus.phase(downloadJob) === "" && downloadOptions.length === 1 && !downloadsEpisodes &&
+        if (DownloadStatus.phase(downloadJob) === "" && downloadOptions.length === 1 && !downloadsList &&
                 !Downloads.askDestination)
             Downloads.start(String(item.movieId), downloadOptions[0], DownloadStatus.about(item))
         else if (shell)

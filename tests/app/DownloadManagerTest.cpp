@@ -741,6 +741,10 @@ export function createSource(config, sourceHost) {
             const episode = args.itemId.indexOf('queue-show-') === 0;
             return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:episode ? 'Episode' : 'Movie',seriesName:episode ? 'Orbital Watch' : '',runtimeTicks:'10000000'}};
         },
+        browse: function(args) {
+            return {exhausted:true, items:[{id:'queue-track',type:'Audio',title:'Prelude'}, {id:'queue-film',type:'Movie',title:'Rain'},
+                {id:'queue-track',type:'Audio',title:'Prelude'}, {id:'missing',type:'Audio',playable:false}]};
+        },
         episodes: function(args) {
             // A special, a title without a file and an episode that will be
             // refused stand among the ordinary ones.
@@ -2292,6 +2296,11 @@ export function createSource(config, sourceHost) {
         toasts.clear();
 
         const auto counted = [&] { return downloads.selectionEpisodes().value("total").toInt() > 0; };
+        for (const auto type : { "MusicAlbum", "Playlist" }) {
+            downloads.open(item("list"), { { "type", type } });
+            waitUntil(counted, "a music list is counted");
+            require(downloads.selectionEpisodes().value("total").toInt() == 2, "all playable entries are offered");
+        }
         downloads.open(item("season-1"), { { "type", "Season" }, { "seriesId", item("show") } });
         waitUntil(counted, "a season's episodes are counted");
         require(downloads.selectionEpisodes()

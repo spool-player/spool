@@ -1208,7 +1208,11 @@ void DownloadManager::startEpisodes(const QVariantMap& option)
     if (!available() || !supported() || refuseStart() || !m_sources
         || !m_sources->downloadOptions(m_selectionItemId).contains(QVariant(option)))
         return;
-    const QString batch = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString type = m_selectionAbout.value(QStringLiteral("type")).toString();
+    const bool list = type == u"MusicAlbum" || type == u"Playlist";
+    const QString title = m_selectionAbout.value(QStringLiteral("title")).toString();
+    const QString batch
+        = (list ? QStringLiteral("list/") : QString()) + QUuid::createUuid().toString(QUuid::WithoutBraces);
     QString series;
     int added = 0;
     for (const auto& item : m_episodes) {
@@ -1226,12 +1230,13 @@ void DownloadManager::startEpisodes(const QVariantMap& option)
         return;
     persist();
     notifyChanged();
-    const QString episodes
-        = added == 1 ? tr("1 episode of %1").arg(series) : tr("%1 episodes of %2").arg(added).arg(series);
+    const QString label = list ? title
+        : added == 1           ? tr("1 episode of %1").arg(series)
+                               : tr("%1 episodes of %2").arg(added).arg(series);
     if (guard)
         emit announced((m_metered && !m_allowMobileData ? tr("%1 will download on Wi-Fi without a data limit")
                                                         : tr("Downloading %1"))
-                .arg(episodes));
+                .arg(label));
     if (guard)
         startQueued();
 }
@@ -1242,23 +1247,37 @@ void DownloadManager::loadSelectionEpisodes()
     const int request = ++m_episodesRequest;
     const QString type = m_selectionAbout.value(QStringLiteral("type")).toString();
     const bool season = type == QStringLiteral("Season");
-    if (m_sources && !m_selectionItemId.isEmpty() && (season || type == QStringLiteral("Series"))) {
+    const bool list = type == u"MusicAlbum" || type == u"Playlist";
+    if (m_sources && !m_selectionItemId.isEmpty() && (list || season || type == QStringLiteral("Series"))) {
         m_selectionEpisodes = { { QStringLiteral("loading"), true } };
         const QString series
             = season ? m_selectionAbout.value(QStringLiteral("seriesId")).toString() : m_selectionItemId;
         Async::runScoped(
             this,
-            m_sources->fetchEpisodes(
-                series, season ? m_selectionItemId : QString(), QStringLiteral("download-episodes")),
-            [this, request](std::vector<MovieItem> items) {
+            list ? m_sources->fetchPlayableList(m_selectionItemId, type, QStringLiteral("download-list"))
+                 : m_sources->fetchEpisodes(
+                       series, season ? m_selectionItemId : QString(), QStringLiteral("download-episodes")),
+            [this, request, list](std::vector<MovieItem> items) {
                 if (request != m_episodesRequest)
                     return;
-                // Not aired yet, or a source that can only describe it.
-                std::erase_if(items,
-                    [](const MovieItem& item) { return item.isVirtualItem || !item.playable || !item.isPlayable(); });
-                // Specials come after the seasons they stand beside.
-                std::stable_partition(
-                    items.begin(), items.end(), [](const MovieItem& item) { return item.seasonNumber != 0; });
+                if (list) {
+                    // Repeated entries need only one file.
+                    QSet<QString> seen;
+                    std::erase_if(items, [&seen](const MovieItem& item) {
+                        if (seen.contains(item.id))
+                            return true;
+                        seen.insert(item.id);
+                        return false;
+                    });
+                } else {
+                    // Not aired yet, or a source that can only describe it.
+                    std::erase_if(items, [](const MovieItem& item) {
+                        return item.isVirtualItem || !item.playable || !item.isPlayable();
+                    });
+                    // Specials come after the seasons they stand beside.
+                    std::stable_partition(
+                        items.begin(), items.end(), [](const MovieItem& item) { return item.seasonNumber != 0; });
+                }
                 m_episodes = std::move(items);
                 countSelectionEpisodes();
             },
@@ -1268,7 +1287,7 @@ void DownloadManager::loadSelectionEpisodes()
                 m_selectionEpisodes = { { QStringLiteral("failed"), true } };
                 emit selectionEpisodesChanged();
             },
-            "download episodes");
+            "download list");
     }
     emit selectionEpisodesChanged();
 }
@@ -1302,6 +1321,11 @@ void DownloadManager::announceBatch(const Job& ended)
             return;
         done += job->state == QStringLiteral("complete");
         failed += job->state == QStringLiteral("failed");
+    }
+    if (ended.batch.startsWith(QStringLiteral("list/"))) {
+        emit announced(
+            failed ? tr("%1 downloaded, %2 failed").arg(done).arg(failed) : tr("%n items downloaded", nullptr, done));
+        return;
     }
     const QString series = ended.metadata.value(QStringLiteral("seriesName")).toString();
     if (failed > 0)
