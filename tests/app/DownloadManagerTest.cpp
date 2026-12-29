@@ -537,6 +537,11 @@ SPOOL_TEST_MAIN("download-manager")
                     socket->disconnectFromHost();
                     return;
                 }
+                if (request.startsWith("GET /fat-stream.mp4")) {
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n" + media);
+                    socket->disconnectFromHost();
+                    return;
+                }
                 if (request.startsWith("GET /truncated")) {
                     socket->write("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: "
                         + QByteArray::number(media.size()) + "\r\nConnection: close\r\n\r\n" + media.left(64));
@@ -922,6 +927,21 @@ export function createSource(config, sourceHost) {
         require(requests["/resume-fat.mp4"].isEmpty() && error.contains("FAT32") && error.contains("4 GB"),
             "a single film at the FAT32 limit is refused before the first request");
         require(downloadFiles(destination).isEmpty(), "the size check leaves no empty part behind");
+    }
+    {
+        const auto film = hub.scoped(account, "fat-stream");
+        DownloadManager fat(&hub, root.filePath("fat-stream-ledger"), nullptr, nullptr,
+            DownloadManager::Storage::Selectable, nullptr,
+            [](const QString&) { return DownloadVolume { true, "vfat", 512 }; });
+        fat.start(film, hub.downloadOptions(film).at(1).toMap());
+        waitUntil(
+            [&] {
+                const auto state = fat.statusFor(film).value("state");
+                return state == "complete" || state == "failed";
+            },
+            "conversion without a length finishes");
+        require(fat.statusFor(film).value("error").toString().contains("FAT32") && downloadFiles(destination).isEmpty(),
+            "a conversion reaching the FAT limit explains the limit and discards its part");
     }
     QString completedId;
     QString completedPath;

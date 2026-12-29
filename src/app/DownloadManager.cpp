@@ -75,6 +75,7 @@ struct DownloadManager::Job {
     mutable QString canonicalPath;
     mutable QString canonicalSource;
     QString temporary;
+    DownloadVolume volume;
     QString state = QStringLiteral("queued");
     QString error;
     qint64 received = 0;
@@ -2076,6 +2077,12 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
             }
             job->checked = job->prefix.size() >= 256;
         }
+        // A conversion may have no Content-Length. Stop before FAT rejects
+        // the first write across its limit, while the reason is unambiguous.
+        if (job->volume.tooLarge(job->received + count)) {
+            finish(job, tr("FAT32 can only store files smaller than 4 GB. Choose another drive."));
+            return;
+        }
         // A full volume may accept a short write before reporting ENOSPC.
         qint64 written = 0;
         while (written < count) {
@@ -2146,12 +2153,14 @@ void DownloadManager::updateMarks()
 }
 bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
 {
-    if (job->total <= 0 || job->temporary.startsWith(QStringLiteral("content://")))
+    if (job->temporary.startsWith(QStringLiteral("content://")))
         return true;
     const auto folder = QFileInfo(job->temporary).absolutePath();
     const QStorageInfo drive(folder);
-    const auto volume = m_volume ? m_volume(folder) : DownloadVolume { true, drive.fileSystemType() };
-    if (volume.tooLarge(job->total)) {
+    job->volume = m_volume ? m_volume(folder) : DownloadVolume { true, drive.fileSystemType() };
+    if (job->total <= 0)
+        return true;
+    if (job->volume.tooLarge(job->total)) {
         finish(job, tr("FAT32 can only store files smaller than 4 GB. Choose another drive."),
             !job->file.isOpen() || job->received > 0);
         return false;
