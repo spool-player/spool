@@ -2527,7 +2527,7 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
             return failLoad(tr("mpv could not open the local playlist or files."));
         return sendPlaylistEdit();
     }
-    QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
+    QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session, usesUserMpvConfig());
     m_levelling = MpvOptionProfile::levelling(
         m_volumeLevelling, m_mediaKind == QLatin1String("audio"), session.albumInOrder, session.loudness);
     if (m_levelling.source != MpvOptionProfile::Levelling::Off) {
@@ -2710,6 +2710,9 @@ void PlayerController::loadLocalFiles(const QList<LocalFile>& files, std::option
                 && (suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8")
                     || suffix == QStringLiteral("pls"));
         }
+        if (!usesUserMpvConfig() && url.isLocalFile() && !entry.lent
+            && MpvOptionProfile::onlyVideoInFolder(url.toLocalFile()))
+            options.append("sub-auto=all");
         // mpv advances on its own. Resume and levelling must belong to the entry.
         if (!playlist && startSeconds >= 0.001)
             options.append("start=" + QByteArray::number(startSeconds, 'f', 3));

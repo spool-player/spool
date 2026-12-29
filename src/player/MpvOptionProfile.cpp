@@ -1,9 +1,11 @@
 #include "MpvOptionProfile.h"
 
 #include <QDebug>
+#include <QDirListing>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
+#include <QMimeDatabase>
 #include <QStringList>
 #include <QUrl>
 #include <QtGlobal>
@@ -460,7 +462,29 @@ void MpvOptionProfile::guardReplayGain(mpv_handle *handle)
     mpv_set_property(handle, "file-local-options/volume-gain", MPV_FORMAT_DOUBLE, &bounded);
 }
 
-QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
+bool MpvOptionProfile::onlyVideoInFolder(const QString& path)
+{
+    const QFileInfo film(path);
+    const QMimeDatabase types;
+    const auto video = [&](const QString& name) {
+        return name.endsWith(QLatin1String(".ts"), Qt::CaseInsensitive)
+            || types.mimeTypeForFile(name, QMimeDatabase::MatchExtension).name().startsWith(QLatin1String("video/"));
+    };
+    if (!video(film.fileName()))
+        return false;
+    bool found = false;
+    for (const auto& entry : QDirListing(
+             film.absolutePath(), QDirListing::IteratorFlag::FilesOnly | QDirListing::IteratorFlag::IncludeHidden)) {
+        const auto name = entry.fileName();
+        if (name == film.fileName())
+            found = true;
+        else if (video(name))
+            return false;
+    }
+    return found;
+}
+
+QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session, bool userConfig)
 {
     QByteArrayList options;
     // Jellyfin's HLS master manifest is a non-seekable HTTP response. Tell
@@ -476,6 +500,9 @@ QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
     // A downloaded file has nothing to wait for. A one-letter scheme is a
     // Windows drive.
     const QUrl url(session.url);
+    if (!userConfig && (url.isLocalFile() || url.scheme().size() < 2)
+        && onlyVideoInFolder(url.isLocalFile() ? url.toLocalFile() : session.url))
+        options.append(QByteArrayLiteral("sub-auto=all"));
     if (url.isLocalFile() || url.scheme() == QLatin1String("content") || url.scheme().size() < 2)
         options.append(QByteArrayLiteral("cache-pause=no"));
     return options.join(',');
@@ -1079,7 +1106,7 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         // mpv would also show an unmarked track in this language. Spool picks among the marked ones itself.
         { "slang", byMarks ? QByteArray() : prefs.language.toUtf8() },
         { "alang", smartAudio ? audioLanguage.toUtf8() : QByteArray() },
-        { "sub-auto", "all" },
+        { "sub-auto", "fuzzy" },
         { "sub-visibility", mpvBool(!noSubtitles) },
         { "sub-forced-events-only", mpvBool(onlyForced) },
         // Who understands the sound still needs its forced track.
