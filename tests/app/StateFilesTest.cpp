@@ -343,7 +343,7 @@ void downloadRules(SourceHub& hub, const QString& directory)
     const QStringList copies = setAside(directory, name);
     require(copies.size() == 1 && read(QDir(directory).filePath(copies.front())) == damaged,
         "a damaged download list is set aside");
-    require(QJsonDocument::fromJson(read(path)).object().value("version").toInt() == 2,
+    require(QJsonDocument::fromJson(read(path)).object().value("version").toInt() == 3,
         "a new download list is written after the damaged one");
 }
 
@@ -361,6 +361,15 @@ void downloadSamples(SourceHub& hub, const QString& directory)
         require(downloads.destination() == u"/example/downloads"_s, "version 1 keeps the download folder");
 #endif
     }
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    write(list, sample("downloads-3.json"));
+    {
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
+        require(downloads.checkingDestination() && downloads.destination() == u"/example/pending"_s
+                && downloads.statusFor(u"0123abcd:pending"_s).value("state") == "queued",
+            "version 3 rechecks an unfinished folder choice before resuming");
+    }
+#endif
     write(list, sample("downloads-2.json"));
     {
         DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);

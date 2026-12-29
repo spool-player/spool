@@ -221,10 +221,10 @@ static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie, Spo
         downloads.pause(partId);
         const auto saved = QJsonDocument::fromJson(readFile(first + "/downloads.json")).object();
         const auto part = saved.value("jobs").toArray().at(1).toObject();
-        require(saved.value("version") == 2 && saved.value("destination") == folder && part.value("state") == "paused"
+        require(saved.value("version") == 3 && saved.value("destination") == folder && part.value("state") == "paused"
                 && part.value("destination") == folder && part.value("path") == partial
                 && part.value("temporary") == partial + ".part",
-            "version 2 keeps the absolute folder, film and part paths");
+            "version 3 keeps the absolute folder, film and part paths");
         offline = downloads.offlineItemId(id);
         require(!offline.isEmpty(), "the finished film has an identity");
         LocalProvider local("spool-downloads", {}, nullptr, downloads.libraryFiles(), first + "/offline-state");
@@ -949,7 +949,66 @@ export function createSource(config, sourceHost) {
                 require(manager.destination() == previous && manager.problem().contains("Plug in")
                         && !QFileInfo::exists(folder),
                     "restore the previous choice and report refusal");
+                QString toast;
+                QObject::connect(&manager, &DownloadManager::toastRequested, [&](const QString& message, bool error) {
+                    if (error)
+                        toast = message;
+                });
+                manager.setDestination(QUrl::fromLocalFile(folder));
+                waitUntil([&] { return !manager.checkingDestination(); }, "refuse without a waiting job");
+                require(toast.contains("Plug in"), "refusing a folder explains why in a toast");
             }
+        }
+    }
+    if (!DownloadManager::mobile()) {
+        static QSemaphore entered, release;
+        static std::atomic_int checks;
+        const auto volume = [](const QString&) {
+            const int check = ++checks;
+            if (check <= 2) {
+                entered.release();
+                release.acquire();
+            }
+            DownloadVolume drive { check != 1, "nfs" };
+            drive.mountPoint = "/";
+            return drive;
+        };
+        for (bool present : { true, false }) {
+            checks = 0;
+            const auto folder = root.filePath(present ? "pending-choice" : "vanished-choice");
+            const auto ledger = folder + "-ledger";
+            const auto item = hub.scoped(account, present ? "pending-choice" : "vanished-choice");
+            require(QDir().mkdir(folder), "create selected folder");
+            QString previous;
+            {
+                DownloadManager manager(
+                    &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+                previous = manager.destination();
+                manager.setDestination(QUrl::fromLocalFile(folder));
+                manager.start(item, hub.downloadOptions(item).front().toMap());
+                waitUntil([&] { return entered.available() == 1; }, "first check is in flight");
+            }
+            if (!present)
+                require(QDir().rmdir(folder), "remove share before restart");
+            const auto before = downloadFiles(previous);
+            DownloadManager restored(
+                &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+            require(
+                restored.checkingDestination() && restored.destination() == folder, "restart checks the open choice");
+            waitUntil([&] { return entered.available() == 2; }, "second check is in flight");
+            require(restored.statusFor(item).value("state") == "queued" && downloadFiles(folder).isEmpty()
+                    && downloadFiles(previous) == before,
+                "neither folder receives a transfer during validation");
+            entered.acquire(2);
+            release.release(2);
+            waitUntil([&] { return restored.statusFor(item).value("state") == (present ? "complete" : "failed"); },
+                "settle the restarted selection");
+            require(downloadFiles(previous) == before && restored.destination() == (present ? folder : previous),
+                "restore the previous choice only on refusal");
+            if (present)
+                require(downloadFiles(folder, { "*.mp4" }).size() == 1, "download after rechecking the folder");
+            else
+                require(!QFileInfo::exists(folder), "never recreate a vanished share on the parent disk");
         }
     }
     if (!DownloadManager::mobile()) {
@@ -1028,6 +1087,11 @@ export function createSource(config, sourceHost) {
                 waitUntil(
                     [&] { return manager.statusFor(pending).value("waiting") == "drive"; }, "missing mount waits");
                 require(QDir(folder).isEmpty(), "do not create a folder on the shorter mount");
+                manager.setDestination(QUrl::fromLocalFile(films));
+                waitUntil([&] { return !manager.checkingDestination(); }, "refuse the missing folder");
+                require(manager.statusFor(pending).value("waiting") == "drive"
+                        && manager.statusFor(pending).value("state") == "queued",
+                    "refusing the current folder preserves earlier waiting jobs");
                 manager.pause(manager.statusFor(pending).value("id").toString());
                 bool stopped = false;
                 for (auto *timer : manager.findChildren<QTimer *>()) {

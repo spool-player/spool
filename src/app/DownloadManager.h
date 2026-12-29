@@ -189,10 +189,12 @@ private:
         bool writable = true;
         QHash<QString, qint64> partSizes;
     };
-    QFuture<Mount> inspectMount(const QString& folder, bool choose = false) const;
-    QCoro::Task<void> selectFolder(QString path);
+    enum class Probe { Refresh, Choose, Restore };
+    QFuture<Mount> inspectMount(const QString& folder, Probe probe = Probe::Refresh) const;
+    QCoro::Task<void> selectFolder(QString path, Probe probe = Probe::Choose);
     bool saveDestination(const QString& path);
     QCoro::Task<void> refreshDrive(QString folder);
+    void applyDrive(const QString& folder, const Mount& drive);
     bool needsProbe(const QString& folder) const;
     bool driveConnected(const QString& folder);
     void waitForDrive(const QString& folder);
@@ -323,7 +325,7 @@ private:
     static constexpr int progressIntervalMs = 200;
     // Tries in a row that brought nothing although the server could be reached.
     static constexpr int maximumDrops = 3;
-    static constexpr int listVersion = 2;
+    static constexpr int listVersion = 3;
     bool m_startingQueued = false;
     mutable QVariantList m_jobsSnapshot;
     mutable QVariantList m_libraryFilesSnapshot;
