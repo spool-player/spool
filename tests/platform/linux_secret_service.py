@@ -18,7 +18,10 @@ async def main():
     values = {item: b'original'}
     if mode == 'duplicates':
         values = {other: b'old', **values}
-    locked = mode in ('dismiss', 'slow', 'shutdown', 'manual', 'retry', 'empty')
+    if mode == 'other-locked':
+        values = {other: b'original'}
+    accept = mode in ('missing-first', 'missing-last', 'no-default', 'other-locked', 'slow')
+    locked = accept or mode in ('dismiss', 'shutdown', 'manual', 'retry', 'empty')
     prompts = searches = aliases = 0
     clients = set()
     prompt = root + '/prompt/1'
@@ -35,10 +38,11 @@ async def main():
             return Message.new_method_return(call, signature, list(body))
 
         if call.member == 'GetAll':
-            return reply('a{sv}', {'Locked': Variant('b', locked), 'Attributes': Variant('a{ss}', attrs)})
+            is_locked = locked and not (mode == 'other-locked' and call.path == collection)
+            return reply('a{sv}', {'Locked': Variant('b', is_locked), 'Attributes': Variant('a{ss}', attrs)})
         if call.member == 'ReadAlias':
             aliases += 1
-            return reply('o', collection)
+            return reply('o', '/' if mode == 'no-default' else collection)
         if call.member == 'OpenSession':
             if call.body[0] != 'plain':
                 return Message.new_error(call, 'org.freedesktop.DBus.Error.NotSupported', 'plain only')
@@ -61,9 +65,9 @@ async def main():
 
             def complete():
                 nonlocal locked
-                locked = not (mode == 'slow' or (mode == 'manual' and prompts == 2))
+                locked = not (accept or (mode == 'manual' and prompts == 2))
                 bus.send(Message.new_signal(prompt, 'org.freedesktop.Secret.Prompt', 'Completed',
-                    'bv', [locked, Variant('ao', [] if locked else [item, collection])]))
+                    'bv', [locked, Variant('ao', [] if locked else [*values, collection])]))
 
             if mode != 'shutdown':
                 asyncio.get_running_loop().call_later(11 if mode == 'slow' else 0.1, complete)
@@ -107,8 +111,10 @@ async def main():
     if mode == 'shutdown':
         await asyncio.wait_for(started.wait(), 10)
         child.stdin.write(b'q')
-    if mode in ('restart', 'late', 'retry', 'duplicates'):
+    if mode in ('restart', 'late', 'retry', 'duplicates', 'manual'):
         assert await asyncio.wait_for(child.stdout.readline(), 10) == b'next\n'
+        if mode == 'manual':
+            assert prompts == 1 and locked
         if mode == 'restart':
             bus.disconnect()
             await bus.wait_for_disconnect()
@@ -122,9 +128,10 @@ async def main():
     result = await asyncio.wait_for(child.wait(), 5 if mode == 'budget' else 25)
     assert not errors, errors
     assert len(clients) == 1, len(clients)
-    assert prompts == {'manual': 2, 'slow': 1, 'shutdown': 1, 'dismiss': 1, 'retry': 1}.get(mode, 0), prompts
+    one_prompt = accept or mode in ('shutdown', 'dismiss', 'retry', 'empty')
+    assert prompts == (2 if mode == 'manual' else int(one_prompt)), prompts
     if mode == 'empty':
-        assert searches == 1, searches
+        assert searches == 0, searches
     if mode == 'budget':
         assert started.is_set()
     if mode in ('manual', 'retry', 'after-quit', 'duplicates'):

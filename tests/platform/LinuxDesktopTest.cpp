@@ -104,8 +104,16 @@ int main(int argc, char **argv)
         }
         if (test == "retry")
             return save() || save() || !next() || !save();
+        const auto missing = QStringLiteral("missing");
+        if (test == "missing-first")
+            return !CredentialStore::load(missing).isEmpty() || CredentialStore::load(id) != QStringLiteral("original");
+        if (test == "missing-last")
+            return CredentialStore::load(id) != QStringLiteral("original") || !CredentialStore::load(missing).isEmpty();
+        if (test == "no-default" || test == "other-locked")
+            return CredentialStore::load(id) != QStringLiteral("original");
         if (test == "manual")
-            return !CredentialStore::load(id).isEmpty() || !CredentialStore::save(id, QStringLiteral("saved"), true);
+            return !CredentialStore::load(missing).isEmpty() || !CredentialStore::load(id).isEmpty() || !next()
+                || !CredentialStore::save(id, QStringLiteral("saved"), true);
         if (test == "empty")
             return !CredentialStore::load(id).isEmpty() || !CredentialStore::load(id).isEmpty();
         if (test == "duplicates")

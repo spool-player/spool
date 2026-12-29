@@ -148,13 +148,23 @@ QString load(const QString& profileId)
     if (FileBackend::enabled())
         return FileBackend::load(profileId);
     return onKeyring([profileId](SecretService *service, GCancellable *cancel) {
-        if (dismissed && defaultLocked(service, cancel))
-            return QString {};
+        // A missing record says nothing about whether the viewer refused a prompt.
+        // Unlock the default explicitly, then let lookup handle other collections.
+        g_autoptr(SecretCollection) collection = secret_collection_for_alias_sync(
+            service, SECRET_COLLECTION_DEFAULT, SECRET_COLLECTION_NONE, cancel, nullptr);
+        if (collection && secret_collection_get_locked(collection)) {
+            if (dismissed)
+                return QString {};
+            GList objects { collection, nullptr, nullptr };
+            const int unlocked = secret_service_unlock_sync(service, &objects, cancel, nullptr, nullptr);
+            if (unlocked <= 0) {
+                dismissed = unlocked == 0;
+                return QString {};
+            }
+        }
+        dismissed = false;
         g_autoptr(GHashTable) attrs = attributes(profileId);
         g_autoptr(SecretValue) value = secret_service_lookup_sync(service, nullptr, attrs, cancel, nullptr);
-        // KeePassXC can prompt even for SearchItems and return no matches
-        // on dismissal. Do not search a second time to check the lock.
-        dismissed = !value;
         return contents(value);
     });
 }
