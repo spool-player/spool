@@ -33,6 +33,7 @@ class ContentModelController final : public QObject, public ItemStateFollower {
     Q_PROPERTY(QVariantList personItemRows READ personItemRows NOTIFY personItemsChanged)
     Q_PROPERTY(bool detailRowsBusy READ detailRowsBusy NOTIFY detailRowsChanged)
     Q_PROPERTY(bool detailItemBusy READ detailItemBusy NOTIFY detailItemChanged)
+    Q_PROPERTY(QString episodePlayLabel MEMBER m_episodePlayLabel NOTIFY detailRowsChanged)
     Q_PROPERTY(int detailContextInitialIndex READ detailContextInitialIndex NOTIFY detailRowsChanged)
     Q_PROPERTY(bool personItemsBusy READ personItemsBusy NOTIFY personItemsChanged)
 
@@ -149,6 +150,7 @@ private:
     bool m_detailItemBusy = false;
     bool m_detailRowsBusy = false;
     bool m_changedWhileLoading = false;
+    QString m_episodePlayLabel;
     int m_detailContextInitialIndex = 0;
     RequestGeneration m_detailRowsGeneration;
     RequestGeneration m_detailItemGeneration;

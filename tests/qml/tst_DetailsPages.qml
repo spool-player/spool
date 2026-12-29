@@ -122,6 +122,7 @@ TestCase {
         property var detailSimilarItems: similarModel
         property var detailTrailers: trailersModel
         property var detailExtras: extrasModel
+        property string episodePlayLabel: ""
         property int detailContextInitialIndex: 0
         property var personItemRows: []
         property bool personItemsBusy: false

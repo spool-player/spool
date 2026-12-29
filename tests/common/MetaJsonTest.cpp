@@ -618,11 +618,18 @@ void testEpisodePlaybackMetadata()
 
     MovieItem resumableEpisode = episode;
     resumableEpisode.played = false;
-    resumableEpisode.resumeTicks = 12'000'000;
+    resumableEpisode.resumeTicks = 120'000'000;
+    MovieItem fresh = playableSuccessor;
+    fresh.resumeTicks = 0;
+    MovieItem brief = fresh;
+    brief.resumeTicks = 30'000'000;
+    require(episodicPlaybackStartIndex({ resumableEpisode, episode, fresh, brief }) == 2,
+        "an old gap and a three-second start do not override the first unwatched successor");
+    require(episodicPlaybackStartIndex({ episode, fresh, resumableEpisode }) == 2,
+        "meaningful progress after the last watched episode takes priority");
     episodes[1] = resumableEpisode;
     episodes[3].played = true;
-    require(episodicPlaybackStartIndex(episodes) == 1,
-        "Episodic playback should resume an in-progress episode before later watched episodes");
+    require(episodicPlaybackStartIndex(episodes) == 1, "When there is no successor, fill the first playable gap");
 
     episodes[1] = episode;
     episodes[3].played = true;

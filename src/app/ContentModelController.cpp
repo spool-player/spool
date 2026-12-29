@@ -71,6 +71,7 @@ QVariantList ContentModelController::personItemRows() const
 void ContentModelController::clearDetailRows()
 {
     m_detailRowsKey.clear();
+    m_episodePlayLabel.clear();
     m_detailContextInitialIndex = 0;
     m_detailSeasons.clear();
     m_detailSeasonOptions.clear();
@@ -117,7 +118,8 @@ void ContentModelController::loadDetailRows(
     const bool loadRelatedMedia = itemType == QStringLiteral("Movie") || itemType == QStringLiteral("Series")
         || itemType == QStringLiteral("Season") || itemType == QStringLiteral("Episode");
     m_detailRowsBusy = true;
-    m_detailRowsPending = 1 + (loadContext ? 1 : 0) + (loadSeasonOptions ? 1 : 0) + (loadRelatedMedia ? 2 : 0);
+    m_detailRowsPending
+        = 1 + (loadContext ? 1 : 0) + (loadSeasonOptions || loadSeasons ? 1 : 0) + (loadRelatedMedia ? 2 : 0);
     emit detailRowsChanged();
 
     qInfo() << "detail rows: loading" << itemType << itemId << "context="
@@ -128,6 +130,16 @@ void ContentModelController::loadDetailRows(
                                       : "none");
 
     if (loadSeasons) {
+        // The visible row contains seasons. Only the episodes say whether Play will resume.
+        Async::runLatest(
+            this, m_api->fetchEpisodes(itemId, {}, DetailRowsScope), m_detailRowsGeneration, generation,
+            [this, generation](const std::vector<MovieItem>& episodes) {
+                const int start = episodicPlaybackStartIndex(episodes);
+                m_episodePlayLabel = start < 0 ? QString() : episodes[size_t(start)].playActionLabel();
+                emit detailRowsChanged();
+                finishDetailRowLoad(generation);
+            },
+            [this, generation](const std::exception_ptr&) { finishDetailRowLoad(generation); });
         Async::runLatest(
             this, m_api->fetchSeasons(itemId, DetailRowsScope), m_detailRowsGeneration, generation,
             [this, generation, itemId](const std::vector<MovieItem>& seasons) {
@@ -144,6 +156,9 @@ void ContentModelController::loadDetailRows(
             [this, generation, seriesId, itemId, itemType](std::vector<MovieItem> episodes) {
                 qInfo() << "detail rows: episodes loaded" << seriesId << episodes.size();
                 int initialIndex = episodicPlaybackStartIndex(episodes);
+                if (itemType == QStringLiteral("Season"))
+                    m_episodePlayLabel
+                        = initialIndex < 0 ? QString() : episodes[size_t(initialIndex)].playActionLabel();
                 if (initialIndex < 0) {
                     initialIndex = 0;
                     for (int index = 0; index < static_cast<int>(episodes.size()); ++index) {

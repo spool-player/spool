@@ -869,7 +869,12 @@ SPOOL_TEST_MAIN("content-model-controller")
         controller.loadDetailRows(id, type, QStringLiteral("series-1"), QStringLiteral("season-1"));
         require(waitForDetailRowsIdle(controller, 1000), "episode context did not settle");
     };
+    loadEpisodeContext(QStringLiteral("series-1"), QStringLiteral("Series"));
+    require(controller.property("episodePlayLabel").toString() == seasonEpisodes[4].playActionLabel(),
+        "series Play uses the resumable episode while the row still shows seasons");
     loadEpisodeContext(QStringLiteral("season-1"), QStringLiteral("Season"));
+    require(controller.property("episodePlayLabel").toString() == seasonEpisodes[4].playActionLabel(),
+        "season Play labels the selected episode");
     require(controller.detailContextInitialIndex() == 4,
         "season details should begin at resumable progress before an earlier unwatched gap");
     QString error;

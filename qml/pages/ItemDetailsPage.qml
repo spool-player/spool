@@ -1828,6 +1828,8 @@ FocusScope {
     }
 
     function primaryLabel() {
+        if (canPlayEpisodicContainer)
+            return Content.episodePlayLabel || qsTr("Play")
         return canPlayAlbum ? qsTr("Play album") : (item.playActionLabel || qsTr("Play"))
     }
 
