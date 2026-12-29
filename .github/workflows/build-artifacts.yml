@@ -481,6 +481,12 @@ jobs:
             .ccache
           key: ${{ steps.linux-build-cache.outputs.cache-primary-key }}
 
+      - name: Check Linux desktop integration
+        if: ${{ !inputs.cache_only }}
+        run: |
+          nix develop "$RUNNER_TEMP/native-shell" -c cmake --build build/linux-release/app --target spool-linux-desktop-tests -j4
+          nix develop "$RUNNER_TEMP/native-shell" -c timeout 65 bash tests/platform/linux_desktop.sh
+
       - name: Run traditional and real GUI e2e tests
         if: ${{ !inputs.cache_only }}
         run: |
@@ -808,7 +814,6 @@ jobs:
             exit 1
           fi
           elf_args=(elf "$extracted" --root usr/bin/spool)
-          test ! -f "$extracted/usr/libexec/secret-tool" || elf_args+=(--root usr/libexec/secret-tool)
           while IFS= read -r elf; do elf_args+=(--root "${elf#"$extracted/"}"); done \
             < <(find "$extracted/usr/lib" -type f -name 'libmpv.so.*' | sort)
           for root in usr/plugins usr/qml usr/lib/spa-0.2 usr/lib/pipewire-0.3; do
