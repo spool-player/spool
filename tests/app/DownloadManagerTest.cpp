@@ -429,6 +429,10 @@ SPOOL_TEST_MAIN("download-manager")
         require(names.at(1).toUtf8().size() <= 140 && part.toUtf8().size() <= 140 && part.isValidUtf16()
                 && part.contains(" (2026) - 1080p ["),
             "encrypted folders fit whole characters, year, quality, collision and part suffixes");
+        const auto repeated
+            = DownloadName::collision(QFileInfo(part.chopped(5)).completeBaseName(), QString(36, 'b'), "webm")
+            + ".part";
+        require(repeated.toUtf8().size() <= 140 && repeated.isValidUtf16(), "late collisions still fit the file limit");
         for (const int length : { 150, 200, 230, 245, 252 }) {
             auto parts = DownloadName::parts(movie, {}, 0, length);
             const auto stem = parts.takeLast();

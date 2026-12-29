@@ -14,7 +14,9 @@ inline QString component(QString name, int limit = 68, qsizetype bytes = 140)
         QRegularExpression::CaseInsensitiveOption);
     name = name.normalized(QString::NormalizationForm_C).trimmed().replace(illegal, QStringLiteral("_"));
     name.truncate(limit);
-    auto utf8 = name.toUtf8();
+    if (reserved.match(name).hasMatch())
+        name.prepend(QLatin1Char('_'));
+    const auto utf8 = name.toUtf8();
     if (utf8.size() > bytes) {
         while ((utf8.at(bytes) & 0xc0) == 0x80)
             --bytes;
@@ -25,8 +27,6 @@ inline QString component(QString name, int limit = 68, qsizetype bytes = 140)
         name.chop(1);
     if (name.isEmpty())
         return QStringLiteral("Media");
-    if (reserved.match(name).hasMatch())
-        name.prepend(QLatin1Char('_'));
     return name;
 }
 
@@ -97,7 +97,10 @@ inline QString collision(
     const QString& stem, const QString& id, const QString& extension, qsizetype windowsFolderLength = -1)
 {
     const auto suffix = QLatin1Char('.') + extension;
-    const auto name = stem + QStringLiteral(" [%1]").arg(id.left(12)) + suffix;
+    const auto ending = QStringLiteral(" [%1]").arg(id.left(12)) + suffix;
+    // Another file can also take a disambiguated name while we write.
+    const auto room = 140 - 5 - ending.toUtf8().size();
+    const auto name = (stem.toUtf8().size() > room ? component(stem, stem.size(), room) : stem) + ending;
     if (windowsFolderLength >= 0 && windowsFolderLength + 1 + name.size() > 259)
         return id.left(259 - windowsFolderLength - 1 - suffix.size()) + suffix;
     return name;

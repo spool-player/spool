@@ -2435,8 +2435,14 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
         constexpr std::array delays { 100, 400, 1000 };
         if (result.collision && attempt < int(delays.size())) {
             // Save the new name before moving, so restart can recognise a successful rename.
-            const auto dot = job->path.lastIndexOf(QLatin1Char('.'));
-            job->path.insert(dot < 0 ? job->path.size() : dot, QStringLiteral(" [%1]").arg(job->id.left(12)));
+            const QFileInfo target(job->path);
+            const auto folder = target.absolutePath();
+            qsizetype windowsLength = -1;
+#ifdef Q_OS_WIN
+            windowsLength = folder.size();
+#endif
+            job->path = QDir(folder).filePath(DownloadName::collision(
+                target.completeBaseName(), job->id.mid(12 * attempt, 12), target.suffix(), windowsLength));
             persist();
             publish(job, attempt + 1, retry);
             return;
