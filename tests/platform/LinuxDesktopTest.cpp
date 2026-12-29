@@ -20,6 +20,7 @@
 #include <QTest>
 #include <QThreadPool>
 #include <QWindow>
+#include <csignal>
 
 using namespace Spool;
 
@@ -171,7 +172,11 @@ int main(int argc, char **argv)
         qputenv("SPOOL_RENDER_API", "vulkan");
         return GraphicsStartup::configureBeforeApplication(false) != QSGRendererInterface::Vulkan;
     }
-    if (test == "vulkan")
+    if (test == "opengl")
+        return GraphicsStartup::configureBeforeApplication(false) != QSGRendererInterface::OpenGL;
+    if (test == "ignored")
+        signal(SIGCHLD, SIG_IGN);
+    if (test == "vulkan" || test == "ignored")
         return GraphicsStartup::configureBeforeApplication(false) != QSGRendererInterface::Vulkan;
     return 2;
 }

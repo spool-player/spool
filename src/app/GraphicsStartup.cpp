@@ -8,6 +8,7 @@
 #include "platform/linux/WaylandColorInfo.h"
 #if QT_CONFIG(vulkan)
 #include <QCryptographicHash>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QLibrary>
 #include <QProcessEnvironment>
@@ -19,7 +20,11 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 #include <vulkan/vulkan.h>
+#ifndef SPOOL_VULKAN_LOADER
+#define SPOOL_VULKAN_LOADER "libvulkan.so.1"
+#endif
 #endif
 #endif
 
@@ -35,7 +40,7 @@ namespace Spool {
 namespace {
     bool enumerateDevices()
     {
-        QLibrary loader(qEnvironmentVariable("QT_VULKAN_LIB", QStringLiteral("libvulkan.so.1")));
+        QLibrary loader(qEnvironmentVariable("QT_VULKAN_LIB", QStringLiteral(SPOOL_VULKAN_LOADER)));
         const auto create = reinterpret_cast<PFN_vkCreateInstance>(loader.resolve("vkCreateInstance"));
         const auto enumerate
             = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(loader.resolve("vkEnumeratePhysicalDevices"));
@@ -43,17 +48,37 @@ namespace {
         info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
         VkInstance instance {};
         uint32_t count = 0;
-        return create && enumerate && create(&info, nullptr, &instance) == VK_SUCCESS
-            && enumerate(instance, &count, nullptr) == VK_SUCCESS && count > 0;
+        const auto properties
+            = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(loader.resolve("vkGetPhysicalDeviceProperties"));
+        if (!create || !enumerate || !properties || create(&info, nullptr, &instance) != VK_SUCCESS
+            || enumerate(instance, &count, nullptr) != VK_SUCCESS || !count)
+            return false;
+        std::vector<VkPhysicalDevice> devices(count);
+        if (enumerate(instance, &count, devices.data()) != VK_SUCCESS)
+            return false;
+        for (uint32_t i = 0; i < count; ++i) {
+            VkPhysicalDeviceProperties device {};
+            properties(devices[i], &device);
+            if (device.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU)
+                return true;
+        }
+        return false;
     }
+
+    enum class Probe { Failed, Available, Timeout };
 
     // Before Qt starts threads, isolate driver initialization in a short-lived
     // child. A driver can crash or deadlock even while listing its adapters.
-    bool probeVulkanDevice()
+    Probe probeVulkanDevice()
     {
         int ends[2];
         if (pipe2(ends, O_CLOEXEC) != 0)
-            return false;
+            return Probe::Failed;
+        // A launcher may ignore SIGCHLD, which discards the exit status.
+        struct sigaction previous {}, action {};
+        action.sa_handler = SIG_DFL;
+        sigemptyset(&action.sa_mask);
+        sigaction(SIGCHLD, &action, &previous);
         const pid_t child = fork();
         if (child == 0) {
             prctl(PR_SET_DUMPABLE, 0);
@@ -62,17 +87,30 @@ namespace {
         }
         close(ends[1]);
         pollfd done { ends[0], POLLIN, 0 };
-        const bool finished = child > 0 && poll(&done, 1, 1500) > 0;
-        close(ends[0]);
-        if (child <= 0)
-            return false;
-        if (!finished)
-            kill(child, SIGKILL);
+        int result = -1;
         int status = 0;
-        return waitpid(child, &status, 0) == child && finished && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        if (child > 0) {
+            QDeadlineTimer deadline(10'000);
+            do {
+                result = poll(&done, 1, int(deadline.remainingTime()));
+            } while (result < 0 && errno == EINTR);
+            if (result <= 0)
+                kill(child, SIGKILL);
+            while (waitpid(child, &status, 0) < 0) {
+                if (errno != EINTR) {
+                    result = -1;
+                    break;
+                }
+            }
+        }
+        close(ends[0]);
+        sigaction(SIGCHLD, &previous, nullptr);
+        if (result == 0)
+            return Probe::Timeout;
+        return result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? Probe::Available : Probe::Failed;
     }
 
-    // Driver initialization can take over 100 ms. Remember only success,
+    // Driver initialization can take over 100 ms. Remember success and timeout,
     // only for this login, and always probe explicit loader/driver overrides.
     QByteArray driverState()
     {
@@ -116,20 +154,27 @@ namespace {
     {
         const auto state = driverState();
         if (state.isEmpty())
-            return probeVulkanDevice();
+            return probeVulkanDevice() == Probe::Available;
         const auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
         if (runtime.isEmpty())
-            return probeVulkanDevice();
+            return probeVulkanDevice() == Probe::Available;
         QFile marker(runtime + QStringLiteral("/spool-vulkan"));
-        if (marker.open(QIODevice::ReadOnly) && marker.read(state.size() + 1) == state)
-            return true;
-        marker.close();
-        if (!probeVulkanDevice())
+        if (marker.open(QIODevice::ReadOnly)) {
+            const auto saved = marker.read(state.size() + 2);
+            if (saved == state + '1')
+                return true;
+            if (saved == state + '0')
+                return false;
+            marker.close();
+        }
+        const auto result = probeVulkanDevice();
+        if (result == Probe::Failed)
             return false;
+        const auto record = state + (result == Probe::Available ? '1' : '0');
         QSaveFile save(marker.fileName());
-        if (save.open(QIODevice::WriteOnly) && save.write(state) == state.size())
+        if (save.open(QIODevice::WriteOnly) && save.write(record) == record.size())
             save.commit();
-        return true;
+        return result == Probe::Available;
     }
 }
 #endif
