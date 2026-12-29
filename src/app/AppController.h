@@ -504,6 +504,8 @@ private:
     QCoro::Task<void> loadListPages(
         ListPages pages, RequestGeneration::Token generation, std::vector<MovieItem> batch, int start, bool shuffled);
     void cancelListPages();
+    void takeListStep();
+    void appendShuffledPages();
     void playEpisodeWithContext(const MovieItem& episode, int direction);
     void playQueuedItem(const MovieItem& item);
     bool playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool shuffled = false);
@@ -709,6 +711,12 @@ private:
     RequestGeneration m_listGeneration;
     // Empty when no list is loading. A membership change ends the load.
     std::optional<bool> m_listInGroup;
+    struct PendingListStep {
+        PlayAttempt::Asker asker;
+        bool afterEnd;
+    };
+    std::optional<PendingListStep> m_listStep;
+    std::vector<MovieItem> m_shuffledPages;
     RequestGeneration m_playbackLoadGeneration;
     RequestGeneration::Token m_seekGeneration = 0;
     // Accounts with a request out whose failure gets, or no longer needs, an

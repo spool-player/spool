@@ -192,7 +192,7 @@ export function createSource(configuration, sourceHost) {
             if (missingPage) return {items: [], total: all.length, exhausted: true};
             const start = Number(args.offset || args.cursor || 0);
             const end = start + Number(args.limit || 100);
-            return asAsked('browse', () => end < all.length
+            return asAsked(start === 200 && held.page3 ? 'page3' : 'browse', () => end < all.length
                 ? {items: all.slice(start, end), total: all.length, exhausted: false, cursor: String(end), seekable: true}
                 : {items: all.slice(start), total: all.length, exhausted: true});
         },
@@ -3274,6 +3274,36 @@ void playlistEpisode()
     require(f.queue().size() == 20 && f.queue().at(1) == "m1", "an episode keeps its playlist successor");
 }
 
+void pageBoundary(bool offline)
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 305 } }));
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m99"); }, "the last row of the first page is available");
+    const auto before = f.browses();
+    f.hold("browse");
+    f.app->playFromModel(f.app->browse()->items(), 99);
+    waitUntil([&] { return f.current() == "m99" && f.heldCalls("browse") == 1; }, "page two is pending");
+    QMetaObject::invokeMethod(f.app.get(), "playQueueNext");
+    QMetaObject::invokeMethod(f.app.get(), "playQueueNext");
+    if (offline)
+        f.position(0, true);
+    bool warned = false;
+    QObject observer;
+    QObject::connect(f.app.get(), &AppController::toastMessage, &observer, [&](const QString& text, bool) {
+        warned |= text == AppController::tr("Could not load the rest of the queue.");
+    });
+    f.release("browse");
+    if (offline) {
+        waitUntil([&] { return warned; }, "a failed page is reported");
+        require(f.browses() == before + 3 && f.queue().size() == 200 && f.current() == "m100",
+            "retry the failed third page once and keep the loaded rows");
+    } else {
+        waitUntil([&] { return f.queue().size() == 305; }, "the whole list arrives");
+        require(f.current() == "m100", "repeated Next at the edge remembers one step");
+    }
+}
+
 void longPlaylist()
 {
     Fixture f;
@@ -3284,9 +3314,11 @@ void longPlaylist()
     f.app->playFromModel(f.app->browse()->items(), 5);
     waitUntil([&] { return f.current() == "m5"; }, "the selected row starts before the next page arrives");
     waitUntil([&] { return f.heldCalls("browse") == 1; }, "a background page is underway");
+    emit f.hub->accountEvent(f.account, "remote", { { "command", "next" } });
+    waitUntil([&] { return f.current() == "m6"; }, "remote Next steps inside the list");
     f.release("browse");
     waitUntil([&] { return f.queue().size() == 305; }, "all pages reach the queue");
-    require(f.current() == "m5" && f.queue().at(100) == "m100" && f.queue().last() == "m304",
+    require(f.current() == "m6" && f.queue().at(100) == "m100" && f.queue().last() == "m304",
         "background pages preserve order and the current row");
     waitUntil([&] { return !f.busy(); }, "play settles");
 
@@ -3294,11 +3326,18 @@ void longPlaylist()
     f.app->playModel(f.app->browse()->items(), true);
     waitUntil([&] { return f.heldCalls("browse") == 1; }, "shuffle requests more rows");
     const auto first = f.current();
+    bool intermediate = false;
+    QObject observer;
+    QObject::connect(f.app->playQueue(), &PlayQueueController::queueChanged, &observer, [&] {
+        const int rows = f.app->playQueue()->count();
+        intermediate |= rows > 100 && rows < 305;
+    });
     f.release("browse");
     waitUntil([&] { return f.queue().size() == 305; }, "shuffle fills the queue");
     require(f.queue().first() == first && f.queue().indexOf("m304") >= 0
             && f.queue().mid(1, 99).filter(QRegularExpression(QStringLiteral("^m[0-9]{3}$"))).size() > 0,
         "shuffle keeps the current track and mixes new rows into the rest");
+    require(!intermediate, "shuffle publishes the remaining pages together");
     waitUntil([&] { return !f.busy(); }, "shuffle settles");
 
     f.hold("browse");
@@ -3308,6 +3347,21 @@ void longPlaylist()
     f.release("browse");
     f.stats();
     require(f.queue().isEmpty(), "a late page cannot repopulate a cleared queue");
+}
+
+void stopDuringShuffle()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 305 } }));
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m5"); }, "the playlist opens");
+    f.hold("page3");
+    f.app->playModel(f.app->browse()->items(), true);
+    waitUntil([&] { return f.heldCalls("page3") == 1; }, "the third page is delayed");
+    f.app->stopPlayback();
+    f.release("page3");
+    f.stats();
+    require(f.queue().size() == 200, "stopping preserves the shuffled pages received before Stop");
 }
 
 void longGroupPlaylist()
@@ -3379,6 +3433,9 @@ void appBrowseAndQueue(QGuiApplication&)
     specialQueues();
     playlistEpisode();
     longPlaylist();
+    pageBoundary(false);
+    pageBoundary(true);
+    stopDuringShuffle();
     longGroupPlaylist();
     lateAlbumTrack();
     sleepTimerDeadlines();

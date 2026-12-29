@@ -648,6 +648,7 @@ AppController::AppController(
     });
 
     connect(m_player, &PlayerController::stopRequested, this, [this](const QString& reason) {
+        appendShuffledPages();
         cancelListPages();
         m_upNextPolicy = {};
         // A group switch retires only the old session. A newer channel
@@ -1363,8 +1364,26 @@ void AppController::cancelListPages()
     if (!m_listInGroup)
         return;
     m_listInGroup.reset();
+    m_listStep.reset();
+    m_shuffledPages.clear();
     m_listGeneration.invalidate();
     m_catalog->cancelRequests(QueueScope);
+}
+
+void AppController::appendShuffledPages()
+{
+    if (!m_shuffledPages.empty())
+        m_playQueue->extendList(std::exchange(m_shuffledPages, {}));
+}
+
+void AppController::takeListStep()
+{
+    if (!m_listStep || !m_playQueue->canGoNext())
+        return;
+    const auto step = *m_listStep;
+    m_listStep.reset();
+    if (m_playQueue->next())
+        playQueueStep(false, true, step.afterEnd, step.asker);
 }
 
 void AppController::playList(const std::vector<MovieItem>& items, int start, bool shuffled, ListPages pages)
@@ -1394,8 +1413,14 @@ void AppController::playList(const std::vector<MovieItem>& items, int start, boo
     const auto generation = m_listGeneration.next();
     Async::runLatest(
         this, loadListPages(std::move(pages), generation, std::move(batch), start, shuffled), m_listGeneration,
-        generation, [this] { m_listInGroup.reset(); }, [this](const std::exception_ptr&) { m_listInGroup.reset(); },
-        "queue pages");
+        generation,
+        [this] {
+            m_listInGroup.reset();
+            if (m_listStep && m_listStep->afterEnd)
+                setPlaybackTransition(false);
+            m_listStep.reset();
+        },
+        [this](const std::exception_ptr&) { cancelListPages(); }, "queue pages");
 }
 
 QCoro::Task<void> AppController::loadListPages(
@@ -1407,6 +1432,7 @@ QCoro::Task<void> AppController::loadListPages(
     QSet<QString> seen;
     std::vector<MovieItem> earlier;
     int emptyPages = 0;
+    bool failed = false;
     while (pages.offset < limit) {
         if (pages.cursor) {
             if (pages.cursor->isEmpty() || seen.contains(*pages.cursor))
@@ -1414,15 +1440,22 @@ QCoro::Task<void> AppController::loadListPages(
             seen.insert(*pages.cursor);
         }
         PagedMovieItems page;
-        try {
-            page = co_await m_catalog->fetchBrowsePage(pages.descriptor, pages.offset,
-                std::min(kLibraryPageSize, limit - pages.offset), {}, pages.cursor, QueueScope);
-        } catch (const std::exception&) {
-            // The selected item and any pages already received still play.
-            break;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            try {
+                page = co_await m_catalog->fetchBrowsePage(pages.descriptor, pages.offset,
+                    std::min(kLibraryPageSize, limit - pages.offset), {}, pages.cursor, QueueScope);
+                failed = false;
+                break;
+            } catch (const std::exception&) {
+                if (!guard || !m_listGeneration.isCurrent(generation))
+                    co_return;
+                failed = true;
+            }
         }
         if (!guard || !m_listGeneration.isCurrent(generation))
             co_return;
+        if (failed)
+            break;
         if (page.items.empty() && ++emptyPages > 8)
             break;
         if (!page.items.empty())
@@ -1444,16 +1477,32 @@ QCoro::Task<void> AppController::loadListPages(
             }
         }
         if (pages.track.isEmpty()) {
-            if (publish)
-                batch.insert(batch.end(), page.items.begin(), page.items.end());
-            else if (guard && m_listGeneration.isCurrent(generation))
+            if (!guard || !m_listGeneration.isCurrent(generation))
+                co_return;
+            if (publish || shuffled) {
+                auto& pending = publish ? batch : m_shuffledPages;
+                pending.insert(pending.end(), page.items.begin(), page.items.end());
+            } else {
                 m_playQueue->extendList(page.items);
+                if (guard && m_listGeneration.isCurrent(generation))
+                    takeListStep();
+            }
         }
         if (!guard || !m_listGeneration.isCurrent(generation) || page.exhausted || !page.nextCursor)
             break;
         pages.cursor = std::move(page.nextCursor);
     }
-    if (publish && guard && m_listGeneration.isCurrent(generation) && attemptGoesOn()) {
+    if (!guard || !m_listGeneration.isCurrent(generation))
+        co_return;
+    if (failed)
+        showToast(tr("Could not load the rest of the queue."), true);
+    if (!guard || !m_listGeneration.isCurrent(generation))
+        co_return;
+    if (!publish && shuffled) {
+        appendShuffledPages();
+        if (guard && m_listGeneration.isCurrent(generation))
+            takeListStep();
+    } else if (publish && attemptGoesOn()) {
         m_listInGroup.reset();
         playQueuedItems(batch, start, shuffled);
     }
@@ -1675,7 +1724,10 @@ void AppController::stepPlaybackQueue(int direction, bool local, PlayAttempt::As
         m_remoteTargets->send(
             { { QStringLiteral("action"), next ? QStringLiteral("next") : QStringLiteral("previous") } });
     } else if (!(next ? m_playQueue->canGoNext() : m_playQueue->canGoPrevious())) {
-        playAdjacentEpisode(next ? 1 : -1, local, asker);
+        if (next && m_listInGroup == false)
+            m_listStep = PendingListStep { asker, false };
+        else
+            playAdjacentEpisode(next ? 1 : -1, local, asker);
     } else if (inGroup()) {
         playGroupRow(next ? m_playQueue->nextIndex() : m_playQueue->currentIndex() - 1, next, asker);
     } else if (next ? m_playQueue->next() : m_playQueue->previous()) {
@@ -1698,11 +1750,13 @@ void AppController::playAdjacentEpisode(int direction, bool local, PlayAttempt::
 
 void AppController::playQueueStep(bool fromStart, bool autoAdvance, bool transition, PlayAttempt::Asker asker)
 {
+    m_listStep.reset();
     const QString id = m_playQueue->currentItem().id;
     startAttempt({ .asker = asker,
         .itemId = id,
         .fromStart = fromStart,
         .local = true,
+        .queueStep = true,
         .autoAdvance = autoAdvance,
         .afterEnd = transition,
         .run = [this, id, transition] { playQueueRow(id, transition); } });
@@ -2792,6 +2846,7 @@ void AppController::shutdown(bool windowClosed)
     if (m_shuttingDown)
         return;
     m_shuttingDown = true;
+    appendShuffledPages();
     cancelListPages();
     // Closing the window still counts as an explicit stop. Its report must
     // see that this is the last chance to save.
@@ -3525,6 +3580,9 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
     const bool continueQueue = m_playQueue->advanceAfterCompletion();
     if (continueQueue) {
         playQueueStep(repeatCurrent, !repeatCurrent, true);
+    } else if (m_listInGroup == false) {
+        m_listStep = PendingListStep { PlayAttempt::Asker::Queue, true };
+        setPlaybackTransition(true);
     } else if (beginAttempt({ .asker = PlayAttempt::Asker::Queue,
                    .itemId = itemId,
                    .local = true,
