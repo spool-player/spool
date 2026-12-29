@@ -26,6 +26,7 @@
 #include "automation/LocalCommandServer.h"
 #include "automation/OpenHandOff.h"
 #include "cache/DatabaseManager.h"
+#include "cache/StateCopy.h"
 #include "common/AsyncTask.h"
 #include "common/LogRotation.h"
 #include "common/OpenSslProviderPin.h"
@@ -383,8 +384,13 @@ void setIdentity()
     QCoreApplication::setOrganizationName(QStringLiteral("spool"));
     QCoreApplication::setApplicationName(QStringLiteral("Spool"));
 #else
+#ifdef Q_OS_TVOS
+    // Only the cache can have files to move on tvOS.
+    const QStandardPaths::StandardLocation locations[] = { QStandardPaths::CacheLocation };
+#else
     const QStandardPaths::StandardLocation locations[] = { QStandardPaths::AppDataLocation,
         QStandardPaths::AppLocalDataLocation, QStandardPaths::CacheLocation, QStandardPaths::AppConfigLocation };
+#endif
     QCoreApplication::setOrganizationName(QStringLiteral("spool-jellyfin"));
     QCoreApplication::setApplicationName(QStringLiteral("Spool for Jellyfin"));
     QStringList previous;
@@ -1086,10 +1092,8 @@ int main(int argc, char **argv)
 #endif
     const auto& capabilities = Spool::platformCapabilities();
 
-    const QString diagnosticsRoot = qEnvironmentVariableIsSet("SPOOL_DIAGNOSTICS_DIR")
-        ? QString::fromLocal8Bit(qgetenv("SPOOL_DIAGNOSTICS_DIR"))
-        : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/diagnostics");
-    Spool::Diagnostics::initialize(QString::fromLatin1(kAppId), diagnosticsRoot);
+    Spool::Diagnostics::initialize(
+        QString::fromLatin1(kAppId), QString::fromLocal8Bit(qgetenv("SPOOL_DIAGNOSTICS_DIR")));
     Spool::Diagnostics::EventLoopWatchdog eventLoopWatchdog(&app);
 
     const QStringList arguments = app.arguments();
@@ -1182,7 +1186,16 @@ int main(int argc, char **argv)
     {
         Spool::Diagnostics::Phase phase(QStringLiteral("startup"), QStringLiteral("database_initialize"));
         const QString databasePath = Spool::persistentDataRoot() + QStringLiteral("/cache.sqlite");
-        if (!database.initialize(databasePath)) {
+        std::shared_ptr<Spool::StateCopyStore> copy;
+#ifdef Q_OS_TVOS
+        copy = Spool::tvStateCopy(QStringLiteral("SpoolState"));
+        QObject::connect(
+            &app, &QGuiApplication::applicationStateChanged, &database, [&database](Qt::ApplicationState state) {
+                if (state != Qt::ApplicationActive)
+                    database.flush();
+            });
+#endif
+        if (!database.initialize(databasePath, std::move(copy))) {
             databaseInitFailed = true;
             databaseInitError = QCoreApplication::translate("AppController",
                 "Spool couldn’t open its storage. Restart Spool; if it keeps failing, check free space and folder "
@@ -1339,7 +1352,7 @@ int main(int argc, char **argv)
         });
     Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
         *controller->watchHistory(), Spool::persistentDataRoot(),
-        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+        Spool::appStorageLocation(QStandardPaths::AppLocalDataLocation));
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
@@ -1360,7 +1373,12 @@ int main(int argc, char **argv)
             if (state == Qt::ApplicationActive)
                 downloads.retryWaiting();
         });
-    if (Spool::DownloadManager::mobile()) {
+#ifdef Q_OS_MACOS
+    constexpr bool monitorsDataCost = true;
+#else
+    const bool monitorsDataCost = Spool::DownloadManager::mobile();
+#endif
+    if (monitorsDataCost) {
         const auto updateMobileData = [&downloads, settings = controller->settings()] {
             downloads.setAllowMobileData(settings->value(QStringLiteral("downloads/onMobileData")).toBool());
         };
@@ -1420,6 +1438,10 @@ int main(int argc, char **argv)
     QObject::connect(player.get(), &Spool::PlayerController::sessionActiveChanged, &store,
         [&store, player = player.get()] { store.setPlaybackActive(player->sessionActive()); });
     store.setPlaybackActive(player->sessionActive());
+#ifdef Q_OS_TVOS
+    QObject::connect(player.get(), &Spool::PlayerController::sessionActiveChanged, &database,
+        [&database, player = player.get()] { database.setPlaybackActive(player->sessionActive()); });
+#endif
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
     // Settings own the update preference; platform installers own installation.
     QObject::connect(controller->settings(), &Spool::SettingsController::automaticUpdatesChanged,
@@ -1606,6 +1628,7 @@ int main(int argc, char **argv)
     platformInfo->insert(QStringLiteral("isWebOS"), capabilities.isWebOS);
     platformInfo->insert(QStringLiteral("isAndroid"), capabilities.isAndroid);
     platformInfo->insert(QStringLiteral("isMobile"), capabilities.isMobile);
+    platformInfo->insert(QStringLiteral("monitorsDataCost"), monitorsDataCost);
 #ifdef Q_OS_TVOS
     platformInfo->insert(QStringLiteral("isTVOS"), true);
 #else

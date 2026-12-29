@@ -6,6 +6,7 @@
 #include "../../common/StateFile.h"
 #include "../../common/StorageSpace.h"
 #include "../../common/VariantUtils.h"
+#include "../../platform/PlatformPaths.h"
 #include <QCoroFuture>
 #include <QCryptographicHash>
 #include <QDir>
@@ -239,7 +240,7 @@ LocalProvider::LocalProvider(
     if (m_stateRoot.isEmpty()) {
         const QString key
             = QString::fromLatin1(QCryptographicHash::hash(m_accountId.toUtf8(), QCryptographicHash::Sha256).toHex());
-        m_stateRoot = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+        m_stateRoot = QDir(appStorageLocation(QStandardPaths::AppLocalDataLocation))
                           .filePath(QStringLiteral("local-state/") + key);
     }
     m_libraryName = downloads ? QStringLiteral("Downloads")
@@ -684,7 +685,9 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         record.path = path;
         record.modified = QFileInfo(path).lastModified();
         MovieItem& item = record.item;
-        item.id = QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex());
+        item.id = file.value(QStringLiteral("downloadId")).toString();
+        if (item.id.isEmpty())
+            item.id = QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex());
         item.title = meta.value(QStringLiteral("title")).toString();
         item.itemType = meta.value(QStringLiteral("type"), QStringLiteral("Movie")).toString();
         item.overview = meta.value(QStringLiteral("overview")).toString();

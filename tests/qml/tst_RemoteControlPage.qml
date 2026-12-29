@@ -776,6 +776,7 @@ TestCase {
 
     function test_queuePageDuringPress(data) {
         const item = openQueue(2)
+        Utils.fitToWindow(item)
         remote.queueHasMore = true
         direction(item, Qt.Key_Down)
         const view = findChild(item, "remoteControlsList")
@@ -791,6 +792,8 @@ TestCase {
         verify(target && target.visible)
         const x = play ? 30 : target.width / 2
         mousePress(target, x, target.height / 2)
+        if (!play)
+            verify(target.Accessible.pressed, "the queue button received the press")
         remote.queue = remote.queue.concat([
                                                {
                                                    entryId: "2",

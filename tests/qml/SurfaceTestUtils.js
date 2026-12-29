@@ -1,4 +1,13 @@
 .pragma library
+.import QtQuick as Quick
+
+// Cocoa can give Quick Test less room than the requested layout. Pointer
+// handlers reject points outside the native window, even synthetic taps.
+function fitToWindow(item) {
+    item.transformOrigin = Quick.Item.TopLeft
+    const window = item.Quick.Window.window
+    item.scale = Qt.binding(() => Math.min(1, window.width / item.width, window.height / item.height))
+}
 
 // Inspect the rendered visual tree without adding test hooks to production QML.
 function all(root, predicate) {

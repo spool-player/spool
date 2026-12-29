@@ -707,6 +707,97 @@ void sharedCrash()
         { "alice: Running > Failed, Hold", "carol: Running > Failed, Hold" }, "a crash two running viewers share");
 }
 
+void libraryFolders()
+{
+    Device device("the folder selection survives a locked credential store");
+    const auto add = [&](ProviderRegistry& registry) {
+        ProviderManifest manifest;
+        manifest.id = QStringLiteral("fixture.local");
+        manifest.name = QStringLiteral("Local files");
+        manifest.version = QStringLiteral("1.0.0");
+        manifest.ui = { { "login", "LocalFolders.qml" }, { "settings", "LocalFolders.qml" } };
+        registry.addNativeModule(
+            manifest,
+            [&](const QString& id, const QVariantMap& config, QObject *parent) {
+                return new LocalProvider(
+                    id, config.value("folders").toStringList(), parent, {}, device.directory.filePath("state"));
+            },
+            QUrl("qrc:/qt/qml/Spool/qml/pages/"));
+    };
+    QString id;
+    {
+        Launch app(device, add);
+        id = app.registry.finishSetup({},
+            { { "module", "fixture.local" }, { "account", "folders" }, { "label", "Local files" },
+                { "configuration", QVariantMap { { "folders", QStringList { device.directory.path() } } } } });
+        waitUntil([&] { return app.registry.accountSaved(id); }, "the folder selection is saved");
+    }
+    const QString saved = CredentialStore::load(id);
+    require(!saved.isEmpty() && CredentialStore::remove(id), "the first read will fail");
+    bool running;
+    {
+        Launch app(device, [&](ProviderRegistry& registry) {
+            add(registry);
+            QObject::connect(&registry, &ProviderRegistry::restoredChanged, &registry,
+                [&] { require(CredentialStore::save(id, saved), "the store unlocks between reading and starting"); });
+        });
+        running = app.registry.sourceRunning(id);
+        app.signIn("alice", "server-1");
+    }
+    require(CredentialStore::load(id) == saved, "startup and later saves never overwrite unreadable folders");
+    require(!running, "an unreadable library does not open empty");
+    {
+        Launch recovered(device, add);
+        require(recovered.registry.sourceRunning(id)
+                && recovered.registry.accountList().front().configuration.value("folders").toStringList()
+                    == QStringList { device.directory.path() },
+            "the original folders open on the next launch");
+    }
+
+    const QStringList folders { device.directory.filePath("Films"), device.directory.filePath("Music") };
+    for (const auto& folder : folders)
+        require(QDir().mkpath(folder), "the selected folder exists");
+    const auto choose = [&](ProviderRegistry& registry) {
+        auto *settings = qobject_cast<ProviderUiContext *>(registry.openSettings(id));
+        require(settings, "folder settings open even without the old record");
+        settings->complete({ { "configuration", QVariantMap { { "folders", folders } } } });
+    };
+    for (bool enabled : { true, false }) {
+        stages->enter(enabled ? "replace lost folders while on" : "replace lost folders while off");
+        require(CredentialStore::remove(id), "the folder record is lost");
+        {
+            Launch app(device, add);
+            require(app.registry.phase(id) == AccountPhase::NeedsSignIn, "the lost record needs attention");
+            const auto issues = row(app.registry, id).value("issues").toList();
+            require(issues.size() == 1 && issues.front().toMap().value("action") == "settings",
+                "the issue offers the folder picker");
+            choose(app.registry);
+            require(app.registry.phase(id) == (enabled ? AccountPhase::Running : AccountPhase::Off)
+                    && row(app.registry, id).value("issues").toList().isEmpty(),
+                "choosing folders clears the issue and respects the account switch");
+        }
+        Launch restored(device, add);
+        auto *settings = qobject_cast<ProviderUiContext *>(restored.registry.openSettings(id));
+        require(settings && restored.registry.sourceRunning(id) == enabled
+                && settings->arguments().value("configuration").toMap().value("folders").toStringList() == folders,
+            "the next launch has the complete folder selection");
+        settings->close();
+        if (enabled)
+            restored.registry.setAccountEnabled(id, false);
+    }
+
+    stages->enter("folder selection cannot be saved");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", device.directory.filePath("cache.sqlite").toUtf8());
+    Launch blocked(device, add);
+    choose(blocked.registry);
+    waitUntil(
+        [&] {
+            const auto issues = row(blocked.registry, id).value("issues").toList();
+            return !issues.isEmpty() && issues.front().toMap().value("code") == "folders_not_saved";
+        },
+        "a disabled library reports when the new folders could not be saved");
+}
+
 // Whoever is told of a start first may give it up. The source must not open.
 void givenUpWhenAnnounced()
 {
@@ -972,7 +1063,10 @@ void phases()
         stands(registry, alice, AccountPhase::Choosing, shown("choose"), "a set that asks");
         stands(
             registry, carol, AccountPhase::NeedsSignIn, shown("failed", false, false, true), "unreadable credentials");
+        registry.restartAccount(carol, { { "folders", QStringList { device.directory.path() } } });
+        require(registry.phase(carol) == AccountPhase::NeedsSignIn, "settings cannot replace a missing sign-in");
     }
+    require(CredentialStore::load(carol).isEmpty(), "a settings change never writes over an unreadable sign-in");
     require(QDir(device.installs()).removeRecursively(), "the source is gone");
     {
         Launch app(device);
@@ -994,6 +1088,7 @@ SPOOL_TEST_MAIN("account-transitions")
     QCoreApplication app(argc, argv);
     SpoolTests::StageWatchdog watchdog("account-transitions");
     stages = &watchdog;
+    libraryFolders();
     launchAndSignIn();
     updatedSource();
     interruptedSource();

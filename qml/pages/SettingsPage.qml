@@ -257,7 +257,7 @@ FocusScope {
         if (row.key === "action/downloads")
             return downloadsAvailable
         if (row.key === "downloads/onMobileData")
-            return Downloads.supported && Downloads.enabled && Downloads.mobile
+            return Downloads.supported && Downloads.enabled && Platform.monitorsDataCost
         if (row.key === "action/downloadDestination")
             return Downloads.supported && Downloads.enabled && !Downloads.mobile && Downloads.canChooseFolder
         if (row.key === "action/mobileDownloadDestination")
@@ -1634,12 +1634,14 @@ FocusScope {
         active: root.diagnosticsExportVisible
         z: 200
         sourceComponent: DiagnosticsExportDialog {
-            title: Platform.isMobile ? qsTr("Share diagnostics?") : qsTr("Save diagnostics report?")
+            title: Platform.isTVOS ? qsTr("Diagnostics") : Platform.isMobile ? qsTr("Share diagnostics?") : qsTr(
+                                                                                   "Save diagnostics report?")
             intro: Platform.isAndroid ? qsTr(
                                             "Spool puts this report in a ZIP and opens Android’s share menu. This is everything it contains.") :
                                         qsTr("This is everything the report contains.")
             report: root.diagnosticsExportPreview
-            confirmText: Platform.isMobile ? qsTr("Share") : qsTr("Save")
+            cancelText: Platform.isTVOS ? qsTr("Close") : qsTr("Cancel")
+            confirmText: Platform.isTVOS ? "" : Platform.isMobile ? qsTr("Share") : qsTr("Save")
             onAccepted: {
                 App.saveDiagnosticsReport()
                 root.diagnosticsExportVisible = false

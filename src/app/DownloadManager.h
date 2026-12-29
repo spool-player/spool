@@ -45,9 +45,11 @@ class DownloadManager final : public QObject {
     // What a download can still use in the download folder, or -1 if unknown.
     Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY changed)
 public:
+    enum class Storage { Selectable, Private, Purgeable };
+    static Storage platformStorage();
     using DocumentLookup = QHash<QString, QUrl> (*)(const QUrl& folder, const QStringList& names);
     DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustController *trust = nullptr,
-        QObject *parent = nullptr, DocumentLookup lookup = nullptr);
+        QObject *parent = nullptr, Storage storage = platformStorage(), DocumentLookup lookup = nullptr);
     ~DownloadManager() override;
     // Inventory rows are a snapshot of the last change: constructed once per
     // change (not per progress-driven status read) and shared implicitly.
@@ -70,7 +72,10 @@ public:
     // The network may be back: waiting downloads try at once.
     void retryWaiting();
     static bool mobile();
-    static bool canChooseFolder();
+    bool canChooseFolder() const
+    {
+        return m_storage == Storage::Selectable;
+    }
     static QVariantList destinationChoices();
     bool opened() const
     {
@@ -231,6 +236,7 @@ private:
     static QString defaultDestination();
     QPointer<SourceHub> m_sources;
     QString m_dataRoot;
+    const Storage m_storage;
     FileLock m_transfers;
     bool m_owner = false;
     // Runs until this window owns the transfers and its last change is saved.

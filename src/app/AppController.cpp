@@ -2660,7 +2660,7 @@ QString AppController::saveDiagnosticsReport()
         showErrorToast(tr("Could not save diagnostics."));
         return {};
     }
-#ifdef SPOOL_ANDROID
+#if defined(SPOOL_ANDROID) || (defined(Q_OS_IOS) && !defined(Q_OS_TVOS))
     emit diagnosticsReportSaved(path);
 #else
     showToast(tr("Diagnostics saved."));

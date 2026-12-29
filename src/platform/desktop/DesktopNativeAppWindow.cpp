@@ -14,7 +14,7 @@
 
 namespace Spool {
 struct NativeAppWindow::PlatformData {
-#ifndef Q_OS_DARWIN
+#ifndef SPOOL_APPLE_MOBILE
     int newestRequest = 0;
     bool reportedFullscreen = false;
 
@@ -40,10 +40,13 @@ NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
     QGuiApplication::styleHints()->setMousePressAndHoldInterval(500);
 #endif
 #ifdef Q_OS_MACOS
+    // Spool also uses the tab chain for Up and Down. Cocoa's default
+    // text-and-lists chain would leave buttons out of both routes.
+    QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
     setFlags(flags() | Qt::ExpandedClientAreaHint | Qt::NoTitleBarBackgroundHint);
 #endif
 
-#ifndef Q_OS_DARWIN
+#ifndef SPOOL_APPLE_MOBILE
     connect(this, &QWindow::visibilityChanged, this, [this] { PlatformData::report(this); });
 #endif
 
@@ -62,7 +65,7 @@ NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
 
 NativeAppWindow::~NativeAppWindow()
 {
-#ifndef Q_OS_DARWIN
+#ifndef SPOOL_APPLE_MOBILE
     // QWindow can hide itself after m_platform has been destroyed.
     disconnect(this, &QWindow::visibilityChanged, this, nullptr);
 #endif
@@ -120,7 +123,7 @@ void NativeAppWindow::toggleFullScreen()
         showFullScreen();
 #endif
     requestActivate();
-#ifdef Q_OS_DARWIN
+#ifdef SPOOL_APPLE_MOBILE
     emit fullScreenChanged();
 #endif
 }

@@ -386,6 +386,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/GroupPlaybackController.h
     src/cache/DatabaseManager.cpp
     src/cache/DatabaseManager.h
+    src/cache/StateCopy.cpp
+    src/cache/StateCopy.h
     src/common/AsyncTask.h
     src/common/ByteSize.cpp
     src/common/ByteSize.h
@@ -529,6 +531,12 @@ if(TARGET Qt6::BundledLibjpeg)
 else()
     find_package(JPEG REQUIRED)
     target_link_libraries(spool-core PUBLIC JPEG::JPEG Qt6::GuiPrivate)
+endif()
+
+if(APPLE)
+    target_sources(spool-core PRIVATE src/platform/apple/AppleNetworkInUse.mm)
+    set_source_files_properties(src/platform/apple/AppleNetworkInUse.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(spool-core PRIVATE "-framework Network")
 endif()
 
 qt_add_executable(spool

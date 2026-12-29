@@ -15,6 +15,7 @@
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleAllowMixedLocalizations</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSLocalNetworkUsageDescription</key><string>Spool connects to media servers on your home network so you can browse and play your library.</string>
 <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 <key>CFBundleDocumentTypes</key><array>
 <dict><key>CFBundleTypeName</key><string>Video</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.movie</string></array></dict>

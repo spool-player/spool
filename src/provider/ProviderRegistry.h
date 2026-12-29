@@ -520,7 +520,7 @@ private:
     QString m_consentScope;
     QSet<QString> m_failedAccounts;
     QHash<QString, QString> m_accountErrors;
-    // Scripted accounts whose stored configuration is not a valid JSON object,
+    // Accounts whose required configuration is not a valid JSON object,
     // rather than accounts whose valid configuration happens to be empty.
     QSet<QString> m_unavailableConfigurations;
     bool m_restored = false;

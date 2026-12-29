@@ -62,7 +62,7 @@ SPOOL_TEST_MAIN("native-window-input")
     QCoreApplication::sendEvent(&window, &ratio);
     require(window.contentItem()->size() == QSizeF(320, 180), "the interface follows a new pixel ratio");
 
-#if !defined(Q_OS_ANDROID) && !defined(Q_OS_DARWIN)
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     window.showNormal();
     int changes = 0;
     QObject::connect(&window, &Spool::NativeAppWindow::fullScreenChanged, [&] { ++changes; });

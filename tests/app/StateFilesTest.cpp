@@ -12,8 +12,10 @@
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
 #include "cache/DatabaseManager.h"
+#include "cache/StateCopy.h"
 #include "common/FileLock.h"
 #include "common/StateFile.h"
+#include "diagnostics/Diagnostics.h"
 #include "media/MediaTypes.h"
 #include "models/WatchHistoryModel.h"
 #include "platform/CredentialStore.h"
@@ -37,6 +39,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThreadPool>
 #include <QTimeZone>
@@ -331,7 +334,7 @@ void jsonSamples(SourceHub& hub, const QString& directory)
     const QString list = QDir(directory).filePath(u"downloads.json"_s);
     write(list, sample("downloads-1.json"));
     {
-        DownloadManager downloads(&hub, directory);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
         const QVariantMap job = downloads.statusFor(u"0123abcd:film"_s);
         require(downloads.jobs().size() == 1 && job.value(u"title"_s) == u"Example Film"_s
                 && job.value(u"state"_s) == u"paused"_s && job.value(u"total"_s).toLongLong() == 2048,
@@ -342,7 +345,7 @@ void jsonSamples(SourceHub& hub, const QString& directory)
     }
     write(list, sample("downloads-2.json"));
     {
-        DownloadManager downloads(&hub, directory);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
         const QVariantMap episode = downloads.statusFor(u"0123abcd:episode-1"_s);
         const QVariantMap gone = downloads.statusFor(u"0123abcd:gone"_s);
         require(downloads.jobs().size() == 2 && episode.value(u"state"_s) == u"queued"_s
@@ -806,6 +809,231 @@ void queuePlay(PlayOutbox& outbox, const QString& id, const QString& item = "fil
 
 const auto httpVersion = u"playback/streamingHttpVersion"_s;
 
+struct MemoryCopy final : StateCopyStore {
+    QByteArray data;
+    int writes = 0;
+    bool failSave = false;
+    bool failClear = false;
+    std::function<void()> onRead;
+    QByteArray read() override
+    {
+        if (onRead)
+            onRead();
+        return data;
+    }
+    bool write(const QByteArray& bytes) override
+    {
+        ++writes;
+        if (bytes.isEmpty() ? failClear : failSave)
+            return false;
+        data = bytes;
+        return true;
+    }
+};
+
+void copyFailures(const QString& directory, const QByteArray& original)
+{
+    const auto store = std::make_shared<MemoryCopy>();
+    store->data = original;
+    const auto cache = QDir(directory).filePath("cache.sqlite");
+    const auto state = QDir(directory).filePath("state.sqlite");
+    const auto accounts = QString(ProviderAccountsKey);
+    write(state, "broken");
+    {
+        DatabaseManager db;
+        QString notice;
+        QObject::connect(&db, &DatabaseManager::recoveryNotice, &db, [&](const QString& text) { notice = text; });
+        db.initialize(cache, store);
+        require(db.savedNow(accounts)->contains(account) && db.savedNow(PlayOutboxKey)->contains("waiting"),
+            "a damaged database is set aside and replaced from the copy");
+        SpoolTests::waitUntil([&] { return !notice.isEmpty(); }, "the viewer hears about the recovery");
+        require(notice.contains("restored") && !notice.contains("reset"), "the notice describes the restoration");
+        db.saveDeviceId("another-room");
+        db.flush();
+    }
+    require(QFile::remove(state), "purge the recovered database");
+    const auto recovered = store->data;
+    const int writes = store->writes;
+    // The file is missing at startup, but the rename cannot take place.
+    store->onRead = [&] { require(QDir().mkdir(state), "block publication of the staged file"); };
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(QCoro::waitFor(db.loadDeviceIdAsync()) == "another-room" && db.savedNow(accounts)->contains(account)
+                && db.savedNow(PlayOutboxKey)->contains("waiting"),
+            "a failed restore keeps the device, accounts and waiting plays in memory");
+        require(!db.unsavedReason().isEmpty() && !db.commitSetting("theme/accent", "red").result(),
+            "the viewer is warned and changes are refused for the session");
+    }
+    require(store->writes == writes && store->data == recovered, "the failed restore leaves the copy alone");
+    store->onRead = {};
+    require(QDir().rmdir(state), "unblock publication");
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(db.savedNow(accounts)->contains(account) && db.unsavedReason().isEmpty(),
+            "the next start restores the same account to disk");
+        db.setPlaybackActive(true);
+        db.saveSetting("theme/accent", "red");
+        require(db.savedNow("theme/accent") == "red", "a preference is waiting to be copied");
+        alter(state, "DROP TABLE kv");
+        db.flush();
+        require(store->writes == writes && store->data == recovered, "a failed snapshot cannot erase a good copy");
+    }
+    {
+        auto database = QSqlDatabase::addDatabase("QSQLITE", "failed-removal");
+        database.setDatabaseName(":memory:");
+        require(database.open(), "open a database without the settings table");
+        StateCopy copy;
+        copy.store = store;
+        require(!copy.save(database, StateCopy::Save::Removal) && store->data.isEmpty(),
+            "a failed snapshot during removal clears the copy so the viewer cannot return");
+    }
+    QSqlDatabase::removeDatabase("failed-removal");
+
+    require(QFile::remove(state), "start without local state");
+    const auto newer = "S2"_ba + original.mid(2);
+    store->data = newer;
+    for (const auto device : { "first", "second" }) {
+        DatabaseManager db;
+        int notices = 0;
+        QObject::connect(&db, &DatabaseManager::recoveryNotice, &db, [&](const QString&) { ++notices; });
+        db.initialize(cache, store);
+        db.saveDeviceId(device);
+        db.flush();
+        require(db.savedNow("client/deviceId") == device && store->data == newer,
+            "a newer copy survives writes with and without a live database");
+        SpoolTests::waitUntil([&] { return notices == 1; }, "one warning per launch for a newer copy");
+    }
+}
+
+void purgedState(const QString& directory, const std::shared_ptr<StateCopyStore>& store)
+{
+    const auto cache = QDir(directory).filePath("cache.sqlite");
+    const auto accounts = QString(ProviderAccountsKey);
+    const auto key = u"theme/accent"_s;
+    const auto list = uR"({"format":2,"accounts":[{"id":"%1","module":"fixture.native"}]})"_s.arg(account);
+    const auto play = uR"({"%1":[{"itemId":"waiting","played":true}]})"_s.arg(account);
+    const auto empty = uR"({"format":2,"accounts":[]})"_s;
+    const auto fake = std::dynamic_pointer_cast<MemoryCopy>(store);
+    const auto purge = [&] { require(QDir(directory).removeRecursively(), "the cache is emptied"); };
+    const auto remove = [&](DatabaseManager& db) {
+        auto removal = std::make_shared<AccountRemoval>();
+        removal->ids.append(account);
+        require(db.updateSetting(
+                      accounts, [&](const QString&) { return empty; }, removal)
+                    .result(),
+            "a removal commits even when the copy fails");
+    };
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", (directory + "-credentials").toUtf8());
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        db.saveDeviceId("living-room");
+        db.saveSetting(accounts, list);
+        db.saveSetting(key, "blue");
+        db.saveSetting("settingsSync/audioFilterRecovery", "private");
+        db.saveSetting("playback/localQueue", "private");
+        db.saveSetting(PlayOutboxKey, play);
+        db.flush();
+        require(!store->read().isEmpty(), "a copy is published");
+        if (fake) {
+            const int before = fake->writes;
+            db.saveSetting(accounts, list);
+            db.saveSetting(key, "blue");
+            db.flush();
+            require(fake->writes == before, "unchanged data does not rewrite the copy");
+            db.setPlaybackActive(true);
+            db.saveSetting(key, "red");
+            db.saveSetting(accounts, list.chopped(1) + uR"(,"networkProfiles":{"sample":1}})"_s);
+            require(db.savedNow(key) == "red" && fake->writes == before,
+                "network samples do not flush preferences during playback");
+            db.setPlaybackActive(false);
+            db.flush();
+            require(fake->writes == before + 1, "the deferred preference is copied once after playback");
+            db.saveSetting(key, "blue");
+            db.flush();
+        }
+    }
+    const auto original = store->read();
+    purge();
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(QCoro::waitFor(db.loadDeviceIdAsync()) == "living-room" && db.savedNow(key) == "blue"
+                && db.savedNow(accounts)->contains(account) && db.savedNow(PlayOutboxKey)->contains("waiting"),
+            "device, account scope, local preferences and waiting plays survive a purge");
+        require(
+            db.savedNow("settingsSync/audioFilterRecovery")->isEmpty() && db.savedNow("playback/localQueue")->isEmpty(),
+            "secrets and queues never enter the copy");
+        remove(db);
+        const auto removed = store->read();
+        require(removed != original, "removal reaches the copy before its future resolves");
+        db.saveSetting(PlayOutboxKey, play);
+        require(db.savedNow(PlayOutboxKey)->contains("waiting") && store->read() == removed,
+            "a late play for the removed viewer reaches SQLite but stays out of the copy");
+    }
+    require(CredentialStore::save(account, "{}"), "simulate a kill before credential cleanup");
+    purge();
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(!db.savedNow(accounts)->contains(account) && !db.savedNow(PlayOutboxKey)->contains("waiting"),
+            "the removed viewer and their unsent play stay gone");
+        ProviderRegistry registry(&db);
+        QCoro::waitFor(registry.restore());
+        SpoolTests::waitUntil([&] { return CredentialStore::load(account).isEmpty(); },
+            "pending cleanup deletes the last credential on the first restored start");
+    }
+    if (!fake)
+        return;
+    copyFailures(directory, original);
+    for (auto bad : { original.first(original.size() - 1), original + "x", original + QByteArray(256 * 1024, 'x') }) {
+        purge();
+        fake->data = bad;
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(QCoro::waitFor(db.loadDeviceIdAsync()).isEmpty(), "a damaged copy restores no rows");
+    }
+    purge();
+    fake->data = original;
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        db.saveSetting(key, "green");
+        db.flush();
+    }
+    fake->data = original;
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        require(db.savedNow(key) == "green", "a surviving database beats the older copy");
+        fake->failSave = true;
+        remove(db);
+        require(fake->data.isEmpty(), "a failed removal copy is cleared");
+        fake->failSave = false;
+        db.finishAccountRemoval(account, true, true);
+        db.saveSetting(accounts, list);
+        db.flush();
+        fake->failSave = true;
+        fake->failClear = true;
+        remove(db);
+        require(db.savedNow("state/tvCopy") == "stale", "double failure records the need to retry");
+    }
+    fake->failSave = fake->failClear = false;
+    {
+        DatabaseManager db;
+        db.initialize(cache, store);
+        db.flush();
+        require(db.savedNow("state/tvCopy") != "stale", "the next start replaces a stale copy");
+    }
+    purge();
+    DatabaseManager checked;
+    checked.initialize(cache, store);
+    require(QJsonDocument::fromJson(checked.savedNow(accounts)->toUtf8()) == QJsonDocument::fromJson(empty.toUtf8()),
+        "a purge after retry cannot resurrect the removed account");
+}
+
 enum class OlderList { Removal, Save, Recovery };
 
 void newerViewerSurvives(const QString& directory, OlderList scenario)
@@ -1029,7 +1257,7 @@ void twoWindows(const QString& directory)
 
 // Every list a window reads at its start and saves later: what the other
 // window saved in between stays, and what it removed does not come back.
-void windowsShareLists(const QString& directory)
+void windowsShareLists(const QString& directory, const QDir& folder)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
     QStringList lost;
@@ -1169,7 +1397,7 @@ void windowsShareLists(const QString& directory)
         };
         const auto job = [&](const QString& item, const QString& state) {
             return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
-                { "path", QDir(directory).filePath(item) }, { "state", state } };
+                { "path", folder.filePath(item) }, { "state", state } };
         };
         QJsonArray jobs { job("kept", "complete"), job("gone", "failed"), job("done", "downloading") };
         const auto save
@@ -1200,7 +1428,7 @@ void windowsShareLists(const QString& directory)
 
 // One window acts between another's look at a list and its save, or while the
 // other holds it: nothing removed comes back, and nothing newer is undone.
-void windowsTakeTurns(const QString& directory)
+void windowsTakeTurns(const QString& directory, const QDir& folder)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
     QStringList lost;
@@ -1237,22 +1465,21 @@ void windowsTakeTurns(const QString& directory)
         SpoolTests::waitUntil([&] { return CredentialStore::load(viewer).contains("option"); }, "an option is saved");
         expect(CredentialStore::load(viewer).contains("newer"), "2: a sign-in renewed before an option changed");
 
-        // The store holds the newer sign-in, but this window cannot read it.
-        const auto credential = QDir(directory).filePath(
-            "credentials/" + QCryptographicHash::hash(viewer.toUtf8(), QCryptographicHash::Sha256).toHex());
-        const auto stored = read(credential);
-        write(credential, "?");
+        // Corrupt the stored document through the same backend the window
+        // uses. On Apple mobile the sign-in lives in Keychain, not a file.
+        const auto stored = CredentialStore::load(viewer);
+        require(CredentialStore::save(viewer, "?"), "make the saved sign-in unreadable");
         second.registry.restartAccount(viewer, { { "option", false } });
         settled();
-        expect(read(credential) == "?", "2: an unreadable sign-in is not replaced by an old one");
-        write(credential, stored);
+        expect(CredentialStore::load(viewer) == "?", "2: an unreadable sign-in is not replaced by an old one");
+        require(CredentialStore::save(viewer, stored), "restore the saved sign-in");
 
         // Nor can it read who is on the list.
         const auto database = QDir(directory).filePath("state.sqlite");
         alter(database, u"ALTER TABLE kv RENAME TO away"_s);
         second.registry.restartAccount(viewer, { { "option", "unlisted" } });
         settled();
-        expect(!read(credential).contains("unlisted"), "1: without the list of accounts no sign-in is saved");
+        expect(CredentialStore::load(viewer) == stored, "1: without the list of accounts no sign-in is saved");
         alter(database, u"ALTER TABLE away RENAME TO kv"_s);
         second.registry.restartAccount(viewer, { { "option", "listed" } });
         // A save is still in flight. Use the store's reader, which shares the
@@ -1358,7 +1585,9 @@ void windowsTakeTurns(const QString& directory)
         DownloadManager downloads(&hub, directory);
         expect(setAside(directory, "downloads.json").isEmpty(), "7: only the window with the lock sets a list aside");
     }
-    const QString part = QDir(directory).filePath("film.mkv.part");
+    const auto part = folder.filePath("paused.part");
+    const auto failed = folder.filePath("failed.part");
+    const auto watched = folder.filePath("watched");
     const auto rows = [&] {
         QStringList states;
         for (const auto& row : object(QString::fromUtf8(read(list))).value("jobs").toArray())
@@ -1367,26 +1596,28 @@ void windowsTakeTurns(const QString& directory)
     };
     const auto job = [&](const QString& item, const QString& state) {
         return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
-            { "path", QDir(directory).filePath(item) }, { "temporary", state == "complete" ? QString() : part },
-            { "state", state } };
+            { "path", folder.filePath(item) },
+            { "temporary", state == "complete" ? QString() : folder.filePath(item + ".part") }, { "state", state } };
     };
-    write(part, "part");
-    write(QDir(directory).filePath("watched"), "film");
-    write(list,
-        QJsonDocument(
-            QJsonObject { { "version", 2 },
-                { "jobs",
-                    QJsonArray { job("paused", "paused"), job("failed", "failed"), job("watched", "complete") } } })
-            .toJson());
-    {
-        std::optional<DownloadManager> first(std::in_place, &hub, directory);
-        DownloadManager second(&hub, directory);
+    using Storage = DownloadManager::Storage;
+    for (const auto storage : { Storage::Selectable, Storage::Private, Storage::Purgeable }) {
+        write(part, "part");
+        write(failed, "failed");
+        write(watched, "film");
+        const QJsonArray jobs { job("paused", "paused"), job("failed", "failed"), job("watched", "complete") };
+        write(list, QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson());
+        std::optional<DownloadManager> first(std::in_place, &hub, directory, nullptr, nullptr, storage);
+        DownloadManager second(&hub, directory, nullptr, nullptr, storage);
         const auto row
             = [](const DownloadManager& downloads, const QString& item) { return downloads.statusFor(item); };
+        require(row(second, "paused").value("received").toLongLong() == 4
+                && row(second, "failed").value("received").toLongLong() == 6,
+            "the second window finds both partial files");
         {
             FileLock other(list + ".lock");
             require(other.take() == FileLock::State::Mine, "another window saves the list");
             second.remove(row(second, "watched").value("id").toString());
+            expect(!QFile::exists(watched) && row(second, "watched").isEmpty(), "6: removal takes effect here at once");
             expect(rows().size() == 3, "6: no save without the lock");
         }
         SpoolTests::waitForEvent([&] { return rows().size() == 2; }, 8000);
@@ -1399,8 +1630,8 @@ void windowsTakeTurns(const QString& directory)
         second.remove(row(second, "failed").value("id").toString());
         second.cancelAll();
         second.clearFinished();
-        expect(QFile::exists(part) && rows() == QStringList { "paused", "failed" },
-            "4: the other window's partial file and rows stay");
+        expect(QFile::exists(part) && QFile::exists(failed) && rows() == QStringList { "paused", "failed" },
+            "4: the other window's partial files and rows stay");
         first->cancel(paused);
         first.reset();
         SpoolTests::waitForEvent([&] { return row(second, "paused").value("state") == "cancelled"; }, 8000);
@@ -1490,7 +1721,7 @@ void aloneWithLocks(const QString& directory, bool impossible)
     require(read(data.filePath("watch-history.json")).contains("Example Film"), "and what was watched");
 
     SourceHub hub(&window.registry);
-    DownloadManager downloads(&hub, directory);
+    DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
     const auto done = downloads.statusFor("done");
     require(done.value("state") == "complete" && done.value("received").toLongLong() == 5
             && !read(list).contains("downloading"),
@@ -1512,7 +1743,7 @@ void aloneWithLocks(const QString& directory, bool impossible)
         "it can cancel its download");
 }
 
-void downloadNeedsSignIn(const QString& directory)
+void downloadNeedsSignIn(const QString& directory, const QDir& folder)
 {
     const QDir data(directory);
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", data.filePath("credentials").toUtf8());
@@ -1525,10 +1756,10 @@ void downloadNeedsSignIn(const QString& directory)
         QString::fromUtf8(
             QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { saved } } }).toJson()));
     const auto item = SourceHub::scoped(account, "film");
-    const auto part = data.filePath("film.mkv.part");
+    const auto part = folder.filePath("film.mkv.part");
     write(part, "part");
     const QJsonObject job { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
-        { "path", data.filePath("film.mkv") }, { "temporary", part }, { "state", "downloading" } };
+        { "path", folder.filePath("film.mkv") }, { "temporary", part }, { "state", "downloading" } };
     write(data.filePath("downloads.json"),
         QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { job } } }).toJson());
     ProviderRegistry registry(&connection.database);
@@ -1538,6 +1769,7 @@ void downloadNeedsSignIn(const QString& directory)
     DownloadManager downloads(&hub, directory);
     const auto row = [&] { return downloads.statusFor(item); };
     require(row().value("state") == "queued", "a restored download waits for startup");
+    require(row().value("received").toLongLong() == 4, "the restored download finds the partial file");
     QCoro::waitFor(registry.restore());
     require(registry.phase(account) == AccountPhase::NeedsSignIn, "the restored account lacks credentials");
     require(row().value("waiting") == "signIn" && row().value("accountId") == account,
@@ -2395,6 +2627,13 @@ SPOOL_TEST_MAIN("state-files")
     QCoreApplication::setApplicationName("StateFiles");
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root.path());
+    purgedState(directory("purge"), std::make_shared<MemoryCopy>());
+#ifdef Q_OS_TVOS
+    const auto store = tvStateCopy("SpoolStateTest");
+    require(store->write({}), "clear the isolated test default");
+    purgedState(directory("defaults"), store);
+    require(store->write({}) && store->read().isEmpty(), "remove the isolated test default");
+#endif
     newerViewerSurvives(directory("other-removed"), OlderList::Removal);
     newerViewerSurvives(directory("other-saved"), OlderList::Save);
     newerViewerSurvives(directory("recovered"), OlderList::Recovery);
@@ -2421,13 +2660,15 @@ SPOOL_TEST_MAIN("state-files")
     noticeReplaced(directory("delete-notice"), false);
     newListIsNoRemoval(directory("new-list"));
     twoWindows(directory("two-windows"));
-    windowsShareLists(directory("shared-lists"));
+    // Private and purgeable storage resolve file names under the current app data root.
+    const QDir downloadFolder(directory("downloads"));
+    windowsShareLists(directory("shared-lists"), downloadFolder);
     lockRules(directory("locks"));
     aloneWithLocks(directory("old-locks"), false);
     aloneWithLocks(directory("no-locks"), true);
-    downloadNeedsSignIn(directory("needs-sign-in"));
+    downloadNeedsSignIn(directory("needs-sign-in"), downloadFolder);
     oneWindowDownloads(directory("one-window-downloads"));
-    windowsTakeTurns(directory("take-turns"));
+    windowsTakeTurns(directory("take-turns"), downloadFolder);
     waitsForAnotherProcess(directory("another-process"));
     signInDuringRemoval(directory("sign-in-during-removal"));
     removedWhileStarting(directory("removed-while-starting"));
@@ -2438,6 +2679,22 @@ SPOOL_TEST_MAIN("state-files")
     require(database.initialize(QDir(directory(u"empty"_s)).filePath(u"cache.sqlite"_s)), "empty database opens");
     ProviderRegistry registry(&database);
     SourceHub hub(&registry);
+#ifdef Q_OS_TVOS
+    qunsetenv("SPOOL_DATA_HOME");
+    const auto destination = DownloadManager(&hub, directory("tv-downloads")).destination();
+    qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
+    const auto data = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath(u"data"_s);
+    require(destination == QDir(data).filePath(u"downloads"_s), "downloads use the writable tvOS data root");
+    const auto report = Diagnostics::saveSupportReport();
+    require(QFileInfo(report).absolutePath() == data && QFileInfo(report).size() > 0,
+        "diagnostics export writes a report under the writable tvOS data root");
+    QFile::remove(report);
+#elif defined(Q_OS_IOS)
+    const auto report = Diagnostics::saveSupportReport();
+    require(QFileInfo(report).absoluteDir() == QDir::temp() && QFileInfo(report).size() > 0,
+        "the iOS share sheet gets a temporary file");
+    QFile::remove(report);
+#endif
     downloadRules(hub, directory(u"downloads-rules"_s));
     jsonSamples(hub, directory(u"samples"_s));
     return 0;

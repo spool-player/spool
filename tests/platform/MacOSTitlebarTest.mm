@@ -3,6 +3,7 @@
 #include "platform/NativeAppWindow.h"
 
 #include <QGuiApplication>
+#include <QStyleHints>
 
 #import <AppKit/AppKit.h>
 
@@ -17,7 +18,9 @@ SPOOL_TEST_MAIN("macos-titlebar")
 {
     qputenv("QT_QPA_PLATFORM", "cocoa");
     QGuiApplication app(argc, argv);
+    app.styleHints()->setTabFocusBehavior(Qt::TabFocusTextControls);
     Spool::NativeAppWindow window(QStringLiteral("titlebar-test"));
+    require(app.styleHints()->tabFocusBehavior() == Qt::TabFocusAllControls, "keyboard navigation includes buttons");
     window.show();
     app.processEvents();
     NSWindow *native = reinterpret_cast<NSView *>(window.winId()).window;

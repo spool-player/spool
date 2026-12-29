@@ -7,6 +7,7 @@
 #include "../common/TlsTrust.h"
 #include "../common/UserErrorFormatter.h"
 #include "../platform/AndroidDownloadStorage.h"
+#include "../platform/PlatformPaths.h"
 #include "../provider/SourceHub.h"
 #include <QByteArrayView>
 #include <QCryptographicHash>
@@ -94,12 +95,14 @@ bool DownloadManager::mobile()
     return false;
 #endif
 }
-bool DownloadManager::canChooseFolder()
+DownloadManager::Storage DownloadManager::platformStorage()
 {
-#if defined(Q_OS_IOS) || defined(Q_OS_TVOS)
-    return false;
+#if defined(Q_OS_TVOS)
+    return Storage::Purgeable;
+#elif defined(Q_OS_IOS)
+    return Storage::Private;
 #else
-    return true;
+    return Storage::Selectable;
 #endif
 }
 QString DownloadManager::defaultDestination()
@@ -109,14 +112,14 @@ QString DownloadManager::defaultDestination()
         return QDir(configured).filePath(QStringLiteral("downloads"));
     // Mobile application storage requires neither a shared-storage permission
     // nor an expiring document-provider grant. iOS AppData is backup-excluded.
-#if defined(SPOOL_WEBOS) || defined(Q_OS_TVOS)
-    const auto location = QStandardPaths::AppDataLocation;
+#ifdef SPOOL_WEBOS
+    QString root = persistentDataRoot();
 #else
     const auto location = mobile() ? QStandardPaths::AppDataLocation : QStandardPaths::MoviesLocation;
+    QString root = appStorageLocation(location);
 #endif
-    QString root = QStandardPaths::writableLocation(location);
     if (root.isEmpty())
-        root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        root = appStorageLocation(QStandardPaths::AppDataLocation);
     return QDir(root).filePath(mobile() ? QStringLiteral("downloads") : QStringLiteral("Spool"));
 }
 QVariantList DownloadManager::destinationChoices()
@@ -137,11 +140,12 @@ QVariantList DownloadManager::destinationChoices()
 #endif
     return choices;
 }
-DownloadManager::DownloadManager(
-    SourceHub *sources, QString dataRoot, TlsTrustController *trust, QObject *parent, DocumentLookup lookup)
+DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustController *trust, QObject *parent,
+    Storage storage, DocumentLookup lookup)
     : QObject(parent)
     , m_sources(sources)
     , m_dataRoot(std::move(dataRoot))
+    , m_storage(storage)
     , m_transfers(QDir(m_dataRoot).filePath(QStringLiteral("transfers.lock")))
     , m_network(new QNetworkAccessManager(this))
     , m_androidStorage(new AndroidDownloadStorage(this))
@@ -247,11 +251,43 @@ namespace {
         return itemId.section(QLatin1Char(':'), 0, 0);
     }
 
-    // Its folder is there and it is not. An unplugged drive takes the folder too.
-    bool fileIsGone(const QString& path)
+    // Only known local-playable file containers can be committed to the library.
+    static const QSet<QString> containers { QStringLiteral("mkv"), QStringLiteral("mp4"), QStringLiteral("webm"),
+        QStringLiteral("mov"), QStringLiteral("avi"), QStringLiteral("m4v"), QStringLiteral("ts"),
+        QStringLiteral("mpg"), QStringLiteral("mpeg"), QStringLiteral("wmv"), QStringLiteral("mp3"),
+        QStringLiteral("flac"), QStringLiteral("ogg"), QStringLiteral("opus"), QStringLiteral("m4a"),
+        QStringLiteral("wav"), QStringLiteral("aac") };
+
+    // Only a disposable, private cache can lose its list independently of
+    // its files. Keep anything we cannot attribute to an absent job.
+    void removeOrphans(const QDir& data, const StateFile& list)
+    {
+        const QDir folder(data.filePath(QStringLiteral("downloads")));
+        const auto jobs = list.root.value(QStringLiteral("jobs"));
+        if (list.busy
+            || (list.status != StateFile::Status::Missing
+                && (list.status != StateFile::Status::Ready || !jobs.isArray()))
+            || QFileInfo(folder.path()).isSymLink()
+            || !data.entryList({ QStringLiteral("downloads.json.unreadable-*") }, QDir::Files).isEmpty())
+            return;
+        QSet<QString> listed;
+        for (const auto& row : jobs.toArray())
+            listed.insert(row.toObject().value(QStringLiteral("id")).toString());
+        static const QRegularExpression jobName(QStringLiteral(
+            R"(^.+-([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\.([a-z0-9]+)(?:\.part)?$)"));
+        for (const auto& name : folder.entryList(QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDir::Unsorted)) {
+            const auto match = jobName.match(name);
+            if (match.hasMatch() && containers.contains(match.captured(2)) && !listed.contains(match.captured(1)))
+                QFile::remove(folder.filePath(name));
+        }
+    }
+
+    // A removable drive may come back. A purged cache needs a fresh download.
+    bool fileIsGone(const QString& path, DownloadManager::Storage storage)
     {
         const QFileInfo file(path);
-        return !path.startsWith(QStringLiteral("content://")) && !file.exists() && file.dir().exists();
+        return !path.startsWith(QStringLiteral("content://")) && !file.exists()
+            && (storage == DownloadManager::Storage::Purgeable || file.dir().exists());
     }
 }
 
@@ -305,6 +341,7 @@ QVariantList DownloadManager::libraryFiles() const
         const auto job = m_jobs.value(id);
         if (job->state == QStringLiteral("complete") && !job->unavailable)
             files.push_back(QVariantMap { { QStringLiteral("path"), job->path },
+                { QStringLiteral("downloadId"), canChooseFolder() ? QString() : job->id },
                 { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("size"), job->received } });
     }
     m_libraryFilesSnapshot = files;
@@ -352,7 +389,7 @@ void DownloadManager::open(const QString& itemId, const QVariantMap& about)
         if (!job->unavailable)
             continue;
         job->unavailable = !QFile(job->path).open(QIODevice::ReadOnly);
-        job->gone = job->unavailable && fileIsGone(job->path);
+        job->gone = job->unavailable && fileIsGone(job->path, m_storage);
         if (!job->unavailable)
             returned.append(job);
     }
@@ -925,12 +962,6 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         finish(job, tr("Account unavailable. Sign in and try again."), true);
         co_return;
     }
-    // Only known local-playable file containers can be committed to the library.
-    static const QSet<QString> containers { QStringLiteral("mkv"), QStringLiteral("mp4"), QStringLiteral("webm"),
-        QStringLiteral("mov"), QStringLiteral("avi"), QStringLiteral("m4v"), QStringLiteral("ts"),
-        QStringLiteral("mpg"), QStringLiteral("mpeg"), QStringLiteral("wmv"), QStringLiteral("mp3"),
-        QStringLiteral("flac"), QStringLiteral("ogg"), QStringLiteral("opus"), QStringLiteral("m4a"),
-        QStringLiteral("wav"), QStringLiteral("aac") };
     const QString suffix = QFileInfo(plan.url.path()).suffix().toLower();
     if (!containers.contains(plan.container) || suffix == QStringLiteral("m3u8") || suffix == QStringLiteral("mpd")
         || !m_sources->downloadOriginAllowed(job->itemId, plan.url) || !plan.url.userInfo().isEmpty()
@@ -1622,6 +1653,8 @@ namespace {
 
 void DownloadManager::resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs)
 {
+    if (!canChooseFolder())
+        return;
     QList<std::weak_ptr<Job>> targets;
     QStringList paths;
     for (const auto& job : jobs) {
@@ -1658,6 +1691,8 @@ QString DownloadManager::offlineItemId(const QString& id) const
     const auto job = m_jobs.value(id);
     if (!job || job->state != QStringLiteral("complete") || job->unavailable)
         return {};
+    if (!canChooseFolder())
+        return SourceHub::scoped(QStringLiteral("spool-downloads"), job->id);
     // Normally resolved at completion or launch; this covers a play that
     // arrives before that resolve lands, or after the job's path changed.
     if (job->canonicalSource != job->path || job->canonicalPath.isEmpty()) {
@@ -1685,7 +1720,7 @@ QStringList DownloadManager::originItemIds(const QString& offlineItemId) const
 
 void DownloadManager::setDestination(const QUrl& folder)
 {
-    if (!supported() || (!folder.isLocalFile() && !AndroidDownloadStorage::isTree(folder)))
+    if (!canChooseFolder() || !supported() || (!folder.isLocalFile() && !AndroidDownloadStorage::isTree(folder)))
         return;
     if (AndroidDownloadStorage::isTree(folder)) {
         const auto previous = m_destination;
@@ -1906,12 +1941,27 @@ void DownloadManager::restore()
 {
     m_jobs.clear();
     m_order.clear();
-    // Lets go of the list before it looks at the files, on a drive that may be slow.
-    const QJsonObject root = openList().root;
+    QJsonObject root;
+    {
+        const auto list = openList();
+        if (m_owner && m_storage == Storage::Purgeable
+            && m_destination == QDir(m_dataRoot).filePath(QStringLiteral("downloads")))
+            removeOrphans(QDir(m_dataRoot), list);
+        root = list.root;
+    } // Release the list before opening files on a potentially slow drive.
     const QString savedDestination = root.value(QStringLiteral("destination")).toString();
-    if (!savedDestination.isEmpty()
+    if (canChooseFolder() && !savedDestination.isEmpty()
         && (QFileInfo(savedDestination).isAbsolute() || AndroidDownloadStorage::isTree(QUrl(savedDestination))))
         m_destination = savedDestination;
+    // Apple may move the sandbox on update. Resolve private files by name in the current folder.
+    const auto filePath = [this](const QString& path) {
+        if (canChooseFolder())
+            return path;
+        const QString name = QFileInfo(path).fileName();
+        if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral(".."))
+            return QString();
+        return QDir(m_destination).filePath(name);
+    };
     QList<std::shared_ptr<Job>> complete, published;
     QHash<QString, QList<std::shared_ptr<Job>>> documents; // By folder, to list each one once.
     for (const auto& value : root.value(QStringLiteral("jobs")).toArray()) {
@@ -1920,14 +1970,15 @@ void DownloadManager::restore()
         job->id = row.value(QStringLiteral("id")).toString();
         job->itemId = row.value(QStringLiteral("itemId")).toString();
         job->title = row.value(QStringLiteral("title")).toString();
-        job->destination = row.value(QStringLiteral("destination")).toString();
+        if (canChooseFolder())
+            job->destination = row.value(QStringLiteral("destination")).toString();
         if (job->destination.isEmpty())
             job->destination = m_destination;
         job->etag = row.value(QStringLiteral("etag")).toString().toLatin1();
         job->lastModified = row.value(QStringLiteral("lastModified")).toString().toLatin1();
         job->option = row.value(QStringLiteral("option")).toObject().toVariantMap();
-        job->path = row.value(QStringLiteral("path")).toString();
-        job->temporary = row.value(QStringLiteral("temporary")).toString();
+        job->path = filePath(row.value(QStringLiteral("path")).toString());
+        job->temporary = filePath(row.value(QStringLiteral("temporary")).toString());
         job->metadata = row.value(QStringLiteral("metadata")).toObject().toVariantMap();
         job->batch = row.value(QStringLiteral("batch")).toString();
         job->anyNetwork = row.value(QStringLiteral("anyNetwork")).toBool();
@@ -1959,7 +2010,7 @@ void DownloadManager::restore()
             published.push_back(job);
         } else if (job->state == QStringLiteral("complete")) {
             job->unavailable = !QFile(job->path).open(QIODevice::ReadOnly);
-            job->gone = job->unavailable && fileIsGone(job->path);
+            job->gone = job->unavailable && fileIsGone(job->path, m_storage);
             if (!job->unavailable)
                 complete.push_back(job);
         } else if (job->state == QStringLiteral("preparing") || job->state == QStringLiteral("downloading")

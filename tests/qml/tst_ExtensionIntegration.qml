@@ -7,6 +7,7 @@ import "../../qml/pages" as Pages
 import "../../qml/primitives" as Primitives
 import "../../qml/shell" as Shell
 import "../../qml/theme"
+import "SurfaceTestUtils.js" as Utils
 
 TestCase {
     id: testCase
@@ -630,6 +631,7 @@ TestCase {
     function test_aFingerEndsKeyboardMode() {
         Spool.Platform.touchscreen = true
         const shell = openShell(true)
+        Utils.fitToWindow(shell)
         const button = findChild(shell, "shellOpenFiles")
         verify(button && button.visible)
         for (const target of [shell, button, button]) {

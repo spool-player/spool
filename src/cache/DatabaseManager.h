@@ -25,6 +25,7 @@
 namespace Spool {
 
 class DatabaseWorker;
+struct StateCopyStore;
 
 // The durable setting that holds every provider account. A state database
 // that never stored it (nor a legacy profile) never had a sign-in, which is
@@ -70,7 +71,8 @@ public:
     explicit DatabaseManager(QObject *parent = nullptr);
     ~DatabaseManager() override;
 
-    bool initialize(const QString& databasePath);
+    bool initialize(const QString& databasePath, std::shared_ptr<StateCopyStore> copy = {});
+    void setPlaybackActive(bool active);
     QString stateDirectory() const
     {
         return m_stateDirectory;

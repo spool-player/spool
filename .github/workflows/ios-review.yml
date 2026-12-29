@@ -106,6 +106,7 @@ jobs:
             ${{ env.APPLE_MPV_PREFIX }}
             ${{ env.APPLE_BUILD }}/app
           key: ios-app-${{ steps.media.outputs.cache-primary-key }}-${{ steps.apple.outputs.mpv-key }}-${{ steps.apple.outputs.ios-app-key }}
+      - run: bash tools/ci/refresh-checkout.sh
       - name: Build native iOS application
         shell: bash
         env:

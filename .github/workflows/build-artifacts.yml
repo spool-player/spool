@@ -347,6 +347,7 @@ jobs:
             .ccache
           key: linux-sanitizers-${{ runner.arch }}-${{ needs.toolchain.outputs.key_linux_build }}-${{ needs.toolchain.outputs.compiler_week }}
           restore-keys: linux-sanitizers-${{ runner.arch }}-${{ needs.toolchain.outputs.key_linux_build }}-
+      - run: bash tools/ci/refresh-checkout.sh
       - name: Build instrumented production core and unified native tests
         id: sanitizer-build
         env:
@@ -444,6 +445,7 @@ jobs:
             build/linux-release/app
             .ccache
           key: linux-build-${{ runner.arch }}-${{ needs.toolchain.outputs.key_linux_build }}
+      - run: bash tools/ci/refresh-checkout.sh
 
       # The default dev shell has no Qt on purpose (it is the hermetic Qt-source
       # build shell). The native app build needs nixpkgs Qt, so use .#native.
@@ -922,6 +924,7 @@ jobs:
             build/macos/app
             .ccache
           key: macos-build-${{ matrix.arch }}-${{ needs.toolchain.outputs.key_macos_build }}
+      - run: bash tools/ci/refresh-checkout.sh
 
       # Older Nix releases reject the relative path input recorded by newer
       # lock files when the root flake comes from a shallow Git checkout.
@@ -1232,6 +1235,7 @@ jobs:
             build/webos/app
             .ccache
           key: webos-build-${{ steps.webos-deps.outputs.cache-primary-key }}-${{ needs.toolchain.outputs.key_webos_build }}
+      - run: bash tools/ci/refresh-checkout.sh
 
       - name: Build IPK
         env:

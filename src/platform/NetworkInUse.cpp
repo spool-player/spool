@@ -33,14 +33,20 @@ void watchNetworkInUse(QObject *context, std::function<void(bool metered)> chang
     });
     watch();
 }
+#elif defined(Q_OS_DARWIN)
+void watchApplePath(QObject *context, std::function<void(bool)> changed);
+
+void watchNetworkInUse(QObject *context, std::function<void(bool metered)> changed)
+{
+    // The monitor's first answer is asynchronous. Hold restored transfers
+    // until we know that the current network is affordable.
+    watchApplePath(context, changed);
+    changed(true);
+}
 #else
 void watchNetworkInUse(QObject *context, std::function<void(bool metered)> changed)
 {
-#ifdef Q_OS_IOS
-    constexpr bool phone = true;
-#else
     constexpr bool phone = false;
-#endif
     if (!QNetworkInformation::loadDefaultBackend()) {
         qWarning() << "downloads: cannot follow the network";
         changed(mayCostData(QNetworkInformation::TransportMedium::Unknown, false, phone));

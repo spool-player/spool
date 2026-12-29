@@ -963,7 +963,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     preparation->logLevel = m_mpvLogLevel;
     preparation->retiringCore = m_retiringMpv;
     preparation->retiringLimit = m_retiringLimit;
-    preparation->trustBundleDirectory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    preparation->trustBundleDirectory = appStorageLocation(QStandardPaths::AppLocalDataLocation);
     if (m_tlsTrust)
         preparation->rememberedCertificatePems = m_tlsTrust->rememberedCertificatePems();
     preparation->configPolicy = m_mpvConfigPolicy;
@@ -2922,6 +2922,25 @@ void PlayerController::togglePause()
     m_pauseCommandSerial = (m_pauseCommandSerial + 1) & kMpvReplySerialMask;
     m_pauseCommandState.clear();
     mpvCommand({ QByteArrayLiteral("no-osd"), QByteArrayLiteral("cycle"), QByteArrayLiteral("pause") });
+}
+
+void PlayerController::pauseForInterruption()
+{
+    const bool playing = sessionActive() && !pauseRequested();
+    setPaused(true);
+    m_interruptedPause.reset();
+    if (playing)
+        m_interruptedPause.emplace(m_playGeneration, m_pauseCommandSerial);
+}
+
+bool PlayerController::takeInterruptionResume(bool permitted, bool foreground)
+{
+    const auto interrupted = std::exchange(m_interruptedPause, std::nullopt);
+    // Even another Pause while already paused (Siri or route loss) replaces
+    // the interruption's request. A new play or a stop replaces the session.
+    return interrupted && permitted && sessionActive()
+        && *interrupted == std::pair { m_playGeneration, m_pauseCommandSerial }
+    && (foreground || mediaKind() == QStringLiteral("audio"));
 }
 
 void PlayerController::setPaused(bool paused)
