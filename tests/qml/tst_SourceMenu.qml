@@ -79,6 +79,13 @@ TestCase {
         property var bufferingPrompt: ({})
         property real upNextRemainingSeconds: 0
         property string chosenQuality: "Original"
+        property var versions: []
+        function versionRows() {
+            return versions
+        }
+        function selectVersion(id, file, playing, fromStart) {
+            testCase.plays.push([id, file, playing, fromStart])
+        }
         function streamingQualityOptions() {
             return [
                         {
@@ -471,6 +478,48 @@ TestCase {
         press(Qt.Key_Down)
         page.activate()
         compare(plays, [["playItemId", "loft:film", true]])
+    }
+
+    function test_playerVersion() {
+        plays = []
+        app.versions = [
+                    {
+                        "name": "Automatic",
+                        "itemId": "den:film",
+                        "file": "",
+                        "quality": "HD"
+                    },
+                    {
+                        "name": "UHD",
+                        "itemId": "den:film",
+                        "file": "wide",
+                        "selected": true,
+                        "playing": true,
+                        "quality": "4K"
+                    },
+                    {
+                        "name": "HD",
+                        "itemId": "den:film",
+                        "file": "small",
+                        "quality": "1080p"
+                    }
+                ]
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            tryVerify(() => overlay.debugOptions.some(row => row.action === "version"))
+            overlay.openMenu("version")
+            tryVerify(() => overlay.menuOptions.length === 3 && overlay.menuItemSelected(1))
+            compare(overlay.menuDetail(0), "HD")
+            compare(overlay.menuDetail(1), "Playing · 4K")
+            const menu = Utils.find(overlay, item => typeof item.clampEnabled === "function" && item.count === 3)
+            tryCompare(menu, "currentIndex", 1)
+            overlay.routeKey(Qt.Key_Up, "press", false)
+            overlay.activate()
+            compare(plays, [["den:film", "", true, false]])
+        } finally {
+            app.versions = []
+        }
     }
 
     function test_playerHighlightFollowsItsCopyAsEachCopyAnswers() {

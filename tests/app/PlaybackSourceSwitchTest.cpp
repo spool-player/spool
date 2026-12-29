@@ -166,14 +166,18 @@ export function createSource(configuration, host) {
         .concat(mode.text ? [Object.assign({url: configuration.text}, textFile)] : []);
     const episode = (id, listed) => ({id: id, title: id, type: 'Episode', seriesId: 'series', season: 1,
         episode: id === 'episode' ? 1 : 2, runtimeTicks: runtime,
-        variants: listed ? [{id: 'file', streams: listedStreams()}] : []});
+        variants: mode.versions ? [
+            {id: 'large-' + id, label: 'UHD', runtimeTicks: runtime,
+                streams: [{index: 0, type: 'Video', codec: 'hevc', height: 2160, rangeType: 'HDR10'}]},
+            {id: 'small-' + id, label: 'HD', runtimeTicks: mode.otherCut ? '1500000000' : runtime,
+                streams: [{index: 0, type: 'Video', codec: 'h264', height: 1080}].concat(listedStreams())}] : listed ? [{id: 'file', streams: listedStreams()}] : []});
     const converted = args => {
         const audio = mode.deaf ? 1 : args.audioStreamIndex === undefined ? 1 : args.audioStreamIndex;
         const drawn = mode.draws === 'always' || mode.draws && args.subtitleStreamIndex === undefined
             || !mode.deaf && args.subtitleStreamIndex === 3 ? 3 : -1;
         return Object.assign({url: mode.brokenQuality === args.maxBitrate ? 'missing.wav'
                 : mode.original ? 'film-tracks.mka' : configuration.media,
-            playMethod: mode.answer, variantId: 'file', headers: headers,
+            playMethod: mode.answer, variantId: args.variantId || 'file', headers: headers,
             timelineOriginTicks: mode.fromPosition ? String(args.positionTicks) : '0',
             streams: mode.unnamed ? [] : listedStreams()},
             mode.silent || mode.answer === 'DirectPlay' ? {} : {audioStreamIndex: audio, subtitleStreamIndex: drawn});
@@ -209,6 +213,8 @@ export function createSource(configuration, host) {
         resolve(args) {
             log.push({itemId: args.itemId, positionTicks: String(args.positionTicks), variantId: args.variantId,
                 audio: args.audioStreamIndex, subtitle: args.subtitleStreamIndex, bitrate: args.maxBitrate});
+            if (mode.missing && args.variantId.startsWith('large-'))
+                throw new Error('not_found');
             if (failing)
                 throw new Error('source_unavailable');
             if (mode.answer) {
@@ -1395,6 +1401,35 @@ SPOOL_TEST_MAIN("playback-source-switch")
         waitUntil([&] { return !f.player->sessionActive(); }, "re-added account playback stops");
     }
 
+    {
+        Converted c(f);
+        const auto before = f.resolves(f.first).size();
+        c.answer({ { "versions", true }, { "missing", true } });
+        f.opens([&] { c.play(c.episode); }, "a missing first file falls through to the other version");
+        auto log = f.resolves(f.first);
+        require(log.size() == before + 2 && log.last().toMap().value("variantId") == "small-episode",
+            "a missing file is tried only once");
+        c.stop();
+        f.hub->setVideoCodecs({ QStringLiteral("h264") }, true);
+        c.answer({ { "versions", true }, { "otherCut", true } });
+        f.opens([&] { c.play(c.episode); }, "a different cut stays out of automatic selection");
+        require(f.resolves(f.first).last().toMap().value("variantId") == "large-episode", "the first length stays");
+        c.stop();
+        c.answer({ { "versions", true } });
+        f.opens([&] { c.play(c.episode); }, "the supported version plays");
+        require(
+            f.resolves(f.first).last().toMap().value("variantId") == "small-episode", "avoid the unsupported codec");
+        c.settles("the version picker is ready");
+        f.opens([&] { f.app->selectVersion(c.episode, "large-episode", true, false); }, "the selected file plays");
+        c.stop();
+        f.opens([&] { c.play(c.next); }, "the next episode uses the same edition");
+        require(f.resolves(f.first).last().toMap().value("variantId") == "large-episode2", "the series remembers UHD");
+        c.settles("the next version picker is ready");
+        f.opens([&] { f.app->selectVersion(c.next, {}, true, false); }, "Automatic returns to the supported version");
+        require(f.resolves(f.first).last().toMap().value("variantId") == "small-episode2", "Automatic resets the pick");
+        c.stop();
+        f.hub->setVideoCodecs({}, false);
+    }
     choosingTracks(f);
     rememberedTracks(f);
     refusedTracks(f);

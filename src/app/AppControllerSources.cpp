@@ -36,6 +36,89 @@ QStringList AppController::playbackAlternates() const
     return m_provider->alternatesOf(m_activePlaybackItem.id);
 }
 
+QVariantMap AppController::versionInfo(const QString& language) const
+{
+    auto item = m_content->detailItem();
+    int index = m_provider->versions(item).value(0);
+    if (m_player->sessionActive() && item.id == m_activePlaybackItem.id) {
+        for (int i = 0; i < item.mediaSources.size(); ++i)
+            if (item.mediaSources.at(i).id == m_activeMediaSourceId)
+                index = i;
+    }
+    if (!item.mediaSources.isEmpty()) {
+        item.mediaSources = { item.mediaSources.at(index) };
+        const auto runtime = item.mediaSources.constFirst().runtimeTicks;
+        if (runtime > 0)
+            item.runtimeTicks = runtime;
+    }
+    auto info = formatMediaInfo(item, language);
+    info.insert(QStringLiteral("runtimeTicks"), item.runtimeTicks);
+    info.insert(
+        QStringLiteral("sameCut"), SourceRanking::sameRuntime(item.runtimeTicks, m_content->detailItem().runtimeTicks));
+    return info;
+}
+
+QVariantList AppController::versionRows(const QString& itemId, bool playing) const
+{
+    const auto item = playing ? m_activePlaybackItem : m_content->detailItem();
+    if (item.id != itemId || item.mediaSources.size() < 2 || (playing && (!m_player->sessionActive() || inGroup()))
+        || m_provider->onDevice(m_provider->accountOf(item.id)))
+        return {};
+    const int automatic = m_provider->versions(item, true).first();
+    const int picked = m_provider->pickedVersion(item);
+    QVariantList rows;
+    for (int i = -1; i < item.mediaSources.size(); ++i) {
+        const int index = i < 0 ? automatic : i;
+        const auto& file = item.mediaSources.at(index);
+        SourceCandidate facts;
+        SourceRanking::applyDetails(facts, item, index);
+        QString quality = SourceRanking::qualityLabel(facts);
+        if (file.runtimeTicks > 0)
+            quality += QStringLiteral(" · ") + runtimeLabel(file.runtimeTicks);
+        if (!SourceRanking::sameRuntime(item.runtimeTicks, file.runtimeTicks))
+            quality += QStringLiteral(" · ") + tr("Start from beginning");
+        const auto name = file.name.isEmpty() ? tr("Version %1").arg(index + 1) : file.name;
+        rows.append(QVariantMap { { "itemId", item.id }, { "file", i < 0 ? QString() : file.id },
+            { "name", i < 0 ? tr("Automatic") : name },
+            { "quality", i < 0 ? name + QStringLiteral(" · ") + quality : quality }, { "selected", i == picked },
+            { "playing", playing && i >= 0 && file.id == m_activeMediaSourceId } });
+    }
+    return rows;
+}
+
+void AppController::selectVersion(const QString& itemId, const QString& file, bool playing, bool fromStart)
+{
+    auto item = playing ? m_activePlaybackItem : m_content->detailItem();
+    if (item.id != itemId || item.mediaSources.size() < 2 || m_busy
+        || (playing && (!m_player->sessionActive() || inGroup())))
+        return;
+    int picked = -1;
+    if (!file.isEmpty()) {
+        for (int i = 0; i < item.mediaSources.size(); ++i)
+            if (item.mediaSources.at(i).id == file)
+                picked = i;
+        if (picked < 0)
+            return;
+    }
+    m_provider->chooseVersion(item, picked, m_database);
+    emit playbackSourcesChanged();
+    const auto& next = item.mediaSources.at(m_provider->versions(item).first());
+    const bool same = SourceRanking::sameRuntime(item.runtimeTicks, next.runtimeTicks);
+    if (!playing) {
+        playItemId(itemId, fromStart || !same);
+        return;
+    }
+    if (next.id == m_activeMediaSourceId)
+        return;
+    item.resumeTicks = same ? playbackPositionTicks(m_player->positionSeconds()) : 0;
+    continueAttempt(tr("Starting…"));
+    Async::runScoped(
+        this,
+        startPlayback(
+            item, m_player->pauseRequested(), false, PlayStart::Fresh, {}, m_player->selectedTrackPreferences()),
+        []() {}, [this](const std::exception_ptr& error) { startFailed(error); }, "playback version switch");
+}
+
 void AppController::setBufferingPrompt(const QVariantMap& prompt)
 {
     if (m_bufferingPrompt == prompt)

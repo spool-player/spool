@@ -339,6 +339,9 @@ public:
         return m_activePlaybackItem.id;
     }
     QStringList playbackAlternates() const;
+    Q_INVOKABLE QVariantList versionRows(const QString& itemId, bool playing) const;
+    Q_INVOKABLE void selectVersion(const QString& itemId, const QString& file, bool playing, bool fromStart);
+    Q_INVOKABLE QVariantMap versionInfo(const QString& language) const;
     QVariantMap bufferingPrompt() const
     {
         return m_bufferingPrompt;
