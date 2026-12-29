@@ -453,6 +453,13 @@ EOF
     export __EGL_VENDOR_LIBRARY_DIRS="$egl_vendor_dir"
   fi
 fi
+# VA-API takes a search path. VDPAU accepts only one directory.
+export LIBVA_DRIVERS_PATH="${LIBVA_DRIVERS_PATH-/run/opengl-driver/lib/dri:/usr/lib64/dri:/usr/lib/x86_64-linux-gnu/dri:/usr/lib/dri}"
+for dir in /run/opengl-driver/lib /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib; do
+  if [[ ! -v VDPAU_DRIVER_PATH && -d "$dir/vdpau" ]]; then
+    export VDPAU_DRIVER_PATH="$dir/vdpau"
+  fi
+done
 export QT_PLUGIN_PATH="$HERE/usr/plugins"
 export QT_QPA_PLATFORM_PLUGIN_PATH="$HERE/usr/plugins/platforms"
 export QML2_IMPORT_PATH="$HERE/usr/qml"
