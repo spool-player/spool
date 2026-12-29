@@ -29,7 +29,8 @@ public:
     static QLocale formattingLocale(const QLocale& system, const QLocale& texts);
     QString shortTimeFormat() const
     {
-        return QLocale::system().timeFormat(QLocale::ShortFormat);
+        const auto system = QLocale::system();
+        return (system.language() == QLocale::C ? QLocale(m_currentLocale) : system).timeFormat(QLocale::ShortFormat);
     }
     QString currentLocale() const;
     QStringList availableLocales() const;
