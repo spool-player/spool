@@ -91,6 +91,48 @@ class WebosToolingTest(unittest.TestCase):
     def assert_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_package_rejects_unsafe_build_paths_before_running_phases(self):
+        self.executable(self.bin / 'build-webos.sh', 'touch "$CALLS"')
+        layout = 'arm-webos-linux-gnueabi_sdk-buildroot'
+        entry = self.work / 'marked' / ('a' * 24)
+        sdk = entry / 'webos-sdk' / layout
+        sdk.mkdir(parents=True)
+        marker = entry / '.spool-prereq.json'
+        marker.touch()
+        unfinished = self.work / 'cache' / ('b' * 24)
+        unfinished.mkdir(parents=True)
+        (unfinished.parent / '.locks').mkdir()
+        alias = self.work / 'alias'
+        alias.symlink_to(entry)
+        unrelated = self.work / layout
+        unrelated.mkdir()
+        (unrelated / 'keep').touch()
+        env = {'SPOOL_BUILD_IPK_ENTERED_NIX': '1', 'WEBOS_TOOLS_ROOT': str(self.bin),
+               'WEBOS_SDK_ROOT': str(self.work / 'fresh' / layout)}
+        for key, target in [('WEBOS_SDK_ROOT', entry), ('WEBOS_SDK_ROOT', unrelated),
+                            ('WEBOS_STAGE_DIR', alias), ('QCORO_BUILD_DIR', unfinished), ('FFMPEG_BUILD_DIR', sdk),
+                            ('MPV_BUILD', entry), ('MPV_SRC', entry), ('WEBOS_DEBUG_DIR', entry)]:
+            with self.subTest(key=key, target=target):
+                result = self.run_script('build-ipk.sh', env=env | {key: str(target)})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(str(target), result.stderr)
+                self.assertFalse(self.calls_path.exists())
+                self.assertTrue(marker.exists())
+        self.assert_success(self.run_script('build-ipk.sh', env=env))
+        self.assertTrue(self.calls_path.exists())
+        self.executable(sdk / 'bin/arm-webos-linux-gnueabi-gcc', 'exit 0')
+        self.assert_success(self.run_script('build-ipk.sh', env=env | {
+            'WEBOS_SDK_ROOT': str(sdk), 'QT6_PREFIX': str(entry / 'qt'),
+            'SPOOL_WEBOS_DEPENDENCIES_READY': '1'}))
+
+    def test_heaptrack_rejects_shared_build_root(self):
+        (self.work / '.spool-prereq.json').touch()
+        result = self.run_script('tools/webos-native/build-heaptrack.sh',
+                                 env={'HEAPTRACK_BUILD_ROOT': str(self.work), 'SPOOL_PREREQ_CACHE': '0',
+                                      'WEBOS_SDK_ROOT': str(self.work / 'missing')})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('HEAPTRACK_BUILD_ROOT', result.stderr)
+
     def test_help_and_invalid_arguments_have_no_external_side_effects(self):
         scripts = ('build-ipk.sh', 'tools/webos-native/build-webos.sh',
                    'tools/webos-native/build-third-party.sh', 'tools/webos-native/build-curl.sh',

@@ -33,6 +33,7 @@ if [[ -z "${IN_NIX_SHELL:-}" && "${SPOOL_BUILD_IPK_ENTERED_NIX:-0}" != "1" ]]; t
     bash -c 'cd "$1" && shift && exec bash ./build-ipk.sh "$@"' bash "$ROOT" "$@"
 fi
 
+python3 "$ROOT/tools/webos-native/check-build-paths.py" "$PHASE"
 WEBOS_TOOLS_ROOT="${WEBOS_TOOLS_ROOT:-$ROOT/tools/webos-native}"
 if [[ "$PHASE" == "all" ]]; then
   exec "$WEBOS_TOOLS_ROOT/build-webos.sh" all
