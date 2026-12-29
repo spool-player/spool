@@ -13,6 +13,7 @@
 #include <QQuickTextureFactory>
 #include <QSaveFile>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <pulse/pulseaudio.h>
 
 #include <cmath>
@@ -74,6 +75,8 @@ struct PlatformApplicationServices::PlatformData : QObject {
         , player(*hooks.player)
         , queue(*hooks.playQueue)
     {
+        audioRetry.setSingleShot(true);
+        connect(&audioRetry, &QTimer::timeout, this, &PlatformData::listenForAudioRoutes);
         connect(&session, &LinuxMprisMediaSession::playRequested, this, [this] { setPaused(false); });
         connect(&session, &LinuxMprisMediaSession::pauseRequested, this, [this] { setPaused(true); });
         connect(&session, &LinuxMprisMediaSession::playPauseRequested, this,
@@ -113,13 +116,32 @@ struct PlatformApplicationServices::PlatformData : QObject {
 
     ~PlatformData() override
     {
+        closeAudioRoutes();
+        clear();
+    }
+
+    void closeAudioRoutes()
+    {
         if (audioLoop) {
             pa_threaded_mainloop_stop(audioLoop);
             if (audioContext)
                 pa_context_unref(audioContext);
             pa_threaded_mainloop_free(audioLoop);
+            audioLoop = nullptr;
+            audioContext = nullptr;
         }
-        clear();
+    }
+
+    void retryAudioRoutes()
+    {
+        // A failed connect can also deliver a state callback. Always tear
+        // down here on the GUI thread, never from inside PulseAudio.
+        if (audioRetry.isActive())
+            return;
+        closeAudioRoutes();
+        finishAudioRoutes(false);
+        audioRetry.start(audioDelay);
+        audioDelay = qMin(30000, audioDelay * 2);
     }
 
     void listenForAudioRoutes()
@@ -128,15 +150,16 @@ struct PlatformApplicationServices::PlatformData : QObject {
             return;
         audioLoop = pa_threaded_mainloop_new();
         if (!audioLoop)
-            return;
+            return retryAudioRoutes();
         audioContext = pa_context_new(pa_threaded_mainloop_get_api(audioLoop), "Spool");
         if (!audioContext)
-            return;
+            return retryAudioRoutes();
         pa_context_set_state_callback(
             audioContext,
             [](pa_context *context, void *data) {
                 auto *self = static_cast<PlatformData *>(data);
                 if (pa_context_get_state(context) == PA_CONTEXT_READY) {
+                    QMetaObject::invokeMethod(self, [self] { self->audioDelay = 1000; }, Qt::QueuedConnection);
                     pa_context_set_subscribe_callback(
                         context,
                         [](pa_context *, pa_subscription_event_type_t, uint32_t, void *user) {
@@ -150,12 +173,13 @@ struct PlatformApplicationServices::PlatformData : QObject {
                         pa_operation_unref(subscription);
                     self->readAudioRoutes();
                 } else if (!PA_CONTEXT_IS_GOOD(pa_context_get_state(context))) {
-                    self->finishAudioRoutes(false);
+                    QMetaObject::invokeMethod(self, &PlatformData::retryAudioRoutes, Qt::QueuedConnection);
                 }
             },
             this);
-        if (pa_context_connect(audioContext, nullptr, PA_CONTEXT_NOAUTOSPAWN, nullptr) >= 0)
-            pa_threaded_mainloop_start(audioLoop);
+        if (pa_context_connect(audioContext, nullptr, PA_CONTEXT_NOAUTOSPAWN, nullptr) < 0
+            || pa_threaded_mainloop_start(audioLoop) < 0)
+            retryAudioRoutes();
     }
 
     void readAudioRoutes()
@@ -208,7 +232,8 @@ struct PlatformApplicationServices::PlatformData : QObject {
         auto description = std::exchange(defaultAudioDescription, {});
         auto layouts = std::exchange(audioRouteLayouts, {});
         audioRouteQueryPending = false;
-        if (std::exchange(audioRouteQueryAgain, false) && pa_context_get_state(audioContext) == PA_CONTEXT_READY) {
+        if (std::exchange(audioRouteQueryAgain, false) && audioContext
+            && pa_context_get_state(audioContext) == PA_CONTEXT_READY) {
             readAudioRoutes();
             if (success)
                 return; // A route changed during enumeration. Publish the new snapshot instead.
@@ -351,6 +376,8 @@ struct PlatformApplicationServices::PlatformData : QObject {
     PlayerController& player;
     PlayQueueController& queue;
     LinuxMprisMediaSession session;
+    QTimer audioRetry;
+    int audioDelay = 1000;
     pa_threaded_mainloop *audioLoop = nullptr;
     pa_context *audioContext = nullptr;
     bool audioRouteQueryPending = false;

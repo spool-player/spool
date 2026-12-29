@@ -2,12 +2,20 @@
 #include "platform/PlatformStartup.h"
 #include "player/RenderTargetProfile.h"
 
+#include "app/RouterController.h"
 #include "platform/CredentialStore.h"
+#include "platform/NativeAppWindow.h"
+#include "platform/PlatformApplicationServices.h"
+#include "player/PlayQueueController.h"
+#include "player/PlayerController.h"
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDBusConnectionInterface>
+#include <QGuiApplication>
 #include <QSocketNotifier>
+#include <QTest>
 #include <QThreadPool>
+#include <QWindow>
 
 using namespace Spool;
 
@@ -16,6 +24,27 @@ int main(int argc, char **argv)
     if (argc != 2)
         return 2;
     const QByteArray test(argv[1]);
+    if (test == "audio") {
+        QGuiApplication app(argc, argv);
+        NativeAppWindow window(QStringLiteral("test"));
+        PlayerController player(&window, nullptr, nullptr, {});
+        PlayQueueController queue(nullptr);
+        ApplicationHooks hooks;
+        hooks.player = &player;
+        hooks.playQueue = &queue;
+        RouterController router;
+        PlatformApplicationServices services(app, window, hooks, router);
+        services.start();
+        for (auto name : { "first", "", "second" }) {
+            const auto output
+                = *name ? AudioFilters::outputKey(QStringLiteral("pulse/") + QLatin1String(name)) : QString();
+            if (!QTest::qWaitFor([&] { return player.audioFilterOutput() == output; }, 15000))
+                return 1;
+            puts("ready");
+            fflush(stdout);
+        }
+        return 0;
+    }
     if (test == "credentials" || test == "dismiss" || test == "slow" || test == "shutdown") {
         QCoreApplication app(argc, argv);
         auto *bus = QDBusConnection::sessionBus().interface();
