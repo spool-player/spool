@@ -1,11 +1,12 @@
 #pragma once
 
+#include "common/PrivateFile.h"
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QMutex>
-#include <QSaveFile>
 #include <QString>
 
 namespace Spool::CredentialStore::FileBackend {
@@ -40,7 +41,8 @@ inline QString load(const QString& profileId)
     return QString::fromUtf8(file.readAll());
 }
 
-inline bool saveToPath(const QString& credentialPath, const QString& token)
+inline bool saveToPath(const QString& credentialPath, const QString& token,
+    const std::function<bool(QSaveFile&)>& commit = &QSaveFile::commit)
 {
     const QMutexLocker lock(&fileMutex);
     QDir directory = QFileInfo(credentialPath).dir();
@@ -49,11 +51,7 @@ inline bool saveToPath(const QString& credentialPath, const QString& token)
     if (!QFile::setPermissions(
             directory.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
         return false;
-    QSaveFile file(credentialPath);
-    if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
-        return false;
-    const QByteArray bytes = token.toUtf8();
-    return file.write(bytes) == bytes.size() && file.commit();
+    return savePrivateFile(credentialPath, token.toUtf8(), commit);
 }
 
 inline bool save(const QString& profileId, const QString& token)

@@ -9,6 +9,7 @@
 #include "app/SettingsSyncController.h"
 #include "common/AsyncTask.h"
 #include "common/FileLock.h"
+#include "common/PrivateFile.h"
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformPaths.h"
 #include "provider/SourceHub.h"
@@ -292,13 +293,6 @@ bool LocalCommandServer::startInternal(const QString& requestedInstance, int tcp
     }
     m_token = QUuid::createUuid().toString(QUuid::Id128) + QUuid::createUuid().toString(QUuid::Id128);
     m_descriptorPath = QDir(directory).filePath(m_instance + QStringLiteral(".json"));
-    QSaveFile descriptor(m_descriptorPath);
-    if (!descriptor.open(QIODevice::WriteOnly)
-        || !descriptor.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
-        *error = QStringLiteral("Cannot create a private discovery file");
-        stop();
-        return false;
-    }
     QJsonObject data { { QStringLiteral("instance"), m_instance }, { QStringLiteral("endpoint"), endpoint },
         { QStringLiteral("token"), m_token }, { QStringLiteral("pid"), QCoreApplication::applicationPid() },
         { QStringLiteral("dataDirectory"), LocalControl::dataDirectoryKey(persistentDataRoot()) } };
@@ -308,7 +302,7 @@ bool LocalCommandServer::startInternal(const QString& requestedInstance, int tcp
         data.insert(QStringLiteral("port"), m_tcpServer.serverPort());
     }
     const QByteArray bytes = QJsonDocument(data).toJson(QJsonDocument::Compact);
-    if (descriptor.write(bytes) != bytes.size() || !descriptor.commit()) {
+    if (!savePrivateFile(m_descriptorPath, bytes)) {
         *error = QStringLiteral("Cannot publish instance discovery");
         stop();
         return false;
