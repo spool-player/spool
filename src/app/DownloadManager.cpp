@@ -2928,7 +2928,19 @@ QCoro::Task<void> DownloadManager::selectFolder(QString path)
         const auto previousMounts = m_mounts;
         if (!mobile() && !drive.mountPoint.isEmpty())
             m_mounts.insert(m_destination, drive.mountPoint);
+        QList<std::shared_ptr<Job>> redirected;
+        if (m_destination != path) {
+            for (const auto& id : std::as_const(m_queue)) {
+                const auto job = m_jobs.value(id);
+                if (job && job->destination == path) {
+                    redirected.append(job);
+                    job->destination = m_destination;
+                }
+            }
+        }
         if (!persist()) {
+            for (const auto& job : redirected)
+                job->destination = path;
             m_mounts = previousMounts;
             m_destination = previous;
         } else {

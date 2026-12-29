@@ -896,6 +896,22 @@ export function createSource(config, sourceHost) {
     }
 #endif
 
+#ifdef Q_OS_WIN
+    {
+        const auto folder = root.filePath("MixedCase");
+        require(QDir().mkdir(folder), "create mixed case folder");
+        DownloadManager manager(
+            &hub, root.filePath("case-ledger"), nullptr, nullptr, DownloadManager::Storage::Selectable);
+        manager.setDestination(QUrl::fromLocalFile(root.filePath("mixedcase")));
+        const auto item = hub.scoped(account, "during-selection");
+        manager.start(item, hub.downloadOptions(item).front().toMap());
+        waitUntil(
+            [&] { return manager.statusFor(item).value("state") == "complete"; }, "transfer started during selection");
+        const auto files = manager.libraryFiles();
+        require(files.size() == 1 && readFile(files.front().toMap().value("path").toString()) == media,
+            "a normalized folder still receives the complete file");
+    }
+#endif
     if (!DownloadManager::mobile()) {
         static QString mount;
         static int disk;
