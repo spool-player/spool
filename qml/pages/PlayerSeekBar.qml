@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
@@ -59,7 +60,7 @@ Item {
         const remainingSeconds = Math.max(0, overlay.player.durationSeconds - overlay.positionSeconds())
         const playbackSpeed = Math.max(0.01, overlay.chosenSpeed)
         const endTime = new Date(Date.now() + remainingSeconds / playbackSpeed * 1000)
-        return qsTr("Ends at %1").arg(endTime.toLocaleTimeString(Qt.locale(), Locale.ShortFormat))
+        return qsTr("Ends at %1").arg(endTime.toLocaleTimeString(Qt.locale(), I18n.shortTimeFormat))
     }
 
     Layout.fillWidth: true

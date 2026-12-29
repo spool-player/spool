@@ -1,4 +1,5 @@
 import QtQuick
+import Spool
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
@@ -27,7 +28,7 @@ Item {
     }
 
     function clockTime(ms) {
-        return ms > 0 ? new Date(ms).toLocaleTimeString(Qt.locale(), Locale.ShortFormat) : ""
+        return ms > 0 ? new Date(ms).toLocaleTimeString(Qt.locale(), I18n.shortTimeFormat) : ""
     }
 
     visible: live && (controlsVisible || hideTimer.running || number.length > 0)

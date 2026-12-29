@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
@@ -79,7 +80,7 @@ FocusScope {
     }
 
     function clockTime(ms) {
-        return new Date(ms).toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
+        return new Date(ms).toLocaleTimeString(Qt.locale(), I18n.shortTimeFormat)
     }
 
     // Move by calendar day, including on a clock change.

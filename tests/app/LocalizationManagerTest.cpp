@@ -170,6 +170,8 @@ void localeTagsNormalize()
         manager.setLocale(QStringLiteral("en-GB"));
         manager.setLocale(QString::fromLatin1(row.input));
         const QString expected = QString::fromLatin1(row.expected);
+        require(manager.shortTimeFormat() == QLocale::system().timeFormat(QLocale::ShortFormat),
+            "the guide and player use the system clock pattern independently of the catalog");
         require(manager.currentLocale() == expected, "locale tag did not resolve to a supported canonical tag");
         require(manager.bcp47Locale() == expected, "protocol locale differs from the selected locale");
         require(!manager.useSystemLocale(), "explicit locale selection retained system mode");
