@@ -3,6 +3,7 @@
 #include "TestWait.h"
 #include "app/AppController.h"
 #include "cache/DatabaseManager.h"
+#include "models/MovieGridModel.h"
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformCapabilities.h"
 #include "player/PlayerController.h"
@@ -147,6 +148,7 @@ export function createSource(configuration, host) {
     let transfer = {};
     let runtime = '1000000000';
     let failing = false;
+    let detailCount = 0;
     let detailsWait = false;
     const waitingDetails = [];
     let headers = {};
@@ -203,6 +205,7 @@ export function createSource(configuration, host) {
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
         search() { return {items: [film()], exhausted: true}; },
         details(args) {
+            ++detailCount;
             const item = args.itemId.startsWith('episode') ? episode(args.itemId, !mode.bare) : film();
             return detailsWait ? new Promise(done => waitingDetails.push(() => done({item: item}))) : {item: item};
         },
@@ -239,7 +242,7 @@ export function createSource(configuration, host) {
                 streams: [{index: 0, type: 'Audio', codec: 'pcm_s16le', default: true}]};
         },
         report() { return {}; },
-        stats() { return {log: log}; }
+        stats() { return {log: log, detailCount: detailCount}; }
     };
 }
 )JS");
@@ -1132,6 +1135,47 @@ void remoteChoiceBeforeLoading(Fixture& f)
     require(f.player->selectedAudioIndex() == kFrench, "and plays");
 }
 
+// Count host operations from a row. The film's credits lookup is independent
+// of version selection, and already happened when the page supplied the cast.
+void startRequests(Fixture& f)
+{
+    Converted c(f);
+    auto *provider = static_cast<PortableProvider *>(f.hub->source(f.first));
+    const auto flags = provider->capabilities();
+    const auto stats = [&] { return QCoro::waitFor(f.hub->call(f.first, "stats")); };
+    const auto play = [&](const QString& type, bool listed, bool credits, int details) {
+        MovieItem row;
+        row.id = f.hub->scoped(f.first, type == "Episode" ? "episode" : "a");
+        row.itemType = type;
+        row.title = type;
+        if (credits)
+            row.people.append(PersonItem {});
+        if (listed) {
+            MediaSourceInfo file;
+            file.id = "file";
+            row.mediaSources.append(file);
+        }
+        MovieGridModel model { nullptr };
+        model.setMovies({ row });
+        const auto before = stats();
+        f.opens([&] { f.app->playFromModel(&model, 0, false); }, "play a row");
+        const auto after = stats();
+        require(after.value("detailCount").toInt() - before.value("detailCount").toInt() == details
+                && after.value("log").toList().size() == before.value("log").toList().size() + 1,
+            "one resolve and only the expected details request");
+        c.stop();
+    };
+    play("Movie", false, false, 1);
+    play("Episode", false, false, 0);
+    provider->setCapabilities(flags | Provider::StreamQuality);
+    play("Movie", false, false, 1);
+    play("Movie", true, true, 0);
+    play("Episode", true, false, 0);
+    play("Audio", false, false, 0);
+    play("Trailer", false, false, 0);
+    provider->setCapabilities(flags);
+}
+
 void fileChoices(Fixture& f)
 {
     Converted c(f);
@@ -1515,6 +1559,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
         waitUntil([&] { return !f.player->sessionActive(); }, "re-added account playback stops");
     }
 
+    startRequests(f);
     fileChoices(f);
     choosingTracks(f);
     rememberedTracks(f);
