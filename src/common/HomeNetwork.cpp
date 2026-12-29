@@ -86,7 +86,7 @@ bool localHost(const QUrl& url)
     return address.setAddress(host) && localAddress(address);
 }
 
-static bool environmentProxy(const QUrl& url)
+bool environmentProxy(const QUrl& url)
 {
     // Leave curl in charge of explicit environment settings, including no_proxy.
     const bool https = url.scheme() == QLatin1String("https");

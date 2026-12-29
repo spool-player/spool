@@ -25,6 +25,7 @@ enum class Place { Elsewhere, Home, Unknown };
 QFuture<Place> locate(const QUrl& url);
 // PAC rules can depend on the whole URL. The player and the home-network
 // check share the answer, including while the system is still finding it.
+bool environmentProxy(const QUrl& url);
 void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetworkProxy)> found);
 void networkChanged();
 

@@ -47,6 +47,8 @@
 #include <QScopeGuard>
 #include <QSemaphore>
 #include <QSettings>
+#include <QSslKey>
+#include <QSslServer>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTcpServer>
@@ -2451,6 +2453,27 @@ void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
     session.url = QStringLiteral("http://127.0.0.1:%1/direct.wav").arg(proxy.server.serverPort());
     plays("a bypassed local file plays directly");
     require(routes->queries == 2, "the new network was queried once and explicit proxies bypassed it");
+}
+
+void untrustedFilm(const QString& directory, NativeAppWindow& window)
+{
+    QFile cert(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem"));
+    QFile key(SpoolTests::fixturePath("tests/fixtures/tls-test-key.pem"));
+    require(cert.open(QIODevice::ReadOnly) && key.open(QIODevice::ReadOnly), "the TLS fixture opens");
+    QSslServer server;
+    auto config = QSslConfiguration::defaultConfiguration();
+    config.setLocalCertificate(QSslCertificate(cert.readAll()));
+    config.setPrivateKey(QSslKey(key.readAll(), QSsl::Rsa));
+    server.setSslConfiguration(config);
+    require(server.listen(QHostAddress::LocalHost), "the untrusted media server listens");
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    auto session = audioSession(directory, QStringLiteral("untrusted"), 10);
+    session.url = QStringLiteral("https://127.0.0.1:%1/film.wav").arg(server.serverPort());
+    player.play(session);
+    waitUntil([&] { return !player.sessionActive(); }, "an untrusted film stops");
+    require(player.errorText().contains(QStringLiteral("certificate")) && !server.hasPendingConnections(),
+        "a failed certificate check is explained and never bypassed");
 }
 
 // Cases A, B, C and every "never" with real libmpv and a local HTTP server,
@@ -5665,6 +5688,7 @@ SPOOL_TEST_MAIN("player-controller")
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
     systemProxyForFilm(directory.path(), window);
+    untrustedFilm(directory.path(), window);
     PlayerControllerTestAccess::interruptedAudio(window);
     PlayerControllerTestAccess::androidVideoFocus(window);
     RecordingSource interrupted;

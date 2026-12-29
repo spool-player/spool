@@ -40,6 +40,7 @@ extern "C" {
 #include <QSGRendererInterface>
 #include <QScopeGuard>
 #include <QSet>
+#include <QSslSocket>
 #include <QStandardPaths>
 #include <QThread>
 #include <QThreadPool>
@@ -2144,7 +2145,8 @@ void PlayerController::playSession(
 {
     const quint64 generation = ++m_playGeneration;
     m_liveStreamReleased = false;
-    m_systemProxy = false;
+    m_systemProxy = QNetworkProxy::NoProxy;
+    m_checkedCertificate = false;
     // Run any PAC script alongside core and surface preparation.
     if (isHttpUrl(session.url) && !usesUserMpvConfig())
         HomeNetwork::playbackProxy(QUrl(session.url), this, [](const QNetworkProxy&) { });
@@ -2571,7 +2573,7 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
                 if (!command.last().isEmpty())
                     command.last() += ',';
                 command.last() += "http-proxy=" + endpoint.toEncoded();
-                m_systemProxy = true;
+                m_systemProxy = proxy;
             }
             submit(std::move(command));
         });
@@ -2625,6 +2627,41 @@ void PlayerController::submitTransportLoad(quint64 serial)
 void PlayerController::failTransportLoad(bool configuration)
 {
     failLoad(configuration ? tr("libmpv rejected the streaming policy.") : tr("libmpv rejected the playback URL."));
+}
+
+void PlayerController::checkPlaybackCertificate()
+{
+    const auto failure = tr("The media server’s certificate could not be verified.");
+    const QUrl url(m_session.url);
+    // Schannel can obtain a root Windows trusts on demand. Curl's OpenSSL
+    // backend only sees the roots already installed when it builds its store.
+    // Never open a separate connection around a proxy only the player knows.
+    if (m_checkedCertificate || url.scheme() != QLatin1String("https") || !m_sessionTrustCertificate.isNull()
+        || (m_adoptedMpvMetadata && m_adoptedMpvMetadata->explicitProxy) || HomeNetwork::environmentProxy(url)
+        || QSslSocket::activeBackend() != QLatin1String("schannel"))
+        return failLoad(failure);
+    m_checkedCertificate = true;
+    const auto generation = m_playGeneration;
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, failure] {
+        watcher->deleteLater();
+        if (generation != m_playGeneration || !m_sessionActive)
+            return;
+        if (!watcher->result())
+            return failLoad(failure);
+        // A new core imports the updated store. Its own verification still
+        // has to succeed, including the server name, before the film opens.
+        teardownMpv(MpvCore::Retirement::Replace);
+        if (generation == m_playGeneration && m_sessionActive)
+            finishPlaySession(m_session, pauseRequested(), generation);
+    });
+    watcher->setFuture(Async::background([url, proxy = m_systemProxy] {
+        QSslSocket socket;
+        socket.setProxy(proxy);
+        socket.setPeerVerifyMode(QSslSocket::VerifyPeer);
+        socket.connectToHostEncrypted(url.host(), url.port(443));
+        return socket.waitForEncrypted(10000);
+    }));
 }
 
 void PlayerController::failLoad(const QString& message)
@@ -5046,6 +5083,7 @@ void PlayerController::handleMpvEvent(
     }
     case MPV_EVENT_START_FILE: {
         m_filterFailureLogged = false;
+        m_certificateFailureLogged = false;
         const auto *start = static_cast<mpv_event_start_file *>(event->data);
         const qint64 entryId = start ? start->playlist_entry_id : -1;
         postMpvEvent(generation, [this, entryId] {
@@ -5841,7 +5879,7 @@ void PlayerController::handleMpvEvent(
         const int endFileError = endFile ? endFile->error : 0;
         const qint64 entryId = endFile ? endFile->playlist_entry_id : -1;
         std::optional<quint64> playlistHook;
-        if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && handle) {
+        if ((endFileError == MPV_ERROR_NOTHING_TO_PLAY || endFileError == MPV_ERROR_LOADING_FAILED) && handle) {
             // mpv gives END_FILE priority over buffered log messages. Drain
             // the startup error before deciding whether this end is final.
             // The next wait invalidates event and its data.
@@ -5859,7 +5897,8 @@ void PlayerController::handleMpvEvent(
         // The hook may have been drained above or may arrive on a later wait.
         // Only a possible filter retry needs to run behind the queued END_FILE.
         m_deferPlaylistHook = endFileError == MPV_ERROR_NOTHING_TO_PLAY && m_filterFailureLogged;
-        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId]() {
+        const bool certificateFailed = m_certificateFailureLogged && endFileError == MPV_ERROR_LOADING_FAILED;
+        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId, certificateFailed]() {
             const bool rejectedAtStartup = std::exchange(m_restoreAudioTrackAfterFilterFailure, false);
             if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && rejectedAtStartup && m_audioFilterRetryEntry != entryId) {
                 // Reuse the entry and core, including the original start,
@@ -5912,6 +5951,8 @@ void PlayerController::handleMpvEvent(
                 emit playbackStateChanged();
                 return;
             }
+            if (certificateFailed && !m_fileLoaded)
+                return checkPlaybackCertificate();
             m_mpvLifecycle.cancelFileLoad();
             const double positionSeconds = m_positionTracker.position();
             const double durationSeconds = m_positionTracker.duration();
@@ -5932,7 +5973,7 @@ void PlayerController::handleMpvEvent(
                 m_errorText = endFileError == MPV_ERROR_LOADING_FAILED && !live && isHttpUrl(m_session.url)
                     ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
                     : tr("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(endFileError)));
-                if (m_systemProxy && endFileError == MPV_ERROR_LOADING_FAILED)
+                if (m_systemProxy.type() != QNetworkProxy::NoProxy && endFileError == MPV_ERROR_LOADING_FAILED)
                     m_errorText
                         = tr("The film could not open through the system proxy. Check whether it requires a password.");
                 // Which stream mpv could not open is the first thing anyone
@@ -5976,6 +6017,8 @@ void PlayerController::handleMpvEvent(
         QByteArray text = QByteArray(message->text).trimmed();
         if (text.isEmpty())
             break;
+        if (text.startsWith("TLS certificate verification failed.") && qstrcmp(message->prefix, "curl") == 0)
+            m_certificateFailureLogged = true;
         text = withoutHeaders(std::move(text), headers);
         if (static_cast<int>(message->log_level) <= m_mpvLogLevelRank.load(std::memory_order_relaxed))
             qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();

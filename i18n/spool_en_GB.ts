@@ -794,6 +794,10 @@
 <context>
     <name>Spool::PlayerController</name>
     <message>
+        <source>The media server’s certificate could not be verified.</source>
+        <translation>The media server’s certificate could not be verified.</translation>
+    </message>
+    <message>
         <source>Playback needs an HTTP proxy that does not require a password.</source>
         <translation>Playback needs an HTTP proxy that does not require a password.</translation>
     </message>

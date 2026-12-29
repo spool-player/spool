@@ -22,6 +22,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QMargins>
+#include <QNetworkProxy>
 #include <QObject>
 #include <QPointer>
 #include <QSemaphore>
@@ -813,6 +814,7 @@ private:
     quint64 m_mpvEventGeneration = 0;
     // Owned by the mpv event thread, from START_FILE through the end hook.
     bool m_filterFailureLogged = false;
+    bool m_certificateFailureLogged = false;
     bool m_deferPlaylistHook = false;
     quint64 m_playGeneration = 0;
     mpv_handle *m_idleMpvHandle = nullptr;
@@ -849,7 +851,9 @@ private:
     QVariantMap m_transportCapabilities;
     QVariantMap m_streamingPerformanceMetrics;
     QUrl m_networkOrigin;
-    bool m_systemProxy = false;
+    QNetworkProxy m_systemProxy { QNetworkProxy::NoProxy };
+    bool m_checkedCertificate = false;
+    void checkPlaybackCertificate();
     QByteArray m_sessionRequestHeaders;
     QByteArray m_appliedRequestHeaders;
     QVariantMap m_sessionNetworkProfile;
