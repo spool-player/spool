@@ -676,8 +676,9 @@ int supervise(QCoreApplication& app)
     };
     // Traditional selectors spend much of their time waiting for playback,
     // timers and I/O. Twelve children keep four cores busy without a long tail.
+    // Not on Windows: beside so many, a slow runner spoils the measured speeds.
     int defaultWorkers = 4;
-#if defined(SPOOL_TEST_RUNNER) && (defined(Q_OS_LINUX) || defined(Q_OS_WIN))
+#if defined(SPOOL_TEST_RUNNER) && defined(Q_OS_LINUX)
     if (QThread::idealThreadCount() >= 4)
         defaultWorkers = 12;
 #endif

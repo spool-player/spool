@@ -52,7 +52,7 @@ namespace {
 using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    SpoolTests::waitForCondition(condition, 10000);
+    SpoolTests::waitForCondition(condition);
     require(condition(), message);
 }
 QStringList downloadFiles(const QString& root, const QStringList& filter = {})

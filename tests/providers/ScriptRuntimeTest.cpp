@@ -459,9 +459,13 @@ SPOOL_TEST_MAIN("script-runtime")
                             socket->write(headers + "Connection: close\r\n\r\n");
                             auto *tick = new QTimer(socket);
                             tick->setTimerType(Qt::PreciseTimer);
+                            QElapsedTimer sent;
+                            sent.start();
                             QObject::connect(tick, &QTimer::timeout, socket,
-                                [socket, tick, link, lane, &speedActive, left = bytes]() mutable {
-                                    const int share = std::min(lane * 2500, link * 2500 / std::max(1, speedActive));
+                                [socket, tick, link, lane, &speedActive, sent, left = bytes]() mutable {
+                                    // By the time that passed: a late tick on a busy machine is no slower link.
+                                    const int time = 125 * int(sent.restart());
+                                    const int share = std::min(lane * time, link * time / std::max(1, speedActive));
                                     const int chunk = std::min(left, share);
                                     socket->write(QByteArray(chunk, 'm'));
                                     left -= chunk;
