@@ -150,6 +150,32 @@ SPOOL_TEST_MAIN("playback-track-parser")
         prefs.mode = "Always";
         prefs.language = "eng";
         require(state.automaticSubtitleTarget(prefs) == 2, "Always prefers the ordinary subtitle too");
+        marked.subtitlePreferences[1].forced = false;
+        marked.subtitlePreferences[2] = { "lang:fr", 1 };
+        state.applyParsedTracks(marked);
+        prefs.language.clear();
+        require(!state.markedSubtitleTarget({}) && state.automaticSubtitleTarget(prefs) == 1,
+            "an ordinary subtitle in another language cannot displace the one shown");
+        marked.subtitlePreferences[2] = { "lang:en", 1, true };
+        state.applyParsedTracks(marked);
+        require(!state.markedSubtitleTarget("eng") && state.automaticSubtitleTarget(prefs) == 1,
+            "forced lines cannot displace full subtitles");
+        marked.subtitlePreferences[1] = { "lang:ar", 1 };
+        marked.subtitlePreferences[2].forced = false;
+        marked.selectedSubtitleIndex = 0;
+        marked.markedSubtitles = { 2 };
+        state.applyParsedTracks(marked);
+        require(state.automaticSubtitleTarget(prefs) == 2, "Always starts with the source mark");
+        marked.selectedSubtitleIndex = 1;
+        marked.markedSubtitles = { 1 };
+        prefs.language = "eng";
+        marked.subtitlePreferences[1] = { {}, -1 };
+        marked.subtitlePreferences[2] = { "lang:en", 1 };
+        marked.subtitleFiles[1] = "Film.srt";
+        state.applyParsedTracks(marked);
+        require(!state.automaticSubtitleTarget(prefs), "an untagged subtitle file stays selected");
+        marked.subtitleFiles[1].clear();
+        marked.subtitlePreferences[1] = { "lang:en", 1, false, {}, Spool::SeriesTrackPreference::HearingImpaired };
         marked.subtitlePreferences.removeLast();
         marked.subtitleIds.removeLast();
         state.applyParsedTracks(marked);
@@ -201,6 +227,14 @@ SPOOL_TEST_MAIN("playback-track-parser")
             audioValues[3] = stringNode(title);
             check(PlaybackTrackParser::parseTracks(&tracksNode));
         }
+        audioKeys[6] = const_cast<char *>("default");
+        audioValues[3] = stringNode("English commentary");
+        require(!PlaybackTrackParser::parseTracks(&tracksNode).audioPreferences.first().roles,
+            "the file default can be sports commentary");
+        audioKeys[6] = const_cast<char *>("selected");
+        audioValues[3] = stringNode("No commentary");
+        require(!PlaybackTrackParser::parseTracks(&tracksNode).audioPreferences.first().roles,
+            "no commentary means ordinary sound");
         audioValues[3] = stringNode("Main");
         prefs.audioLanguage = "nno";
         auto norwegian = tracks;

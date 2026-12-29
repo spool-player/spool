@@ -71,6 +71,7 @@ void PlaybackTrackState::resetForPlayback(
     m_subtitleIds = { -1 };
     m_subtitleStreams = { -1 };
     m_markedSubtitles.clear();
+    m_subtitleFiles.clear();
     m_picture = {};
     m_shownSubtitle.reset();
     m_secondarySubtitleIndex = 0;
@@ -115,14 +116,22 @@ std::optional<int> PlaybackTrackState::takeRememberedTrackTarget(TrackKind kind)
 int PlaybackTrackState::preferredSubtitle(const QString& key, std::optional<bool> forced, bool marked) const
 {
     const int shown = selectedSubtitleIndex();
+    const auto selected = m_subtitlePreferences.value(shown);
+    if (key.isEmpty()) {
+        if (shown <= 0 && !m_markedSubtitles.isEmpty())
+            return m_markedSubtitles.first();
+        if (shown > 0 && !selected.key.startsWith(QLatin1String("lang:")))
+            return shown;
+    }
+    const QString language = key.isEmpty() ? selected.key : key;
     int best = 0;
     int bestScore = -1;
     const auto consider = [&](int row) {
         const auto& track = m_subtitlePreferences.at(row);
-        if ((forced && track.forced != *forced)
-            || (!key.isEmpty() && !PlaybackTrackParser::sameLanguage(track.key, key)))
+        if ((forced && track.forced != *forced) || (!forced && shown > 0 && !selected.forced && track.forced)
+            || (!language.isEmpty() && !PlaybackTrackParser::sameLanguage(track.key, language)))
             return;
-        const int score = 4 * !track.roles + 2 * (!key.isEmpty() && track.key == key) + (row == shown);
+        const int score = 4 * !track.roles + 2 * (!language.isEmpty() && track.key == language) + (row == shown);
         if (score > bestScore) {
             bestScore = score;
             best = row;
@@ -170,6 +179,10 @@ std::optional<int> PlaybackTrackState::forcedSubtitleTarget(const QString& prefe
 
 std::optional<int> PlaybackTrackState::automaticSubtitleTarget(const SubtitlePreferences& preferences) const
 {
+    const int shown = selectedSubtitleIndex();
+    if (!m_subtitleFiles.value(shown).isEmpty()
+        && !m_subtitlePreferences.value(shown).key.startsWith(QLatin1String("lang:")))
+        return std::nullopt;
     const auto preferred = PlaybackTrackParser::languageKey(preferences.language);
     const auto sound = m_audioPreferences.value(m_selectedAudioIndex).key;
     const bool always = preferences.mode == QLatin1String("Always");
@@ -186,12 +199,12 @@ std::optional<int> PlaybackTrackState::automaticSubtitleTarget(const SubtitlePre
             return row;
         return preferredSubtitle({}, {});
     }
-    if (const auto forced = forcedSubtitleTarget(preferences.language))
-        return forced;
-    if (understood
-        && PlaybackTrackParser::sameLanguage(m_subtitlePreferences.value(selectedSubtitleIndex()).key, preferred))
-        return 0;
-    return std::nullopt;
+    if (shown > 0 && !isForcedSubtitle(shown)) {
+        if (understood && PlaybackTrackParser::sameLanguage(m_subtitlePreferences.value(shown).key, preferred))
+            return 0;
+        return std::nullopt;
+    }
+    return forcedSubtitleTarget(preferences.language);
 }
 
 std::optional<SeriesTrackPreference> PlaybackTrackState::explicitTrackPreference(
@@ -253,6 +266,7 @@ void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
     m_subtitleIds = tracks.subtitleIds;
     m_subtitleStreams = tracks.subtitleStreams;
     m_markedSubtitles = tracks.markedSubtitles;
+    m_subtitleFiles = tracks.subtitleFiles;
     m_picture = tracks.picture;
     m_subtitlePreferences = tracks.subtitlePreferences;
     // Before it opens a file, mpv lists no tracks at all. That does not turn subtitles off for the coming film.

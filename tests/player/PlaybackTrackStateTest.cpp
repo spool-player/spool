@@ -350,6 +350,9 @@ void testConvertedStream()
             == 2,
         "a missing occurrence falls back to the remaining French track");
     auto sounds = QList { stream(1, "Audio", "eng"), stream(2, "Audio", "eng"), stream(3, "Audio", "eng") };
+    sounds[0].isDefault = true;
+    require(
+        !PlaybackTrackParser::automaticAudioStream(sounds, {}, 2), "keep the ordinary sound delivered by the source");
     sounds[0].title = "Stereo";
     sounds[1].title = "Director's commentary";
     sounds[2].title = "Main";
@@ -360,6 +363,13 @@ void testConvertedStream()
     require(PlaybackTrackParser::streamFor(sounds, TrackKind::Audio, main) == 1, "fall back by order");
     sounds.removeFirst();
     require(!PlaybackTrackParser::streamFor(sounds, TrackKind::Audio, main), "only commentary remains");
+    const QList<SeriesTrackPreference> lines { { "lang:en", 1, false, "e02 signs" },
+        { "lang:en", 2, false, "e02 dialogue" } };
+    require(PlaybackTrackParser::match(lines, { "lang:en", 2, false, "e01 dialogue" }) == 1,
+        "changing episode titles retain the same place");
+    require(
+        PlaybackTrackParser::match(lines, { "lang:en", 1, false, "sdh", SeriesTrackPreference::HearingImpaired }) == 0,
+        "ordinary English is a fallback for missing SDH");
     const auto remembered = [&](TrackKind kind, const char *key, int occurrence) {
         return PlaybackTrackParser::streamFor(
             session.mediaStreams, kind, SeriesTrackPreference { QLatin1String(key), occurrence, false });

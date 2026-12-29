@@ -107,6 +107,7 @@ private:
     QList<int> m_subtitleIds { -1 };
     QList<int> m_subtitleStreams { -1 };
     QList<int> m_markedSubtitles;
+    QStringList m_subtitleFiles;
     StreamChoice m_awaited;
     PictureSubtitle m_picture;
     // The row mpv shows itself, 0 for none; empty until it lists its tracks.
