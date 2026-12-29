@@ -316,6 +316,14 @@ struct PlayerControllerTestAccess {
         return player.m_demuxedUntilSeconds;
     }
 
+    static bool ranDry(const PlayerController& player)
+    {
+        // The demuxer can run out while the output still has sound to play.
+        // Wait for a whole network tick without a new time-pos sample.
+        return player.m_demuxedUntilSeconds > 0 && player.m_networkBufferSeconds < 1.0
+            && player.sampledPositionSeconds() && player.positionSampleAgeMs() >= player.m_networkTimer.interval();
+    }
+
     static void lookOften(PlayerController& player)
     {
         player.m_networkTimer.setInterval(10);
@@ -2679,7 +2687,7 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
         QTemporaryDir noPauseDir;
         require(noPauseDir.isValid(), "no-pause config dir");
         QFile conf(noPauseDir.filePath(QStringLiteral("mpv.conf")));
-        require(conf.open(QIODevice::WriteOnly) && conf.write("cache-pause=no\n") > 0, "write cache-pause=no");
+        require(conf.open(QIODevice::WriteOnly) && conf.write("ao=null\ncache-pause=no\n") > 0, "write cache-pause=no");
         conf.close();
         FaultyOrigin origin(wavPath);
         origin.send(3 * second);
@@ -2692,26 +2700,17 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
             [&](const QString&, qint64, const QString& msg, bool, std::optional<bool>) { failedMessage = msg; });
         player.play(makeSession(origin, QStringLiteral("no-cache-pause")));
         waitUntil([&] { return player.positionSeconds() > 0.4; }, "cache-pause=no plays");
-        // Wait until the 3 s buffer has drained and mpv's real time-pos stands still.
         waitUntil(
-            [&] {
-                const auto a = player.sampledPositionSeconds();
-                if (!a)
-                    return false;
-                QElapsedTimer pause;
-                for (pause.start(); pause.elapsed() < 2000;)
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                const auto b = player.sampledPositionSeconds();
-                return b && std::abs(*b - *a) < 0.02
-                    && PlayerControllerTestAccess::mpvProperty(player, "demuxer-cache-duration").toDouble() < 0.2;
-            },
-            "cache-pause=no runs dry and stands still");
+            [&] { return PlayerControllerTestAccess::ranDry(player); }, "cache-pause=no runs dry and stands still");
         require(!player.buffering(), "cache-pause=no never sets m_buffering");
         PlayerControllerTestAccess::tickBrokenStream(player);
-        for (int s = 0; s < 60; ++s) {
+        for (int s = 0; s < 59; ++s) {
             clockMs += 1000;
             PlayerControllerTestAccess::tickBrokenStream(player);
         }
+        require(failedMessage.isEmpty() && player.sessionActive(), "cache-pause=no still waits at 59 s");
+        clockMs += 1000;
+        PlayerControllerTestAccess::tickBrokenStream(player);
         require(failedMessage == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage) && !player.sessionActive(),
             "cache-pause=no standstill still ends with a word at 60 s");
         player.teardownMpv();
