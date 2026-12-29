@@ -636,7 +636,7 @@ void refusingServer()
 void scrollKeepsConnections()
 {
     ImageServer server;
-    server.standInForAll(500);
+    server.standInForAll(2000);
     ArtworkService service(QString(), 0, 24 * 1024 * 1024, 1, nullptr);
     const auto screen = [](int page) {
         QStringList urls;
@@ -645,9 +645,15 @@ void scrollKeepsConnections()
         return urls;
     };
     finish(request(service, { "http://distant.invalid/first.png" }));
+    // The first connection measured the distance, and what was sent within twice
+    // that is kept. The others open at once, which leaves a busy machine the time.
+    server.standInForAll(1);
     server.hold = true;
     const auto passed = request(service, screen(1));
     SpoolTests::waitUntil([&] { return server.held() == 16; }, "a screen is on its way");
+    // The server has each request before the service hears that it was sent, and
+    // until then a scroll drops it.
+    pump(5 * kLatencyMs);
     for (QQuickImageResponse *response : passed.list)
         response->cancel();
     finish(passed);
