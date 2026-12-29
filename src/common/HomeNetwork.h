@@ -17,12 +17,13 @@ namespace Spool::HomeNetwork {
 // locate() to find.
 bool localHost(const QUrl& url);
 
-// Unknown: the name could not be looked up.
+// Unknown includes a timeout in either the proxy or DNS lookup.
 enum class Place { Elsewhere, Home, Unknown };
 
 // Concurrent callers share a lookup. A proxy resolves its own names.
 // The connection still resolves again, so the answer can change in between.
-QFuture<Place> locate(const QUrl& url);
+enum class Purpose { Other, Playback };
+QFuture<Place> locate(const QUrl& url, Purpose purpose = Purpose::Other);
 // PAC rules can depend on the whole URL. The player and the home-network
 // check share the answer, including while the system is still finding it.
 // One Windows automatic detection attempt (~2.5 s per interface), plus

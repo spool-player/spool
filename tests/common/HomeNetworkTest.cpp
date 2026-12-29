@@ -10,6 +10,7 @@
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QSemaphore>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <initializer_list>
@@ -207,8 +208,12 @@ try {
     class SlowProxy final : public QNetworkProxyFactory {
     public:
         QSemaphore started, resume;
-        QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery&) override
+        QStringList paths;
+        QSet<QThread *> workers;
+        QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery& query) override
         {
+            paths.append(query.url().path());
+            workers.insert(QThread::currentThread());
             started.release();
             resume.tryAcquire(1, SpoolTests::kHangGuardMs);
             return { QNetworkProxy::NoProxy };
@@ -244,6 +249,25 @@ try {
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     require(bounded && stalled.result() == Place::Unknown && retry.isFinished() && retry.result() == Place::Unknown,
         "a stalled proxy releases the guard as Unknown, even for a poster resuming its fetch");
+
+    HomeNetwork::networkChanged();
+    slow = new SlowProxy;
+    QNetworkProxyFactory::setApplicationProxyFactory(slow);
+    const auto first = HomeNetwork::locate(QUrl("http://films.test/first"));
+    require(slow->started.tryAcquire(1, SpoolTests::kHangGuardMs), "the first poster is routing");
+    const auto poster = HomeNetwork::locate(QUrl("http://films.test/poster"));
+    const QUrl film("http://films.test/film");
+    const auto shared = HomeNetwork::locate(film);
+    bool routed = false;
+    HomeNetwork::playbackProxy(film, &app, [&](const QNetworkProxy&) { routed = true; });
+    slow->resume.release(3);
+    SpoolTests::waitUntil([&] { return first.isFinished() && poster.isFinished() && shared.isFinished() && routed; },
+        "the film and both pictures get their routes");
+    require(slow->workers.size() == 1 && !QThreadPool::globalInstance()->contains(*slow->workers.begin()),
+        "only one dedicated worker queries the proxy factory");
+    require(slow->paths == QStringList { "/first", "/film", "/poster" },
+        "even a shared film route moves ahead of waiting posters");
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
 
     // The old network can still answer after the new one is in use.
     std::function<void(const QHostInfo&)> late;

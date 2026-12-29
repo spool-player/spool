@@ -1,5 +1,4 @@
 #include "HomeNetwork.h"
-#include "AsyncTask.h"
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
@@ -10,10 +9,12 @@
 #include <QNetworkProxy>
 #include <QPromise>
 #include <QSet>
+#include <QThreadPool>
 #include <QTimer>
 #include <QtEndian>
 
 #include <algorithm>
+#include <memory>
 
 namespace Spool::HomeNetwork {
 namespace {
@@ -62,7 +63,8 @@ namespace {
         bool authenticated = false;
     };
     struct Route {
-        QFuture<ProxyDecision> proxy;
+        std::shared_ptr<QPromise<ProxyDecision>> answer;
+        Purpose purpose;
         QDeadlineTimer wait;
         QDeadlineTimer until;
     };
@@ -101,28 +103,53 @@ bool environmentProxy(const QUrl& url)
                   : !qEnvironmentVariableIsEmpty("http_proxy"));
 }
 
-static Route proxyFor(const QUrl& url)
+static Route proxyFor(const QUrl& url, Purpose purpose)
 {
+    // Qt serializes these calls behind a global lock. Keep the general
+    // pool free and let a film pass posters that have not started yet.
+    struct ProxyPool : QThreadPool {
+        ProxyPool()
+        {
+            setMaxThreadCount(1);
+        }
+    };
+    static ProxyPool pool;
     QMutexLocker locker(&mutex);
-    const auto known = routes.constFind(url);
-    if (known != routes.cend() && !known->until.hasExpired())
-        return *known;
-    auto future = Async::background([url, revision = network] {
-        const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
-        const auto proxy = proxies.value(0, QNetworkProxy::NoProxy);
-        QMutexLocker lock(&mutex);
-        if (revision != network)
-            return ProxyDecision {};
-        // Qt can still use a named proxy for pictures. Never cache credentials.
-        if (!proxy.user().isEmpty() || !proxy.password().isEmpty())
-            return ProxyDecision { QNetworkProxy(proxy.type()), true };
-        return ProxyDecision { proxy };
-    });
-    if (routes.size() >= 256)
-        routes.clear();
-    Route route { future, QDeadlineTimer(proxyWaitMs, Qt::PreciseTimer), QDeadlineTimer(60000) };
-    routes.insert(url, route);
-    return route;
+    auto route = routes.find(url);
+    if (route == routes.end() || route->until.hasExpired()) {
+        if (routes.size() >= 256)
+            routes.clear();
+        auto answer = std::make_shared<QPromise<ProxyDecision>>();
+        answer->start();
+        route = routes.insert(
+            url, { answer, purpose, QDeadlineTimer(proxyWaitMs, Qt::PreciseTimer), QDeadlineTimer(60000) });
+    } else if (purpose == Purpose::Other || route->purpose == Purpose::Playback
+        || route->answer->future().isFinished()) {
+        return *route;
+    }
+    route->purpose = purpose;
+    pool.start(
+        [url, revision = network, answer = route->answer] {
+            // Promoting a queued lookup posts it a second time. The single
+            // worker answers just once, whichever copy runs first.
+            if (answer->future().isFinished())
+                return;
+            QMutexLocker lock(&mutex);
+            const bool current = revision == network;
+            lock.unlock();
+            ProxyDecision decision;
+            if (current) {
+                const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
+                const auto proxy = proxies.value(0, QNetworkProxy::NoProxy);
+                // Qt can still use a named proxy for pictures. Never cache credentials.
+                decision.authenticated = !proxy.user().isEmpty() || !proxy.password().isEmpty();
+                decision.proxy = decision.authenticated ? QNetworkProxy(proxy.type()) : proxy;
+            }
+            answer->addResult(decision);
+            answer->finish();
+        },
+        purpose == Purpose::Playback ? 1 : 0);
+    return *route;
 }
 
 void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetworkProxy)> found)
@@ -136,7 +163,7 @@ void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetwor
     QMutexLocker locker(&mutex);
     const auto revision = network;
     locker.unlock();
-    whenReady(proxyFor(url).proxy, context,
+    whenReady(proxyFor(url, Purpose::Playback).answer->future(), context,
         [url, context, revision, found = std::move(found)](const ProxyDecision& decision) {
             QMutexLocker lock(&mutex);
             const bool changed = revision != network;
@@ -196,7 +223,7 @@ static QFuture<Place> resolve(const QUrl& url, const QNetworkProxy& proxy)
     return request->future();
 }
 
-QFuture<Place> locate(const QUrl& url)
+QFuture<Place> locate(const QUrl& url, Purpose purpose)
 {
     if (localHost(url))
         return QtFuture::makeReadyValueFuture(Place::Home);
@@ -217,21 +244,22 @@ QFuture<Place> locate(const QUrl& url)
         request->addResult(place);
         request->finish();
     };
-    const auto route = proxyFor(url);
+    const auto route = proxyFor(url, purpose);
+    const auto proxy = route.answer->future();
     // Share the deadline too. A poster checks again when its wait ends.
     // Once Qt answers, DNS has its own independent limit.
-    if (!route.proxy.isFinished()) {
+    if (!proxy.isFinished()) {
         const auto remaining = route.wait.remainingTime();
         if (!remaining) {
             settle(Place::Unknown);
             return request->future();
         }
-        QTimer::singleShot(remaining, Qt::PreciseTimer, qApp, [proxy = route.proxy, settle] {
+        QTimer::singleShot(remaining, Qt::PreciseTimer, qApp, [proxy, settle] {
             if (!proxy.isFinished())
                 settle(Place::Unknown);
         });
     }
-    whenReady(route.proxy, qApp, [request, url, settle](const ProxyDecision& decision) {
+    whenReady(proxy, qApp, [request, url, settle](const ProxyDecision& decision) {
         {
             QMutexLocker locker(&mutex);
             if (!locating.contains(request))
