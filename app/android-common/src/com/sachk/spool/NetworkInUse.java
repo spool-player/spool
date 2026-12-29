@@ -4,49 +4,77 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.util.Log;
 
-/**
- * Follows the one network this phone uses, which is the one a download takes.
- *
- * QNetworkInformation follows every network and keeps the last one it heard of:
- * while Android still holds mobile data open beside Wi-Fi, losing Wi-Fi leaves
- * it saying Wi-Fi.
- */
 public final class NetworkInUse extends ConnectivityManager.NetworkCallback {
-    private static boolean watching;
-    private Network network;
-    private boolean metered;
+    private static NetworkInUse watcher;
+    private final ConnectivityManager manager;
+    private int last = -1;
 
-    /** Reports every change from here on, and answers for the network in use now. */
-    public static boolean watch(Context context)
+    private NetworkInUse(ConnectivityManager manager)
+    {
+        this.manager = manager;
+    }
+
+    // Cost follows the default route. A second callback sees local Wi-Fi
+    // even if Android prefers mobile data or a VPN for internet traffic.
+    public static void watch(Context context)
     {
         try {
-            final ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
-            if (!watching) {
-                manager.registerDefaultNetworkCallback(new NetworkInUse());
-                watching = true;
+            if (watcher == null) {
+                ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+                NetworkInUse next = new NetworkInUse(manager);
+                manager.registerNetworkCallback(new NetworkRequest.Builder().clearCapabilities()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), next);
+                try {
+                    manager.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                            next.update();
+                        }
+                        @Override public void onLost(Network network) { next.update(); }
+                    });
+                } catch (RuntimeException problem) {
+                    manager.unregisterNetworkCallback(next);
+                    throw problem;
+                }
+                watcher = next;
             }
-            return manager.isActiveNetworkMetered();
+            watcher.update();
         } catch (RuntimeException problem) {
-            // Without updates a free connection may become metered unnoticed.
-            // Foregrounding the app tries again.
-            Log.w("Spool", "downloads: cannot follow the network", problem);
-            return true;
+            Log.w("Spool", "cannot follow the network", problem);
+            nativeChanged(true, true);
         }
     }
 
-    @Override
-    public void onCapabilitiesChanged(Network current, NetworkCapabilities capabilities)
+    // A synchronous snapshot also covers startup with no networks, when
+    // Android sends no initial callback. Callbacks keep it current.
+    @SuppressWarnings("deprecation")
+    private synchronized void update()
     {
-        // Signal strength arrives here too.
-        final boolean costs = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
-        if (current.equals(network) && costs == metered)
-            return;
-        network = current;
-        metered = costs;
-        nativeChanged(costs);
+        boolean connected = false;
+        boolean metered = true;
+        try {
+            for (Network network : manager.getAllNetworks()) {
+                NetworkCapabilities caps = manager.getNetworkCapabilities(network);
+                if (caps == null || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                    connected = true;
+                    break;
+                }
+            }
+            metered = manager.isActiveNetworkMetered();
+        } catch (RuntimeException problem) {
+            connected = true;
+        }
+        int state = (connected ? 2 : 0) | (metered ? 1 : 0);
+        if (last != state) {
+            last = state;
+            nativeChanged(metered, connected);
+        }
     }
 
-    private static native void nativeChanged(boolean metered);
+    @Override public void onAvailable(Network network) { update(); }
+    @Override public void onLost(Network network) { update(); }
+
+    private static native void nativeChanged(boolean metered, boolean connected);
 }

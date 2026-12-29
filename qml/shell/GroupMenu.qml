@@ -200,16 +200,15 @@ FocusScope {
         target: Group
         enabled: menu.menuOpen
         function onGroupsChanged() {
+            // Opening asks for the groups, so the first to come is the one it
+            // would have chosen, unless the viewer has moved on by then.
+            const awaited = menu.entries[0].kind === "info" && menu.currentIndex === menu.firstActionable(menu.entries)
             menu.entries = menu.buildEntries()
-            menu.currentIndex = Math.min(menu.currentIndex, Math.max(0, menu.entries.length - 1))
+            if (awaited)
+                list.currentIndex = menu.firstActionable(menu.entries)
         }
         function onGroupChanged() {
-            // Keep the row a group setting was just changed on.
-            const kind = (menu.entries[menu.currentIndex] || {}).kind
             menu.entries = menu.buildEntries()
-            const same = menu.entries[menu.currentIndex]
-            if (!same || same.kind !== kind || !menu.isActionable(same))
-                menu.currentIndex = menu.firstActionable(menu.entries)
         }
     }
 
@@ -246,8 +245,8 @@ FocusScope {
                 Layout.minimumHeight: 0
                 Layout.preferredHeight: contentHeight > 0 ? contentHeight : menu.entries.length * Metrics.scaled(48)
                 interactive: contentHeight > height
-                model: menu.entries
-                currentIndex: menu.currentIndex
+                entries: menu.entries
+                entryKey: entry => entry.kind + ":" + (entry.groupId || entry.accountId || "")
                 rowEnabled: function (entry, index) {
                     return menu.isActionable(menu.entries[index])
                 }

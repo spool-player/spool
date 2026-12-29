@@ -13,17 +13,28 @@ FocusScope {
     property var shell
     property var uiTransitionToken: 0
     readonly property bool directionRelease: rows.directionRelease
-    readonly property bool pendingContent: !Providers.restored || Home.loading || (Providers.accounts || []).some(
-                                               account => account.enabled && !account.removing && !account.needsSignIn
-                                                          && account.connectionState === "starting")
-    readonly property bool hasHomeContent: Home.libraries.count > 0 || Home.resumeItems.count > 0 || Home.nextUpItems.count
-                                           > 0 || latestRows.some(row => row.model && row.model.count > 0)
+    readonly property bool downloadsOnly: Providers.offline || Sources.serversUnavailable
+    readonly property bool pendingContent: {
+        if (downloadsOnly)
+            return false
+        return !Providers.restored || Home.loading || (Providers.accounts || []).some(account => {
+            return account.enabled && !account.removing && !account.needsSignIn && account.connectionState
+                    === "starting"
+        })
+    }
+    readonly property bool emptyOffline: Providers.offline && !hasHomeContent
+    readonly property bool hasHomeContent: {
+        if (downloadsOnly)
+            return homeRows.sections.some(row => row.model && row.model.count > 0)
+        return Home.libraries.count > 0 || Home.resumeItems.count > 0 || Home.nextUpItems.count > 0 || latestRows.some(
+                    row => row.model && row.model.count > 0)
+    }
     readonly property bool initialLoading: pendingContent && !hasHomeContent && !hasRetry
     readonly property var homeRows: buildSections()
     readonly property bool hasRetry: homeRows.retryAccounts.size > 0
-    readonly property bool noLibraries: Providers.hasAccounts && !pendingContent && !hasHomeContent &&
-                                        !hasHiddenLibraries && !hasRetry && !LiveTv.onNow.count
-    readonly property string connectionWarning: (Providers.accounts || []).filter(account => {
+    readonly property bool noLibraries: !downloadsOnly && Providers.hasAccounts && !pendingContent && !hasHomeContent
+                                        && !hasHiddenLibraries && !hasRetry && !LiveTv.onNow.count
+    readonly property string connectionWarning: downloadsOnly ? "" : (Providers.accounts || []).filter(account => {
         return account.enabled && (account.needsSignIn || (!pendingContent && account.connectionState === "failed" &&
                                                            !homeRows.retryAccounts.has(account.id)))
     }).map(account => {
@@ -32,8 +43,8 @@ FocusScope {
         return String(account.detail || account.providerName) + ": " + problem
     }).join("\n")
     // An all-hidden library row has management controls instead of cards.
-    readonly property bool contentReady: initialLoading || rows.firstRowReady || !Providers.hasAccounts || (
-                                             Home.libraries.count === 0 && !pendingContent)
+    readonly property bool contentReady: downloadsOnly || initialLoading || rows.firstRowReady || !Providers.hasAccounts
+                                         || (Home.libraries.count === 0 && !pendingContent)
 
     readonly property var latestRows: Home.latestLibraryRows
     readonly property var hiddenLibraryIds: new Set(Libraries.hiddenLibraryIds)
@@ -101,16 +112,21 @@ FocusScope {
 
     function buildSections() {
         const multiple = Sources.multipleSources
-        const sections = [librarySection, resumeSection, nextUpSection, onNowSection]
+        const sections = downloadsOnly ? [] : [librarySection, resumeSection, nextUpSection, onNowSection]
+        if (downloadsOnly && Home.resumeItems.count)
+            sections.push(resumeSection)
         for (const row of latestRows) {
+            if (downloadsOnly && !row.downloads)
+                continue
             sections.push({
                               "key": "latestLibrary:" + String(row.libraryId),
-                              "title": row && row.title ? row.title : qsTr("Recently added"),
+                              "title": downloadsOnly ? qsTr("Downloads") : row && row.title ? row.title : qsTr(
+                                                                                                  "Recently added"),
                               "model": row && row.model ? row.model : null,
                               "kind": row && row.kind ? row.kind : "poster",
-                              "enabled": !hiddenLibraryIds.has(row.libraryId),
+                              "enabled": downloadsOnly || !hiddenLibraryIds.has(row.libraryId),
                               "reserveWhileLoading": true,
-                              "headerBadge": multiple ? root.sourceBadge(row.libraryId, false) : null,
+                              "headerBadge": !downloadsOnly && multiple ? root.sourceBadge(row.libraryId, false) : null,
                               "useSeriesPoster": true,
                               "preferEpisodeTitle": true,
                               // A Home-only library has no card in Libraries:
@@ -125,7 +141,7 @@ FocusScope {
                           })
         }
         const retryAccounts = new Set()
-        const failed = Home.failedRows
+        const failed = downloadsOnly ? {} : Home.failedRows
         const eligible = new Set((Providers.accounts || []).filter(a => a.enabled && !a.needsSignIn).map(a => a.id))
         sections.forEach((section, index) => {
             if (!failed[section.key] || section.enabled === false || section.model.count || section.reserveWhenEmpty)
@@ -200,12 +216,18 @@ FocusScope {
                             }, App, shell, section ? section.model : null, index)
     }
 
-    readonly property Item headerAction: accountsButton.visible ? accountsButton : allProvidersButton.visible
-                                                                  ? allProvidersButton : null
+    readonly property Item headerAction: emptyOffline ? emptyState.actionButton : accountsButton.visible
+                                                        ? accountsButton : allProvidersButton.visible
+                                                          ? allProvidersButton : null
 
     function focusInitial() {
-        if (initialLoading || !rows.focusPreferred("libraries"))
-            InputKeys.focus(headerAction || (initialLoading ? loading : null))
+        if (initialLoading || !rows.focusPreferred("libraries")) {
+            // A row arriving after the empty state takes focus when its loader finishes.
+            if (downloadsOnly && hasHomeContent)
+                InputKeys.focus(rows)
+            else
+                InputKeys.focus(headerAction || (initialLoading ? loading : null))
+        }
     }
 
     // Controls above the rows remain reachable even while the first load is pending.
@@ -222,7 +244,7 @@ FocusScope {
     }
 
     function routeKey(key, phase, repeat) {
-        if (allProvidersButton.activeFocus || accountsButton.activeFocus) {
+        if (headerAction && headerAction.activeFocus || allProvidersButton.activeFocus) {
             // Show all sits above the warning's button; move between them first.
             const both = allProvidersButton.visible && accountsButton.visible
             if (phase === "press" && both && key === Qt.Key_Down && allProvidersButton.activeFocus) {
@@ -260,10 +282,18 @@ FocusScope {
         return rows.routeKey(key, phase, repeat)
     }
 
+    function headerClicked() {
+        if (Providers.offline)
+            Providers.tryToConnect()
+        else if (Sources.serversUnavailable)
+            Sources.retryServers()
+        else if (shell)
+            shell.pushRoute("accounts")
+    }
+
     function activate() {
-        if (accountsButton.activeFocus) {
-            if (shell)
-                shell.pushRoute("accounts")
+        if (accountsButton.activeFocus || emptyState.actionButton.activeFocus) {
+            headerClicked()
             return
         }
         if (allProvidersButton.activeFocus) {
@@ -287,6 +317,15 @@ FocusScope {
         return rows.activeFocus ? rows.currentItem() : ({})
     }
     Component.onCompleted: rows.reset()
+
+    function repairFocus() {
+        if (activeFocus && (!rows.activeFocus || !rows.repair()) && !(headerAction && headerAction.activeFocus))
+            focusInitial()
+    }
+    onHeaderActionChanged: Qt.callLater(repairFocus)
+    onHasHomeContentChanged: Qt.callLater(repairFocus)
+    onDownloadsOnlyChanged: Qt.callLater(repairFocus)
+    onInitialLoadingChanged: Qt.callLater(repairFocus)
 
     function refreshOnNow() {
         if (ProviderCapabilities.liveTv)
@@ -314,8 +353,20 @@ FocusScope {
         }
     }
 
+    EmptyPlaceholder {
+        id: emptyState
+        visible: root.emptyOffline
+        anchors.centerIn: parent
+        width: Math.min(implicitWidth, parent.width - 2 * Metrics.pageMarginPx)
+        title: qsTr("You are offline")
+        detail: qsTr("Nothing is downloaded yet.")
+        actionText: qsTr("Try to connect")
+        onActionTriggered: root.headerClicked()
+    }
+
     ColumnLayout {
         id: homeHeader
+        visible: !root.emptyOffline
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
@@ -325,7 +376,10 @@ FocusScope {
         RowLayout {
             Layout.fillWidth: true
             AppText {
-                text: qsTr("Home")
+                text: Providers.offline ? qsTr("You are offline") : qsTr("Home")
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+                wrapMode: Text.WordWrap
                 font.pixelSize: Metrics.titleSizePx
                 Layout.fillWidth: true
             }
@@ -346,37 +400,47 @@ FocusScope {
             }
             ActionButton {
                 id: allProvidersButton
-                visible: Home.providerScopeMessage.length > 0
+                visible: !root.downloadsOnly && Home.providerScopeMessage.length > 0
                 text: qsTr("See all")
                 onClicked: Home.showAllProviders()
             }
         }
         SecondaryText {
             Layout.fillWidth: true
-            visible: Home.providerScopeMessage.length > 0
+            visible: !root.downloadsOnly && Home.providerScopeMessage.length > 0
             text: Home.providerScopeMessage
             wrapMode: Text.WordWrap
             maximumLineCount: 4
             Accessible.role: Accessible.StaticText
             Accessible.name: text
         }
-        RowLayout {
+        GridLayout {
+            id: notice
+            columns: root.downloadsOnly && Metrics.sheetMenus ? 1 : 2
             Layout.fillWidth: true
-            visible: root.connectionWarning.length > 0 || root.noLibraries
-            spacing: Metrics.gapPx
+            visible: root.downloadsOnly || root.connectionWarning.length > 0 || root.noLibraries
+            columnSpacing: Metrics.gapPx
+            rowSpacing: Metrics.scaled(12)
             SecondaryText {
                 Layout.fillWidth: true
-                text: root.connectionWarning || qsTr(
-                          "No libraries available. Check library access on your server or add a source in Accounts.")
-                font.pixelSize: Metrics.bodySizePx
+                Layout.maximumWidth: root.downloadsOnly && notice.columns === 2 ? implicitWidth : Infinity
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+                text: Providers.offline ? qsTr("Showing only what you have downloaded.") : Sources.serversUnavailable
+                                          ? qsTr("None of your servers is answering. Here is what you have downloaded.") :
+                                            root.connectionWarning || qsTr(
+                                                "No libraries available. Check library access on your server or add a source in Accounts.")
+                font.pixelSize: notice.columns === 1 ? Math.max(16, Metrics.bodySizePx) : Metrics.bodySizePx
                 color: root.connectionWarning ? Theme.errorText : Theme.textSecondary
                 wrapMode: Text.WordWrap
             }
             ActionButton {
                 id: accountsButton
-                text: qsTr("Accounts")
-                onClicked: if (root.shell)
-                               root.shell.pushRoute("accounts")
+                Layout.fillWidth: notice.columns === 1
+                Layout.alignment: Qt.AlignLeft
+                text: Providers.offline ? qsTr("Try to connect") : Sources.serversUnavailable ? qsTr("Try again") : qsTr(
+                                                                                                    "Accounts")
+                onClicked: root.headerClicked()
             }
         }
     }
@@ -403,7 +467,7 @@ FocusScope {
     RowStackView {
         id: rows
 
-        visible: !root.initialLoading
+        visible: !root.initialLoading && !root.emptyOffline
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: homeHeader.bottom
@@ -413,11 +477,11 @@ FocusScope {
         anchors.topMargin: Metrics.scaled(8)
         shell: root.shell
         sections: root.homeRows.sections
-        loading: Home.loading
+        loading: !root.downloadsOnly && Home.loading
         refreshable: true
         onRefreshRequested: App.refreshHome()
         contextReturnRoute: "home"
-        measureFirstRow: true
+        measureFirstRow: !root.downloadsOnly
         focus: true
 
         onEdgeUp: root.edgeUp()

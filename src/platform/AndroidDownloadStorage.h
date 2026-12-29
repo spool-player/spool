@@ -8,6 +8,8 @@
 
 #include <memory>
 
+class QJniObject;
+
 namespace Spool {
 
 class AndroidDownloadStorage final : public QObject {
@@ -27,7 +29,8 @@ public:
     static QUrl renameFile(const QUrl& document, const QString& name);
     // Looks up display names and document URIs in one listing. An absent
     // document has an empty URL. An inconclusive lookup has no entry.
-    static QHash<QString, QUrl> findFiles(const QUrl& tree, const QStringList& names);
+    static QHash<QString, QUrl> findFiles(
+        const QUrl& tree, const QStringList& names, const QJniObject *cancel = nullptr);
     static bool isMissing(const QUrl& tree, const QUrl& document);
     static bool removeFile(const QUrl& document);
 

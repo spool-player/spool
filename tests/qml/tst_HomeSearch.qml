@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import Spool
+import "ScreenshotUtils.js" as Sizes
 
 TestCase {
     id: testCase
@@ -11,6 +12,10 @@ TestCase {
     height: 540
 
     function cleanup() {
+        if (HomeSearchFixture.offline || HomeSearchFixture.serversUnavailable || Home.latestLibraryRows.length) {
+            HomeSearchFixture.clearDownloads()
+            Sizes.resetMetrics(Metrics, testCase)
+        }
         HomeSearchFixture.restored = false
         HomeSearchFixture.accounts = []
         HomeSearchFixture.setLoading(false)
@@ -76,6 +81,117 @@ TestCase {
             tryCompare(page, "contentReady", true)
         verify(waitForPolish(page.Window.window))
         console.info("COLD_OBJECTS", data.tag, HomeSearchFixture.objectCount(page))
+    }
+
+    TestScreenshot {
+        id: screenshot
+    }
+
+    Component {
+        id: background
+        Rectangle {
+            color: Theme.bg
+            transformOrigin: Item.TopLeft
+            scale: Math.min(1, testCase.width / width, testCase.height / height)
+        }
+    }
+
+    function test_downloads_data() {
+        return [
+                    {
+                        tag: "phone",
+                        width: 412,
+                        height: 915,
+                        touch: true
+                    },
+                    {
+                        tag: "desktop",
+                        width: 1280,
+                        height: 800,
+                        touch: false
+                    },
+                    {
+                        tag: "tv",
+                        width: 1920,
+                        height: 1080,
+                        touch: false
+                    }
+                ]
+    }
+
+    function test_downloads(data) {
+        Sizes.applySize(Metrics, data, testCase)
+        const host = createTemporaryObject(background, testCase, {
+                                               width: data.width,
+                                               height: data.height
+                                           })
+        HomeSearchFixture.prepare(false)
+        Providers.accounts = [
+                    {
+                        enabled: true,
+                        connectionState: "starting"
+                    }
+                ]
+        Providers.restored = true
+        Providers.offline = true
+        const page = openPage("Home")
+        page.parent = host
+        page.width = host.width
+        page.height = host.height
+        page.forceActiveFocus()
+        page.focusInitial()
+        tryVerify(() => page.headerAction && (data.touch || page.headerAction.activeFocus))
+        compare(page.headerAction.text, "Try to connect")
+        verify(!page.initialLoading && !page.hasHomeContent)
+        verify(findItem(page, item => item.visible && item.text === "You are offline"))
+        verify(waitForPolish(page.Window.window))
+        verify(findItem(page, item => item.visible && item.text === "Nothing is downloaded yet."))
+        const centre = page.headerAction.mapToItem(page, page.headerAction.width / 2, page.headerAction.height / 2)
+        fuzzyCompare(centre.x, page.width / 2, 2)
+        verify(centre.y >= page.height / 2)
+        screenshot.save(testCase, host, "empty-" + data.tag)
+
+        HomeSearchFixture.showDownloads()
+        tryVerify(() => page.hasHomeContent && page.contentReady && page.latestRows.length === 1)
+        verify(waitForPolish(page.Window.window))
+        tryVerify(() => findItem(page, item => item.visible && item.title === "Downloads" && item.delegatesPresented && item.currentCard(
+                                                   )) !== null)
+
+        verify(!findItem(page, item => item.visible && item.objectName === "libraryMediaRow"))
+        if (!data.touch)
+            tryVerify(() => page.currentMediaItem().movieId === "The Last Train" && !page.headerAction.activeFocus)
+        screenshot.save(testCase, host, "offline-" + data.tag)
+        if (!data.touch) {
+            verify(page.routeKey(Qt.Key_Up, "press", false))
+            tryVerify(() => page.headerAction.activeFocus)
+        }
+        if (data.touch)
+            mouseClick(page.headerAction)
+        else
+            page.activate()
+        tryCompare(Providers, "offline", false)
+        if (!data.touch)
+            tryVerify(() => findItem(page, item => item.objectName === "libraryMediaRow" && item.activeFocus) !== null)
+        Providers.accounts = [failedAccount(false)]
+        Sources.serversUnavailable = true
+        HomeSearchFixture.startDownload()
+        tryVerify(() => page.homeRows.sections[0].model.count === 1)
+        tryVerify(() => findItem(page, item => item.visible && item.title === "Continue watching"
+                                               && item.delegatesPresented) !== null)
+        page.focusInitial()
+        if (!data.touch)
+            tryVerify(() => page.currentMediaItem().movieId === "Summer Rain" && !page.headerAction.activeFocus)
+        compare(page.headerAction.text, "Try again")
+        verify(waitForPolish(page.Window.window))
+        screenshot.save(testCase, host, "unavailable-" + data.tag)
+        if (data.touch)
+            mouseClick(page.headerAction)
+        else {
+            Sources.serversUnavailable = false
+            tryVerify(() => findItem(page, item => item.activeFocus && item.objectName === "mediaRow") !== null)
+        }
+        tryCompare(Sources, "serversUnavailable", false)
+        verify(page.activeFocus)
     }
 
     function test_noLibraries() {

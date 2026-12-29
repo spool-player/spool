@@ -485,6 +485,27 @@ void testLockedRemoval(const QString& path)
     QSqlDatabase::removeDatabase(QStringLiteral("cache-holder"));
 }
 
+void testAllDownloads(const QString& path)
+{
+    DatabaseManager database;
+    require(database.initialize(path), "download fixture database");
+    ProviderRegistry registry(&database);
+    registry.networkChanged(false);
+    HomeCatalog downloads("spool-downloads");
+    for (int i = 0; i < 33; ++i)
+        downloads.latest["lib"].push_back(movie(QString::number(i)));
+    SourceHub hub(&registry);
+    hub.addSource(&downloads);
+    QCoro::waitFor(registry.restore());
+    LibraryPrefetchController prefetch(&hub, hub.itemStates());
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &hub, hub.itemStates(), &prefetch, libraries);
+    home.refresh({ library(SourceHub::scoped(downloads.id(), "lib")) });
+    SpoolTests::waitUntil([&] { return !home.loading() && !home.latestLibraryRows().isEmpty(); }, "downloads load");
+    require(
+        rowModel(home.latestLibraryRows().front())->count() == 33, "older downloads remain reachable beyond twenty");
+}
+
 void testCacheAndFailures()
 {
     HomeCatalog catalog;
@@ -897,6 +918,7 @@ SPOOL_TEST_MAIN("home-model-controller")
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", temporary.filePath("credentials").toUtf8());
     testMergeAndScope(temporary.filePath("home.sqlite"));
     testLockedRemoval(temporary.filePath("locked/home.sqlite"));
+    testAllDownloads(temporary.filePath("downloads.sqlite"));
     testCacheAndFailures();
     testSupersededRequests();
     testDiskCache(temporary.filePath("payload.sqlite"));

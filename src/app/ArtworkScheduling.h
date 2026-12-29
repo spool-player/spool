@@ -5,6 +5,7 @@
 #include <QSet>
 #include <QString>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <deque>
 #include <functional>
@@ -17,6 +18,7 @@ class QObject;
 
 namespace Spool {
 
+double artworkRoundTripHint(const QVariantMap& profile, qint64 now);
 QString artworkOrigin(const QUrl& url);
 QString artworkCacheKey(const QUrl& identity, const QUrl& resolved, const QByteArray& headers);
 // A protected picture that may be kept is known by its address with the
@@ -31,9 +33,11 @@ struct ArtworkRenderRequest {
     qint64 queuedNs = 0;
     QString key;
     QByteArray headers;
+    QString itemId = {};
+    bool preview = false;
 };
 
-// Only origin heads need inspection: a blocked origin may have thousands of
+// Outside playback startup only origin heads need inspection: a blocked origin may have thousands of
 // posters queued. Among eligible heads, always select the oldest enqueue.
 class ArtworkRenderQueue final {
 public:
@@ -43,7 +47,8 @@ public:
 
     void enqueue(ArtworkRenderRequest request);
     bool cancel(int requestId);
-    std::optional<ArtworkRenderRequest> takeNext(const std::function<bool(const QString&)>& eligible);
+    std::optional<ArtworkRenderRequest> takeNext(
+        const std::function<bool(const QString&)>& eligible, const QString& opening = {});
     bool empty() const
     {
         return m_index.isEmpty();

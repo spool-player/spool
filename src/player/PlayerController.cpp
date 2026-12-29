@@ -3020,6 +3020,7 @@ void PlayerController::reportForBackground()
 {
     // A pause asked for on the way out may not have reached mpv yet.
     reportProgressNow(pauseRequested(), true, QStringLiteral("background"));
+    m_reporter.keepPlace();
 }
 
 void PlayerController::prepareForBackground()

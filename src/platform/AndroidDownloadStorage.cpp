@@ -250,7 +250,8 @@ QUrl AndroidDownloadStorage::renameFile(const QUrl& document, const QString& nam
 #endif
 }
 
-QHash<QString, QUrl> AndroidDownloadStorage::findFiles(const QUrl& tree, const QStringList& names)
+QHash<QString, QUrl> AndroidDownloadStorage::findFiles(
+    const QUrl& tree, const QStringList& names, const QJniObject *cancel)
 {
     QHash<QString, QUrl> files;
 #ifdef Q_OS_ANDROID
@@ -260,8 +261,10 @@ QHash<QString, QUrl> AndroidDownloadStorage::findFiles(const QUrl& tree, const Q
         return files;
     const QJniArray<QString> wanted(names);
     const auto answer = QJniObject::callStaticObjectMethod("com/sachk/spool/SpoolActivity", "findDownloads",
-        "(Landroid/content/ContentResolver;Landroid/net/Uri;[Ljava/lang/String;)[Ljava/lang/String;",
-        resolver.object<jobject>(), uri.object<jobject>(), wanted.object<jobjectArray>());
+        "(Landroid/content/ContentResolver;Landroid/net/Uri;[Ljava/lang/String;Landroid/os/CancellationSignal;)[Ljava/"
+        "lang/String;",
+        resolver.object<jobject>(), uri.object<jobject>(), wanted.object<jobjectArray>(),
+        cancel ? cancel->object<jobject>() : nullptr);
     if (!answer.isValid())
         return files;
     QJniEnvironment env;
@@ -274,6 +277,7 @@ QHash<QString, QUrl> AndroidDownloadStorage::findFiles(const QUrl& tree, const Q
 #else
     Q_UNUSED(tree)
     Q_UNUSED(names)
+    Q_UNUSED(cancel)
 #endif
     return files;
 }

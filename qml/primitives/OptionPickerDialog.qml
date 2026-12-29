@@ -15,6 +15,9 @@ FocusScope {
     property bool activatesOnRelease: false
     property bool spaceRequested: false
     property bool placementReady: false
+    // Only opening chooses the row. After that it is the viewer's, wherever a
+    // new size or anchor puts the menu.
+    property bool rowChosen: false
     property var inputKeys: InputKeys
     property var metrics: Metrics
     readonly property real edgeMargin: metrics.scaled(12)
@@ -41,7 +44,9 @@ FocusScope {
 
     function focusCurrent() {
         const count = optionList.count
-        optionList.currentIndex = count > 0 ? Math.max(0, Math.min(root.currentIndex, count - 1)) : -1
+        if (!rowChosen)
+            optionList.currentIndex = count > 0 ? Math.max(0, Math.min(root.currentIndex, count - 1)) : -1
+        rowChosen = true
         if (optionList.currentIndex >= 0)
             optionList.positionViewAtIndex(optionList.currentIndex, ListView.Contain)
         inputKeys.focus(optionList)
@@ -120,7 +125,10 @@ FocusScope {
     }
 
     Component.onCompleted: schedulePresentation()
-    onVisibleChanged: schedulePresentation()
+    onVisibleChanged: {
+        rowChosen = false
+        schedulePresentation()
+    }
     onAnchorItemChanged: schedulePresentation()
     onWidthChanged: schedulePresentation()
     onHeightChanged: schedulePresentation()
@@ -198,8 +206,7 @@ FocusScope {
             anchors.bottomMargin: root.listPadding
             anchors.leftMargin: root.listPadding
             anchors.rightMargin: root.listPadding + (root.scrolls ? scrollBar.visualWidth + root.metrics.scaled(6) : 0)
-            model: root.options
-            currentIndex: root.currentIndex
+            entries: root.options
             onDismissed: root.dismissed()
             onAccepted: index => root.selected(index)
 

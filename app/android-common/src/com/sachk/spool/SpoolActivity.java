@@ -15,6 +15,7 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.provider.DocumentsContract;
@@ -110,8 +111,18 @@ public class SpoolActivity extends QtActivity {
         return "";
     }
 
+    private static volatile boolean broughtBack;
+
+    // Android ended the app in the background, and the viewer comes back to
+    // it. One that was swiped away or that failed starts anew instead.
+    public static boolean broughtBack()
+    {
+        return broughtBack;
+    }
+
     @Override public void onCreate(Bundle savedInstanceState)
     {
+        broughtBack = savedInstanceState != null;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // Registered before the base class starts anything, so the platform
             // never gets as far as playing its own exit.
@@ -252,7 +263,7 @@ public class SpoolActivity extends QtActivity {
     // Document IDs are opaque. A rename can preserve the old ID or issue another.
     // One listing answers for every requested URI and display name. Null
     // means the lookup was inconclusive, an empty string means no match.
-    public static String[] findDownloads(ContentResolver resolver, Uri tree, String[] names)
+    public static String[] findDownloads(ContentResolver resolver, Uri tree, String[] names, CancellationSignal cancel)
     {
         final String[] found = new String[names.length];
         try {
@@ -273,7 +284,7 @@ public class SpoolActivity extends QtActivity {
             final Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
             final String[] columns = { DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE };
-            try (Cursor files = resolver.query(children, columns, null, null, null)) {
+            try (Cursor files = resolver.query(children, columns, null, null, null, cancel)) {
                 if (files == null)
                     return found;
                 final int id = files.getColumnIndexOrThrow(columns[0]);

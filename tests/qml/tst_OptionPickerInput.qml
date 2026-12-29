@@ -51,10 +51,14 @@ TestCase {
     function init() {
         selectedSpy.clear()
         underlayClicks = 0
+        picker.visible = false
+        picker.options = ["First", "Second", "Third"]
         picker.currentIndex = 0
+        picker.anchorItem = pickerAnchor
         pickerAnchor.width = 360
-        verify(picker.completePresentation())
-        verify(picker.placementReady)
+        stage.anchors.rightMargin = 0
+        picker.visible = true
+        tryVerify(() => picker.placementReady && findChild(picker, "optionPickerList").itemAtIndex(2))
     }
 
     function test_directionMovesOnPressOnly() {
@@ -71,6 +75,42 @@ TestCase {
         picker.activate()
         compare(selectedSpy.count, 1)
         compare(selectedSpy.signalArguments[0][0], 1)
+    }
+
+    // A window that is resized, an entry that comes or goes: the menu that is
+    // open keeps the row the keys went to. Only opening it starts anew.
+    function test_openMenuKeepsItsRow() {
+        const list = findChild(picker, "optionPickerList")
+        const settled = row => {
+            tryVerify(() => picker.placementReady && list.activeFocus)
+            compare(list.currentIndex, row)
+        }
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Down)
+        settled(2)
+        stage.anchors.rightMargin = 300
+        settled(2)
+        picker.anchorItem = stage
+        settled(2)
+        picker.options = ["New", "First", "Second", "Third"]
+        settled(3)
+        keyClick(Qt.Key_Return)
+        compare(selectedSpy.signalArguments[0][0], 3)
+        picker.options = ["First", "Second"]
+        settled(1)
+        picker.visible = false
+        picker.visible = true
+        settled(0)
+    }
+
+    function test_emptyMenuCannotActivate() {
+        const list = findChild(picker, "optionPickerList")
+        picker.options = []
+        compare(list.currentIndex, -1)
+        picker.activate()
+        compare(selectedSpy.count, 0)
+        picker.options = ["Again"]
+        compare(list.currentIndex, 0)
     }
 
     function test_wideAnchorMakesLongOptionsReadable() {

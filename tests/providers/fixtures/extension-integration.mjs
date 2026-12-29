@@ -5,6 +5,7 @@ export function createSource(config, host) {
         remoteTargets: true, accountActivation: true};
     let active = !config.protected;
     function call(operation, args, operationHost) {
+        if (args.expire) throw new Error('http_401');
         if (!active) throw new Error('account_locked');
         return operationHost.http(config.server + '/' + config.identity + '/' + operation, {
             method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(args)

@@ -16,6 +16,7 @@ Item {
     readonly property QtObject providers: QtObject {
         property var accounts: []
         property var modules: []
+        property bool offline: false
         property bool startupChoicePending: false
         property bool hasAccounts: false
         property bool restored: true

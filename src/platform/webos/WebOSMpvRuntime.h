@@ -1,9 +1,6 @@
 #pragma once
 
-#include <QStringList>
-
 #include <cstdint>
-#include <functional>
 
 // webOS-only lazy loader for libmpv.
 //
@@ -21,20 +18,8 @@ namespace Spool::WebOSMpvRuntime {
 // after the first frame has been presented.
 void preloadAsync();
 
-// After the lazy libmpv load completes, initialize a disposable mpv core on a
-// worker and return the codecs registered by the custom Starfish decoder. The
-// callback runs on that worker; callers must marshal QObject access back to
-// its owning thread.
-void probeStarfishVideoCodecsAsync(std::function<void(QStringList)> callback);
-
-// Register work to run once libmpv has loaded successfully. If libmpv is
-// already loaded, the callback runs immediately on the calling thread; otherwise
-// it runs on the thread that completes the load.
-void runAfterLoaded(std::function<void()> callback);
-
 // Block until libmpv is loaded (performs the dlopen on the calling thread if
-// the preload has not run yet). Returns false if loading failed; the failure
-// is sticky and logged once.
+// the preload has not run yet). Returns false if loading failed; a later call can retry.
 bool ensureLoaded();
 
 // Return cumulative libavcodec audio-decoder thread CPU time, or -1 while

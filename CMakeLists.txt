@@ -1292,6 +1292,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_TESTS_platform
             linux-memory-policy tests/platform/LinuxMemoryPolicyTest.cpp
             linux-cpu-topology tests/platform/LinuxCpuTopologyTest.cpp
+            webos-video-codecs tests/platform/WebOSVideoCodecsTest.cpp
             webos-update-installer tests/platform/WebOSUpdateInstallerTest.cpp
             linux-mpris-media-session tests/platform/LinuxMprisMediaSessionTest.cpp
         )

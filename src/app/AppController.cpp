@@ -292,12 +292,17 @@ AppController::AppController(
                 // at its origin, so it keeps the time the position last moved.
                 if (play.played)
                     play.deviceAtMs = stopDeviceAtMs;
-                m_outbox->add(play, reportId);
+                m_outbox->add(play, reportId, !stopDeviceAtMs);
             }
             for (const QString& id : play.played ? origins : origins.mid(0, 1))
                 m_outbox->add({ id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played });
+            // A closing app can be cut off as soon as the stop goes out.
+            if (m_shuttingDown)
+                m_outbox->finishSaving();
         });
-    connect(m_itemState, &UserItemStateController::playUnsent, m_outbox, &PlayOutbox::add);
+    connect(player->reporter(), &PlaybackReporter::placeTaken, m_outbox, &PlayOutbox::remove);
+    connect(m_itemState, &UserItemStateController::playUnsent, m_outbox,
+        [this](const PastPlay& play, quint64 id) { m_outbox->add(play, id); });
     connect(m_itemState, &UserItemStateController::playSuperseded, m_outbox, &PlayOutbox::remove);
     connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);
     connect(m_player, &PlayerController::sessionActiveChanged, m_outbox,
@@ -309,6 +314,20 @@ AppController::AppController(
     connect(m_content, &ContentModelController::loadedDuringChange, m_itemState,
         &UserItemStateController::noteSourceChanges);
     connect(provider, &SourceHub::accountChanged, this, &AppController::followAccount);
+    provider->setInUse([guard = QPointer(this)] {
+        QStringList accounts;
+        if (!guard)
+            return accounts;
+        if (guard->m_group->enabled())
+            accounts.append(guard->m_group->accountId());
+        if (guard->m_remoteTargets)
+            accounts.append(guard->m_remoteTargets->selection().accountId);
+        if (guard->m_player->sessionActive())
+            accounts.append(guard->m_provider->accountOf(guard->m_player->playbackItemId()));
+        if (guard->m_playbackTransition)
+            accounts.append(guard->m_provider->accountOf(guard->m_activePlaybackItem.id));
+        return accounts;
+    });
     // Told at every start as well, for a removal that was saved after the app
     // had stopped following accounts.
     connect(provider, &SourceHub::homeOwnersChanged, m_playQueue, [this](const QSet<QString>& owners) {
@@ -577,7 +596,8 @@ AppController::AppController(
         // the library list and home rows are rebuilt too.
         m_home->invalidate();
         loadLibraries();
-        refreshBrowse();
+        if (!m_provider->offline())
+            refreshBrowse();
     });
     connect(m_provider, &Provider::userStateChanged, this, [this](const QString& itemId, const UserState& state) {
         // Every copy shows it already; only rows it may join or leave are
@@ -2599,12 +2619,16 @@ void AppController::onMemoryPressure(const QString& level)
 #endif
 }
 
-void AppController::shutdown()
+void AppController::shutdown(bool windowClosed)
 {
     Diagnostics::Phase phase(QStringLiteral("shutdown"), QStringLiteral("app_controller_shutdown"));
     if (m_shuttingDown)
         return;
     m_shuttingDown = true;
+    // Closing the window still counts as an explicit stop. Its report must
+    // see that this is the last chance to save.
+    if (windowClosed)
+        stopPlayback();
     m_settings->flushLevels();
     qInfo() << "app: shutdown requested";
     m_playQueue->flushPersistence();
@@ -2613,6 +2637,7 @@ void AppController::shutdown()
     // Before the player stops, so that the others do not wait for this member.
     m_group->leaveGroup();
     m_player->prepareForShutdown();
+    m_outbox->finishSaving(); // A stop may already have been in flight.
     m_prefetch->stop();
     m_libraryRetry.stop();
     m_provider->shutdown();
@@ -3010,10 +3035,16 @@ void AppController::refreshBrowse()
         return search->submit();
     const QString libraryId = m_browse->libraryId();
     const QString containerId = m_browse->containerId();
+    // A different server may have returned first. Keep the open page until
+    // its own account can refresh it.
+    const QString owner = m_provider->ownerOf(libraryId.isEmpty() ? containerId : libraryId);
+    if (!owner.isEmpty() && m_provider->accountEnabled(owner) && !m_provider->source(owner))
+        return;
     // Rows stay up while their replacements load, unless what they came from is gone.
     const bool available = libraryId.isEmpty()
         ? !containerId.isEmpty() && m_provider->source(m_provider->accountOf(containerId))
-        : !m_libraries.libraryById(libraryId).id.isEmpty();
+        : !m_libraries.libraryById(libraryId).id.isEmpty()
+            || (m_librariesLoading && m_provider->source(m_provider->accountOf(libraryId)));
     beginBrowse(available ? BrowseLoad::Refresh : BrowseLoad::Reset);
 }
 

@@ -809,6 +809,86 @@ TestCase {
         insistent.destroy()
     }
 
+    // The system ended the app in the background and starts it again. The page
+    // the viewer left waits for its source, and gives way to Home without it.
+    function test_theSystemBringsTheAppBack_data() {
+        const library = Integration.first.replace(/-/g, "").slice(0, 8) + ":movies"
+        const film = library.replace("movies", "film")
+        return [
+                    {
+                        tag: "a library that is there again",
+                        page: "libraryGrid",
+                        args: {
+                            browseKind: "library",
+                            browseId: library
+                        },
+                        answers: true
+                    },
+                    {
+                        tag: "a library that is not",
+                        page: "libraryGrid",
+                        args: {
+                            browseKind: "library",
+                            browseId: library
+                        }
+                    },
+                    {
+                        tag: "a film whose server runs",
+                        page: "itemDetails",
+                        args: {
+                            itemId: film
+                        },
+                        runs: true
+                    },
+                    {
+                        tag: "a film whose server does not",
+                        page: "itemDetails",
+                        args: {
+                            itemId: "00000000:film"
+                        }
+                    },
+                    {
+                        tag: "a running source whose sign-in has expired",
+                        page: "itemDetails",
+                        args: {
+                            itemId: Integration.second.replace(/-/g, "").slice(0, 8) + ":film"
+                        },
+                        expire: true
+                    }
+                ]
+    }
+    function test_theSystemBringsTheAppBack(data) {
+        tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
+        App.browsed = ""
+        Integration.beginLibraries()
+        Integration.bringBack(data.page, data.args)
+        if (data.expire) {
+            verify(Integration.expireSignIn())
+            compare(Sources.accountOf(data.args.itemId), Integration.second)
+        }
+        platformBefore = [Spool.Platform.isTV, Spool.Platform.isMobile, Spool.Platform.hasDesktopPointer]
+        routeBefore = "settingsSync"
+        App.initialized = true
+        shellLoader.active = true
+        const stack = findChild(shellLoader.item, "shellRouteStack")
+        if (!data.runs) {
+            compare(stack.activeItem, null, "nothing is shown of it yet")
+            wait(300)
+            compare(stack.activeItem, null)
+        }
+        if (data.answers)
+            Integration.finishLibraries(true)
+        tryVerify(() => stack.activeItem, 6000)
+        compare(Router.route, data.answers || data.runs ? data.page : "home")
+        compare(App.browsed, data.answers ? data.args.browseId : "", "the grid is filled first")
+        if (data.expire)
+            Providers.retryAccount(Integration.second)
+        if (data.answers) {
+            shellLoader.item.popRoute()
+            compare(Router.route, "home", "and Back leads where it did")
+        }
+    }
+
     // Accounts begins without a history when nobody is watching any more.
     function test_backLeavesAPageWithoutHistory() {
         const shell = openShell(false)

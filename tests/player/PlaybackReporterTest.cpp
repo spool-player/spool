@@ -411,6 +411,53 @@ void acceptedStops()
     require(accepted.size() == 1, "a refused stop is not accepted");
 }
 
+// The app goes into the background, where the system may end it without a stop.
+void keptPlace()
+{
+    constexpr qint64 second = 10'000'000;
+    ReportingSource source;
+    source.holdProgress = true;
+    PlaybackReporter reporter(&source);
+    std::vector<std::pair<qint64, quint64>> reached;
+    int taken = 0;
+    QObject::connect(&reporter, &PlaybackReporter::reached, &reporter,
+        [&](const PastPlay& play, quint64 id) { reached.emplace_back(play.positionTicks, id); });
+    QObject::connect(&reporter, &PlaybackReporter::placeTaken, &reporter, [&] { ++taken; });
+    auto film = session();
+    film.itemType = QStringLiteral("Movie");
+    film.runtimeTicks = 100 * second;
+    film.startTimeTicks = 10 * second;
+    reporter.start(film, 1, 100, false);
+    reporter.keepPlace();
+    require(reached.empty(), "a play that has not moved leaves nothing to keep");
+    reporter.reportProgress(20 * second, false, 1, 100, false);
+    reporter.reportProgress(30 * second, true, 1, 100, false, QStringLiteral("pause"));
+    reached.clear();
+    reporter.keepPlace();
+    require(reached.size() == 1 && reached[0].first == 30 * second && reached[0].second,
+        "a pause whose report is still out is handed on as it is left");
+    source.release(1);
+    waitUntil([&] { return source.calls.size() == 3; }, "the pause is reported");
+    require(!taken, "an older report that lands says nothing about it");
+    reporter.reportProgress(40 * second, false, 1, 100, false, QStringLiteral("seek"));
+    require(reached.size() == 2 && reached[1].first == 40 * second && reached[1].second == reached[0].second,
+        "until the source has it, a later place takes over");
+    source.release(2, true);
+    waitUntil([&] { return source.calls.size() == 4; }, "the later place is reported");
+    require(!taken, "a refused report is no answer");
+    source.release(3);
+    require(taken == 1, "the source has it");
+    reached.clear();
+    reporter.keepPlace();
+    require(reached.empty(), "and needs it no second time");
+    source.holdProgress = false;
+    reporter.reportProgress(50 * second, true, 1, 100, false, QStringLiteral("pause"));
+    waitUntil([&] { return source.calls.size() == 5; }, "a report that gets through");
+    QCoreApplication::processEvents();
+    require(
+        taken == 1 && reached.size() == 1 && reached[0].second, "a regular pause saves once without removing on reply");
+}
+
 // A last report nobody may ever answer is handed on, to be told later.
 void reachedPositions()
 {
@@ -430,7 +477,7 @@ void reachedPositions()
     reporter.reportProgress(11 * second, false, 1, 100, false);
     require(reached.empty(), "a play that has not moved is none");
     reporter.reportProgress(20 * second, false, 1, 100, false);
-    require(reached.size() == 1 && reached[0].first.itemId == film.itemId && !reached[0].second
+    require(reached.size() == 1 && reached[0].first.itemId == film.itemId && reached[0].second
             && reached[0].first.positionTicks == 20 * second && reached[0].first.runtimeTicks == film.runtimeTicks
             && !reached[0].first.played && reached[0].first.known.datePlayed == film.datePlayed,
         "one that has is said while it plays on, with what it began from");
@@ -447,6 +494,14 @@ void reachedPositions()
     require(reporter.holdsStop(film.itemId), "the reporter has it until it is answered");
     source.release(source.calls.size() - 1);
     require(!reporter.holdsStop(film.itemId), "and no longer");
+
+    reached.clear();
+    reporter.start(film, 1, 100, false);
+    reporter.reportProgress(20 * second, false, 1, 100, false);
+    reporter.stop(21 * second, false);
+    require(reached.size() == 2 && reached.back().first.positionTicks == 21 * second,
+        "the stop keeps the exact final position even just after a checkpoint");
+    source.release(source.calls.size() - 1);
 
     // The seek landed but did not advance before pause. Until the viewer
     // accepts it by leaving, progress still carries the previous position.
@@ -643,6 +698,7 @@ SPOOL_TEST_MAIN("playback-reporter")
     endedSessionsAreForgotten();
     acceptedStops();
     reachedPositions();
+    keptPlace();
     retryOrdering();
     reasonsSurviveRetries();
     reasonsSurviveWaiting();
