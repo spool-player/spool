@@ -234,6 +234,17 @@ try {
     require(released && routing.result() == Place::Unknown && second.result() == Place::Unknown,
         "a network change immediately releases callers still waiting for a route");
 
+    slow = new SlowProxy;
+    QNetworkProxyFactory::setApplicationProxyFactory(slow);
+    const auto stalled = HomeNetwork::locate(uncached);
+    require(slow->started.tryAcquire(1, SpoolTests::kHangGuardMs), "the system proxy stalls");
+    const bool bounded = SpoolTests::waitForCondition([&] { return stalled.isFinished(); }, 6000);
+    const auto retry = HomeNetwork::locate(uncached);
+    slow->resume.release();
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    require(bounded && stalled.result() == Place::Unknown && retry.isFinished() && retry.result() == Place::Unknown,
+        "a stalled proxy releases the guard as Unknown, even for a poster resuming its fetch");
+
     // The old network can still answer after the new one is in use.
     std::function<void(const QHostInfo&)> late;
     HomeNetwork::setLookup([&](const QString&, QObject *, auto found) { late = std::move(found); });

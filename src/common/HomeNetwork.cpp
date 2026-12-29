@@ -63,6 +63,7 @@ namespace {
     };
     struct Route {
         QFuture<ProxyDecision> proxy;
+        QDeadlineTimer wait;
         QDeadlineTimer until;
     };
     QHash<QUrl, Route> routes;
@@ -100,12 +101,12 @@ bool environmentProxy(const QUrl& url)
                   : !qEnvironmentVariableIsEmpty("http_proxy"));
 }
 
-static QFuture<ProxyDecision> proxyFor(const QUrl& url)
+static Route proxyFor(const QUrl& url)
 {
     QMutexLocker locker(&mutex);
     const auto known = routes.constFind(url);
     if (known != routes.cend() && !known->until.hasExpired())
-        return known->proxy;
+        return *known;
     auto future = Async::background([url, revision = network] {
         const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
         const auto proxy = proxies.value(0, QNetworkProxy::NoProxy);
@@ -119,8 +120,9 @@ static QFuture<ProxyDecision> proxyFor(const QUrl& url)
     });
     if (routes.size() >= 256)
         routes.clear();
-    routes.insert(url, { future, QDeadlineTimer(60000) });
-    return future;
+    Route route { future, QDeadlineTimer(proxyWaitMs, Qt::PreciseTimer), QDeadlineTimer(60000) };
+    routes.insert(url, route);
+    return route;
 }
 
 void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetworkProxy)> found)
@@ -134,8 +136,8 @@ void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetwor
     QMutexLocker locker(&mutex);
     const auto revision = network;
     locker.unlock();
-    whenReady(
-        proxyFor(url), context, [url, context, revision, found = std::move(found)](const ProxyDecision& decision) {
+    whenReady(proxyFor(url).proxy, context,
+        [url, context, revision, found = std::move(found)](const ProxyDecision& decision) {
             QMutexLocker lock(&mutex);
             const bool changed = revision != network;
             lock.unlock();
@@ -206,22 +208,36 @@ QFuture<Place> locate(const QUrl& url)
         QMutexLocker locker(&mutex);
         locating.insert(request);
     }
+    const auto settle = [request](Place place) {
+        {
+            QMutexLocker locker(&mutex);
+            if (!locating.remove(request))
+                return;
+        }
+        request->addResult(place);
+        request->finish();
+    };
     const auto route = proxyFor(url);
-    whenReady(route, qApp, [request, url](const ProxyDecision& decision) {
+    // Share the deadline too. A poster checks again when its wait ends.
+    // Once Qt answers, DNS has its own independent limit.
+    if (!route.proxy.isFinished()) {
+        const auto remaining = route.wait.remainingTime();
+        if (!remaining) {
+            settle(Place::Unknown);
+            return request->future();
+        }
+        QTimer::singleShot(remaining, Qt::PreciseTimer, qApp, [proxy = route.proxy, settle] {
+            if (!proxy.isFinished())
+                settle(Place::Unknown);
+        });
+    }
+    whenReady(route.proxy, qApp, [request, url, settle](const ProxyDecision& decision) {
         {
             QMutexLocker locker(&mutex);
             if (!locating.contains(request))
                 return;
         }
-        whenReady(resolve(url, decision.proxy), qApp, [request](Place place) {
-            {
-                QMutexLocker locker(&mutex);
-                if (!locating.remove(request))
-                    return;
-            }
-            request->addResult(place);
-            request->finish();
-        });
+        whenReady(resolve(url, decision.proxy), qApp, settle);
     });
     return request->future();
 }
