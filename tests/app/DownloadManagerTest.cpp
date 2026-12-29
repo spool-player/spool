@@ -744,8 +744,8 @@ export function createSource(config, sourceHost) {
     {
         // televisionFolders() has no removable storage on tvOS.
         DownloadManager downloads(&hub, root.path());
-        require(!DownloadManager::supported() && !downloads.available() && !downloads.canChooseFolder()
-                && !downloads.askDestination() && DownloadManager::destinationChoices().isEmpty(),
+        require(!downloads.supported() && !downloads.available() && !downloads.canChooseFolder()
+                && !downloads.askDestination() && downloads.destinationChoices().isEmpty(),
             "Apple TV offers no download folder");
         const auto options = hub.downloadOptions(movie);
         require(!options.isEmpty(), "the source offers a movie to download");
