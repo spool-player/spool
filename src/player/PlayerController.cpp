@@ -3282,8 +3282,8 @@ void PlayerController::toggleDebugOsd()
 
 void PlayerController::toggleSubtitles()
 {
-    if (const auto target = m_tracks.toggleSubtitleTarget())
-        selectSubtitle(*target);
+    if (const auto target = m_tracks.toggleSubtitleTarget(m_subtitlePreferences.language))
+        selectTrack(TrackKind::Subtitle, *target, *target == 0 || m_tracks.lastSubtitleChosen());
 }
 
 void PlayerController::cycleSubtitles()
@@ -3295,7 +3295,7 @@ void PlayerController::cycleSubtitles()
 
 void PlayerController::enableSubtitles()
 {
-    if (const auto target = m_tracks.enableSubtitleTarget())
+    if (const auto target = m_tracks.enableSubtitleTarget(m_subtitlePreferences.language))
         selectTrack(TrackKind::Subtitle, *target, false);
 }
 
@@ -3449,6 +3449,8 @@ void PlayerController::selectStream(TrackKind kind, int streamIndex)
 
 void PlayerController::awaitTrack(TrackKind kind, int streamIndex)
 {
+    if (kind == TrackKind::Subtitle)
+        m_rememberAwaitedSubtitle = true;
     m_tracks.awaited().of(kind) = streamIndex;
 }
 
@@ -3460,7 +3462,7 @@ bool PlayerController::hasSeriesTrackContext() const
 
 void PlayerController::noteChosenTrack(TrackKind kind, int index, bool remember)
 {
-    const auto preference = m_tracks.explicitTrackPreference(kind, index);
+    const auto preference = m_tracks.explicitTrackPreference(kind, index, remember);
     if (remember && m_sessionActive && hasSeriesTrackContext())
         emit seriesTrackPreferenceChanged(m_session.seriesTrackScope, kind, preference);
 }
@@ -3474,6 +3476,8 @@ void PlayerController::selectTrack(TrackKind kind, int index, bool remember)
         if (awaited == stream)
             return;
         qInfo() << "player: the chosen track needs another stream" << stream;
+        if (kind == TrackKind::Subtitle)
+            m_rememberAwaitedSubtitle = remember;
         awaited = stream;
         emit awaitedTracksChanged(kind);
         return;
@@ -3500,7 +3504,7 @@ void PlayerController::settleAwaitedTrack(TrackKind kind)
     if (row >= 0 && !m_tracks.needsNewStream(kind, row)) {
         awaited.reset();
         if (applyTrackSelection(kind, row, true))
-            noteChosenTrack(kind, row, true);
+            noteChosenTrack(kind, row, kind != TrackKind::Subtitle || m_rememberAwaitedSubtitle);
         return;
     }
     if (row >= 0 && m_session.requestedStreams.of(kind) != stream) {
@@ -3669,8 +3673,10 @@ void PlayerController::restoreSubtitleRow(int row, bool overrideSubtitleDefaults
     }
     applyTrackSelection(TrackKind::Subtitle, 0, false);
     const int stream = m_tracks.streamIndex(TrackKind::Subtitle, row);
-    if (m_session.requestedStreams.subtitle != stream && !m_tracks.awaited().subtitle)
+    if (m_session.requestedStreams.subtitle != stream && !m_tracks.awaited().subtitle) {
+        m_rememberAwaitedSubtitle = false;
         m_tracks.awaited().subtitle = stream;
+    }
 }
 
 void PlayerController::notePlayingStreams()

@@ -47,7 +47,7 @@ public:
     {
         return m_subtitlePreferences.value(index).forced;
     }
-    std::optional<SeriesTrackPreference> explicitTrackPreference(TrackKind kind, int index);
+    std::optional<SeriesTrackPreference> explicitTrackPreference(TrackKind kind, int index, bool remember = true);
     // The playing tracks by language rather than index, to carry them to
     // another copy of the same title.
     SeriesTrackPreferences selectedTrackPreferences() const;
@@ -57,9 +57,13 @@ public:
     void setChapters(const QVariantList& chapters);
     bool setCurrentChapter(int chapter);
 
-    std::optional<int> toggleSubtitleTarget() const;
+    std::optional<int> toggleSubtitleTarget(const QString& language = {}) const;
     std::optional<int> cycleSubtitleTarget() const;
-    std::optional<int> enableSubtitleTarget() const;
+    std::optional<int> enableSubtitleTarget(const QString& language = {}) const;
+    bool lastSubtitleChosen() const
+    {
+        return m_lastSubtitleChosen && lastSubtitleRow() > 0;
+    }
     std::optional<int> cycleAudioTarget() const;
 
     // The source stream a row stands for, and the row of a stream; -1 for none.
@@ -106,6 +110,11 @@ private:
     PictureSubtitle m_picture;
     // The row mpv shows itself, 0 for none; empty until it lists its tracks.
     std::optional<int> m_shownSubtitle;
+    int lastSubtitleRow() const;
+    void noteSubtitle(int row);
+    int m_lastSubtitleStream = -1;
+    int m_lastSubtitleId = -1;
+    bool m_lastSubtitleChosen = false;
     int m_secondarySubtitleIndex = 0;
     // The last choice of each kind that mpv has not answered, 0 for none.
     quint64 m_audioRequest = 0;

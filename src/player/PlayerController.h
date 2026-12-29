@@ -388,6 +388,7 @@ public:
     void forgetAwaitedTracks()
     {
         m_tracks.awaited() = {};
+        m_rememberAwaitedSubtitle = true;
     }
     // What a new stream of this film should have: what is awaited, else what
     // plays, else what the server was last asked for.
@@ -985,6 +986,7 @@ private:
     Picture m_picture = Picture::None;
     std::weak_ptr<MpvCore> m_withoutRenderer;
     PlaybackTrackState m_tracks;
+    bool m_rememberAwaitedSubtitle = true;
     std::vector<MpvOption> m_savedSubtitleLayout;
     int m_subtitleLayoutReads = 0;
     QString m_pictureMode = QStringLiteral("fit");

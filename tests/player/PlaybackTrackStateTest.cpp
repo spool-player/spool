@@ -120,6 +120,11 @@ void testTrackBoundaries()
     require(!state.audioCommand(2) && state.selectedSubtitleIndex() == 2 && state.selectedAudioIndex() == 1,
         "invalid commands and selections preserve the last valid track indices");
 
+    state.explicitTrackPreference(TrackKind::Subtitle, 2);
+    state.applySubtitleSelection(0);
+    require(state.lastSubtitleChosen(), "a manual choice stays the viewer's own");
+    require(state.toggleSubtitleTarget() == 2 && state.enableSubtitleTarget() == 2,
+        "turning subtitles back on restores the last track shown");
     state.resetForPlayback();
     require(state.selectedSubtitleIndex() == 0 && state.subtitlesEnabled() && state.selectedAudioIndex() == -1
             && !state.subtitleCommand(1) && !state.audioCommand(0),
@@ -388,6 +393,13 @@ SPOOL_TEST_MAIN("playback-track-state")
     require(!state.subtitlesEnabled(), "off subtitle selection should disable subtitles");
     require(state.enableSubtitleTarget() == 1, "enable subtitles should select first real track");
 
+    state.resetForPlayback();
+    tracks.selectedSubtitleIndex = 0;
+    tracks.subtitlePreferences = { {}, { "lang:ar", 1 }, { "lang:en", 1 } };
+    state.applyParsedTracks(tracks);
+    require(
+        state.toggleSubtitleTarget("eng") == 2 && state.enableSubtitleTarget("eng") == 2 && !state.lastSubtitleChosen(),
+        "the preferred language is an automatic choice");
     testChapterBoundaries();
     testTrackBoundaries();
 
