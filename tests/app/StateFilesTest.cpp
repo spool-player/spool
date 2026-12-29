@@ -380,6 +380,85 @@ void jsonSamples(SourceHub& hub, const QString& directory)
         require(paused.value(u"state"_s) == u"paused"_s, "what the viewer paused stays paused");
     }
 
+    const auto awaitingName = sample("downloads-2-publication.json");
+    write(list, awaitingName);
+    {
+        const QDir folder(QDir(qEnvironmentVariable("SPOOL_DATA_HOME")).filePath(u"downloads"_s));
+        require(folder.mkpath(u"."_s), "the private download folder exists");
+        const auto row = QJsonDocument::fromJson(awaitingName).object().value("jobs").toArray().first().toObject();
+        const auto file = folder.filePath(QFileInfo(row.value("path").toString()).fileName());
+        write(file + u".part"_s, "complete");
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Private);
+        const auto state = [&] { return downloads.statusFor(u"0123abcd:finished"_s).value("state"); };
+        SpoolTests::waitUntil([&] { return state() != "downloading"; }, "a finished part gets its name");
+        require(
+            state() == "complete" && read(file) == "complete", "a saved finished part publishes without its account");
+    }
+
+    {
+        // A failed row can have lost its part name while the drive was away.
+        auto row = QJsonDocument::fromJson(awaitingName).object().value("jobs").toArray().first().toObject();
+        row.remove("readyToPublish");
+        row.insert("temporary", "");
+        write(list, QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { row } } }).toJson());
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Private);
+        require(downloads.statusFor(u"0123abcd:finished"_s).value("state") == "complete"
+                && downloads.libraryFiles().size() == 1,
+            "a failed row without a part finds the finished file when the drive returns");
+    }
+
+    for (const auto& bytes : { QByteArray(), QByteArray("short") }) {
+        write(list, awaitingName);
+        const QDir folder(QDir(qEnvironmentVariable("SPOOL_DATA_HOME")).filePath(u"downloads"_s));
+        const auto row = QJsonDocument::fromJson(awaitingName).object().value("jobs").toArray().first().toObject();
+        const auto file = folder.filePath(QFileInfo(row.value("path").toString()).fileName());
+        if (QFile::exists(file))
+            require(QFile::remove(file), "the finished file has been evicted");
+        if (!bytes.isEmpty())
+            write(file + u".part"_s, bytes);
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Purgeable);
+        const auto state = [&] { return downloads.statusFor(u"0123abcd:finished"_s).value("state"); };
+        SpoolTests::waitUntil([&] { return state() == "failed"; }, "a lost finished part can be retried");
+        const auto saved = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
+        // An empty mount point looks just like eviction. Only Try again may
+        // discard the marker and start a new transfer, never startup itself.
+        require(saved.value("readyToPublish").toBool() && saved.value("received").toString() == "8"
+                && saved.value("temporary").toString() == file + u".part"_s,
+            "startup keeps the finished marker and name until the viewer tries again");
+        if (!bytes.isEmpty())
+            require(read(file + u".part"_s) == bytes, "startup never deletes a damaged part");
+        write(file + u".part"_s, "complete");
+        downloads.retry(saved.value("id").toString());
+        SpoolTests::waitUntil([&] { return state() == "complete"; }, "the restored share publishes on Try again");
+        require(read(file) == "complete", "the original movie is recovered without its server");
+    }
+
+    {
+        const QString tree = u"content://fixture/tree/usb"_s;
+        const QString gone = tree + u"/document/missing"_s;
+        const QString away = tree + u"/document/unknown"_s;
+        const auto row = [&](const QString& path) {
+            return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", path },
+                { "path", path }, { "destination", tree }, { "state", "complete" } };
+        };
+        write(list,
+            QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { row(gone), row(away) } } }).toJson());
+        static int listings = 0;
+        listings = 0;
+        DownloadManager documents(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable,
+            [](const QUrl&, const QStringList& names) {
+                ++listings;
+                require(names.size() == 2, "one query includes both unreachable documents");
+                return QHash<QString, QUrl> { { u"content://fixture/tree/usb/document/missing"_s, QUrl() } };
+            });
+        const auto rows = documents.jobs();
+        require(listings == 1 && rows.size() == 2 && rows.front().toMap().value("missing") == "file"
+                && rows.back().toMap().value("missing") == "drive",
+            "restore lists a folder once and distinguishes a missing document from an unknown one");
+        documents.open();
+        require(listings == 2, "reopening Downloads also lists the folder only once");
+    }
+
     const QString path = QDir(directory).filePath(u"watch-history.json"_s);
     write(path, sample("watch-history-1.json"));
     WatchHistoryModel history(path);

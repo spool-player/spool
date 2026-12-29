@@ -11,7 +11,7 @@ namespace Spool {
 namespace {
     QString spoolRoot()
     {
-        const QString configured = QString::fromLocal8Bit(qgetenv("LOCALAPPDATA"));
+        const QString configured = qEnvironmentVariable("LOCALAPPDATA");
         return configured.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
                                     : QDir(configured).filePath(QStringLiteral("spool-jellyfin"));
     }
@@ -33,9 +33,9 @@ QString bundledFontsPath(const QString& appRootPath)
 
 QString startupCacheRoot(const QString&)
 {
-    const QByteArray configured = qgetenv("SPOOL_CACHE_HOME");
+    const QString configured = qEnvironmentVariable("SPOOL_CACHE_HOME");
     if (!configured.isEmpty())
-        return QString::fromLocal8Bit(configured);
+        return configured;
     return QDir(spoolRoot()).filePath(QStringLiteral("cache"));
 }
 

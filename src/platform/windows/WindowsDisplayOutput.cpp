@@ -5,6 +5,7 @@
 #include <QDebug>
 #include <QScreen>
 #include <QWindow>
+#include <QtGui/qscreen_platform.h>
 
 #include <d3d11_1.h>
 #include <dxgi1_6.h>
@@ -76,12 +77,13 @@ namespace {
 
 bool windowsDesktopHdrEnabled(QScreen *screen)
 {
-    if (!screen)
+    const auto *native = screen ? screen->nativeInterface<QNativeInterface::QWindowsScreen>() : nullptr;
+    const HMONITOR monitor = native ? native->handle() : nullptr;
+    if (!monitor)
         return false;
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()))))
         return false;
-    const QString name = screen->name();
     for (UINT adapterIndex = 0;; ++adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
         if (factory->EnumAdapters1(adapterIndex, adapter.GetAddressOf()) != S_OK)
@@ -94,7 +96,7 @@ bool windowsDesktopHdrEnabled(QScreen *screen)
             DXGI_OUTPUT_DESC1 description {};
             if (FAILED(output.As(&output6)) || FAILED(output6->GetDesc1(&description)))
                 continue;
-            if (name.compare(QStringView(description.DeviceName), Qt::CaseInsensitive) == 0)
+            if (description.Monitor == monitor)
                 return description.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
         }
     }

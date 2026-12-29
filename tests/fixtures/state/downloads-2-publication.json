@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "destination": "/example/downloads",
+  "jobs": [
+    {
+      "id": "77777777-7777-4777-8777-777777777777",
+      "itemId": "0123abcd:finished",
+      "title": "Crossing",
+      "destination": "/example/downloads",
+      "path": "/example/downloads/Crossing-77777777-7777-4777-8777-777777777777.mp4",
+      "temporary": "/example/downloads/Crossing-77777777-7777-4777-8777-777777777777.mp4.part",
+      "metadata": { "type": "Movie", "container": "mp4" },
+      "state": "failed",
+      "readyToPublish": true,
+      "received": "8",
+      "total": "8"
+    }
+  ]
+}

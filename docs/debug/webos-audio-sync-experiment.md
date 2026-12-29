@@ -100,8 +100,10 @@ The experiment strengthens this explanation:
 The app now has a small webOS audio-output monitor:
 
 1. It subscribes to `getSoundOutput` and logs every payload.
-2. It reads and logs controls 62 and 96 through ALSA's control API immediately
-   and again after the route has settled.
+2. It reads and logs `Adec Lipsync Offset` and `Audio Latency Time` through
+   ALSA's control API immediately and again after the route has settled. It
+   finds them by name, because the numbers belong to this TV, and refuses
+   values above 500 ms.
 3. It stores the user's trim under
    `settings/webosAudioDelayMs/<sound-output>` instead of using the global
    webOS value.

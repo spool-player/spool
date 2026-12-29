@@ -2,6 +2,7 @@
 
 #include "app/ArtworkService.h"
 #include "platform/PlatformApplicationServices.h"
+#include "platform/PlatformCapabilities.h"
 #include "player/PlayQueueController.h"
 #include "player/PlayerController.h"
 
@@ -18,12 +19,25 @@ namespace {
     // Only accessed on the Qt application thread, including JNI dispatch below.
     AndroidLocalMediaSession *localMediaSession = nullptr;
     constexpr auto serviceClass = "com/sachk/spool/LocalMediaPlaybackService";
+
+    bool appVisible()
+    {
+        return QGuiApplication::applicationState() > Qt::ApplicationHidden;
+    }
+
+    void setVideoFocus(qint64 token)
+    {
+        const auto context = QNativeInterface::QAndroidApplication::context();
+        QJniObject::callStaticMethod<void>(serviceClass, "setVideoFocus", "(Landroid/content/Context;JZ)V",
+            context.object<jobject>(), static_cast<jlong>(token), static_cast<jboolean>(platformCapabilities().isTV));
+    }
 }
 
 AndroidLocalMediaSession::AndroidLocalMediaSession(ApplicationHooks& hooks)
     : m_hooks(hooks)
     , m_player(*hooks.player)
     , m_queue(*hooks.playQueue)
+    , m_video(m_player, setVideoFocus)
 {
     localMediaSession = this;
     // End-of-file first clears PlayerController, then the app negotiates the
@@ -32,6 +46,9 @@ AndroidLocalMediaSession::AndroidLocalMediaSession(ApplicationHooks& hooks)
         Qt::QueuedConnection);
     connect(&m_player, &PlayerController::playbackStateChanged, this, &AndroidLocalMediaSession::update,
         Qt::QueuedConnection);
+    connect(&m_player, &PlayerController::tracksChanged, this, &AndroidLocalMediaSession::update, Qt::QueuedConnection);
+    connect(&m_player, &PlayerController::volumeChanged, this, &AndroidLocalMediaSession::update, Qt::QueuedConnection);
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this] { m_video.update(appVisible()); });
     connect(
         &m_player, &PlayerController::positionChanged, this, &AndroidLocalMediaSession::update, Qt::QueuedConnection);
     connect(&m_player, &PlayerController::effectivePlaybackSpeedChanged, this, &AndroidLocalMediaSession::update,
@@ -40,13 +57,17 @@ AndroidLocalMediaSession::AndroidLocalMediaSession(ApplicationHooks& hooks)
         &m_queue, &PlayQueueController::queueChanged, this, &AndroidLocalMediaSession::update, Qt::QueuedConnection);
     connect(&hooks, &ApplicationHooks::playbackTransitionChanged, this, &AndroidLocalMediaSession::update,
         Qt::QueuedConnection);
-    connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &AndroidLocalMediaSession::clear);
+    connect(qGuiApp, &QCoreApplication::aboutToQuit, this, [this] {
+        m_video.update(false);
+        clear();
+    });
     update();
 }
 
 AndroidLocalMediaSession::~AndroidLocalMediaSession()
 {
     localMediaSession = nullptr;
+    m_video.update(false);
     clear();
 }
 
@@ -57,8 +78,10 @@ void AndroidLocalMediaSession::update()
     const bool continuing = m_active && m_hooks.playbackTransition() && item.itemType == QStringLiteral("Audio");
     if ((!active && !continuing) || (active && m_player.mediaKind() != QStringLiteral("audio"))) {
         clear();
+        m_video.update(appVisible());
         return;
     }
+    m_video.update(false);
     if (active && m_transitionPaused.has_value()) {
         const bool paused = *m_transitionPaused;
         m_transitionPaused.reset();
@@ -151,6 +174,10 @@ void AndroidLocalMediaSession::setPaused(bool paused)
 
 void AndroidLocalMediaSession::control(int action, qint64 value)
 {
+    if (action >= AndroidVideoFocus::Loss && action <= AndroidVideoFocus::TransientLoss) {
+        m_video.changed(value, static_cast<AndroidVideoFocus::Change>(action), appVisible());
+        return;
+    }
     if (!m_active)
         return;
     switch (action) {

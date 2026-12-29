@@ -181,7 +181,7 @@ jobs:
           add_row 'Windows — portable' '*-Windows-x64-Portable.exe'
           add_row 'Linux — AppImage' '*-x86_64.AppImage'
           add_row 'Linux — portable tarball' '*-linux-x86_64.tar.zst'
-          add_row 'LG webOS TV' '*_arm.ipk'
+          add_row 'LG TV — webOS 24 or newer' '*_arm.ipk'
           # One package serves phones and televisions, so the only remaining
           # choice is architecture -- and the universal APK exists so that
           # somebody who does not know theirs does not have to make it. It

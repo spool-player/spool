@@ -28,6 +28,7 @@ import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -197,15 +198,79 @@ public class SpoolActivity extends QtActivity {
             && (provider.pathPermissions == null || provider.pathPermissions.length == 0);
     }
 
+    // A storage provider can throw even for an advertised operation. Return
+    // failure to the download manager without leaving an exception in JNI.
+    public static Uri createDownload(ContentResolver resolver, Uri tree, String mime, String name)
+    {
+        try {
+            final Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+            return DocumentsContract.createDocument(resolver, parent, mime, name);
+        } catch (IOException | RuntimeException refused) {
+            return null;
+        }
+    }
+
+    public static int openDownload(ContentResolver resolver, Uri document, boolean readOnly)
+    {
+        // Opening with "w" can truncate a part before its length is checked.
+        try (ParcelFileDescriptor file = resolver.openFileDescriptor(document, readOnly ? "r" : "rw")) {
+            return file == null ? -1 : file.detachFd();
+        } catch (IOException | RuntimeException refused) {
+            return -1;
+        }
+    }
+
+    public static Uri renameDownload(ContentResolver resolver, Uri document, String name)
+    {
+        try {
+            return DocumentsContract.renameDocument(resolver, document, name);
+        } catch (IOException | RuntimeException refused) {
+            return null;
+        }
+    }
+
+    public static boolean deleteDownload(ContentResolver resolver, Uri document)
+    {
+        try {
+            return DocumentsContract.deleteDocument(resolver, document);
+        } catch (IOException | RuntimeException refused) {
+            return false;
+        }
+    }
+
+    public static boolean canRenameDownload(ContentResolver resolver, Uri document)
+    {
+        final String[] columns = { DocumentsContract.Document.COLUMN_FLAGS };
+        try (Cursor file = resolver.query(document, columns, null, null, null)) {
+            return file != null && file.moveToFirst()
+                && (file.getInt(file.getColumnIndexOrThrow(columns[0])) & DocumentsContract.Document.FLAG_SUPPORTS_RENAME) != 0;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     // Document IDs are opaque. A rename can preserve the old ID or issue another.
-    // One listing answers for every name. Null means the folder could not be
-    // read as far as that name, an empty string means no match.
+    // One listing answers for every requested URI and display name. Null
+    // means the lookup was inconclusive, an empty string means no match.
     public static String[] findDownloads(ContentResolver resolver, Uri tree, String[] names)
     {
         final String[] found = new String[names.length];
         try {
-            final Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
-                tree, DocumentsContract.getTreeDocumentId(tree));
+            final String parent = DocumentsContract.getTreeDocumentId(tree);
+            final HashMap<String, Integer> byId = new HashMap<>();
+            final HashMap<String, Integer> byName = new HashMap<>();
+            for (int i = 0; i < names.length; ++i) {
+                if (names[i].startsWith("content://")) {
+                    final Uri uri = Uri.parse(names[i]);
+                    if (!tree.getAuthority().equals(uri.getAuthority())
+                            || !parent.equals(DocumentsContract.getTreeDocumentId(uri)))
+                        return found;
+                    byId.put(DocumentsContract.getDocumentId(uri), i);
+                } else {
+                    byName.put(names[i], i);
+                }
+            }
+            final Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
             final String[] columns = { DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE };
             try (Cursor files = resolver.query(children, columns, null, null, null)) {
@@ -215,11 +280,15 @@ public class SpoolActivity extends QtActivity {
                 final int display = files.getColumnIndexOrThrow(columns[1]);
                 final int mime = files.getColumnIndexOrThrow(columns[2]);
                 while (files.moveToNext()) {
-                    for (int i = 0; i < names.length; ++i) {
-                        if (names[i].equals(files.getString(display))
-                            && !DocumentsContract.Document.MIME_TYPE_DIR.equals(files.getString(mime)))
-                            found[i] = DocumentsContract.buildDocumentUriUsingTree(tree, files.getString(id)).toString();
-                    }
+                    if (files.isNull(id))
+                        return found;
+                    final String key = files.getString(id);
+                    final Integer document = byId.get(key);
+                    if (document != null)
+                        found[document] = names[document];
+                    final Integer name = byName.get(files.getString(display));
+                    if (name != null && !DocumentsContract.Document.MIME_TYPE_DIR.equals(files.getString(mime)))
+                        found[name] = DocumentsContract.buildDocumentUriUsingTree(tree, key).toString();
                 }
                 final Bundle extras = files.getExtras();
                 if (extras.getBoolean(DocumentsContract.EXTRA_LOADING)

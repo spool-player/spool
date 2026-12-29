@@ -381,10 +381,35 @@ def document_types_contract(script: Path) -> None:
             raise AssertionError(f"{template}: accepted document types {refused}")
 
 
+def android_apk_contract(script: Path) -> None:
+    def elf(second_align: int) -> bytes:
+        header = bytearray(64)
+        header[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<Q", header, 32, 64)
+        struct.pack_into("<HH", header, 54, 56, 2)
+        return header + b"".join(struct.pack("<II6Q", 1, 0, 0, 0, 0, 0, 0, align)
+                                 for align in (0x4000, second_align))
+
+    with tempfile.TemporaryDirectory() as directory:
+        apk = Path(directory) / "test.apk"
+        with zipfile.ZipFile(apk, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("lib/armeabi-v7a/libold.so", elf(0x1000))
+            archive.writestr("lib/arm64-v8a/libgood.so", elf(0x10000))
+        run(script, "apk", str(apk))
+        with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("lib/x86_64/libbad.so", elf(0x1000))
+            archive.writestr("lib/arm64-v8a/libbroken.so", elf(0x4000)[:-1])
+            archive.writestr("lib/armeabi-v7a/libplain.so", b"", zipfile.ZIP_STORED)
+        errors = run(script, "apk", str(apk), expected=1).stderr
+        assert "libbad.so: LOAD" in errors and "0x1000" in errors
+        assert "libbroken.so" in errors and "libplain.so: not compressed" in errors
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         raise SystemExit("usage: PackageAuditTest.py <package-audit.py>")
     script = Path(sys.argv[1])
+    android_apk_contract(script)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         (root / "one").write_bytes(b"duplicate")

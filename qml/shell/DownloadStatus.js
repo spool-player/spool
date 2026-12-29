@@ -40,6 +40,8 @@ function percent(job) {
 function waiting(job) {
     if (job.elsewhere)
         return qsTr("In your other Spool window")
+    if (job.waiting === "drive")
+        return job.error || qsTr("Plug in the drive to continue.")
     if (job.waiting === "signIn")
         return qsTr("Waiting for sign-in")
     if (job.waiting === "account")
@@ -94,7 +96,7 @@ function offers(job, enabled) {
         enabled && state === "paused" && "resume",
         enabled && (ended(job) || (state === "complete" && !here)) && "retry",
         here && !job.missing && "play",
-        unfinished(job) ? "cancel" : here ? "delete" : "remove"
+        unfinished(job) ? "cancel" : here && !job.missing ? "delete" : "remove"
     ].filter(Boolean)
 }
 
@@ -155,7 +157,7 @@ function label(job) {
     case "downloading":
         return percent(job) >= 0 ? qsTr("Downloading, %1%").arg(percent(job)) : qsTr("Downloading")
     case "paused":
-        return qsTr("Download paused")
+        return job.error || qsTr("Download paused")
     case "done":
         return qsTr("Downloaded")
     default:

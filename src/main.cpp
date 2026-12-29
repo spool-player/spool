@@ -157,7 +157,7 @@ QString optionValue(
             return argument.mid(option.size() + 1);
     }
     if (qEnvironmentVariableIsSet(environmentVariable))
-        return QString::fromLocal8Bit(qgetenv(environmentVariable));
+        return qEnvironmentVariable(environmentVariable);
     return fallback;
 }
 
@@ -342,26 +342,29 @@ void writeLaunchTestMarker(const QString& cachePath, const QString& nonce, const
     }
 }
 
-FILE *openRotatedLogFile(const QByteArray& path)
+FILE *openRotatedLogFile(const QString& path)
 {
-    Spool::rotateLogFile(path.constData());
-    return fopen(path.constData(), "w");
+    Spool::rotateLogFile(path);
+#ifdef Q_OS_WIN
+    return _wfopen(path.toStdWString().c_str(), L"w");
+#else
+    return fopen(QFile::encodeName(path).constData(), "w");
+#endif
 }
 
 FILE *openAppLogFile(const QString& appRootPath)
 {
-    const QByteArray fileName = QFile::encodeName(Spool::appLogFileName());
+    const QString fileName = Spool::appLogFileName();
     for (const QString& directory : Spool::appLogDirectories(appRootPath)) {
         if (directory.isEmpty())
             continue;
         QDir().mkpath(directory);
         QFile::setPermissions(directory, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-        const QByteArray encodedDirectory = QFile::encodeName(directory);
-        const QByteArray path = QFile::encodeName(QDir(directory).filePath(QString::fromUtf8(fileName)));
+        const QString path = QDir(directory).filePath(fileName);
         if (FILE *file = openRotatedLogFile(path)) {
-            QFile::setPermissions(QString::fromLocal8Bit(path), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-            g_logPath = path;
-            qputenv("SPOOL_LOG_DIR", encodedDirectory);
+            QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            g_logPath = path.toUtf8();
+            Spool::setPathEnvironment("SPOOL_LOG_DIR", directory);
             return file;
         }
     }
@@ -451,8 +454,8 @@ void configurePersistentStartupCaches(const QString& cacheRoot)
     // app's cache too. Desktop libraries and children keep the user's own.
     qputenv("XDG_CACHE_HOME", QFile::encodeName(cacheRoot));
 #endif
-    qputenv("QT_SHADER_CACHE_PATH", QFile::encodeName(qtShaderCache));
-    qputenv("QML_DISK_CACHE_PATH", QFile::encodeName(qmlDiskCache));
+    Spool::setPathEnvironment("QT_SHADER_CACHE_PATH", qtShaderCache);
+    Spool::setPathEnvironment("QML_DISK_CACHE_PATH", qmlDiskCache);
 }
 
 void configurePersistentRhiPipelineCache(QQuickWindow& window, const QString& cacheRoot)
@@ -870,11 +873,11 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "--data-dir is supported only on desktop platforms\n");
             return 1;
 #else
-            if (!dataDirectory.isEmpty() || i + 1 >= argc || argv[i + 1][0] == '\0') {
+            if (!dataDirectory.isEmpty() || i + 1 >= argc || launched.value(i + 1).isEmpty()) {
                 std::fprintf(stderr, "supply exactly one directory after --data-dir\n");
                 return 1;
             }
-            dataDirectory = QDir::cleanPath(QFileInfo(QString::fromLocal8Bit(argv[++i])).absoluteFilePath());
+            dataDirectory = QDir::cleanPath(QFileInfo(launched.at(++i)).absoluteFilePath());
 #endif
         }
     }
@@ -902,9 +905,9 @@ int main(int argc, char **argv)
             return 1;
         }
         const QDir root(dataDirectory);
-        qputenv("SPOOL_DATA_HOME", dataDirectory.toUtf8());
-        qputenv("SPOOL_CACHE_HOME", root.filePath(QStringLiteral("cache")).toUtf8());
-        qputenv("SPOOL_DIAGNOSTICS_DIR", root.filePath(QStringLiteral("diagnostics")).toUtf8());
+        Spool::setPathEnvironment("SPOOL_DATA_HOME", dataDirectory);
+        Spool::setPathEnvironment("SPOOL_CACHE_HOME", root.filePath(QStringLiteral("cache")));
+        Spool::setPathEnvironment("SPOOL_DIAGNOSTICS_DIR", root.filePath(QStringLiteral("diagnostics")));
         QSettings::setDefaultFormat(QSettings::IniFormat);
         const QString settingsDirectory = root.filePath(QStringLiteral("settings"));
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDirectory);
@@ -992,8 +995,8 @@ int main(int argc, char **argv)
 
     logLine("app root: %s", qPrintable(appRootPath));
     logLine("QT_QPA_PLATFORM=%s", qgetenv("QT_QPA_PLATFORM").constData());
-    logLine("QT_PLUGIN_PATH=%s", qgetenv("QT_PLUGIN_PATH").constData());
-    logLine("QML2_IMPORT_PATH=%s", qgetenv("QML2_IMPORT_PATH").constData());
+    logLine("QT_PLUGIN_PATH=%s", qUtf8Printable(qEnvironmentVariable("QT_PLUGIN_PATH")));
+    logLine("QML2_IMPORT_PATH=%s", qUtf8Printable(qEnvironmentVariable("QML2_IMPORT_PATH")));
     if (!qgetenv("QT_IM_MODULE").isEmpty())
         logLine("QT_IM_MODULE=%s", qgetenv("QT_IM_MODULE").constData());
 
@@ -1092,8 +1095,7 @@ int main(int argc, char **argv)
 #endif
     const auto& capabilities = Spool::platformCapabilities();
 
-    Spool::Diagnostics::initialize(
-        QString::fromLatin1(kAppId), QString::fromLocal8Bit(qgetenv("SPOOL_DIAGNOSTICS_DIR")));
+    Spool::Diagnostics::initialize(QString::fromLatin1(kAppId), qEnvironmentVariable("SPOOL_DIAGNOSTICS_DIR"));
     Spool::Diagnostics::EventLoopWatchdog eventLoopWatchdog(&app);
 
     const QStringList arguments = app.arguments();
@@ -1454,11 +1456,11 @@ int main(int argc, char **argv)
             fclose(g_logFile);
             g_logFile = nullptr;
         }
-        const QByteArray fileName = QFile::encodeName(Spool::appLogFileName());
+        const QString fileName = Spool::appLogFileName();
         for (const QString& directory : Spool::appLogDirectories(appRootPath)) {
             if (directory.isEmpty())
                 continue;
-            const QString path = QDir(directory).filePath(QString::fromUtf8(fileName));
+            const QString path = QDir(directory).filePath(fileName);
             QFile::remove(path);
             QFile::remove(path + QStringLiteral(".1"));
             QFile::remove(path + QStringLiteral(".2"));

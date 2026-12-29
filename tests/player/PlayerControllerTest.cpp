@@ -174,6 +174,76 @@ struct PlayerControllerTestAccess {
         player.m_sessionActive = false;
     }
 
+    static void androidVideoFocus(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_sessionActive = true;
+        player.m_mediaKind = QStringLiteral("video");
+        player.m_paused = false;
+        qint64 token = 0;
+        AndroidVideoFocus focus(player, [&](qint64 request) { token = request; });
+        focus.update(true);
+        require(!token, "a silent film leaves other music alone");
+        ParsedPlaybackTracks tracks;
+        tracks.audioIds = { 1 };
+        tracks.audioLabels = { QStringLiteral("Sound") };
+        tracks.selectedAudioIndex = 0;
+        player.m_tracks.applyParsedTracks(tracks);
+        player.setMuted(true);
+        focus.update(true);
+        require(!token, "a muted film leaves other music alone");
+        player.setMuted(false);
+        focus.update(true);
+        require(token, "an audible film requests focus");
+        const auto first = token;
+        focus.changed(first, AndroidVideoFocus::TransientLoss, true);
+        focus.changed(first, AndroidVideoFocus::TransientLoss, true);
+        require(player.paused() && token == first, "the call pauses the film and keeps its focus listener");
+        focus.changed(first, AndroidVideoFocus::Gain, true);
+        require(!player.paused(), "a visible film resumes after the call");
+        focus.changed(first, AndroidVideoFocus::TransientLoss, true);
+        focus.changed(first, AndroidVideoFocus::Loss, true);
+        focus.changed(first, AndroidVideoFocus::Gain, true);
+        require(player.paused() && !token, "unplugging during a call cancels resume and releases focus");
+        player.setPaused(false);
+        focus.update(true);
+        focus.changed(first, AndroidVideoFocus::Loss, true);
+        require(!player.paused() && token && token != first, "a stale loss cannot pause a new request");
+        const auto interrupted = token;
+        focus.changed(interrupted, AndroidVideoFocus::TransientLoss, true);
+        player.setPaused(false);
+        focus.update(true);
+        const auto duringCall = token;
+        require(duringCall && duringCall != interrupted && !player.paused(), "Play during a call requests focus again");
+        // Android can refuse without sending a focus change.
+        focus.update(true);
+        require(token == duringCall && !player.paused(), "playback continues without polling for focus");
+        player.setPaused(true);
+        focus.update(true);
+        player.setPaused(false);
+        focus.update(true);
+        require(token && token != duringCall, "the next Play retries focus");
+        focus.changed(token, AndroidVideoFocus::TransientLoss, true);
+        player.setPaused(true);
+        focus.changed(token, AndroidVideoFocus::Gain, true);
+        require(player.paused() && !token, "the viewer's pause wins over a call ending");
+        player.setPaused(false);
+        focus.update(true);
+        focus.changed(token, AndroidVideoFocus::TransientLoss, true);
+        focus.changed(token, AndroidVideoFocus::Gain, false);
+        require(player.paused() && !token, "a film never resumes behind Home");
+        player.setPaused(false);
+        focus.update(true);
+        focus.changed(token, AndroidVideoFocus::Loss, true);
+        require(player.paused() && !token, "another player taking focus pauses the film for good");
+        player.setPaused(false);
+        focus.update(true);
+        player.m_sessionActive = false;
+        focus.update(true);
+        require(!token, "stop or hand-off gives focus back");
+    }
+
     static void queueVideoEnd(PlayerController& player, bool& delivered)
     {
         const auto generation = player.m_mpvEventGeneration;
@@ -1087,6 +1157,13 @@ struct PlayerControllerTestAccess {
         using SpoolTests::require;
         PlayerController player(&window, nullptr, nullptr, {});
         using WindowSystem = QWindowSystemInterface;
+        // A fast probe can finish inside show(). Keep each sample pending
+        // until we have checked that the transition started it.
+        QSemaphore release;
+        player.m_memoryProbe = [&] {
+            release.acquire();
+            return PlatformStreamingMemoryState {};
+        };
         require(!player.m_idleStreamingMemoryTimer.isActive(), "a hidden window has no idle memory timer");
         WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
         require(!player.m_memorySamplePending, "activation alone cannot sample a hidden window");
@@ -1094,6 +1171,7 @@ struct PlayerControllerTestAccess {
         WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
         require(player.m_idleStreamingMemoryTimer.isActive() && player.m_memorySamplePending,
             "a visible active window samples immediately and starts the idle timer");
+        release.release();
         SpoolTests::waitUntil([&] { return !player.m_memorySamplePending; }, "the first idle sample returns");
         WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationInactive);
         require(!player.m_idleStreamingMemoryTimer.isActive(), "the idle timer stops in the background");
@@ -1102,6 +1180,8 @@ struct PlayerControllerTestAccess {
             "returning to the foreground takes a sample without waiting five seconds");
         window.hide();
         require(!player.m_idleStreamingMemoryTimer.isActive(), "hiding the window stops idle samples");
+        release.release();
+        SpoolTests::waitUntil([&] { return !player.m_memorySamplePending; }, "the foreground sample returns");
     }
 
     static void runCacheLogContract(NativeAppWindow& window, const QString& film)
@@ -2752,7 +2832,11 @@ void arrivingDataKeepsAStartAndASeekAlive(const QString& directory, NativeAppWin
         late.startTimeTicks = 360'000'000;
         origin.send(origin.body.size());
         w.player.play(late);
-        waitUntil([&] { return w.player.positionSeconds() > 36.1; }, "a later part of the film plays");
+        // mpv tells the cache end four times a second. The film can be past 36 s
+        // while the player still knows none, or one from the middle of the
+        // reading that no step below would ever get beyond.
+        waitUntil([&] { return w.player.positionSeconds() > 36.1 && demuxedUntil(w.player) > 36; },
+            "a later part of the film plays and its cache end is known");
         origin.available = 0;
         w.player.seek(30);
         // Short of what is still cached from the start at 36 s.
@@ -5413,6 +5497,7 @@ SPOOL_TEST_MAIN("player-controller")
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
     PlayerControllerTestAccess::interruptedAudio(window);
+    PlayerControllerTestAccess::androidVideoFocus(window);
     RecordingSource interrupted;
     PlayerControllerTestAccess::runInterruptedSeekContract(window, interrupted);
     require(interrupted.startedAt == 6.0 && !interrupted.progress.empty()

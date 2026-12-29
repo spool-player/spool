@@ -10,9 +10,9 @@ namespace Spool {
 // mkdir -p for the directory portion of a log path. The log directory lives
 // under /tmp on webOS and is wiped every boot, so every writer must be able
 // to recreate it — not just whichever code path happened to run first.
-inline void ensureParentDirectoryExists(const char *path)
+inline void ensureParentDirectoryExists(const QString& path)
 {
-    const QFileInfo info(QString::fromLocal8Bit(path));
+    const QFileInfo info(path);
     QDir().mkpath(info.absolutePath());
 }
 
@@ -40,10 +40,9 @@ inline void makeWebOSSupportLogsReadable(const QString& current)
 #endif
 }
 
-inline void rotateLogFile(const char *path)
+inline void rotateLogFile(const QString& current)
 {
-    ensureParentDirectoryExists(path);
-    const QString current = QString::fromLocal8Bit(path);
+    ensureParentDirectoryExists(current);
     const QString first = current + QStringLiteral(".1");
     const QString second = current + QStringLiteral(".2");
     QFile::remove(second);

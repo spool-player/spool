@@ -152,7 +152,9 @@ OverlayDialog {
     // One of DownloadStatus.offers.
     function act(action, job) {
         // What is lost for good is asked about, when there is anything.
-        if (action === "delete" || ((action === "cancel" || action === "remove") && DownloadStatus.partial(job) > 0))
+        if (action === "delete" || (action === "remove" && job.missing === "drive") || ((action === "cancel" || action === "remove")
+                                                                                        && DownloadStatus.partial(job)
+                                                                                        > 0))
             confirm(action, job)
         else if (action === "signIn")
             root.signIn(job.accountId)
@@ -234,6 +236,8 @@ OverlayDialog {
         case "queued":
             return DownloadStatus.waiting(job) || qsTr("Waiting")
         case "paused":
+            if (job.error)
+                return conciseError(job.error)
             return Number(job.total) > 0 ? qsTr("Paused · %1 of %2").arg(received).arg(Format.bytes(job.total)) : qsTr(
                                                "Paused · %1 received").arg(received)
         case "preparing":
@@ -473,8 +477,7 @@ OverlayDialog {
         objectName: "downloadsSummary"
         Layout.fillWidth: true
         visible: text.length > 0
-        text: root.editingDestination ? Platform.isWebOS ? qsTr(
-                                                               "Choose a folder on a USB drive, such as /media/usb/Spool. Avoid the TV’s own storage and check free space. Changes apply only to new downloads.") :
+        text: root.editingDestination ? Platform.isWebOS ? qsTr("USB drives work only if this TV lets apps see them.") :
                                                            qsTr("Folder changes apply only to new downloads. Existing files stay where they are.") :
                                                            !root.downloads.enabled ? qsTr(
                                                                                          "Downloads are off. Enable Allow downloads in Settings → Downloads to save new files. Existing files remain available offline.") :
@@ -554,10 +557,11 @@ OverlayDialog {
 
     TextFieldRow {
         id: folderPath
+        objectName: "downloadFolderPath"
         Layout.fillWidth: true
         visible: root.folderControls && root.destinationExpanded && Platform.isWebOS
         label: qsTr("Download folder path")
-        placeholderText: "/media/usb/Spool"
+        placeholderText: "/tmp/usb/sda/sda1"
         text: root.downloads.destination
         inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
         onAccepted: root.savePath()
@@ -918,7 +922,16 @@ OverlayDialog {
                                                                       root.jobs.filter(job => job.id
                                                                                               === root.confirmedJob.id)
             readonly property int count: asked.length
-            readonly property real partial: asked.reduce((sum, job) => sum + DownloadStatus.partial(job), 0)
+            readonly property bool listOnly: question === "remove" && root.confirmedJob.missing === "drive"
+            readonly property var unavailable: {
+                if (question !== "removeEnded")
+                    return []
+                return asked.filter(job => job.missing === "drive").map(job => job.id)
+            }
+            readonly property real partial: {
+                const discarded = asked.filter(job => !unavailable.includes(job.id))
+                return discarded.reduce((sum, job) => sum + DownloadStatus.partial(job), 0)
+            }
             readonly property string loss: partial > 0 ? qsTr("%1 downloaded so far will be discarded.").arg(Format.bytes(
                                                                                                                  partial)) :
                                                          ""
@@ -929,12 +942,21 @@ OverlayDialog {
                         "cancelAll": qsTr("Cancel %n downloads?", "", count),
                         "removeEnded": qsTr("Remove %n failed downloads from the list?", "", count)
                     })[question] || ""
-            message: question === "delete" ? qsTr("Delete “%1” from this device? The server copy is not changed.").arg(
-                                                 String(root.confirmedJob.title)) : question === "removeEnded" ? [loss,
-                                                                                                                  qsTr("Downloaded files stay on this device.")].filter(
-                                                                                                                     Boolean).join(
-                                                                                                                     " ") : loss
-                                                                                                                 || qsTr("Nothing has been downloaded yet.")
+            message: {
+                if (listOnly)
+                    return qsTr(
+                                "Only the list entry will be removed. The file will stay on the drive if it reconnects.")
+                if (question === "delete")
+                    return qsTr("Delete “%1” from this device? The server copy is not changed.").arg(String(
+                                                                                                         root.confirmedJob.title))
+                if (question === "removeEnded") {
+                    const kept = unavailable.length ? qsTr(
+                                                          "Only list entries will be removed for disconnected drives. The files will stay on those drives.") :
+                                                      qsTr("Downloaded files stay on this device.")
+                    return [loss, kept].filter(Boolean).join(" ")
+                }
+                return loss || qsTr("Nothing has been downloaded yet.")
+            }
             confirmText: ({
                               "cancel": qsTr("Cancel download"),
                               "delete": qsTr("Delete file"),
@@ -946,15 +968,17 @@ OverlayDialog {
             destructive: true
             onAccepted: {
                 const id = String(root.confirmedJob.id || "")
+                const keepFile = listOnly
+                const keepFiles = unavailable
                 root.confirming = ""
                 if (question === "cancelAll")
                     root.downloads.cancelAll()
                 else if (question === "removeEnded")
-                    root.downloads.clearFinished()
+                    root.downloads.clearFinished(keepFiles)
                 else if (question === "cancel")
                     root.downloads.cancel(id)
                 else
-                    root.downloads.remove(id)
+                    root.downloads.remove(id, keepFile)
                 Qt.callLater(root.focusInitial)
             }
             onDismissed: root.back()

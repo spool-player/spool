@@ -8,6 +8,7 @@ namespace Spool {
 
 QString resolveAppRoot(const char *argv0);
 QString bundledFontsPath(const QString& appRootPath);
+void setPathEnvironment(const char *name, const QString& path);
 QString startupCacheRoot(const QString& appRootPath);
 // Resolves the cache root once, after the app is named, and publishes it as
 // SPOOL_CACHE_HOME so every later startupCacheRoot() call returns the same

@@ -20,6 +20,16 @@ SPOOL_TEST_MAIN("playback-failure-policy")
 {
     using Spool::PlaybackFailurePolicy;
 
+    const auto reload = PlaybackFailurePolicy::shouldReloadAudio;
+    require(
+        reload(QStringLiteral("null"), "", "auto", false), "a returning endpoint recovers an automatic null fallback");
+    require(!reload(QStringLiteral("wasapi"), "", "auto", false)
+            && !reload(QStringLiteral("null"), "null", "auto", false)
+            && !reload(QStringLiteral("null"), "wasapi,null", "auto", false)
+            && !reload(QStringLiteral("null"), "", "wasapi/speakers", false)
+            && !reload(QStringLiteral("null"), "", "auto", true) && !reload(QStringLiteral("null"), {}, "auto", false),
+        "keep live, explicitly chosen, muted or unknown outputs alone");
+
     require(
         PlaybackFailurePolicy::isRetryableCodecFailure(QStringLiteral("DirectPlay"), true, MPV_ERROR_UNKNOWN_FORMAT),
         "an early direct-play container failure should retry through the server");

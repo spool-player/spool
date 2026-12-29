@@ -1296,10 +1296,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             linux-mpris-media-session tests/platform/LinuxMprisMediaSessionTest.cpp
         )
     endif()
+    if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND SPOOL_TESTS_platform windows-credential-store tests/platform/WindowsCredentialStoreTest.cpp)
+    endif()
     if(WIN32)
-        list(APPEND SPOOL_TESTS_platform
-            windows-credential-store tests/platform/WindowsCredentialStoreTest.cpp
-        )
         list(APPEND SPOOL_TESTS_common font-fallback-warmup tests/common/FontFallbackWarmupTest.cpp)
     endif()
     set(SPOOL_TEST_RENDER_BACKEND "all" CACHE STRING "GPU tests: all or opengl")

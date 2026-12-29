@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QLocale>
 #include <QObject>
 #include <QPointer>
 #include <QQmlEngine>
@@ -24,6 +25,7 @@ class LocalizationManager final : public QObject {
 public:
     explicit LocalizationManager(QObject *parent = nullptr);
 
+    static QLocale formattingLocale(const QLocale& system, const QLocale& texts);
     QString currentLocale() const;
     QStringList availableLocales() const;
     bool useSystemLocale() const

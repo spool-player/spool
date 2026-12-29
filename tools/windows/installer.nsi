@@ -1,6 +1,7 @@
 Unicode true
 
 !include "MUI2.nsh"
+!include "${SOURCE_ROOT}\tools\windows\package-files.nsh"
 
 !ifndef VERSION
     !error "VERSION is required"
@@ -55,10 +56,30 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Spool contributors"
     WriteRegStr HKCU "${OPEN_WITH_KEY}\SupportedTypes" "${EXTENSION}" ""
 !macroend
 
+; Probe this installation, including releases that predate this check.
+; Request write access (denied for an executing image), but share read,
+; write and delete so a cooperative scanner does not look like Spool.
+!macro RequireClosed
+check:
+    IfFileExists "$InstDir\spool.exe" 0 ready
+    System::Call 'kernel32::CreateFileW(w "$InstDir\spool.exe", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p.r0'
+    StrCmp $0 -1 busy
+    System::Call 'kernel32::CloseHandle(p r0)'
+    Goto ready
+busy:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Spool is in use. Close Spool, then choose Retry." /SD IDCANCEL IDRETRY check
+    SetErrorLevel 32
+    Quit
+ready:
+!macroend
+
 Section "Spool" SEC_APP
     SectionIn RO
+    !insertmacro RequireClosed
     SetShellVarContext current
     SetOutPath "$InstDir"
+    !insertmacro RemovePackage update
+    File /oname=.spool-files "${FILE_LIST}"
     File /r "${STAGE_DIR}\*"
 
     WriteUninstaller "$InstDir\Uninstall.exe"
@@ -112,6 +133,7 @@ Section "Spool" SEC_APP
 SectionEnd
 
 Section "Uninstall"
+    !insertmacro RequireClosed
     SetShellVarContext current
     Delete "$SMPROGRAMS\Spool\Spool.lnk"
     Delete "$SMPROGRAMS\Spool\Uninstall Spool.lnk"
@@ -122,6 +144,7 @@ Section "Uninstall"
     DeleteRegKey HKCU "${OPEN_WITH_KEY}"
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
+    !insertmacro RemovePackage uninstall
     Delete "$InstDir\Uninstall.exe"
-    RMDir /r "$InstDir"
+    RMDir "$InstDir"
 SectionEnd

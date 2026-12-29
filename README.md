@@ -187,13 +187,14 @@ without server headers or an active connection; offline resume/played state is
 stored locally. Interrupted operations become retryable failures after restart
 and discard incomplete files. A retry negotiates fresh access with the provider.
 
-LG webOS builds disable offline downloads by default to protect the TV's limited
-internal storage. With a suitable USB drive connected, enable **Settings →
-Downloads → Allow downloads**, then choose a writable folder on that drive.
-This opt-in stays local to the TV and is never synced. Turning it off cancels
-active downloads and blocks new downloads/retries, without removing saved media
-or disabling offline playback. Spool does not detect USB drives or reserve free
-space automatically; check the destination and available space before enabling.
+On LG webOS, downloads are off by default to protect the TV's limited internal
+storage. USB drives work only if the TV lets apps see them. If Spool cannot
+see a mounted drive at the chosen USB folder, it refuses to write there to
+avoid filling the TV's memory. After about a minute the download pauses.
+Choose **Resume** to check again.
+
+**Settings → Downloads → Allow downloads** applies only to this TV. Turning it
+off pauses active downloads and blocks new ones. Saved films still play offline.
 
 Desktop defaults to `Movies/Spool` and has a native folder chooser. On Android,
 the destination control is under Advanced: choose internal/external app storage
@@ -707,6 +708,13 @@ and software/backend fallbacks are explicitly labelled. `upload` messages
 occur on decoded-output replacement, not on same-sheet crop movement.
 
 
+## LG TVs
+
+Spool needs **webOS 24 or newer** and does not start on older versions. With its
+software updates [LG brings these TVs to a newer version](https://www.lg.com/br/sobre-a-lg/press-media/a-nova-era-do-lg-webos/):
+
+- all 2023 and 2024 models;
+- of the 2022 models, the OLED TVs and the 8K QNED TVs (QNED99 and QNED95).
 
 ## Apple TV
 

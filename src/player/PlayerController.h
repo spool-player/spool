@@ -317,6 +317,7 @@ public:
     Q_INVOKABLE void releaseMpvKeys();
     void setPaused(bool paused);
     void pauseForInterruption();
+    bool pausedForInterruption() const;
     bool takeInterruptionResume(bool permitted, bool foreground);
     Q_INVOKABLE void seekBack();
     Q_INVOKABLE void seekForward();

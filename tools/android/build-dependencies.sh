@@ -60,6 +60,13 @@ case "$ABI" in
     ;;
 esac
 
+# NDK r27's default is 4 KiB. Android's 64-bit loader can use 16 KiB
+# pages, so both shared OpenSSL libraries and the final mpv link need this.
+page_link=
+if [[ "$ABI" == arm64-v8a || "$ABI" == x86_64 ]]; then
+  page_link=-Wl,-z,max-page-size=16384
+fi
+
 CC="$TOOLCHAIN/bin/${TRIPLE}${API}-clang"
 CXX="$TOOLCHAIN/bin/${TRIPLE}${API}-clang++"
 AR="$TOOLCHAIN/bin/llvm-ar"
@@ -115,8 +122,8 @@ cpp_args = ['-fPIC']
 # mpv links with the C driver but pulls C++ code in from static harfbuzz and
 # libplacebo, so the C++ runtime has to be requested explicitly or libmpv.so
 # ends up with unresolved __gxx_personality_v0 at dlopen time.
-c_link_args = ['-L$PREFIX/lib', '-lc++_shared']
-cpp_link_args = ['-L$PREFIX/lib', '-lc++_shared']
+c_link_args = ['-L$PREFIX/lib', '-lc++_shared'${page_link:+, '$page_link'}]
+cpp_link_args = ['-L$PREFIX/lib', '-lc++_shared'${page_link:+, '$page_link'}]
 pkg_config_path = ['$PREFIX/lib/pkgconfig']
 
 [properties]
@@ -141,7 +148,7 @@ build_openssl() {
   chmod -R u+w "$build"
   (
     cd "$build"
-    ./Configure "$OPENSSL_TARGET" -D__ANDROID_API__="$API" \
+    ./Configure "$OPENSSL_TARGET" -D__ANDROID_API__="$API" ${page_link:+"$page_link"} \
       --prefix="$PREFIX" --openssldir="$PREFIX/ssl" \
       shared no-apps no-docs no-tests no-comp no-dtls no-srp no-ssl3 no-weak-ssl-ciphers no-ui-console
     make -j"$JOBS"

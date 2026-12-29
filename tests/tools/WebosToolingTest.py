@@ -262,6 +262,14 @@ class WebosToolingTest(unittest.TestCase):
         self.assert_success(result := self.run_script('bin/spool', root=app, env={'SPOOL_BENCH_MARKER': str(marker)}))
         self.assertNotIn('SPOOL_BENCH', json.loads(result.stdout))
 
+    def test_manifest_does_not_narrow_the_permission_groups(self):
+        # webOS 26 gives a developer app every public group (settings.query and
+        # audio.query among them), but only the ones listed in requiredACG once
+        # the manifest has that field. Older versions ignore it, so it can only
+        # take calls away: the sound output and the system settings, say.
+        appinfo = json.loads((ROOT / 'app/appinfo.json.in').read_text())
+        self.assertNotIn('requiredACG', appinfo)
+
     def test_stand_in_headers_are_held_to_the_sdk_declarations(self):
         # The host parses the webOS sources against stand-ins for four SDK
         # headers. A stand-in that differs from its header lets the host accept

@@ -20,7 +20,30 @@ namespace {
         int outputLatencyMs = -1;
     };
 
-    int readLastInteger(snd_ctl_t *control, unsigned int numid)
+    // Finds a control by its name alone: its number, and possibly its
+    // interface, depend on the model and the firmware.
+    bool findControl(snd_ctl_t *control, const char *name, snd_ctl_elem_id_t *id)
+    {
+        snd_ctl_elem_list_t *list = nullptr;
+        snd_ctl_elem_list_alloca(&list);
+        if (snd_ctl_elem_list(control, list) < 0)
+            return false;
+        if (snd_ctl_elem_list_alloc_space(list, snd_ctl_elem_list_get_count(list)) < 0)
+            return false;
+        bool found = false;
+        if (snd_ctl_elem_list(control, list) >= 0) {
+            const unsigned int used = snd_ctl_elem_list_get_used(list);
+            for (unsigned int i = 0; i < used && !found; ++i) {
+                found = qstrcmp(snd_ctl_elem_list_get_name(list, i), name) == 0;
+                if (found)
+                    snd_ctl_elem_list_get_id(list, i, id);
+            }
+        }
+        snd_ctl_elem_list_free_space(list);
+        return found;
+    }
+
+    int readLastInteger(snd_ctl_t *control, const char *name)
     {
         snd_ctl_elem_id_t *id = nullptr;
         snd_ctl_elem_info_t *info = nullptr;
@@ -28,7 +51,8 @@ namespace {
         snd_ctl_elem_id_alloca(&id);
         snd_ctl_elem_info_alloca(&info);
         snd_ctl_elem_value_alloca(&value);
-        snd_ctl_elem_id_set_numid(id, numid);
+        if (!findControl(control, name, id))
+            return -1;
         snd_ctl_elem_info_set_id(info, id);
         if (snd_ctl_elem_info(control, info) < 0)
             return -1;
@@ -76,11 +100,13 @@ namespace {
         if (result < 0) {
             qWarning() << "webOS audio route: snd_ctl_open failed" << snd_strerror(result);
         } else {
-            snapshot.displayLatencyMs = readLastInteger(control, 62);
-            snapshot.outputLatencyMs = readLastInteger(control, 96);
+            snapshot.displayLatencyMs = readLastInteger(control, "Adec Lipsync Offset");
+            snapshot.outputLatencyMs = readLastInteger(control, "Audio Latency Time");
             snd_ctl_close(control);
         }
-        const int firmwareMs = snapshot.outputLatencyMs <= 0 ? firmwareMediaLatency(output) : -1;
+        const bool measured
+            = snapshot.outputLatencyMs > 0 && snapshot.outputLatencyMs <= AudioSyncPolicy::MaximumLatencyMs;
+        const int firmwareMs = measured ? -1 : firmwareMediaLatency(output);
         const auto resolved = AudioSyncPolicy::resolveRouteLatencies(
             output, snapshot.displayLatencyMs, snapshot.outputLatencyMs, firmwareMs);
         qInfo() << "webOS audio latency" << output << "controls" << snapshot.displayLatencyMs
