@@ -292,6 +292,7 @@ private:
     QJsonObject m_saved;
     QJsonObject m_mounts;
     QSet<QString> m_checkingDrives;
+    QHash<QString, quint64> m_folderRevision;
     QSet<QString> m_away;
     QString m_selecting;
     QSet<QString> m_folderChecks;

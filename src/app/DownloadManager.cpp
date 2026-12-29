@@ -451,9 +451,10 @@ QCoro::Task<void> DownloadManager::refreshDrive(QString folder)
     if (m_checkingDrives.contains(folder))
         co_return;
     m_checkingDrives.insert(folder);
+    const auto revision = m_folderRevision.value(folder);
     const QPointer<DownloadManager> guard(this);
     const auto drive = co_await Async::deferred(inspectMount(folder));
-    if (!guard)
+    if (!guard || revision != m_folderRevision.value(folder))
         co_return;
     m_checkingDrives.remove(folder);
     if (drive.connected) {
@@ -1769,21 +1770,24 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         finish(job, tr("The provider did not offer an approved complete media file."), true);
         co_return;
     }
-    if (needsProbe(destination)) {
+    while (needsProbe(destination)) {
+        const auto revision = m_folderRevision.value(destination);
         const auto drive = co_await Async::deferred(inspectMount(destination));
         if (!guard || job->stopped || job->generation != generation) {
             co_await release(sources, std::move(plan));
             co_return;
         }
-        if (!drive.connected) {
-            m_away.insert(destination);
-            job->plan = std::move(plan);
-            waitForDrive(destination);
-            requeue(job);
-            if (guard)
-                settle();
-            co_return;
-        }
+        if (revision != m_folderRevision.value(destination))
+            continue;
+        if (drive.connected)
+            break;
+        m_away.insert(destination);
+        job->plan = std::move(plan);
+        waitForDrive(destination);
+        requeue(job);
+        if (guard)
+            settle();
+        co_return;
     }
     if (!job->temporary.isEmpty()) {
         if (job->path.isEmpty() || job->metadata.value(QStringLiteral("container")).toString() != plan.container) {
@@ -2962,6 +2966,13 @@ QCoro::Task<void> DownloadManager::selectFolder(QString path)
         for (const auto& job : waiting)
             job->destination = folder;
         if (current ? saveDestination(folder) : persist()) {
+            // An old probe may still be blocked on the previous drive.
+            ++m_folderRevision[path];
+            m_checkingDrives.remove(path);
+            if (folder != path) {
+                ++m_folderRevision[folder];
+                m_checkingDrives.remove(folder);
+            }
             m_away.remove(folder);
             if (auto *timer = m_missingDrives.take(folder)) {
                 timer->stop();

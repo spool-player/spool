@@ -953,6 +953,39 @@ export function createSource(config, sourceHost) {
         }
     }
     if (!DownloadManager::mobile()) {
+        static QSemaphore entered, release;
+        static std::atomic_bool stale;
+        const auto volume = [](const QString& path) {
+            DownloadVolume drive { true, "ext4" };
+            if (stale.exchange(false)) {
+                entered.release();
+                release.acquire();
+                drive.connected = false;
+            }
+            drive.mountPoint = path;
+            return drive;
+        };
+        const auto folder = root.filePath("stale-probe");
+        const auto item = hub.scoped(account, "stale-probe");
+        DownloadManager manager(
+            &hub, folder + "-ledger", nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+        manager.setDestination(QUrl::fromLocalFile(folder));
+        waitUntil([&] { return !manager.checkingDestination(); }, "choose removable drive");
+        stale = true;
+        manager.start(item, hub.downloadOptions(item).front().toMap());
+        waitUntil([&] { return entered.available() > 0; }, "hold an old probe");
+        manager.setDestination(QUrl::fromLocalFile(folder));
+        waitUntil([&] { return !manager.checkingDestination(); }, "accept newer choice");
+        release.release();
+        waitUntil(
+            [&] {
+                const auto row = manager.statusFor(item);
+                return row.value("state") == "complete" || row.value("waiting") == "drive";
+            },
+            "settle older drive probe");
+        require(manager.statusFor(item).value("state") == "complete", "late drive answer cannot undo a choice");
+    }
+    if (!DownloadManager::mobile()) {
         static QString mount;
         static int disk;
         const auto volume = [](const QString&) {
