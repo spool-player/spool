@@ -483,7 +483,7 @@ jobs:
         if: ${{ !inputs.cache_only }}
         run: |
           nix develop .#native -c python tools/run-tests.py \
-            --build-dir build/linux-release/app --workers "$(nproc)"
+            --build-dir build/linux-release/app
 
       # Real-server playback is independent evidence, like the provider
       # compatibility checks below: a unit-test failure must not also hide it.

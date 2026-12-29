@@ -1,4 +1,5 @@
 #include "app/ContentModelController.h"
+#include "TestWait.h"
 #include "app/BrowseSessionController.h"
 #include "app/HomeModelController.h"
 #include "app/LibraryPrefetchController.h"
@@ -17,14 +18,12 @@
 #include <QCoreApplication>
 #include <QCoroFuture>
 #include <QDebug>
-#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPromise>
-#include <QThread>
 #include <QTimer>
 
 #include <algorithm>
@@ -485,12 +484,7 @@ bool waitForSearch(SearchController& search, int timeoutMs)
 
 void waitUntil(const std::function<bool()>& condition, const char *message, int timeoutMs = 2000)
 {
-    QElapsedTimer timeout;
-    timeout.start();
-    while (!condition() && timeout.elapsed() < timeoutMs) {
-        QCoreApplication::processEvents();
-        QThread::msleep(1);
-    }
+    SpoolTests::waitForEvent(condition, timeoutMs);
     require(condition(), message);
 }
 

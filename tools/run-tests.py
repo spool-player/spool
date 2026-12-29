@@ -19,16 +19,16 @@ PHASES = ("traditional", "e2e")
 
 
 def default_workers():
-    cores = os.cpu_count() or 1
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
     if sys.platform == "darwin":
         return max(1, cores - 1)
-    return min(4, cores)
+    return min(32, cores)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--workers", type=int, default=default_workers())
+    parser.add_argument("--workers", type=int, help="override both CTest slots and native selector workers")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--retry-failed", action="store_true")
     parser.add_argument("--ctest", default="ctest")
@@ -36,6 +36,9 @@ def main():
     parser.add_argument("--phase", action="append", choices=PHASES,
                         help="run only this phase (repeatable); the default runs every phase in order")
     args = parser.parse_args()
+    explicit_workers = args.workers is not None
+    if not explicit_workers:
+        args.workers = default_workers()
     if not 1 <= args.workers <= 32:
         parser.error("--workers must be between 1 and 32")
     if args.retry_failed and not args.resume:
@@ -49,9 +52,12 @@ def main():
     environment = os.environ.copy()
     environment["SPOOL_TEST_RESUME"] = "1" if args.resume else "0"
     environment["SPOOL_TEST_RETRY_FAILED"] = "1" if args.retry_failed else "0"
-    # External tools may run alongside the single native supervisor, but never
-    # multiply native worker counts across directory-specific executables.
-    environment["SPOOL_TEST_WORKERS"] = str(args.workers)
+    # CTest counts cores. The native supervisor can overlap more waiting
+    # selectors, except on small hosts or when a worker count was requested.
+    if explicit_workers or args.workers < 4 or sys.platform == "darwin":
+        environment["SPOOL_TEST_WORKERS"] = str(args.workers)
+    else:
+        environment.pop("SPOOL_TEST_WORKERS", None)
     # QTemporaryDir and the control sockets both need room under sun_path.
     # Start the private compositor inside this environment so it can set its
     # own XDG_RUNTIME_DIR for Wayland clients.

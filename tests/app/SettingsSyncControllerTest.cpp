@@ -3,6 +3,7 @@
 #include "../providers/ProviderFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/AudioLibrarySync.h"
 #include "app/SettingsController.h"
 #include "app/SettingsSchema.h"
@@ -15,13 +16,11 @@
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QLocale>
 #include <QSemaphore>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QTranslator>
 #include <QUuid>
 #include <algorithm>
@@ -36,12 +35,7 @@ namespace {
 using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message, int timeoutMs = 10000)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!condition() && timer.elapsed() < timeoutMs) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
+    SpoolTests::waitForCondition(condition, timeoutMs);
     require(condition(), message);
 }
 QVariantMap entry(QVariant value, const QString& clock = QStringLiteral("100"), QChar nonce = QLatin1Char('a'))

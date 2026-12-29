@@ -1,5 +1,5 @@
 param(
-    [int] $Workers = [Math]::Min(32, [Environment]::ProcessorCount),
+    [int] $Workers,
     [switch] $Resume,
     [switch] $RetryFailed
 )
@@ -37,7 +37,8 @@ $env:QT_QPA_PLATFORM = 'windows'
 $env:QSG_INFO = '1'
 Remove-Item Env:QT_QUICK_BACKEND, Env:QSG_RHI_PREFER_SOFTWARE_RENDERER -ErrorAction SilentlyContinue
 $arguments = @((Join-Path $root 'tools\run-tests.py'), '--build-dir',
-    (Join-Path $root 'build\windows-release\app'), '--workers', "$Workers")
+    (Join-Path $root 'build\windows-release\app'))
+if ($PSBoundParameters.ContainsKey('Workers')) { $arguments += @('--workers', "$Workers") }
 if ($Resume) { $arguments += '--resume' }
 if ($RetryFailed) { $arguments += '--retry-failed' }
 & python @arguments

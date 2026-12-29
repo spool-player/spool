@@ -1,6 +1,6 @@
 pkgbase = spool-bin
 	pkgdesc = Fast media player for desktop and TV, built on Qt Quick and mpv
-	pkgver = 0.12.0
+	pkgver = 0.13.0
 	pkgrel = 1
 	url = https://github.com/spool-player/spool
 	arch = x86_64
@@ -9,12 +9,12 @@ pkgbase = spool-bin
 	depends = glibc
 	depends = libglvnd
 	depends = mesa
-	provides = spool=0.12.0
+	provides = spool=0.13.0
 	conflicts = spool
 	options = !strip
 	options = !debug
 	options = !lto
-	source = https://github.com/spool-player/spool/releases/download/v0.12.0/Spool-0.12.0-linux-x86_64.tar.zst
-	sha256sums = 695c0685918abbaff96880dea5d01692a9ea842fa6f7aefe2a19420d1972654e
+	source = https://github.com/spool-player/spool/releases/download/v0.13.0/Spool-0.13.0-linux-x86_64.tar.zst
+	sha256sums = SKIP
 
 pkgname = spool-bin

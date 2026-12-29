@@ -1,4 +1,5 @@
 #include "providers/local/LocalProvider.h"
+#include "TestWait.h"
 #include "app/LocalThumbnail.h"
 #include "cache/DatabaseManager.h"
 #include "provider/Catalog.h"
@@ -18,7 +19,6 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
-#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -54,8 +54,7 @@ template <typename Predicate> void waitUntil(Predicate predicate, const char *me
     // macOS and Windows runners.
     QElapsedTimer timeout;
     timeout.start();
-    while (!predicate() && timeout.elapsed() < 30000)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    SpoolTests::waitForCondition(predicate, 30000);
     if (!predicate())
         std::cerr << "waited " << timeout.elapsed() << " ms\n";
     require(predicate(), message);
@@ -502,10 +501,7 @@ void refusedSaves()
     require(other.open(QIODevice::WriteOnly) && other.write(R"({"version":1,"resumeTicks":"900"})") > 0,
         "another window saves the other item");
     other.close();
-    QElapsedTimer retries;
-    retries.start();
-    while (retries.elapsed() < 1800)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    SpoolTests::turn(1800);
     require(errors == 1, "and said once, not at every try");
     require(QDir().rmdir(path), "it can be saved again");
     waitUntil([&] { return storedStates(state).value(alpha).toObject().value("resumeTicks") == "200"; },
@@ -702,10 +698,7 @@ SPOOL_TEST_MAIN("local-provider")
     require(!provider.streamQuality(), "unclaimed capabilities have no object");
 
     // The folder is walked off the GUI thread; the library is announced once known.
-    QElapsedTimer waited;
-    waited.start();
-    while (!scanned && waited.elapsed() < 5000)
-        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 50);
+    SpoolTests::waitForEvent([&] { return scanned; }, 5000);
     require(scanned, "the background scan announces the library");
 
     Catalog *catalog = provider.catalog();

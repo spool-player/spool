@@ -1,5 +1,6 @@
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/LiveSessionOpener.h"
 #include "app/LiveTvController.h"
 #include "app/LiveTvGuideModel.h"
@@ -112,7 +113,7 @@ qint64 pumpFor(const std::function<bool()>& done, int limitMs)
     qint64 ranNs = 0;
     do {
         turn.start();
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        SpoolTests::waitForEvent(done, 10);
         ranNs += std::min<qint64>(turn.nsecsElapsed(), 20'000'000);
     } while (!done() && ranNs < limitMs * 1'000'000LL);
     return ranNs / 1'000'000;
@@ -120,11 +121,7 @@ qint64 pumpFor(const std::function<bool()>& done, int limitMs)
 
 void settle(const std::function<bool()>& done = [] { return false; }, int limitMs = 200)
 {
-    QElapsedTimer timer;
-    timer.start();
-    do
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-    while (!done() && timer.elapsed() < limitMs);
+    SpoolTests::waitForEvent(done, limitMs);
 }
 
 // Playback whose resolve opens a live stream and whose stop report closes

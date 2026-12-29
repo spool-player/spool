@@ -1,6 +1,7 @@
 #include "automation/LocalCommandServer.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/AppController.h"
 #include "app/ArtworkService.h"
 #include "app/HomeModelController.h"
@@ -18,7 +19,6 @@
 
 #include <QDataStream>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -34,7 +34,6 @@
 #include <QSettings>
 #include <QTcpSocket>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QTimer>
 
 #include <algorithm>
@@ -164,12 +163,7 @@ bool writeSilentWav(const QString& path, int seconds)
 
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer deadline;
-    deadline.start();
-    while (!condition() && deadline.elapsed() < 5000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
+    SpoolTests::waitForCondition(condition, 5000);
     require(condition(), message);
 }
 

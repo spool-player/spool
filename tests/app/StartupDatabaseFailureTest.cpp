@@ -15,7 +15,6 @@
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QTemporaryDir>
 
@@ -76,13 +75,8 @@ SPOOL_TEST_MAIN("startup-database-failure")
     AppController controller(&database, &hub, &artwork, &player);
 
     controller.initialize();
-    QElapsedTimer wait;
-    wait.start();
-    while (wait.elapsed() < 500) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        if (!controller.property("startupError").toString().isEmpty() || controller.initialized())
-            break;
-    }
+    SpoolTests::waitForEvent(
+        [&] { return !controller.property("startupError").toString().isEmpty() || controller.initialized(); }, 500);
 
     require(!controller.property("startupError").toString().isEmpty(),
         "AppController exposes a user-visible startupError when database initialization fails");

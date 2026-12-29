@@ -674,9 +674,18 @@ int supervise(QCoreApplication& app)
         const int index = arguments.indexOf(name);
         return index >= 0 && index + 1 < arguments.size() ? arguments[index + 1] : fallback;
     };
+    // Traditional selectors spend much of their time waiting for playback,
+    // timers and I/O. Twelve children keep four cores busy without a long tail.
+    // Not on Windows: beside so many, a slow runner spoils the measured speeds.
+    int defaultWorkers = 4;
+#if defined(SPOOL_TEST_RUNNER) && defined(Q_OS_LINUX)
+    if (QThread::idealThreadCount() >= 4)
+        defaultWorkers = 12;
+#endif
     bool validWorkers = false;
-    const int workers
-        = option(QStringLiteral("--workers"), qEnvironmentVariable("SPOOL_TEST_WORKERS", "4")).toInt(&validWorkers);
+    const int workers = option(
+        QStringLiteral("--workers"), qEnvironmentVariable("SPOOL_TEST_WORKERS", QString::number(defaultWorkers)))
+                            .toInt(&validWorkers);
     bool validTimeout = false;
     const int timeout = option(QStringLiteral("--timeout-ms"), QStringLiteral("180000")).toInt(&validTimeout);
     if (!validWorkers || workers < 1 || workers > 32 || !validTimeout || timeout < 1) {
@@ -772,6 +781,22 @@ int supervise(QCoreApplication& app)
     state.insert(QStringLiteral("results"), results);
     if (!save(path, state))
         return 2;
+
+    // Start the long traditional selectors while other workers still have
+    // short jobs to fill the gaps. Keep an explicit --filter in caller order.
+    if (filter.isEmpty() && workers > 1) {
+        qsizetype nextLong = 0;
+        for (const char *name :
+            { "script-runtime", "download-manager", "play-sequences", "play-problem-start", "play-problem-recovery",
+                "app-stop-and-retry", "play-outbox-history", "play-outbox-reconnect", "group-playback-controller",
+                "app-state-refresh", "app-source-state", "remote-targets", "state-files", "play-outbox-shutdown",
+                "app-browse-and-queue", "settings-sync-controller", "live-tv-models", "live-tv-app",
+                "audio-filters-lavfi", "content-model-controller", "source-hub-speed-test", "provider-store" }) {
+            const auto index = pending.indexOf(QLatin1String(name));
+            if (index >= 0)
+                pending.move(index, nextLong++);
+        }
+    }
 
     struct Running {
         QString name;

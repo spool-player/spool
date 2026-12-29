@@ -1124,7 +1124,7 @@ void groupWaitsForStalledMember()
     QElapsedTimer elapsed;
     elapsed.start();
     const qint64 due = elapsed.elapsed() + patience.remainingTime();
-    waitUntil([&] { return elapsed.elapsed() > 300; }, "a stop has lasted for some time");
+    SpoolTests::turn(301);
     f.event({ { QStringLiteral("type"), QStringLiteral("command") },
         { QStringLiteral("command"), QStringLiteral("unpause") },
         { QStringLiteral("positionTicks"), QStringLiteral("100000000") } });
@@ -1219,6 +1219,8 @@ void lostMessagesAreRepeated()
     const QString buffering = QStringLiteral("buffering");
     f.join();
     Access::loaded(*f.player);
+    // The debounce duration is checked in groupWaitsForStalledMember.
+    Access::patience(*f.group).setInterval(0);
     Access::setBuffering(*f.player, true);
     waitUntil([&] { return f.lastAction(buffering).value(buffering).toBool(); }, "the group hears of a stall");
     int told = f.actionCount(buffering);
@@ -1249,9 +1251,7 @@ void lostMessagesAreRepeated()
     f.event({ { QStringLiteral("type"), QStringLiteral("connected") } });
     require(f.actionCount(buffering) == told + 4 && !f.lastAction(buffering).value(buffering).toBool(),
         "a new connection hears the present state");
-    QElapsedTimer quiet;
-    quiet.start();
-    waitUntil([&] { return quiet.elapsed() > 2500; }, "time passes");
+    SpoolTests::turn(2501);
     require(f.actionCount(buffering) == told + 4, "once");
 }
 
@@ -1271,9 +1271,7 @@ void nextItemIsWaitedForFromItsAnnouncement()
     QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdItems")));
     Access::ended(*f.player, f.hub->scoped(f.account, QStringLiteral("b")), true);
     f.event(f.startEvent(3000, 2, "NextItem"));
-    QElapsedTimer lookup;
-    lookup.start();
-    waitUntil([&] { return lookup.elapsed() > 2300; }, "the lookup takes its time");
+    SpoolTests::turn(2301);
     require(f.actionCount(ignore) == 0, "a slow lookup is not a member that stopped");
     require(f.lastAction(buffering).value(entry) == QStringLiteral("entry-a2")
             && f.lastAction(buffering).value(buffering).toBool()
@@ -1557,9 +1555,7 @@ void anotherEntrysFilmSaysNothing()
     require(f.actionCount(next) == 0, "the end of the first copy does not skip the second");
     QCoro::waitFor(f.hub->call(f.account, QStringLiteral("findItems")));
     waitUntil([&] { return f.queue->currentIndex() == 1; }, "the second copy is found");
-    QElapsedTimer opening;
-    opening.start();
-    waitUntil([&] { return opening.elapsed() > 2300; }, "it takes its time to open");
+    SpoolTests::turn(2301);
     require(f.actionCount(ignore) == waited, "nor does the first copy's end speak for the second");
     opens();
     Access::ended(*f.player, f.hub->scoped(f.account, QStringLiteral("a")), true);
@@ -1626,9 +1622,7 @@ void seekAfterACorrectionIsReported()
             Access::setSeeking(*f.player, true);
         }
         const int told = f.actionCount(buffering);
-        QElapsedTimer waiting;
-        waiting.start();
-        waitUntil([&] { return waiting.elapsed() > 600; }, "some time passes");
+        SpoolTests::turn(601);
         require(f.actionCount(buffering) >= told && f.lastAction(buffering).value(buffering).toBool(),
             sought ? "a seek somebody asked for is waited for" : "so is the start of another film");
     }

@@ -33,6 +33,27 @@ def setUpModule():
 
 
 class TestPhaseDriver(unittest.TestCase):
+    def test_native_default_is_independent_of_ctest_budget(self):
+        driver = runpy.run_path(str(ROOT / "tools/run-tests.py"))
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "CTestTestfile.cmake").touch()
+            for cores, override, expected in ((4, [], None), (2, [], "2"), (4, ["--workers", "3"], "3")):
+                argv = ["run-tests.py", "--build-dir", directory, "--phase", "traditional", *override]
+                with (
+                    self.subTest(cores=cores, override=override),
+                    patch.object(sys, "argv", argv),
+                    patch.object(sys, "platform", "linux"),
+                    patch.object(os, "sched_getaffinity", return_value=set(range(cores)), create=True),
+                    patch.dict(os.environ, SPOOL_TEST_WORKERS="27"),
+                    patch("shutil.which", return_value="ctest"),
+                    patch("subprocess.run") as run,
+                ):
+                    run.return_value.returncode = 0
+                    self.assertEqual(driver["main"](), 0)
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[command.index("--parallel") + 1], override[-1] if override else str(cores))
+                    self.assertEqual(run.call_args.kwargs["env"].get("SPOOL_TEST_WORKERS"), expected)
+
     def test_failure_never_short_circuits_or_overlaps_phases(self):
         with tempfile.TemporaryDirectory(prefix="spool-phase-contract-") as directory:
             root = Path(directory)

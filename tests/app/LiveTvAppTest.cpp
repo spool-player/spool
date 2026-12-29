@@ -9,7 +9,6 @@
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 
-#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -43,6 +42,7 @@ struct LiveTvAppTestAccess {
 namespace {
 using Access = LiveTvAppTestAccess;
 using SpoolTests::require;
+using SpoolTests::turn;
 using SpoolTests::waitUntil;
 
 // Two accounts of one module: one offers Live TV, the other has channels in
@@ -184,14 +184,6 @@ export function createSource(configuration, host) {
             live, QStringLiteral("remote"), { { QStringLiteral("command"), QLatin1String(command) } });
     }
 };
-
-void turn(int milliseconds)
-{
-    QElapsedTimer elapsed;
-    elapsed.start();
-    while (elapsed.elapsed() < milliseconds)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-}
 
 // Only an account offering Live TV tunes its channels and airing programmes.
 // Elsewhere, as on an Emby server, a channel keeps its details page; with
