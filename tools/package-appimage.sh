@@ -473,13 +473,12 @@ export QML2_IMPORT_PATH="$HERE/usr/qml"
 export QML_IMPORT_PATH="$HERE/usr/qml"
 # NixOS appimage-run's FHS container cannot initialize the host Wayland EGL
 # vendor stack reliably. XWayland uses GLX and avoids that mixed-driver path.
-# An installed bundle (/opt/spool, from the portable tarball or the Arch
-# package) is not that container, so it says so and keeps native Wayland.
-if [[ "${SPOOL_PORTABLE_BUNDLE:-0}" != 1 \
-  && "$HERE" != /tmp/.mount_* && -n "${DISPLAY:-}" ]]; then
-  export QT_QPA_PLATFORM=xcb
-else
-  export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
+if [[ ! -v QT_QPA_PLATFORM ]]; then
+  if [[ -n "${DISPLAY:-}" && "$(readlink /init 2>/dev/null)" == /nix/store/*-appimage-run-*-init ]]; then
+    export QT_QPA_PLATFORM=xcb
+  else
+    export QT_QPA_PLATFORM='wayland;xcb'
+  fi
 fi
 
 # The bundle carries the glibc it was built with. A host glibc at least as new
