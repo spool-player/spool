@@ -123,9 +123,13 @@ void downloadedLibrary()
     require(seasonPage.items.size() == 1 && seasonPage.items.front().id == "2", "season page uses episode order");
     QCoro::waitFor(local.setItemPlaybackPosition("2", 1000));
     require(QCoro::waitFor(local.fetchNextUpEpisodes()).empty(), "resume takes priority over next up");
+    require(QThreadPool::globalInstance()->waitForDone(10000), "local viewing dates reach disk");
     {
         LocalProvider reopened("downloads", {}, nullptr, files, fixture.filePath("state"));
         const auto again = QCoro::waitFor(reopened.fetchEpisodes(show, seasons.front().id));
+        require(again.size() == 2 && QDateTime::fromString(again.front().datePlayed, Qt::ISODateWithMs).isValid()
+                && QDateTime::fromString(again.back().datePlayed, Qt::ISODateWithMs).isValid(),
+            "both a completed local file and a saved position retain their viewing dates");
         require(again.size() == 2 && again.front().played && again.back().resumeTicks == 1000,
             "restored hierarchy retains watched and resume state");
     }
@@ -460,6 +464,12 @@ void savedItemFiles()
         require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "saved item sample writes");
     };
     require(saved().value("version") == 1 && saved().value("resumeTicks") == "100", "saved items carry a version");
+
+    QFile sample(SpoolTests::fixturePath("tests/fixtures/state/local-item-1.json"));
+    require(sample.open(QIODevice::ReadOnly), "the dated local item sample opens");
+    write(sample.readAll());
+    require(play(600000000) == 600000000 && saved().value("datePlayed") == "2026-10-01T11:00:00.000Z",
+        "a repeated position keeps the original viewing date");
 
     write(R"({"resumeTicks":"200","played":false,"favorite":true,"playCount":3,"fromLater":"kept"})");
     require(play(300) == 200, "an item saved before versions loads");
