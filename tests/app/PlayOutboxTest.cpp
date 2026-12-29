@@ -1072,7 +1072,12 @@ void anotherListen()
 {
     QTemporaryDir directory;
     Server server;
-    const QString origin = SourceHub::scoped("fixture", "song");
+    QString origin;
+    {
+        Run first(directory, server);
+        first.waitForSavedSignIn();
+        origin = first.id("song");
+    }
     download(directory, { { origin } }, "Audio");
     Run run(directory, server);
     const QString id = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
