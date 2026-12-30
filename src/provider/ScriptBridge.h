@@ -103,8 +103,12 @@ struct ScriptAccess {
     QList<OriginGrant> stagedOrigins;
     // Prepared activation sources cannot launch background authenticated work.
     std::shared_ptr<std::atomic_bool> activationApproval;
-    // What the last answer's Date said: the server's clock minus this device's, in ms.
-    std::shared_ptr<std::atomic<qint64>> serverClock;
+    // What the app can ask about the connection without waking the script thread.
+    struct Connection {
+        std::atomic<qint64> clockOffset = 0;
+        std::atomic_bool listening = false;
+    };
+    std::shared_ptr<Connection> connection;
     QStringList logSecrets;
     ScriptWatchdog *watchdog = nullptr;
     bool allows(const QUrl& url) const;

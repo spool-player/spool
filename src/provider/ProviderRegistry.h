@@ -247,6 +247,7 @@ public:
     }
     // The server's clock minus this device's, in ms, or zero.
     qint64 serverClockOffset(const QString& accountId) const;
+    bool needsPolling(const QString& accountId) const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
     QString deviceId() const
     {

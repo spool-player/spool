@@ -1199,6 +1199,20 @@ std::vector<Provider *> SourceHub::sources() const
     return list;
 }
 
+QStringList SourceHub::accountsToPoll() const
+{
+    QStringList ids;
+    if (!offline()) {
+        for (const auto& entry : std::as_const(m_entries)) {
+            if (entry.browse && entry.provider && entry.provider->ready()
+                && entry.provider->capabilities().testFlag(Provider::UserItemState)
+                && m_registry->needsPolling(entry.accountId))
+                ids.append(entry.accountId);
+        }
+    }
+    return ids;
+}
+
 QVariantList SourceHub::homeProviderChoices() const
 {
     QHash<QString, int> profiles;

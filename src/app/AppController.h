@@ -732,6 +732,7 @@ private:
     qint64 m_awaySinceMs = 0;
     // The same clock, for when the libraries and rows of Home were last asked for.
     qint64 m_homeReadAtMs = 0;
+    qint64 m_pageReadAtMs = 0;
     QTimer m_homeOutdated;
     bool m_homeWaitsForPlayer = false;
     bool homeIsOld() const;

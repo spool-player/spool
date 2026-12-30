@@ -678,9 +678,9 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
         response.setProperty(QStringLiteral("status"), status);
         if (call->headersAtMs > 0 && call->headersAtMs <= 9'007'199'254'740'991LL) {
             response.setProperty(QStringLiteral("receivedAt"), static_cast<double>(call->headersAtMs));
-            if (m_access->serverClock && reply->hasRawHeader("date") && !reply->hasRawHeader("age")) {
+            if (m_access->connection && reply->hasRawHeader("date") && !reply->hasRawHeader("age")) {
                 if (const auto date = reply->headers().dateTimeValue("date"))
-                    *m_access->serverClock = date->toMSecsSinceEpoch() - call->headersAtMs;
+                    m_access->connection->clockOffset = date->toMSecsSinceEpoch() - call->headersAtMs;
             }
         }
         response.setProperty(QStringLiteral("body"), QString::fromUtf8(*buffer));
@@ -1152,6 +1152,9 @@ int ScriptSourceHost::socket(
     const auto finish = [this, id, socket, enter, onClose = std::move(onClose)](QWebSocketProtocol::CloseCode code) {
         if (!m_sockets.remove(id))
             return;
+        if (m_access.connection)
+            m_access.connection->listening = std::ranges::any_of(m_sockets,
+                [](const auto& other) { return other && other->state() == QAbstractSocket::ConnectedState; });
         disconnect(socket, nullptr, this, nullptr);
         socket->abort();
         socket->deleteLater();
@@ -1173,7 +1176,9 @@ int ScriptSourceHost::socket(
         if (payload == "Spool")
             watchdog->stop();
     });
-    connect(socket, &QWebSocket::connected, this, [heartbeat, watchdog, enter, onOpen = std::move(onOpen)] {
+    connect(socket, &QWebSocket::connected, this, [this, heartbeat, watchdog, enter, onOpen = std::move(onOpen)] {
+        if (m_access.connection)
+            m_access.connection->listening = true;
         watchdog->stop();
         heartbeat->start();
         enter();

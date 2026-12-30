@@ -76,6 +76,7 @@ namespace {
     constexpr int kPlaybackTransitionTimeoutMs = 12000;
     // Away this long, the app asks again what other devices changed.
     constexpr qint64 kStaleAfterAwayMs = 60000;
+    constexpr qint64 kPollAfterMs = 3 * 60'000;
     // Home is read again on a visit or a return to the window this long after
     // the last time. Rows may miss what no server announced until then.
     constexpr qint64 kHomeStaleMs = 10 * 60000;
@@ -348,6 +349,7 @@ AppController::AppController(
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
     connect(m_content, &ContentModelController::movieDetailsLoaded, this, [this](const QString& id) {
+        m_pageReadAtMs = QDateTime::currentMSecsSinceEpoch();
         // Nothing is prepared for a phone in a pocket or a film for the TV.
         if (!m_busy && !m_player->sessionActive() && QGuiApplication::applicationState() > Qt::ApplicationHidden
             && (!m_remoteTargets || m_remoteTargets->selection().targetId.isEmpty()))
@@ -488,7 +490,7 @@ AppController::AppController(
             checkForWake({ now });
             const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
             const bool away = awaySince > 0 && now - awaySince >= kStaleAfterAwayMs;
-            if (away)
+            if (away || (awaySince && m_pageReadAtMs && now - m_pageReadAtMs >= kStaleAfterAwayMs))
                 refreshAfterAway();
             if (homeIsOld())
                 m_homeOutdated.start(away ? kHomeAfterItemsMs : 0);
@@ -977,8 +979,21 @@ int AppController::claimInstanceSlot()
 
 void AppController::checkForWake(ClockSample now)
 {
-    if (!now.gapSince(std::exchange(m_lastTick, now), kStaleAfterAwayMs))
+    if (!now.gapSince(std::exchange(m_lastTick, now), kStaleAfterAwayMs)) {
+        if (m_awaySinceMs || QGuiApplication::applicationState() != Qt::ApplicationActive || m_player->sessionActive()
+            || homeCovered() || !m_pageReadAtMs || now.wall - m_pageReadAtMs < kPollAfterMs)
+            return;
+        const auto accounts = m_provider->accountsToPoll();
+        if (!accounts.isEmpty()) {
+            m_pageReadAtMs = now.wall;
+            for (const auto& account : accounts)
+                m_itemState->refreshAccount(account);
+            const auto& page = m_browse->descriptor();
+            if (accounts.contains(m_provider->accountOf(page)))
+                m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
+        }
         return;
+    }
     if (m_awaySinceMs)
         m_awaySinceMs = now.wall;
     emit woke();
@@ -1003,13 +1018,14 @@ bool AppController::homeCovered() const
 
 void AppController::noteHomeRead()
 {
-    m_homeReadAtMs = QDateTime::currentMSecsSinceEpoch();
+    m_pageReadAtMs = m_homeReadAtMs = QDateTime::currentMSecsSinceEpoch();
     m_homeOutdated.stop();
     m_homeWaitsForPlayer = false;
 }
 
 void AppController::refreshAfterAway()
 {
+    m_pageReadAtMs = QDateTime::currentMSecsSinceEpoch();
     m_outbox->send();
     m_itemState->refreshFromSource();
     m_prefetch->expirePages();
@@ -3644,6 +3660,7 @@ void AppController::beginBrowse(BrowseLoad mode)
         this, fetchCurrentBrowsePage(descriptor, m_libraryQueryPlan, 0, 0, std::nullopt, generation),
         m_libraryLoadGeneration, generation,
         [this, cacheKey, loaded](const BrowsePageResult& result) {
+            m_pageReadAtMs = QDateTime::currentMSecsSinceEpoch();
             m_librarySourceOffset = result.nextSourceOffset;
             showCurrentItemsPage(result.page, cacheKey, false);
             loaded();

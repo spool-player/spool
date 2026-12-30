@@ -55,9 +55,16 @@ struct AppControllerTestAccess {
         app.m_lastTick = { 1000, 1000 };
         app.checkForWake({ 3'601'000, steady + 1000 });
     }
+    static void foregroundTick(AppController& app)
+    {
+        ClockSample now;
+        app.m_lastTick = { now.wall - 30'000, now.steady - 30'000 };
+        app.checkForWake(now);
+    }
     static void ageHome(AppController& app, qint64 ms)
     {
         app.m_homeReadAtMs -= ms;
+        app.m_pageReadAtMs -= ms;
     }
     // How long until Home is read again by itself, or -1.
     static int homeDueIn(AppController& app)
@@ -4115,8 +4122,45 @@ void appBrowseAndQueue(QGuiApplication&)
     sourceHiddenFromHomeStillReconciles();
 }
 
+void missedPosition(bool returning)
+{
+    Fixture f;
+    using WindowSystem = QWindowSystemInterface;
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+    auto *home = f.app->home();
+    waitUntil(
+        [&] { return !home->loading() && home->libraries()->rowCount() == 1 && home->latestLibraryRows().size() == 1; },
+        "the first Home load is complete");
+    f.position(100'000'000);
+    home->refreshPlaybackRows();
+    auto *rows = home->resumeItems();
+    waitUntil([&] { return rows->count() == 1 && rows->get(0).resumeTicks == 100'000'000 && !home->loading(); },
+        "the first place is on Home");
+    const auto before = f.stats();
+    f.position(450'000'000);
+    AppControllerTestAccess::ageHome(*f.app, returning ? 70'000 : 200'000);
+    if (returning) {
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationInactive);
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+    } else {
+        AppControllerTestAccess::foregroundTick(*f.app);
+        AppControllerTestAccess::foregroundTick(*f.app);
+    }
+    waitUntil([&] { return rows->count() == 1 && rows->get(0).resumeTicks == 450'000'000 && !home->loading(); },
+        "the position changed elsewhere without an event");
+    waitUntil([&] { return f.stats().value("reads").toInt() > before.value("reads").toInt() && !home->loading(); },
+        "resume requested");
+    const auto after = f.stats();
+    const auto delta = [&](const char *key) { return after.value(key).toInt() - before.value(key).toInt(); };
+    std::cout << "foreground " << returning << " reads " << delta("reads") << " Home calls " << delta("homeCalls")
+              << " listings " << delta("listings") << " item batches "
+              << f.asked().size() - before.value("asked").toList().size() << "\n";
+    require(delta("reads") == 1 && !delta("listings"), "one resume read, without listing the libraries");
+}
+
 void appSourceState(QGuiApplication&)
 {
+    missedPosition(false);
     {
         Fixture f;
         QCoro::waitFor(f.hub->fetchBrowsePage(BrowseDescriptor::playlist(f.scoped("list")), 0, 10, {}, std::nullopt));
@@ -4133,6 +4177,7 @@ void appSourceState(QGuiApplication&)
 
 void appStateRefresh(QGuiApplication&)
 {
+    missedPosition(true);
     {
         Fixture f;
         f.set("m0", { { "type", "Audio" }, { "resumeTicks", "300000000" } });

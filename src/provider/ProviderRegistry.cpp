@@ -2201,6 +2201,13 @@ qint64 ProviderRegistry::serverClockOffset(const QString& accountId) const
     return runtime ? runtime->serverClockOffset(state.runtimeId) : 0;
 }
 
+bool ProviderRegistry::needsPolling(const QString& accountId) const
+{
+    const auto state = m_running.value(accountId);
+    const ScriptRuntime *runtime = m_modules.value(state.module).runtime;
+    return runtime && !runtime->listening(state.runtimeId);
+}
+
 void ProviderRegistry::rememberPlaybackOrigin(const QString& accountId, const QUrl& origin)
 {
     const QString key = endpointKey(origin);
