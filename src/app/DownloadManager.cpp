@@ -1757,7 +1757,7 @@ void DownloadManager::meteredChanged()
 void DownloadManager::retryWaiting()
 {
     for (auto& hold : m_holds)
-        hold.resting = false;
+        hold.delayMs = 0;
     startQueued();
 }
 void DownloadManager::setBackground(bool background)
@@ -1803,9 +1803,9 @@ void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseco
     const QPointer<DownloadManager> guard(this);
     const QString account = accountKey(job->itemId);
     Hold& hold = m_holds[account];
-    if (!hold.resting) {
+    if (!hold.delayMs) {
         ++hold.misses;
-        hold.resting = true;
+        hold.delayMs = milliseconds;
         hold.answered = answered;
         hold.tries(job->id);
         hold.round = ++m_holdRound;
@@ -1813,7 +1813,7 @@ void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseco
             const auto held = m_holds.find(account);
             if (held == m_holds.end() || held->round != round)
                 return;
-            held->resting = false;
+            held->delayMs = 0;
             startQueued();
         });
     }
@@ -1941,7 +1941,7 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::nextQueued() const
         if (hold == m_holds.cend())
             return job;
         const auto tried = m_jobs.value(hold->tried.isEmpty() ? QString() : hold->tried.last());
-        if (hold->resting || (tried && !tried->stopped && tried->state != QStringLiteral("queued")))
+        if (hold->delayMs || (tried && !tried->stopped && tried->state != QStringLiteral("queued")))
             continue;
         const auto turn = hold->tried.indexOf(id);
         if (turn < 0)
@@ -3005,13 +3005,43 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
 }
 std::optional<DownloadManager::Transfer> DownloadManager::activeTransfer() const
 {
-    // A question may be open indefinitely. Only the transfers still doing
-    // work need the system to keep the process alive.
+    // Keep the last progress visible across the handoff to the next file,
+    // including the move into its final folder and a short, scheduled retry.
+    const auto progress = [&](const Job& job) {
+        return Transfer { labelOf(job.title, job.metadata), job.received, job.total, m_queue.size() };
+    };
     for (const auto& id : m_running) {
         const auto job = m_jobs.value(id);
         if (job && !m_asking.contains(id))
-            return Transfer { labelOf(job->title, job->metadata), job->received, job->total, m_queue.size() };
+            return m_lastTransfer = progress(*job);
     }
+    const auto keep = [&](const Job& job) {
+        if (!m_lastTransfer)
+            m_lastTransfer = progress(job);
+        m_lastTransfer->waiting = m_queue.size();
+        return m_lastTransfer;
+    };
+    for (const auto& job : m_jobs) {
+        if (job->publishing())
+            return keep(*job);
+    }
+    for (const auto& id : m_queue) {
+        const auto job = m_jobs.value(id);
+        if (!job || job->wouldAsk || accountFor(*job) != Account::Ready
+            || (m_refusedBatches.contains(job->batch) && undecided(job->batch)))
+            continue;
+        const auto wait = waitingFor(*job);
+        if (wait.isEmpty())
+            return keep(*job);
+        if (wait != QStringLiteral("server") && wait != QStringLiteral("network"))
+            continue;
+        const auto account = accountKey(job->itemId);
+        const auto pause = m_pauses.value(account);
+        const auto hold = m_holds.constFind(account);
+        if ((!pause || pause->interval() < 60000) && (hold == m_holds.cend() || hold->delayMs < 60000))
+            return keep(*job);
+    }
+    m_lastTransfer.reset();
     return std::nullopt;
 }
 qint64 DownloadManager::lastTransferProgressMs() const

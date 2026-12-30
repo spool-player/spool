@@ -878,6 +878,23 @@ int busyServerTest(int argc, char **argv)
         const auto pause = [&] { return downloads->findChild<QTimer *>("pause"); };
         const auto refusal
             = [](const char *seconds) { return QJsonObject { { "status", 429 }, { "retryAfter", seconds } }; };
+        const QStringList songs { "a", "b", "c", "d", "e", "f" };
+        at.later = { "a", "b" };
+        for (const auto& song : songs)
+            at.start(*downloads, song);
+        at.answer("a", refusal("20"));
+        waitUntil([&] { return at.field(*downloads, "a", "waiting") == "server"; }, "a short retry");
+        const auto last = downloads->activeTransfer();
+        at.answer("b", at.plan("b"));
+        at.waitForState(*downloads, "b", "complete");
+        const auto waiting = downloads->activeTransfer();
+        require(last && waiting && waiting->title == last->title, "a short retry keeps the last title");
+        at.later.clear();
+        pause()->start(0);
+        for (const auto& song : songs)
+            at.waitForState(*downloads, song, "complete");
+        require(!downloads->activeTransfer(), "the last song releases protection");
+
         at.later = { "named", "beside", "sooner", "longer" };
         at.start(*downloads, "named");
         at.start(*downloads, "beside");
@@ -892,6 +909,7 @@ int busyServerTest(int argc, char **argv)
         require(at.asked("download", "named") == 1 && at.asked("details", "after") == 0
                 && at.field(*downloads, "after", "waiting") == "server",
             "neither an answer nor a new network ends the pause");
+        require(!downloads->activeTransfer(), "a long retry releases protection");
         require(pause()->remainingTime() > 500'000, "it lasts as long as the server said");
         at.later.remove("named");
         pause()->start(0);

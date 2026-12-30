@@ -439,6 +439,7 @@ private:
     // Downloads with a transfer or an account at work, and those among them
     // whose question is on screen.
     QSet<QString> m_running;
+    mutable std::optional<Transfer> m_lastTransfer;
     QSet<QString> m_asking;
     // The one download of a batch that may ask, and what it was told.
     QHash<QString, QString> m_askedBatches;
@@ -476,7 +477,7 @@ private:
     struct Hold {
         int misses = 0;
         // Nothing of this account starts until its next try is due.
-        bool resting = false;
+        int delayMs = 0;
         // The server answered.
         bool answered = false;
         int round = 0;
