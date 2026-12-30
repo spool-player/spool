@@ -693,6 +693,41 @@ int seasonsTest(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     Source at;
+    // The notification pauses the queue in one step. No waiting episode starts in the gap.
+    {
+        const QStringList names { "first", "second", "third" };
+        auto downloads = at.manager("background");
+        for (const auto& name : names) {
+            at.files[name] = { at.film, true, true, 64 };
+            at.start(*downloads, name);
+        }
+        waitUntil(
+            [&] {
+                return at.field(*downloads, "first", "received").toLongLong() == 64
+                    && at.field(*downloads, "second", "received").toLongLong() == 64;
+            },
+            "two transfers have begun");
+        const auto transfer = downloads->activeTransfer();
+        require(transfer && !transfer->title.isEmpty() && transfer->received == 64 && transfer->total == at.film.size()
+                && transfer->waiting == 1,
+            "the notification has progress and the waiting count");
+        downloads->pauseAll();
+        for (const auto& name : names)
+            at.waitForState(*downloads, name, "paused");
+        require(!downloads->activeTransfer() && !at.fetched["third"], "pause leaves no active transfer");
+        downloads.reset();
+        downloads = at.manager("background");
+        for (const auto& name : names) {
+            at.waitForState(*downloads, name, "paused");
+            at.files[name].holdAt = -1;
+        }
+        downloads->resumeAll();
+        for (const auto& name : names)
+            at.waitForState(*downloads, name, "complete");
+        require(at.offsets["first"] == 64 && at.offsets["second"] == 64 && !downloads->activeTransfer(),
+            "the queue resumes from disk and releases the notification at the end");
+        at.toasts.clear();
+    }
     // The first answer serves the whole season.
     {
         const QStringList season { "one", "two", "three", "four" };
@@ -1147,6 +1182,17 @@ int spaceTest(int argc, char **argv)
         at.release("big");
         at.waitForState(*downloads, "big", "complete");
         at.waitForState(*downloads, "bigger", "complete");
+    }
+    // A viewer's pause supersedes the automatic retry when room returns.
+    {
+        roomLeft = 0;
+        auto downloads = at.manager("pause-all", smallDrive);
+        sized("blocked", 1);
+        at.start(*downloads, "blocked");
+        at.waitForState(*downloads, "blocked", "paused");
+        require(!downloads->activeTransfer(), "waiting for room needs no service");
+        downloads->pauseAll();
+        require(!savedRow(at.root.filePath("pause-all")).value("noSpace").toBool(), "the viewer decides when to go on");
     }
     // Two films that fit only one at a time.
     {

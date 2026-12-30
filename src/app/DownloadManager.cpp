@@ -1155,16 +1155,9 @@ void DownloadManager::setEnabled(bool enabled)
         return;
     const QPointer<DownloadManager> guard(this);
     m_enabled = enabled;
-    if (!enabled) {
-        bool paused = false;
-        for (const auto& id : QStringList(m_order)) {
-            paused = pauseJob(m_jobs.value(id)) || paused;
-            if (!guard)
-                return;
-        }
-        if (paused)
-            persist();
-    } else
+    if (!enabled)
+        pauseAll();
+    else
         m_problem.clear();
     if (guard)
         emit enabledChanged();
@@ -3010,6 +3003,17 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
     }
     reportProgress();
 }
+std::optional<DownloadManager::Transfer> DownloadManager::activeTransfer() const
+{
+    // A question may be open indefinitely. Only the transfers still doing
+    // work need the system to keep the process alive.
+    for (const auto& id : m_running) {
+        const auto job = m_jobs.value(id);
+        if (job && !m_asking.contains(id))
+            return Transfer { labelOf(job->title, job->metadata), job->received, job->total, m_queue.size() };
+    }
+    return std::nullopt;
+}
 qint64 DownloadManager::lastTransferProgressMs() const
 {
     qint64 last = -1;
@@ -3665,6 +3669,26 @@ void DownloadManager::settle()
     notifyChanged();
     if (guard)
         startQueued();
+}
+void DownloadManager::pauseAll()
+{
+    const QPointer<DownloadManager> guard(this);
+    // A viewer's pause also stops the automatic retry when space returns.
+    bool paused = m_enabled && !m_noSpace.isEmpty();
+    if (paused) {
+        m_noSpace.clear();
+        m_roomTimer->stop();
+    }
+    for (const auto& id : QStringList(m_order)) {
+        paused = pauseJob(m_jobs.value(id)) || paused;
+        if (!guard)
+            return;
+    }
+    if (paused) {
+        persist();
+        if (guard && m_enabled)
+            notifyChanged();
+    }
 }
 void DownloadManager::pause(const QString& id)
 {
