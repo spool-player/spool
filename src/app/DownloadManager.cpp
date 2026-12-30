@@ -817,6 +817,19 @@ namespace {
         static const QRegularExpression status(QStringLiteral("^http_(?:408|429|[35][0-9]{2})$"));
         return status.match(code).hasMatch();
     }
+    // Links expire, and one can hold a key. Only plain values go into the list.
+    bool mayBeSaved(const QVariantMap& answer)
+    {
+        static const QRegularExpression link(QStringLiteral("^[A-Za-z][A-Za-z0-9+.-]*:|://|\\?"));
+        const auto plain = [](const QString& text) { return text.size() <= 512 && !text.contains(link); };
+        for (auto it = answer.cbegin(); it != answer.cend(); ++it) {
+            const auto value = QJsonValue::fromVariant(it.value());
+            if (!plain(it.key()) || value.isArray() || value.isObject()
+                || (value.isString() && !plain(value.toString())))
+                return false;
+        }
+        return !answer.isEmpty();
+    }
     // Tells two choices apart in the list without writing down what was chosen.
     QString choiceMark(const QVariantMap& choice)
     {
@@ -3902,7 +3915,7 @@ QJsonObject DownloadManager::list() const
             row.insert(QStringLiteral("shortMs"), job->shortMs);
         if (!job->partOf.isEmpty())
             row.insert(QStringLiteral("partOf"), job->partOf);
-        if (!job->answer.isEmpty())
+        if (mayBeSaved(job->answer))
             row.insert(QStringLiteral("answer"), QJsonObject::fromVariantMap(job->answer));
         rows.push_back(row);
     }

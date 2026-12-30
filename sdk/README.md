@@ -339,7 +339,9 @@ mode and quality ceilings. Picks may chain, as for playback.
 
 The host keeps the answer with the download and sends it again after a pause, a lost
 connection or a restart, if the question had `variants` or says `lasting: true`. Say
-that only of IDs that still name the same file in a new list. Fail with
+that only of IDs that still name the same file in a new list. A saved answer holds only strings
+of up to 512 characters without a scheme or a query, numbers, `true` and `false`; with anything
+else in it Spool asks again after a restart. Fail with
 `selected_variant_unavailable` when the file is gone: the host tells the viewer and asks again.
 A season asks at most once. The host takes the first of a question's `variants` for each
 episode; for any other question it sends the first episode's lasting answer to the

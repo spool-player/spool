@@ -512,6 +512,48 @@ int answersTest(int argc, char **argv)
         at.waitForState(*downloads, "stream", "complete");
         require(at.questions.size() == 2, "and sent again");
     }
+    // Only plain values are written down. The rest holds until Spool ends.
+    {
+        at.questions.clear();
+        at.answers["plain-values"] = [&at](const QJsonObject& args) -> QJsonObject {
+            return args.contains("stream")
+                ? at.plan("plain-values")
+                : QJsonObject { { "pick", QJsonObject { { "kind", "stream" }, { "lasting", true } } } };
+        };
+        at.files["plain-values"] = { at.film, true, true, 64 };
+        auto downloads = at.manager("plain-values");
+        const auto saved = [&] { return savedRow(at.root.filePath("plain-values")).value("answer").toObject(); };
+        int question = 0;
+        const auto answer = [&](const QVariantMap& choice) {
+            at.start(*downloads, "plain-values");
+            at.question(++question)->complete(choice);
+            waitUntil([&] { return at.field(*downloads, "plain-values", "received").toLongLong() == 64; }, "it runs");
+        };
+        const auto clear = [&] {
+            downloads->pause(at.row(*downloads, "plain-values"));
+            downloads->remove(at.row(*downloads, "plain-values"));
+        };
+        const QVariantList secret { "https://media.example/film?key=abc", "https://media.example/film", "film?key=abc",
+            "magnet:film", QString(513, 'a'), QVariantList { "a" }, QVariantMap { { "a", 1 } } };
+        for (const auto& value : secret) {
+            answer({ { "stream", value }, { "file", 1 } });
+            require(saved().isEmpty(), "an answer that could be a key or a link is not written down");
+            clear();
+        }
+        answer({ { "stream", QString(512, 'a') }, { "file", 1 }, { "dubbed", true }, { "part", {} } });
+        require(saved().value("stream").toString().size() == 512 && saved().value("file") == 1
+                && saved().value("dubbed") == true,
+            "a name, a number and a yes are");
+        clear();
+        answer({ { "stream", secret.front() } });
+        downloads->pause(at.row(*downloads, "plain-values"));
+        downloads->resume(at.row(*downloads, "plain-values"));
+        waitUntil([&] { return at.field(*downloads, "plain-values", "received").toLongLong() == 64; }, "it goes on");
+        require(at.questions.size() == question, "nothing is asked again while Spool runs");
+        downloads.reset();
+        downloads = at.manager("plain-values");
+        at.question(question + 1);
+    }
     return 0;
 }
 
