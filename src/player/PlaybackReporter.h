@@ -136,7 +136,9 @@ private:
     void sendProgress();
     QCoro::Task<PlaybackReply> tryProgress(ReportPtr report, PlaybackSession session, qint64 positionTicks, bool paused,
         double playbackRate, int volume, bool muted);
-    QCoro::Task<void> giveWay(ReportPtr report, PlaybackPlace place);
+    static void setKnown(const ReportPtr& report, const PastPlay::Known& held);
+    // `pausedAtMs`: when the pause began that was compared.
+    QCoro::Task<void> giveWay(ReportPtr report, PlaybackPlace place, qint64 pausedAtMs);
     void sendStopIfReady(const ReportPtr& report);
     void sendStop(const ReportPtr& report, int attempt);
     QCoro::Task<std::optional<PlaybackReply>> tryStop(ReportPtr report, int attempt);

@@ -2577,6 +2577,46 @@ void newerDuringTheStop()
     }
 }
 
+// B took over. A goes on while Spool finds out, and leaves before it is done.
+void movedWhileGivingWay()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForStartup();
+    auto *reporter = run.player->reporter();
+    const auto film = openFilm(run, server);
+    for (const QString moment : { "item:film", "release:film" }) {
+        for (const bool pausedAgain : { false, true }) {
+            server.items["film"] = {};
+            server.writes.clear();
+            server.onRequest = {};
+            reporter->start(film, 1, 100, false);
+            reporter->reportProgress(12 * kSecond, true, 1, 100, false, "pause");
+            waitUntil([&] { return server.items["film"].position == 12 * kSecond; }, "the pause arrives");
+            waitUntil([&] { return !run.hub->inFlightRequests(); }, "and is answered");
+            server.items["film"] = { 45 * kSecond };
+            bool moved = false, left = false;
+            server.onRequest = [&](const QString& what) {
+                if (what != moment || std::exchange(moved, true))
+                    return;
+                reporter->reportProgress(12 * kSecond, false, 1, 100, false, "unpause");
+                reporter->reportProgress(20 * kSecond, false, 1, 100, false);
+                if (pausedAgain) {
+                    SpoolTests::waitForEvent([] { return false; }, 5); // a pause of its own
+                    reporter->reportProgress(20 * kSecond, true, 1, 100, false, "pause");
+                }
+                reporter->stop(20 * kSecond, false);
+                left = true;
+            };
+            reporter->reportProgress(12 * kSecond, true, 1, 100, false);
+            waitUntil([&] { return left && !reporter->holdsStop(film.itemId); }, "the stop settles");
+            require(server.items["film"].position == 20 * kSecond && server.writes == QStringList { "stop:film" },
+                "who plays on last has the place");
+        }
+    }
+}
+
 // Its add-on is gone, but the source still keeps the place.
 void leftOutOfTheAnswer()
 {
@@ -2617,6 +2657,7 @@ void playOutboxShutdown(QGuiApplication& application)
     pausedAsTheAccountLeaves(false);
     pausedAsTheAccountLeaves(true);
     newerDuringTheStop();
+    movedWhileGivingWay();
     leftOutOfTheAnswer();
     quitting(application);
     endedInBackground(application);
