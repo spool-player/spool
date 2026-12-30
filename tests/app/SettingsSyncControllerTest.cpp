@@ -372,6 +372,30 @@ void inactiveViewerEdits()
         "only the selected viewer's offline edits reach the account");
 }
 
+void onlyViewerSwitchedOff()
+{
+    Server server;
+    const auto account = server.add("alone");
+    Replica first(server, "first");
+    first.start();
+    first.sync->setForeground(false);
+    server.registry->setAccountEnabled(account, false);
+    require(server.registry->expectedAccountIds().isEmpty(), "no other viewer is selected");
+    first.edit("theme/reducedMotion", true);
+    first.edit("theme/accent", "1");
+    server.registry->useAccount(account);
+    waitUntil([&] { return server.registry->sourceRunning(account); }, "the only viewer returns");
+    Replica peer(server, "peer");
+    peer.start();
+    peer.edit("theme/accent", "2");
+    peer.cycle();
+    first.sync->setForeground(true);
+    first.cycle();
+    require(remoteValue(server.stats(account), "theme/reducedMotion").toBool(),
+        "the returning viewer keeps the local edit");
+    require(first.sync->settingConflicts().contains("theme/accent"), "competing edits still ask");
+}
+
 void competingEdits()
 {
     Server server;
@@ -2192,6 +2216,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     bootstrapAndChannels();
     provisionalAndReadbackRaces();
     editsWhileSourceUnloaded();
+    onlyViewerSwitchedOff();
     inactiveViewerEdits();
     competingEdits();
     alternatingEdits();

@@ -1236,16 +1236,17 @@ QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values
     ++m_pendingLocalCommits;
     if (m_loadFailed)
         return {};
-    // Both lists include saved accounts whose source did not load. Until
-    // restore finds a switched-off row, edits belong to the selected viewer.
-    const bool switchedOff = !m_accountId.isEmpty() && !m_registry->expectedAccountIds().contains(m_accountId)
+    // With nobody else switched on, offline edits still belong to the owner.
+    // Both lists include saved accounts whose source did not load.
+    const auto selected = m_registry->expectedAccountIds();
+    const bool anotherViewer = !m_accountId.isEmpty() && !selected.isEmpty() && !selected.contains(m_accountId)
         && m_registry->keptAccountIds().contains(m_accountId);
     for (auto it = values.cbegin(); it != values.cend(); ++it) {
         const auto *spec = findSettingSpec(it.key());
         if (!spec || spec->syncPolicy == SettingSyncPolicy::Never)
             continue;
         auto row = m_keys.value(it.key()).toMap();
-        if (switchedOff) {
+        if (anotherViewer) {
             // Bootstrap and the audio library also read the device value directly.
             // Keep the owner's copy across edits and restarts until they return.
             if (!row.contains(QStringLiteral("ownerValue")))
