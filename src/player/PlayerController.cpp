@@ -2,6 +2,7 @@
 #include "../app/TrickplayService.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/HomeNetwork.h"
 #include "../common/TlsTrust.h"
 #include "../common/TrimHeap.h"
 #include "../diagnostics/Diagnostics.h"
@@ -269,6 +270,8 @@ namespace {
         // As an option they are printed escaped, so all of them go.
         if (const qsizetype option = text.indexOf("http-header-fields"); option >= 0)
             return text.first(option) + "http-header-fields=<redacted:credential>";
+        if (const qsizetype option = text.indexOf("http-proxy"); option >= 0)
+            return text.first(option) + "http-proxy=<redacted:credential>";
         for (const QByteArray& header : headers.split('\n')) {
             if (!header.trimmed().isEmpty())
                 text.replace(header.trimmed(), "<redacted:credential>");
@@ -694,8 +697,9 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     m_idleStreamingMemoryTimer.setInterval(5000);
     if (m_window) {
         const auto updateIdleSampling = [this] {
-            if (m_sessionActive || QGuiApplication::applicationState() != Qt::ApplicationActive
-                || !m_window->isVisible() || m_window->visibility() == QWindow::Minimized) {
+            if (m_memorySamplingStopped || m_sessionActive
+                || QGuiApplication::applicationState() != Qt::ApplicationActive || !m_window->isVisible()
+                || m_window->visibility() == QWindow::Minimized) {
                 m_idleStreamingMemoryTimer.stop();
             } else if (!m_idleStreamingMemoryTimer.isActive()) {
                 m_idleStreamingMemoryTimer.start();
@@ -846,6 +850,10 @@ PlayerController::~PlayerController()
 
 void PlayerController::prepareForShutdown()
 {
+    m_memorySamplingStopped = true;
+    m_idleStreamingMemoryTimer.stop();
+    m_streamingMemoryTimer.stop();
+    delete std::exchange(m_memorySamplePending, nullptr);
     m_trimAfterStart = false;
     m_openingTimer.stop();
     ++m_playGeneration;
@@ -1091,6 +1099,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
                 mpv_terminate_destroy(std::exchange(preparation->handle, nullptr));
             } else if (preparation->handle) {
                 preparation->metadata.transportCapabilities = parseTransportCapabilities(preparation->handle);
+                preparation->metadata.explicitProxy = !mpvString(preparation->handle, "options/http-proxy").isEmpty();
                 preparation->metadata.audioDevice = mpvString(preparation->handle, "audio-device");
                 preparation->metadata.audioSpdif = mpvString(preparation->handle, "audio-spdif");
             }
@@ -1227,7 +1236,15 @@ void PlayerController::preconnectMedia(const QUrl& origin, const QString& itemTy
 void PlayerController::connectIdleCore()
 {
     m_mediaConnectionFresh.setRemainingTime(kMediaConnectionFreshMs);
-    warmForPlay(m_idleMpvHandle, m_wantedMediaOrigin);
+    const QUrl origin = m_wantedMediaOrigin;
+    if (m_idleMpvMetadata && m_idleMpvMetadata->explicitProxy)
+        return warmForPlay(m_idleMpvHandle, origin);
+    // curl-preconnect takes only an origin. Never send a speculative direct
+    // HEAD when this address needs a proxy, or change a waiting core globally.
+    HomeNetwork::playbackProxy(origin, this, [this, origin](const QNetworkProxy& proxy) {
+        if (m_idleMpvHandle && m_wantedMediaOrigin == origin && proxy.type() == QNetworkProxy::NoProxy)
+            warmForPlay(m_idleMpvHandle, origin);
+    });
 }
 
 mpv_handle *PlayerController::takeIdleMpvHandle()
@@ -2127,6 +2144,10 @@ void PlayerController::playSession(
 {
     const quint64 generation = ++m_playGeneration;
     m_liveStreamReleased = false;
+    m_usingSystemProxy = false;
+    // Run any PAC script alongside core and surface preparation.
+    if (isHttpUrl(session.url) && !usesUserMpvConfig())
+        HomeNetwork::playbackProxy(QUrl(session.url), this, [](const QNetworkProxy&) { });
     m_pendingTransportLoads.clear();
     m_mpvPreparationContinuation = {};
     const bool needsVideoSurface = MpvOptionProfile::needsVideoSurface(session);
@@ -2493,6 +2514,9 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
 #endif
     m_levelling = {};
     m_replayGain = {};
+    if (m_volumeLevelling && (m_localPlaylist || m_mediaKind == QLatin1String("audio"))
+        && mpv_hook_add(handle, 0, "on_loaded", 0) < 0)
+        return failLoad(tr("libmpv rejected the playback settings."));
     if (m_localPlaylist) {
         // A cover is artwork, not a picture to open a video output for.
         if (!setAsyncMpvProperty(handle, "audio-display", "no"))
@@ -2506,7 +2530,7 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
     m_levelling = MpvOptionProfile::levelling(
         m_volumeLevelling, m_mediaKind == QLatin1String("audio"), session.albumInOrder, session.loudness);
-    if (!m_levelling.replaygain.isEmpty()) {
+    if (m_levelling.source != MpvOptionProfile::Levelling::Off) {
         if (!loadFileOptions.isEmpty())
             loadFileOptions += ',';
         loadFileOptions += m_levelling.options();
@@ -2516,7 +2540,67 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
         QByteArrayLiteral("-1") };
     if (!loadFileOptions.isEmpty())
         loadCommand.append(loadFileOptions);
-    configureTransportForLoad(std::move(loadCommand));
+    routeLoad(
+        std::move(loadCommand), [this](QByteArrayList command) { configureTransportForLoad(std::move(command)); });
+}
+
+void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByteArrayList)> submit)
+{
+    if (command.first() != "loadfile" || (m_adoptedMpvMetadata && m_adoptedMpvMetadata->explicitProxy)
+        || !isHttpUrl(QString::fromUtf8(command.at(1))))
+        return submit(std::move(command));
+    const QUrl url = QUrl::fromEncoded(command.at(1));
+    const auto current = [this, generation = m_playGeneration] {
+        return generation == m_playGeneration && m_sessionActive && m_mpvLifecycle.handle();
+    };
+    const auto reject = [this](const QString& reason) {
+        if (m_localPlaylist && !m_playlistEdits.isEmpty() && !m_playlistEdits.first().opening)
+            return playlistEditAnswered(false);
+        failLoad(reason);
+    };
+    // A blocked system lookup cannot be cancelled. Resume the original
+    // load without a proxy and ignore any answer that arrives afterwards.
+    auto *deadline = new QTimer(this);
+    deadline->setSingleShot(true);
+    deadline->setTimerType(Qt::PreciseTimer);
+    connect(deadline, &QTimer::timeout, this, [deadline, current, command, submit] {
+        deadline->deleteLater();
+        if (current())
+            submit(command);
+    });
+    deadline->start(HomeNetwork::proxyWaitMs);
+    HomeNetwork::playbackProxy(url, deadline,
+        [this, deadline, current, reject, command = std::move(command), submit = std::move(submit)](
+            const QNetworkProxy& proxy) mutable {
+            if (!deadline->isActive())
+                return;
+            deadline->stop();
+            deadline->deleteLater();
+            if (!current())
+                return;
+            if (proxy.type() != QNetworkProxy::NoProxy) {
+                QUrl endpoint;
+                const bool socks = proxy.type() == QNetworkProxy::Socks5Proxy;
+                endpoint.setScheme(socks ? QStringLiteral("socks5h") : QStringLiteral("http"));
+                endpoint.setHost(proxy.hostName());
+                endpoint.setPort(proxy.port());
+                if ((!socks && proxy.type() != QNetworkProxy::HttpProxy
+                        && proxy.type() != QNetworkProxy::HttpCachingProxy)
+                    || !endpoint.isValid() || endpoint.host().isEmpty() || !proxy.port()) {
+                    return reject(tr("Playback needs an HTTP or SOCKS5 proxy that does not require a password."));
+                }
+                // Keep the option on this entry. A playlist may mix direct and proxied files.
+                if (command.size() == 3)
+                    command.append("-1");
+                if (command.size() == 4)
+                    command.append(QByteArray());
+                if (!command.last().isEmpty())
+                    command.last() += ',';
+                command.last() += "http-proxy=" + endpoint.toEncoded();
+                m_usingSystemProxy = true;
+            }
+            submit(std::move(command));
+        });
 }
 
 void PlayerController::configureTransportForLoad(QByteArrayList loadCommand)
@@ -2632,7 +2716,7 @@ void PlayerController::loadLocalFiles(const QList<LocalFile>& files, std::option
         startSeconds = 0;
         const bool audio = namesAudio(entry.lent ? entry.lent.name : looseTitle(url));
         const auto level = MpvOptionProfile::levelling(m_volumeLevelling, audio, false, {});
-        if (!level.replaygain.isEmpty())
+        if (level.source != MpvOptionProfile::Levelling::Off)
             options.append(level.options());
         QByteArrayList command { playlist ? "loadlist" : "loadfile", path, "append" };
         if (!options.isEmpty())
@@ -2695,8 +2779,10 @@ void PlayerController::sendPlaylistEdit()
             return failLoad(tr("The local playlist contains no playable entries."));
         m_networkTimer.start();
     }
-    if (!mpvCommand(command, kPlaylistEditReply))
-        playlistEditAnswered(false);
+    routeLoad(std::move(command), [this](const QByteArrayList& routed) {
+        if (!mpvCommand(routed, kPlaylistEditReply))
+            playlistEditAnswered(false);
+    });
 }
 
 void PlayerController::playlistEditAnswered(bool accepted)
@@ -3469,6 +3555,9 @@ void PlayerController::applyParsedTracks(ParsedPlaybackTracks tracks)
     PlaybackTrackParser::addSourceStreams(tracks, m_session);
     m_tracks.applyParsedTracks(tracks);
     m_replayGain = tracks.replayGain;
+    if (m_localPlaylist)
+        m_levelling
+            = MpvOptionProfile::levelling(m_volumeLevelling, !tracks.hasVideo && !tracks.audioIds.isEmpty(), false, {});
     m_imageSubtitle = tracks.imageSubtitle;
     m_anyImageSubtitle = tracks.anyImageSubtitle;
     if (selectedSubtitleIndex() <= 0 && secondarySubtitleIndex() > 0)
@@ -4020,10 +4109,10 @@ void PlayerController::setAlsaBufferMs(int milliseconds)
 
 QString PlayerController::levellingInfo() const
 {
-    if (m_levelling.replaygain.isEmpty())
+    if (m_levelling.source == MpvOptionProfile::Levelling::Off)
         return {};
     const bool album = m_levelling.album;
-    if (m_levelling.replaygain == "no")
+    if (m_levelling.source == MpvOptionProfile::Levelling::Server)
         return (album ? tr("%1 dB (album, server)") : tr("%1 dB (track, server)")).arg(m_levelling.gainDb, 0, 'f', 1);
     if (!m_replayGain.trackGainDb)
         return {};
@@ -4971,11 +5060,19 @@ void PlayerController::handleMpvEvent(
             postMpvEvent(generation, [this] { m_mpvLifecycle.core()->continueHook(); });
     };
     switch (event->event_id) {
-    case MPV_EVENT_HOOK:
-        continuePlaylist(static_cast<mpv_event_hook *>(event->data)->id);
+    case MPV_EVENT_HOOK: {
+        const auto *hook = static_cast<mpv_event_hook *>(event->data);
+        if (strcmp(hook->name, "on_loaded") == 0) {
+            MpvOptionProfile::guardReplayGain(handle);
+            mpv_hook_continue(handle, hook->id);
+        } else {
+            continuePlaylist(hook->id);
+        }
         break;
+    }
     case MPV_EVENT_START_FILE: {
         m_filterFailureLogged = false;
+        m_certificateFailureLogged = false;
         const auto *start = static_cast<mpv_event_start_file *>(event->data);
         const qint64 entryId = start ? start->playlist_entry_id : -1;
         postMpvEvent(generation, [this, entryId] {
@@ -5771,7 +5868,7 @@ void PlayerController::handleMpvEvent(
         const int endFileError = endFile ? endFile->error : 0;
         const qint64 entryId = endFile ? endFile->playlist_entry_id : -1;
         std::optional<quint64> playlistHook;
-        if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && handle) {
+        if ((endFileError == MPV_ERROR_NOTHING_TO_PLAY || endFileError == MPV_ERROR_LOADING_FAILED) && handle) {
             // mpv gives END_FILE priority over buffered log messages. Drain
             // the startup error before deciding whether this end is final.
             // The next wait invalidates event and its data.
@@ -5779,7 +5876,8 @@ void PlayerController::handleMpvEvent(
                 auto *pending = mpv_wait_event(handle, 0);
                 if (pending->event_id == MPV_EVENT_NONE)
                     break;
-                if (pending->event_id == MPV_EVENT_HOOK)
+                if (pending->event_id == MPV_EVENT_HOOK
+                    && strcmp(static_cast<mpv_event_hook *>(pending->data)->name, "on_after_end_file") == 0)
                     playlistHook = static_cast<mpv_event_hook *>(pending->data)->id;
                 else
                     handleMpvEvent(pending, generation, handle, headers);
@@ -5788,7 +5886,8 @@ void PlayerController::handleMpvEvent(
         // The hook may have been drained above or may arrive on a later wait.
         // Only a possible filter retry needs to run behind the queued END_FILE.
         m_deferPlaylistHook = endFileError == MPV_ERROR_NOTHING_TO_PLAY && m_filterFailureLogged;
-        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId]() {
+        const bool certificateFailed = m_certificateFailureLogged && endFileError == MPV_ERROR_LOADING_FAILED;
+        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId, certificateFailed]() {
             const bool rejectedAtStartup = std::exchange(m_restoreAudioTrackAfterFilterFailure, false);
             if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && rejectedAtStartup && m_audioFilterRetryEntry != entryId) {
                 // Reuse the entry and core, including the original start,
@@ -5841,6 +5940,8 @@ void PlayerController::handleMpvEvent(
                 emit playbackStateChanged();
                 return;
             }
+            if (certificateFailed && !m_fileLoaded)
+                return failLoad(tr("The media server’s certificate could not be verified."));
             m_mpvLifecycle.cancelFileLoad();
             const double positionSeconds = m_positionTracker.position();
             const double durationSeconds = m_positionTracker.duration();
@@ -5861,6 +5962,9 @@ void PlayerController::handleMpvEvent(
                 m_errorText = endFileError == MPV_ERROR_LOADING_FAILED && !live && isHttpUrl(m_session.url)
                     ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
                     : tr("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(endFileError)));
+                if (m_usingSystemProxy && endFileError == MPV_ERROR_LOADING_FAILED)
+                    m_errorText
+                        = tr("The film could not open through the system proxy. Check whether it requires a password.");
                 // Which stream mpv could not open is the first thing anyone
                 // reading this log wants to know.
                 qWarning() << "player: playback failed method=" << m_session.playMethod
@@ -5902,6 +6006,8 @@ void PlayerController::handleMpvEvent(
         QByteArray text = QByteArray(message->text).trimmed();
         if (text.isEmpty())
             break;
+        if (text.startsWith("TLS certificate verification failed.") && qstrcmp(message->prefix, "curl") == 0)
+            m_certificateFailureLogged = true;
         text = withoutHeaders(std::move(text), headers);
         if (static_cast<int>(message->log_level) <= m_mpvLogLevelRank.load(std::memory_order_relaxed))
             qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();
@@ -6179,20 +6285,26 @@ void PlayerController::sampleStreamingMemory()
     // periodic sample is in no hurry, so it does that off the interface thread;
     // only a change that has to take effect now (updateStreamingMemoryGrant)
     // reads in place, and it outranks a sample still on its way.
-    if (m_memorySamplePending)
+    if (m_memorySamplingStopped || m_memorySamplePending)
         return;
-    m_memorySamplePending = true;
     struct Sample {
         PlatformStreamingMemoryState memory;
         PlatformMemoryPolicy policy;
     };
-    Async::background([probe = m_memoryProbe] {
-        return Sample { probe(), platformMemoryPolicy() };
-    }).then(this, [this, serial = m_memorySampleSerial](const Sample& sample) {
-        m_memorySamplePending = false;
-        if (serial == m_memorySampleSerial)
+    // Only the watcher belongs to the player. Removing it disconnects
+    // delivery without waiting for a running system probe.
+    auto *watcher = new QFutureWatcher<Sample>(this);
+    m_memorySamplePending = watcher;
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, serial = m_memorySampleSerial] {
+        m_memorySamplePending = nullptr;
+        watcher->deleteLater();
+        if (serial == m_memorySampleSerial && !watcher->isCanceled()) {
+            const auto sample = watcher->result();
             applyStreamingMemory(sample.memory, sample.policy);
+        }
     });
+    watcher->setFuture(
+        Async::background([probe = m_memoryProbe] { return Sample { probe(), platformMemoryPolicy() }; }));
 }
 
 void PlayerController::applyStreamingMemory(

@@ -38,6 +38,7 @@
 #include <iostream>
 #include <memory>
 #include <random>
+#include <source_location>
 #include <vector>
 
 using namespace Spool;
@@ -383,6 +384,16 @@ public:
     {
         return !m_tail.isEmpty();
     }
+    void stop()
+    {
+        m_port = m_server.serverPort();
+        m_server.close();
+    }
+    void restart()
+    {
+        require(m_server.listen(QHostAddress::LocalHost, m_port), "image server restarts");
+    }
+    bool cut = false;
     int connections = 0;
     int peak = 0;
     bool hold = false;
@@ -417,6 +428,10 @@ private:
             name.chop(4);
             request.remove(0, end + 4);
             ++m_gets[name];
+            if (cut) {
+                socket->abort();
+                return;
+            }
             if (name.startsWith(QLatin1String("silent")))
                 m_silent.push_back(socket);
             else if (most && m_open >= most)
@@ -485,6 +500,7 @@ private:
         socket->flush();
     }
 
+    quint16 m_port = 0;
     int m_connectMs = 0;
     int m_open = 0;
     std::vector<QPointer<QTcpSocket>> m_silent;
@@ -516,18 +532,29 @@ Responses request(ArtworkService& service, const QStringList& urls)
     Responses responses;
     for (const QString& url : urls) {
         QQuickImageResponse *response = service.requestImageResponse(url, QSize(32, 18));
-        QObject::connect(
-            response, &QQuickImageResponse::finished, response, [finished = responses.finished] { ++*finished; });
+        response->setObjectName(QUrl(url).fileName());
+        QObject::connect(response, &QQuickImageResponse::finished, response, [response, finished = responses.finished] {
+            response->setObjectName(QString());
+            ++*finished;
+        });
         responses.list.push_back(response);
     }
     return responses;
 }
 
 // Waits for every response, then returns their errors and frees them.
-QStringList finish(const Responses& responses)
+QStringList finish(const Responses& responses, std::source_location where = std::source_location::current())
 {
-    require(SpoolTests::waitForEvent([&] { return *responses.finished == static_cast<int>(responses.list.size()); }),
-        "every artwork response finishes");
+    if (!SpoolTests::waitForEvent([&] { return *responses.finished == static_cast<int>(responses.list.size()); })) {
+        QStringList pending;
+        for (const auto *response : responses.list) {
+            if (!response->objectName().isEmpty())
+                pending.append(response->objectName());
+        }
+        std::cerr << "spool-test-require: unfinished artwork at " << where.function_name() << " line " << where.line()
+                  << ": " << pending.join(", ").toStdString() << '\n';
+        std::exit(EXIT_FAILURE);
+    }
     QStringList errors;
     for (QQuickImageResponse *response : responses.list) {
         errors.push_back(response->errorString());
@@ -638,6 +665,58 @@ void hangingServer()
     require(finish(others).count(QString()) == 3, "they arrive");
     service.cancelRequests();
     finish(waiting);
+}
+
+void interruptedPicture(bool cut)
+{
+    ImageServer server;
+    const QString url = server.url(QStringLiteral("poster"));
+    if (cut)
+        server.cut = true;
+    else
+        server.stop();
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    int attempts = 0;
+    QObject::connect(&service, &ArtworkService::fetchingChanged, &service, [&](bool active) {
+        if (!active && ++attempts == 1) {
+            if (cut)
+                server.cut = false;
+            else
+                server.restart();
+        }
+    });
+    require(
+        finish(request(service, { url, url })).count(QString()) == 2, "both tiles recover when the server comes back");
+    require(attempts == 2, "the tiles share one extra attempt");
+}
+
+void unreachableServer()
+{
+    ImageServer server;
+    QStringList urls;
+    for (int i = 0; i < 60; ++i)
+        urls << server.url(QString::number(i));
+    // Windows retries a closed port for seconds per connection. Drop
+    // each GET instead. interruptedPicture(false) covers a closed port.
+    server.cut = true;
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    service.setDownloadLimit(1);
+    int attempts = 0;
+    QObject::connect(&service, &ArtworkService::fetchingChanged, &service, [&](bool active) {
+        if (active)
+            ++attempts;
+    });
+    require(finish(request(service, urls)).count(QString()) == 0, "the server stays down");
+    require(attempts == urls.size() + 1, "a dead server gets only one more connection for the whole page");
+
+    server.cut = false;
+    const int before = server.total();
+    service.setOffline(true);
+    require(!finish(request(service, { urls.first() })).first().isEmpty() && server.total() == before,
+        "offline artwork only looks in the cache");
+    service.setOffline(false);
+    require(finish(request(service, { urls.first() })).first().isEmpty() && server.total() == before + 1,
+        "a fresh request can reach the server again");
 }
 
 // A distant server that takes ten downloads at once is asked for 32 at first.
@@ -1091,7 +1170,15 @@ void strangersPictures()
     const auto waiting = request(reopened, { "http://pictures.test/a", "http://pictures.test/b" });
     require(finish(request(reopened, { cached })).first().isEmpty() && *waiting.finished == 0,
         "a disk hit passes two tiles waiting for DNS");
-    require(lookups.value("pictures.test") == 1, "the two tiles share an answer");
+    // The proxy answers on a thread of its own, so the disk can be faster than
+    // the tiles' first question.
+    const auto asked = [&] {
+        QMutexLocker locker(&mutex);
+        return lookups.value("pictures.test");
+    };
+    SpoolTests::waitUntil([&] { return asked() > 0; }, "the two tiles look up their server");
+    pump(50); // A second question would follow at once.
+    require(asked() == 1, "the two tiles share an answer");
     reopened.cancelRequests();
     finish(waiting);
     for (const auto& answer : std::exchange(held, {}))
@@ -1126,7 +1213,11 @@ void strangersPictures()
 SPOOL_TEST_MAIN("artwork-service")
 {
     QCoreApplication app(argc, argv);
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     strangersPictures(); // Leaves this device's servers approved.
+    interruptedPicture(true);
+    unreachableServer();
+    interruptedPicture(false);
     playbackBudget();
     renderCancellation();
     openingTitle();

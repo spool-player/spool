@@ -20,6 +20,7 @@
 #include "models/WatchHistoryModel.h"
 #include "platform/CredentialStore.h"
 #include "platform/PlatformPaths.h"
+#include "platform/common/CredentialStoreFileBackend.h"
 #include "player/AudioFilters.h"
 #include "player/PlayQueueController.h"
 #include "provider/ProviderRegistry.h"
@@ -140,6 +141,15 @@ void replacingState(const QString& directory)
         require(QDir().rmdir(path), "let the next temporary file open");
         return saved;
     };
+    require(CredentialStore::FileBackend::saveToPath(path, u"fixture"_s,
+                [&](QSaveFile& pending) { return attempts == 0 ? blocked(pending) : pending.commit(); }),
+        "a briefly blocked credential replacement succeeds");
+    QFile credential(path);
+    require(
+        credential.open(QIODevice::ReadOnly) && credential.readAll() == "fixture", "the whole credential was saved");
+    credential.close();
+    require(QFile::remove(path), "make room for the state file");
+    attempts = 0;
     require(StateFileTestAccess::save(StateFile::open(path, 1), first,
                 [&](QSaveFile& pending) {
                     // A disk so slow that one try takes longer than all pauses.

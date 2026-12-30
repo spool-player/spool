@@ -561,6 +561,11 @@ public slots:
         m_platform->insert(QStringLiteral("hasDesktopPointer"), capabilities.hasDesktopPointer);
         m_platform->insert(QStringLiteral("hasPointer"), capabilities.hasPointer);
         qmlRegisterSingletonInstance("Spool", 1, 0, "Platform", m_platform);
+        if (!qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
+            auto *clock = QQmlPropertyMap::create(this);
+            clock->insert(QStringLiteral("shortTimeFormat"), QStringLiteral("HH:mm"));
+            qmlRegisterSingletonInstance("Spool", 1, 0, "I18n", clock);
+        }
         // Where TestScreenshot.qml saves review screenshots; empty, so inert, unless set.
         auto *screenshots = QQmlPropertyMap::create(this);
         screenshots->insert(QStringLiteral("directory"), qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));

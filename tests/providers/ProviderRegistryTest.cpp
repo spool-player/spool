@@ -2022,16 +2022,23 @@ export function createSource(config, sourceHost) {
         { "addon.outside.test", "203.0.113.8" }, { "nas.home.test", "192.168.1.20" } };
     QStringList lookups;
     bool parallel = false;
+    std::function<void()> firstAnswer;
     HomeNetwork::setLookup([&](const QString& name, QObject *context, std::function<void(const QHostInfo&)> found) {
         lookups.append(name);
         QHostInfo info;
         if (names.contains(name))
             info.setAddresses({ QHostAddress(names.value(name)) });
-        QTimer::singleShot(0, context, [&, name, found, info] {
-            if (name == "films.evil.test")
-                parallel = lookups.contains("addon.outside.test");
-            found(info);
-        });
+        // A PAC query can finish first for either name. Hold the first
+        // DNS answer until both lookups have started, in either order.
+        if (!parallel) {
+            if (!firstAnswer) {
+                firstAnswer = [found, info] { found(info); };
+                return;
+            }
+            parallel = lookups.contains("films.evil.test") && lookups.contains("addon.outside.test");
+            QTimer::singleShot(0, context, std::exchange(firstAnswer, {}));
+        }
+        QTimer::singleShot(0, context, [found, info] { found(info); });
     });
     const auto answer = [&](bool approved) {
         registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), approved);
@@ -2065,10 +2072,12 @@ export function createSource(config, sourceHost) {
     refuse(unseen);
     registry.setOwnPlayerConfiguration(false);
     QNetworkProxy::setApplicationProxy({ QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), 9 });
+    HomeNetwork::networkChanged();
     const auto proxied = play(finn, QStringLiteral("http://films.evil.test/film.mp4"));
     require(!proxied->settled && lookups.isEmpty(), "nor beside one of the system's");
     refuse(proxied);
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    HomeNetwork::networkChanged();
     // The provider's own request, as from its picker.
     bool pickerSettled = false;
     registry.requestAccountOrigin(finn, QUrl("http://films.evil.test"), {}, true)

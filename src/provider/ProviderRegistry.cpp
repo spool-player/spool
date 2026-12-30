@@ -3529,12 +3529,12 @@ QCoro::Task<void> ProviderRegistry::requestMediaOrigin(QString accountId, QUrl u
         const quint64 generation = running->generation;
         const quint64 revision = running->networkRevision;
         const QPointer<ProviderRegistry> guard(this);
-        auto film = HomeNetwork::locate(origin);
+        auto film = HomeNetwork::locate(url, HomeNetwork::Purpose::Playback);
         QList<QFuture<HomeNetwork::Place>> servers;
         if (!lan) {
             for (const QUrl& approved : running->origins) {
                 if (approved.toString() != QStringLiteral("*") && grantedDomain(approved).isEmpty())
-                    servers.append(HomeNetwork::locate(approved));
+                    servers.append(HomeNetwork::locate(approved, HomeNetwork::Purpose::Playback));
             }
         }
         const HomeNetwork::Place place = co_await qCoro(film).result();
@@ -3575,7 +3575,7 @@ QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl
     const QString kind = grantedDomain(origin).isEmpty() ? QStringLiteral("origin") : QStringLiteral("domain");
     bool leadsHome = false;
     if (origin.scheme() == QStringLiteral("http") && !HomeNetwork::localHost(origin) && !m_ownPlayerConfiguration) {
-        auto host = HomeNetwork::locate(origin);
+        auto host = HomeNetwork::locate(origin, HomeNetwork::Purpose::Playback);
         leadsHome = co_await qCoro(host).result() == HomeNetwork::Place::Home;
         if (!guard || m_running.value(accountId).generation != generation
             || m_running.value(accountId).networkRevision != revision)

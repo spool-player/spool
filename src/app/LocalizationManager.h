@@ -18,6 +18,7 @@ namespace Spool {
 // Locale tags use canonical BCP-47 form. Unsupported locales resolve to en-US.
 class LocalizationManager final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QString shortTimeFormat READ shortTimeFormat NOTIFY localeChanged)
     Q_PROPERTY(QString currentLocale READ currentLocale NOTIFY localeChanged)
     Q_PROPERTY(QStringList availableLocales READ availableLocales CONSTANT)
     Q_PROPERTY(bool useSystemLocale READ useSystemLocale NOTIFY localeChanged)
@@ -26,6 +27,7 @@ public:
     explicit LocalizationManager(QObject *parent = nullptr);
 
     static QLocale formattingLocale(const QLocale& system, const QLocale& texts);
+    QString shortTimeFormat() const;
     QString currentLocale() const;
     QStringList availableLocales() const;
     bool useSystemLocale() const

@@ -4,7 +4,9 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
+#include "app/DownloadName.h"
 #include "cache/DatabaseManager.h"
+#include "common/MediaPath.h"
 #include "common/UserErrorFormatter.h"
 #include "platform/AndroidDownloadStorage.h"
 #include "platform/CredentialStore.h"
@@ -396,6 +398,39 @@ SPOOL_TEST_MAIN("download-manager")
     QCoreApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
     using namespace Spool;
+    {
+        require(windowsMediaPath("d:/movies", "//?/D:/Movies").path == "D:/Movies", "same drive takes disk case");
+        require(windowsMediaPath("D:/MYMOVI~1", "//?/D:/My Movies").path == "D:/My Movies", "expand short names");
+        require(windowsMediaPath("Z:/Movies", "//?/UNC/host/share/Movies").path == "Z:/Movies", "retain mapped drive");
+        require(windowsMediaPath("S:/Films", "//?/D:/Media/Films").path == "S:/Films", "retain substituted drive");
+        require(windowsMediaPath("//host/share/Films", "//?/UNC/host/share/Films").path == "//host/share/Films",
+            "retain UNC");
+        require(windowsMediaPath({}, {}).path.isEmpty(), "absent files have no canonical path");
+        require(windowsMediaPath("z:\\MOVIES", "//?/UNC/host/share/Movies").key
+                == windowsMediaPath("Z:/Movies", "//?/UNC/host/share/Movies").key,
+            "mapped aliases compare by case and separators");
+        require(windowsMediaPath("Z:/Missing", {}).path == "Z:/Missing", "retain the Qt spelling if resolution fails");
+        MovieItem movie;
+        movie.title = QString(68, QLatin1Char('t'));
+        movie.year = 2026;
+        const auto normal = DownloadName::parts(movie, {}, 0);
+        require(normal.size() == 3 && normal.last().size() == 75, "keep the normal movie layout");
+        for (const int length : { 150, 200, 230, 245, 252 }) {
+            auto parts = DownloadName::parts(movie, {}, 0, length);
+            const auto stem = parts.takeLast();
+            int prefix = length + 1;
+            for (const auto& folder : parts)
+                prefix += folder.size() + 1;
+            const QString id(36, QLatin1Char('a'));
+            require(!stem.isEmpty() && prefix + stem.size() + 5 <= 259, "a Windows file fits");
+            require(prefix + DownloadName::collision(stem, id, "webm", prefix - 1).size() <= 259,
+                "a disambiguated Windows file fits");
+            require(prefix + DownloadName::partial(id, prefix - 1).size() <= 259, "a Windows part fits");
+        }
+        for (const auto& name : { "NUL", "con.mkv", "AuX.foo", "COM1", "LPT9", "NUL .live" })
+            require(DownloadName::component(QString::fromLatin1(name)).startsWith('_'), "escape device stems");
+        require(DownloadName::component("Movie. . ") == "Movie", "remove trailing dots and spaces");
+    }
     QTemporaryDir root;
     require(root.isValid(), "isolated download data directory exists");
     qputenv("SPOOL_DATA_HOME", root.path().toUtf8());

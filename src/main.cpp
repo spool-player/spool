@@ -1294,6 +1294,9 @@ int main(int argc, char **argv)
     artworkService->setLowMemory(memoryBudget.lowMemory);
     artworkService->setUiWidth(window.width());
     artworkService->setSource(hub.artwork());
+    artworkService->setOffline(providers.offline());
+    QObject::connect(&providers, &Spool::ProviderRegistry::offlineChanged, artworkService.get(),
+        [&] { artworkService->setOffline(providers.offline()); });
     artworkService->setNetworkProfileLookup(
         [&providers](const QUrl& origin) { return providers.playbackNetworkProfile({}, origin); });
     Spool::TrickplayService trickplay(hub.artwork(), &tlsTrust);

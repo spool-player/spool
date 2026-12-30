@@ -30,8 +30,8 @@ foreach ($fontName in @(
     --release --no-translations --no-system-d3d-compiler --no-system-dxc-compiler `
     --no-compiler-runtime --no-opengl-sw `
     --skip-plugin-types qmltooling,generic `
-    --include-plugins qwebp `
-    --exclude-plugins qsqlibase,qsqlmimer,qsqloci,qsqlodbc,qsqlpsql `
+    --include-plugins qwebp,qschannelbackend `
+    --exclude-plugins qopensslbackend,qsqlibase,qsqlmimer,qsqloci,qsqlodbc,qsqlpsql `
     --qmldir (Join-Path $root 'qml') (Join-Path $stageDir 'spool.exe')
 if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed.' }
 
@@ -71,6 +71,11 @@ foreach ($pattern in @(
 }
 Get-ChildItem -LiteralPath $stageDir -Filter '*.qmltypes' -File -Recurse |
     Remove-Item -Force
+
+# Use the Windows chain engine, including roots Windows installs on demand.
+if (-not (Test-Path -LiteralPath (Join-Path $stageDir 'tls\qschannelbackend.dll'))) {
+    throw 'Qt Schannel support was not deployed.'
+}
 
 $webpPlugin = Join-Path $stageDir 'imageformats\qwebp.dll'
 if (-not (Test-Path -LiteralPath $webpPlugin)) {

@@ -400,11 +400,17 @@ MpvOptionProfile::NetworkProfile MpvOptionProfile::networkProfile(Platform platf
                                        : NetworkProfile { 8 * 1024 * 1024, 4 * 1024 * 1024, 256 * 1024 };
 }
 
+// Match mpv's default volume-gain range.
+static constexpr double MinimumGainDb = -96;
+static constexpr double MaximumGainDb = 12;
+
 QByteArray MpvOptionProfile::Levelling::options() const
 {
-    if (replaygain.isEmpty())
+    if (source == Off)
         return {};
-    return "replaygain=" + replaygain + ",volume-gain=" + QByteArray::number(gainDb);
+    if (source == Tags)
+        return album ? "replaygain=album,volume-gain=0" : "replaygain=track,volume-gain=0";
+    return "replaygain=no,volume-gain=" + QByteArray::number(gainDb);
 }
 
 MpvOptionProfile::Levelling MpvOptionProfile::levelling(
@@ -417,10 +423,41 @@ MpvOptionProfile::Levelling MpvOptionProfile::levelling(
     const bool album = albumInOrder && levels.albumGainDb.has_value();
     const auto gain = album ? levels.albumGainDb : levels.trackGainDb;
     if (!gain)
-        return { albumInOrder ? "album" : "track", 0, albumInOrder };
+        return { Levelling::Tags, 0, albumInOrder };
+    if (!std::isfinite(*gain))
+        return { Levelling::Server, 0, album };
     const auto peak = album ? levels.albumPeak : levels.trackPeak;
-    const double limit = peak && *peak > 0 ? -20 * std::log10(*peak) : 6;
-    return { "no", std::min(*gain, limit), album };
+    // A tiny peak cannot authorize a bigger boost. Keep the no-peak allowance.
+    const double limit
+        = peak && std::isfinite(*peak) && *peak > 0 ? std::min(MaximumGainDb, -20 * std::log10(*peak)) : 6.;
+    return { Levelling::Server, std::max(MinimumGainDb, std::min(*gain, limit)), album };
+}
+
+// on_loaded runs after selection and before audio starts, for each playlist
+// entry. Leave ordinary tags to mpv so gain follows the gapless boundary.
+void MpvOptionProfile::guardReplayGain(mpv_handle *handle)
+{
+    char *value = mpv_get_property_string(handle, "replaygain");
+    const QByteArray mode(value);
+    mpv_free(value);
+    if (mode != "track" && mode != "album")
+        return;
+    const auto prefix = "current-tracks/audio/replaygain-" + mode;
+    double gain = 0;
+    if (mpv_get_property(handle, (prefix + "-gain").constData(), MPV_FORMAT_DOUBLE, &gain) < 0)
+        return;
+    double peak = 0;
+    mpv_get_property(handle, (prefix + "-peak").constData(), MPV_FORMAT_DOUBLE, &peak);
+    // R128 has no peak. mpv represents that as zero.
+    if (std::isfinite(gain) && gain >= MinimumGainDb && gain <= MaximumGainDb && std::isfinite(peak) && peak >= 0
+        && peak <= 1000)
+        return;
+    Loudness levels;
+    levels.trackGainDb = gain;
+    levels.trackPeak = peak;
+    double bounded = levelling(true, true, false, levels).gainDb;
+    mpv_set_property_string(handle, "file-local-options/replaygain", "no");
+    mpv_set_property(handle, "file-local-options/volume-gain", MPV_FORMAT_DOUBLE, &bounded);
 }
 
 QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)

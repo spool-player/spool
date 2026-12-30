@@ -343,6 +343,7 @@ private:
         // while it ran: what it shared the server with.
         QHash<int, int> peakOpen;
         bool measured = false;
+        bool connectionRetried = false;
         qint64 answeredNs = 0;
         QTimer *resume = nullptr;
         int lastLoggedLimit = 0;
@@ -419,9 +420,29 @@ private:
     {
         Origin& origin = originFor(artworkOrigin(fetch.url));
         const int status = Http::status(reply);
+        if (!sharedWith || m_offline)
+            return false;
+        const auto error = reply->error();
+        const bool disconnected = !status
+            && (error == QNetworkReply::ConnectionRefusedError || error == QNetworkReply::RemoteHostClosedError
+                || error == QNetworkReply::HostNotFoundError || error == QNetworkReply::TemporaryNetworkFailureError);
+        if (disconnected) {
+            // One extra connection for the whole server until it answers again.
+            // Only this picture waits, leaving the queue free for playback.
+            if (origin.connectionRetried || fetch.refusals || fetch.waiters.isEmpty())
+                return false;
+            origin.connectionRetried = true;
+            fetch.reply = nullptr;
+            fetch.prefetch = false;
+            fetch.sentNs = fetch.headersNs = 0;
+            ++fetch.refusals;
+            QTimer::singleShot(250, this, [this, key, started = fetch.startedNs] { resume(key, started); });
+            m_fetches.insert(key, std::move(fetch));
+            return true;
+        }
         const bool refused = status == 429 || status == 503;
         const bool crowdedOut = Http::timedOut(reply) && origin.answeredNs > fetch.startedNs;
-        if ((!refused && !crowdedOut) || !sharedWith)
+        if (!refused && !crowdedOut)
             return false;
         if (refused) {
             origin.control.refused(sharedWith);
@@ -614,7 +635,9 @@ private:
         fetch->prefetch = prefetch;
         fetch->startedNs = monotonicNs();
         bool online = !HomeNetwork::needsCheck(url);
-        if (!online && !stored(url, headers)) {
+        if (m_offline && !url.isLocalFile() && url.scheme() != QLatin1String("qrc"))
+            online = false;
+        else if (!online && !stored(url, headers)) {
             const auto future = HomeNetwork::locate(url);
             if (!future.isFinished()) {
                 auto *watcher = new QFutureWatcher<HomeNetwork::Place>(this);
@@ -694,6 +717,8 @@ private:
         // A prefetch a render joined ran for a while uncounted.
         const bool sampled = fetch.token && !fetch.prefetch && !fetch.waiters.isEmpty();
         const int sharedWith = releaseSlot(fetch);
+        if (!diskCache && Http::status(reply))
+            originFor(artworkOrigin(fetch.url)).connectionRetried = false;
         // Cache hits and failures say nothing about the network.
         if (sampled && !diskCache && reply->error() == QNetworkReply::NoError) {
             Origin& origin = originFor(artworkOrigin(fetch.url));
@@ -842,6 +867,7 @@ private:
     qint64 m_reserved = 0;
     QHash<QNetworkReply *, qint64> m_held;
     QHash<int, qint64> m_decoding;
+    bool m_offline = false;
     bool m_metered = false;
     int m_fixedLimit = 0;
     int m_networkReplies = 0;
@@ -1296,6 +1322,17 @@ void ArtworkService::seedOrigin(const QUrl& url)
     const double hint = artworkRoundTripHint(m_networkProfile(QUrl(key)), QDateTime::currentMSecsSinceEpoch());
     if (hint > 0)
         invokeWorker([key, hint](ArtworkFetchWorker *worker) { worker->seedOrigin(key, hint); });
+}
+
+void ArtworkService::setOffline(bool offline)
+{
+    invokeWorker([offline](ArtworkFetchWorker *worker) {
+        worker->m_offline = offline;
+        if (!offline) {
+            for (auto& origin : worker->m_origins)
+                origin.connectionRetried = false;
+        }
+    });
 }
 
 void ArtworkService::setMetered(bool metered)

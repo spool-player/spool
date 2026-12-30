@@ -8,6 +8,7 @@
 #include "app/SettingsController.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
+#include "common/HomeNetwork.h"
 #include "common/TlsTrust.h"
 #include "common/UserErrorFormatter.h"
 #include "platform/NativeAppWindow.h"
@@ -38,12 +39,17 @@
 #include <QJsonObject>
 #include <QMetaMethod>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QPointer>
+#include <QProcessEnvironment>
 #include <QPromise>
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QSemaphore>
 #include <QSettings>
+#include <QSslKey>
+#include <QSslServer>
+#include <QSslSocket>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTcpServer>
@@ -144,6 +150,21 @@ namespace {
 } // namespace
 
 struct PlayerControllerTestAccess {
+    static void stalledProxy(PlayerController& player, const QUrl& url)
+    {
+        const QByteArrayList command { "loadfile", url.toEncoded(), "replace" };
+        QByteArrayList submitted;
+        player.routeLoad(command, [&](QByteArrayList load) { submitted = std::move(load); });
+        SpoolTests::require(
+            SpoolTests::waitForCondition([&] { return !submitted.isEmpty(); }, 6000) && submitted == command,
+            "a stalled proxy lookup submits the film unchanged for direct playback");
+    }
+
+    static bool watchingMemory(const PlayerController& player)
+    {
+        return player.m_streamingMemoryTimer.isActive();
+    }
+
     static void interruptedAudio(NativeAppWindow& window)
     {
         using SpoolTests::require;
@@ -1419,6 +1440,23 @@ struct PlayerControllerTestAccess {
         require(player.m_extraMemoryAllowanceBytes == 0,
             "a sample that was already on its way cannot replace the newer reading");
 
+        {
+            PlayerController quitting(&window, nullptr, nullptr, {});
+            quitting.m_idleStreamingMemoryTimer.stop();
+            SpoolTests::waitUntil([&] { return !quitting.m_memorySamplePending; }, "startup probe finishes");
+            auto gate = std::make_shared<QSemaphore>();
+            quitting.m_memoryProbe = [gate] {
+                gate->acquire();
+                return PlatformStreamingMemoryState { 64 * gib, true };
+            };
+            quitting.sampleStreamingMemory();
+            quitting.prepareForShutdown();
+            quitting.sampleStreamingMemory();
+            const bool pending = quitting.m_memorySamplePending;
+            gate->release();
+            require(!pending, "shutdown detaches a delayed sample and prevents new ones");
+        }
+
         // The same free memory means less on a larger machine. What was free
         // when asked must not pass for its size.
         const auto allowanceOf = [&player](qint64 total) {
@@ -2279,6 +2317,7 @@ struct FaultyOrigin {
         qint64 next;
         qint64 end;
     };
+    QByteArray socksName;
     QList<Reply> replies;
 
     explicit FaultyOrigin(const QString& path)
@@ -2294,6 +2333,24 @@ struct FaultyOrigin {
     }
     void answer(QTcpSocket *socket)
     {
+        if (socket->peek(1) == "\x05") {
+            const auto bytes = socket->peek(260);
+            if (bytes.size() < 2)
+                return;
+            if (!socket->property("socks").toBool()) {
+                if (bytes.size() < 2 + quint8(bytes[1]))
+                    return;
+                socket->read(2 + quint8(bytes[1]));
+                socket->setProperty("socks", true);
+                socket->write("\x05\x00", 2);
+            } else {
+                if (bytes.size() < 5 || bytes.size() < 7 + quint8(bytes[4]))
+                    return;
+                socksName = socket->read(7 + quint8(bytes[4])).mid(5, quint8(bytes[4]));
+                socket->write("\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x50", 10);
+            }
+            return;
+        }
         const QByteArray request = socket->readAll();
         const qsizetype range = request.toLower().indexOf("range: bytes=");
         const QList<QByteArray> bounds
@@ -2351,6 +2408,162 @@ struct FaultyOrigin {
         replies.clear();
     }
 };
+
+void systemProxyForFilm(const QString& directory, NativeAppWindow& window)
+{
+    class Routes final : public QNetworkProxyFactory {
+    public:
+        QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery& query) override
+        {
+            if (query.url() != film)
+                return { QNetworkProxy::NoProxy };
+            if (changeNetwork.exchange(false))
+                HomeNetwork::networkChanged();
+            if (slow.exchange(false))
+                resume.tryAcquire(1, 20000);
+            ++queries;
+            onMain = QThread::isMainThread();
+            return { proxy };
+        }
+        QUrl film { QStringLiteral("http://film.invalid/movie.wav?part=2") };
+        QNetworkProxy proxy;
+        std::atomic_int queries = 0;
+        std::atomic_bool changeNetwork = false;
+        std::atomic_bool slow = false;
+        QSemaphore resume;
+        std::atomic_bool onMain = false;
+    };
+    const auto environment = QProcessEnvironment::systemEnvironment();
+    const QList<QByteArray> names { "all_proxy", "ALL_PROXY", "http_proxy", "no_proxy", "NO_PROXY" };
+    for (const auto& name : names)
+        qunsetenv(name);
+    const auto restore = qScopeGuard([&] {
+        QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+        HomeNetwork::networkChanged();
+        for (const auto& name : names) {
+            if (environment.contains(QString::fromLatin1(name)))
+                qputenv(name, environment.value(QString::fromLatin1(name)).toUtf8());
+        }
+    });
+    auto session = audioSession(directory, QStringLiteral("proxy"), 10);
+    FaultyOrigin proxy(QUrl(session.url).toLocalFile());
+    proxy.send(proxy.body.size());
+    auto *routes = new Routes;
+    routes->proxy = { QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), proxy.server.serverPort() };
+    QNetworkProxyFactory::setApplicationProxyFactory(routes);
+    session.url = routes->film.toString();
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    QString failure;
+    QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
+        [&](const QString&, qint64, const QString& message, bool, std::optional<bool>) { failure = message; });
+    bool watchingAtStart = false;
+    QObject::connect(&player, &PlayerController::sessionActiveChanged, &player, [&] {
+        if (player.sessionActive())
+            watchingAtStart = PlayerControllerTestAccess::watchingMemory(player);
+    });
+    const auto place = HomeNetwork::locate(routes->film);
+    player.play(session);
+    waitUntil(
+        [&] { return player.positionSeconds() > 0 || !failure.isEmpty(); }, "the film opens or reports a failure");
+    require(place.isFinished() && place.result() == HomeNetwork::Place::Elsewhere,
+        "the home-network check shares the film's route");
+    require(failure.isEmpty() && !proxy.replies.isEmpty(), "the film plays through the system proxy");
+    require(routes->queries == 1 && !routes->onMain, "one off-thread lookup uses the complete film URL");
+    require(watchingAtStart && PlayerControllerTestAccess::watchingMemory(player),
+        "the memory watch is running from the first active session notification through playback");
+    player.stop();
+    routes->changeNetwork = true;
+    HomeNetwork::networkChanged();
+    player.play(session);
+    waitUntil([&] { return player.positionSeconds() > 0 || !failure.isEmpty(); }, "the new network answers");
+    require(failure.isEmpty() && routes->queries == 3, "a network change retries the route and plays");
+    player.stop();
+    routes->proxy.setUser(QStringLiteral("private"));
+    HomeNetwork::networkChanged();
+    player.play(session);
+    waitUntil([&] { return !failure.isEmpty(); }, "a proxy needing credentials explains why it cannot play");
+    require(failure.contains(QStringLiteral("proxy")) && !failure.contains(QStringLiteral("private")),
+        "an unsupported proxy stops the play without disclosing credentials");
+
+    failure.clear();
+    bool refused = false;
+    QObject::connect(&player, &PlayerController::localFilesLoaded, &player,
+        [&](const QList<QUrl>&, const QStringList& rejected, bool opening) {
+            refused = !opening && !rejected.isEmpty();
+        });
+    player.playLocalFiles({ QUrl(audioSession(directory, QStringLiteral("playing"), 10).url) });
+    waitUntil([&] { return player.fileLoaded(); }, "the local film plays");
+    require(player.appendLocalFiles({ routes->film }), "the link joins the pending edits");
+    waitUntil([&] { return refused || !player.sessionActive(); }, "the proxy refuses the link");
+    require(refused && player.fileLoaded() && failure.isEmpty(), "the running film survives a refused link");
+    player.stop();
+
+    const auto plays = [&](const char *reason) {
+        failure.clear();
+        player.play(session);
+        waitUntil([&] { return player.positionSeconds() > 0 || !failure.isEmpty(); }, reason);
+        require(failure.isEmpty(), reason);
+        player.stop();
+    };
+    routes->proxy = { QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), proxy.server.serverPort() };
+    HomeNetwork::networkChanged();
+    plays("an unauthenticated SOCKS proxy resolves the film name and plays it");
+    require(proxy.socksName == routes->film.host().toLatin1(), "curl sends the name to SOCKS");
+    routes->proxy.setUser(QStringLiteral("private"));
+    HomeNetwork::networkChanged();
+    routes->slow = true;
+    player.playLocalFiles({ QUrl(audioSession(directory, QStringLiteral("waiting"), 10).url) });
+    waitUntil([&] { return player.fileLoaded(); }, "a local film opens before the stalled lookup");
+    PlayerControllerTestAccess::stalledProxy(player, routes->film);
+    routes->resume.release();
+    waitUntil([&] { return routes->queries == 6; }, "the late proxy answer has returned");
+    require(player.fileLoaded() && failure.isEmpty(), "a late proxy refusal leaves the film playing");
+    player.stop();
+    const auto endpoint = QByteArrayLiteral("http://127.0.0.1:") + QByteArray::number(proxy.server.serverPort());
+    qputenv("http_proxy", endpoint);
+    plays("an explicit environment proxy takes precedence");
+    qunsetenv("http_proxy");
+    QTemporaryDir custom;
+    QFile config(custom.filePath(QStringLiteral("mpv.conf")));
+    require(config.open(QIODevice::WriteOnly) && config.write("ao=null\nhttp-proxy=" + endpoint + "\n") > 0,
+        "write the explicit player proxy");
+    config.close();
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, custom.path() });
+    plays("an explicit mpv proxy takes precedence");
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    session.url = QStringLiteral("http://127.0.0.1:%1/direct.wav").arg(proxy.server.serverPort());
+    plays("a bypassed local file plays directly");
+    require(routes->queries == 6, "the new network was queried once and explicit proxies bypassed it");
+}
+
+void untrustedFilm(const QString& directory, NativeAppWindow& window)
+{
+    std::cout << "Qt TLS backend: " << QSslSocket::activeBackend().toStdString() << std::endl;
+    QFile cert(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem"));
+    QFile key(SpoolTests::fixturePath("tests/fixtures/tls-test-key.pem"));
+    require(cert.open(QIODevice::ReadOnly) && key.open(QIODevice::ReadOnly), "the TLS fixture opens");
+    QSslServer server;
+    auto config = QSslConfiguration::defaultConfiguration();
+    config.setLocalCertificate(QSslCertificate(cert.readAll()));
+    config.setPrivateKey(QSslKey(key.readAll(), QSsl::Rsa));
+    server.setSslConfiguration(config);
+    bool receivedRequest = false;
+    QObject::connect(&server, &QTcpServer::pendingConnectionAvailable, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::readyRead, &server, [&] { receivedRequest = true; });
+        receivedRequest |= socket->bytesAvailable() > 0;
+    });
+    require(server.listen(QHostAddress::LocalHost), "the untrusted media server listens");
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    auto session = audioSession(directory, QStringLiteral("untrusted"), 10);
+    session.url = QStringLiteral("https://127.0.0.1:%1/film.wav").arg(server.serverPort());
+    player.play(session);
+    waitUntil([&] { return !player.sessionActive(); }, "an untrusted film stops");
+    require(player.errorText().contains(QStringLiteral("certificate")), "a failed certificate check is explained");
+    require(!receivedRequest, "an untrusted server receives no HTTP request");
+}
 
 // Cases A, B, C and every "never" with real libmpv and a local HTTP server,
 // driven by a deterministic test clock so loaded CI machines never race it.
@@ -5563,6 +5776,9 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    untrustedFilm(directory.path(), window);
+#endif
     PlayerControllerTestAccess::interruptedAudio(window);
     PlayerControllerTestAccess::androidVideoFocus(window);
     RecordingSource interrupted;
@@ -5632,6 +5848,7 @@ SPOOL_TEST_MAIN("player-controller")
     QObject::connect(&window, &QQuickWindow::frameSwapped, &window, [&] { ++swaps; }, Qt::DirectConnection);
     window.show();
     waitUntil([&] { return swaps.load() > 0; }, "native player fixture presents its real first frame");
+    systemProxyForFilm(directory.path(), window);
     {
         PlayerController music(&window, nullptr, nullptr, {});
         music.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });

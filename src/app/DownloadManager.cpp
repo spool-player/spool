@@ -3,6 +3,7 @@
 #include "../common/ByteSize.h"
 #include "../common/HomeNetwork.h"
 #include "../common/HttpRequest.h"
+#include "../common/MediaPath.h"
 #include "../common/SavedChanges.h"
 #include "../common/StorageSpace.h"
 #include "../common/TlsTrust.h"
@@ -12,6 +13,7 @@
 #include "../platform/PlatformPaths.h"
 #include "../provider/SourceHub.h"
 #include "ArtworkScheduling.h"
+#include "DownloadName.h"
 #include <QBuffer>
 #include <QByteArrayView>
 #include <QCryptographicHash>
@@ -472,54 +474,6 @@ namespace {
     QString accountKey(const QString& itemId)
     {
         return itemId.section(QLatin1Char(':'), 0, 0);
-    }
-
-    QString component(QString name, int limit = 68)
-    {
-        static const QRegularExpression illegal(QStringLiteral(R"([\x00-\x1f<>:"/\\|?*])"));
-        static const QRegularExpression reserved(
-            QStringLiteral(R"(^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$))"),
-            QRegularExpression::CaseInsensitiveOption);
-        name = name.normalized(QString::NormalizationForm_C).trimmed().replace(illegal, QStringLiteral("_"));
-        name.truncate(limit);
-        while (!name.isEmpty()
-            && (name.back() == QLatin1Char('.') || name.back().isSpace() || name.back().isHighSurrogate()))
-            name.chop(1);
-        if (name.isEmpty())
-            return QStringLiteral("Media");
-        if (reserved.match(name).hasMatch())
-            name.prepend(QLatin1Char('_'));
-        return name;
-    }
-
-    QStringList downloadName(const MovieItem& item, const DownloadRequest& request, int seriesYear)
-    {
-        const auto number = [](int n) { return QString::number(n).rightJustified(2, QLatin1Char('0')); };
-        QStringList folders;
-        QString title = component(item.title);
-        if (item.itemType == QStringLiteral("Episode")) {
-            const QString series = component(item.seriesName, 40);
-            const QString season = number(item.seasonNumber);
-            const QString show = seriesYear > 0 ? series + QStringLiteral(" (%1)").arg(seriesYear) : series;
-            folders = { QStringLiteral("Shows"), show, QStringLiteral("Season ") + season };
-            QString code = QLatin1Char('S') + season + QLatin1Char('E') + number(item.episodeNumber);
-            if (item.episodeNumberEnd > item.episodeNumber)
-                code += QStringLiteral("-E") + number(item.episodeNumberEnd);
-            title = series + QLatin1Char(' ') + code + QLatin1Char(' ') + component(item.title, 28);
-        } else if (item.itemType == QStringLiteral("Audio")) {
-            folders = { QStringLiteral("Music"), component(item.albumArtist, 40), component(item.album, 40) };
-            if (item.episodeNumber > 0)
-                title.prepend(number(item.episodeNumber) + QLatin1Char(' '));
-        } else {
-            if (item.year > 0)
-                title += QStringLiteral(" (%1)").arg(item.year);
-            folders = { QStringLiteral("Movies"), title };
-        }
-        if (request.transcode)
-            title += request.maxHeight > 0 ? QStringLiteral(" - %1p").arg(request.maxHeight)
-                                           : QStringLiteral(" - %1 kbps").arg(request.maxBitrate / 1000);
-        folders.append(title);
-        return folders;
     }
 
     // Only known local-playable file containers can be committed to the library.
@@ -1602,8 +1556,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         }
         job->metadata.insert(QStringLiteral("folderYear"), folderYear);
     }
-    auto names = downloadName(item, request, folderYear);
-    const QString stem = names.takeLast();
+
     const bool android = AndroidDownloadStorage::isTree(QUrl(destination));
     if (android && job->tree.isEmpty())
         job->tree = destination;
@@ -1612,6 +1565,16 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         job->plan = std::move(plan);
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."));
     };
+    qsizetype windowsRootLength = -1;
+#ifdef Q_OS_WIN
+    windowsRootLength = destination.size();
+#endif
+    auto names = DownloadName::parts(item, request, folderYear, windowsRootLength);
+    if (names.isEmpty()) {
+        failed();
+        co_return;
+    }
+    const QString stem = names.takeLast();
     if (!driveConnected(destination)) {
         job->plan = std::move(plan);
         waitForDrive(destination);
@@ -1665,6 +1628,8 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     }
     if (android)
         job->destination = folder;
+    const qsizetype windowsFolderLength = windowsRootLength < 0 ? -1 : folder.size();
+    const auto partialName = DownloadName::partial(job->id, windowsFolderLength);
     QString filename = stem + QLatin1Char('.') + plan.container;
     for (int attempt = 0;; ++attempt) {
         const auto path = android ? filename : QDir(folder).filePath(filename);
@@ -1685,7 +1650,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             }
             taken |= !files.value(filename).isEmpty() || !files.value(part).isEmpty();
         } else {
-            const QFileInfo finalFile(path), partial(QDir(folder).filePath(job->id + QStringLiteral(".part")));
+            const QFileInfo finalFile(path), partial(QDir(folder).filePath(partialName));
             taken |= finalFile.exists() || finalFile.isSymLink() || partial.exists() || partial.isSymLink();
         }
         taken |= std::ranges::any_of(m_jobs, [&](const auto& other) {
@@ -1698,7 +1663,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             failed();
             co_return;
         }
-        filename = stem + QStringLiteral(" [%1].").arg(job->id.left(12)) + plan.container;
+        filename = DownloadName::collision(stem, job->id, plan.container, windowsFolderLength);
     }
     if (android) {
         const QUrl document = AndroidDownloadStorage::createFile(QUrl(folder), filename + QStringLiteral(".part"));
@@ -1722,7 +1687,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         job->path = filename;
     } else {
         job->path = QDir(folder).filePath(filename);
-        job->temporary = QDir(folder).filePath(job->id + QStringLiteral(".part"));
+        job->temporary = QDir(folder).filePath(partialName);
     }
     transfer(job, std::move(plan));
 }
@@ -2554,7 +2519,7 @@ void DownloadManager::clearFinished(const QStringList& listOnly)
 namespace {
     QString canonicalOfflinePath(const QString& path)
     {
-        return path.startsWith(QStringLiteral("content://")) ? path : QFileInfo(path).canonicalFilePath();
+        return path.startsWith(QStringLiteral("content://")) ? path : mediaPath(QFileInfo(path)).key;
     }
 }
 
@@ -2652,6 +2617,10 @@ void DownloadManager::setDestination(const QUrl& folder)
     } else {
         const QString previous = m_destination;
         m_destination = path;
+#ifdef Q_OS_WIN
+        if (const auto resolved = mediaPath(QFileInfo(path)).path; !resolved.isEmpty())
+            m_destination = resolved;
+#endif
         if (!persist())
             m_destination = previous;
     }

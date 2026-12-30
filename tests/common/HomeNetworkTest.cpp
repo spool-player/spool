@@ -9,6 +9,9 @@
 #include <QHostAddress>
 #include <QNetworkProxy>
 #include <QNetworkReply>
+#include <QSemaphore>
+#include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <initializer_list>
@@ -101,6 +104,7 @@ SPOOL_TEST_MAIN("home-network")
 try {
     QCoreApplication app(argc, argv);
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    qunsetenv("http_proxy");
     qunsetenv("all_proxy");
     qunsetenv("ALL_PROXY");
     answerNames();
@@ -108,6 +112,13 @@ try {
         { "both.evil.test", { "203.0.113.7", "fd00::1" } }, { "mapped.evil.test", { "::ffff:10.0.0.7" } },
         { "tailnet.evil.test", { "100.101.102.103" } }, { "films.test", { "203.0.113.7", "2001:db8::7" } },
         { "nas.home.test", { "192.168.1.20" } } };
+
+    qputenv("http_proxy", "http://127.0.0.1:9");
+    qputenv("no_proxy", "nas.home.test");
+    require(place("http://nas.home.test/a.png") == Place::Home && !mayFetch("http://nas.home.test/a.png"),
+        "a home name bypassed by Qt stays protected even with http_proxy");
+    qunsetenv("http_proxy");
+    qunsetenv("no_proxy");
 
     for (const char *host : { "router", "self", "both", "mapped", "tailnet" })
         require(place(QStringLiteral("http://%1.evil.test/x").arg(host)) == Place::Home,
@@ -195,15 +206,88 @@ try {
         require(!mayFetch("http://missing.test/poster"), "a failed lookup sends no request");
     require(asked.size() == 1, "one failure covers the whole row");
 
+    class SlowProxy final : public QNetworkProxyFactory {
+    public:
+        QSemaphore started, resume;
+        QStringList paths;
+        QSet<QThread *> workers;
+        QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery& query) override
+        {
+            paths.append(query.url().path());
+            workers.insert(QThread::currentThread());
+            started.release();
+            resume.tryAcquire(1, SpoolTests::kHangGuardMs);
+            return { QNetworkProxy::NoProxy };
+        }
+    };
+    auto *slow = new SlowProxy;
+    QNetworkProxyFactory::setApplicationProxyFactory(slow);
+    const QUrl uncached("http://films.test/uncached");
+    const auto routing = HomeNetwork::locate(uncached);
+    const auto second = HomeNetwork::locate(uncached);
+    require(slow->started.tryAcquire(1, SpoolTests::kHangGuardMs), "the proxy lookup started");
+    for (const char *host : { "127.0.0.1", "[::1]", "localhost" }) {
+        bool direct = false;
+        QObject context;
+        HomeNetwork::playbackProxy(QUrl(QStringLiteral("http://%1/movie").arg(host)), &context,
+            [&](const QNetworkProxy& route) { direct = route.type() == QNetworkProxy::NoProxy; });
+        require(direct, "loopback playback never queues behind a blocked proxy lookup");
+    }
+    HomeNetwork::networkChanged();
+    const bool released = routing.isFinished() && second.isFinished();
+    slow->resume.release();
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    require(released && routing.result() == Place::Unknown && second.result() == Place::Unknown,
+        "a network change immediately releases callers still waiting for a route");
+
+    slow = new SlowProxy;
+    QNetworkProxyFactory::setApplicationProxyFactory(slow);
+    const auto stalled = HomeNetwork::locate(uncached);
+    require(slow->started.tryAcquire(1, SpoolTests::kHangGuardMs), "the system proxy stalls");
+    const bool bounded = SpoolTests::waitForCondition([&] { return stalled.isFinished(); }, 6000);
+    const auto retry = HomeNetwork::locate(uncached);
+    slow->resume.release();
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    require(bounded && stalled.result() == Place::Unknown && retry.isFinished() && retry.result() == Place::Unknown,
+        "a stalled proxy releases the guard as Unknown, even for a poster resuming its fetch");
+
+    HomeNetwork::networkChanged();
+    slow = new SlowProxy;
+    QNetworkProxyFactory::setApplicationProxyFactory(slow);
+    // A picture can be requested on a worker that goes away before Qt
+    // returns its answer. The application must still deliver the result.
+    QFuture<Place> first;
+    auto *caller = QThread::create([&] { first = HomeNetwork::locate(QUrl("http://films.test/first")); });
+    caller->start();
+    require(caller->wait(SpoolTests::kHangGuardMs), "the poster caller exits before the route is ready");
+    delete caller;
+    require(slow->started.tryAcquire(1, SpoolTests::kHangGuardMs), "the first poster is routing");
+    const auto poster = HomeNetwork::locate(QUrl("http://films.test/poster"));
+    const QUrl film("http://films.test/film");
+    const auto shared = HomeNetwork::locate(film);
+    bool routed = false;
+    HomeNetwork::playbackProxy(film, &app, [&](const QNetworkProxy&) { routed = true; });
+    slow->resume.release(3);
+    SpoolTests::waitUntil([&] { return first.isFinished() && poster.isFinished() && shared.isFinished() && routed; },
+        "the film and both pictures get their routes");
+    require(slow->workers.size() == 1 && !QThreadPool::globalInstance()->contains(*slow->workers.begin()),
+        "only one dedicated worker queries the proxy factory");
+    require(slow->paths == QStringList { "/first", "/film", "/poster" },
+        "even a shared film route moves ahead of waiting posters");
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+
     // The old network can still answer after the new one is in use.
     std::function<void(const QHostInfo&)> late;
     HomeNetwork::setLookup([&](const QString&, QObject *, auto found) { late = std::move(found); });
     const auto previous = HomeNetwork::locate(QUrl("http://films.test"));
-    const auto oldAnswer = late;
+    SpoolTests::waitUntil([&] { return bool(late); }, "the old network starts its lookup");
+    const auto oldAnswer = std::exchange(late, {});
     HomeNetwork::networkChanged();
+    SpoolTests::waitUntil([&] { return previous.isFinished(); }, "the old network releases its callers");
     require(previous.isFinished() && previous.result() == Place::Unknown,
         "the network change releases callers waiting on the old network");
     const auto current = HomeNetwork::locate(QUrl("http://films.test"));
+    SpoolTests::waitUntil([&] { return bool(late); }, "the new network starts its lookup");
     QHostInfo reply;
     reply.setAddresses({ QHostAddress::LocalHost });
     oldAnswer(reply);
@@ -211,6 +295,7 @@ try {
         "an answer from the old network neither settles nor answers for this one");
     reply.setAddresses({ QHostAddress(QStringLiteral("203.0.113.7")) });
     late(reply);
+    SpoolTests::waitUntil([&] { return current.isFinished(); }, "the current network answers");
     require(current.isFinished() && current.result() == Place::Elsewhere, "only the new network answers");
 
     int started = 0;
@@ -231,9 +316,13 @@ try {
     require(mayFetch("http://films.test/a.png") && mayFetch("http://router.evil.test/a.png")
             && place("http://films.test/a") == Place::Elsewhere && asked.isEmpty(),
         "no name is looked up beside a proxy");
+    QNetworkProxy::setApplicationProxy({ QNetworkProxy::HttpProxy, "127.0.0.1", 9, "viewer" });
+    require(mayFetch("http://films.test/other.png") && asked.isEmpty(),
+        "Qt can fetch a picture through a proxy with a user name");
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     qputenv("ALL_PROXY", "socks5h://127.0.0.1:9");
-    require(mayFetch("http://unasked.test/a.png") && asked.isEmpty(), "nor beside one only the player heeds");
+    require(!mayFetch("http://nas-proxy.test/a.png") && !asked.isEmpty(),
+        "a player-only proxy cannot bypass the check for a direct Qt request");
     qunsetenv("ALL_PROXY");
 
     std::cout << "home-network: names, proxies, own servers and redirects passed\n";

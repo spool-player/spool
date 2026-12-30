@@ -35,8 +35,16 @@ FocusScope {
     // Between two tracks there is no player to ask, only the next in the queue.
     readonly property bool localAudio: player.visible ? player.mediaKind === "audio" && !(isTV && player.live) : playbackTransition
                                                         && ["Audio", "AudioBook"].includes(localItem.itemType)
+    readonly property bool liveVideo: player.visible && player.live && player.mediaKind === "video"
+    // Only opening Guide keeps live video playing. Back still stops it.
     readonly property bool canMinimize: browsing && localAudio
-    readonly property bool playerExpanded: player.visible && !(localMinimized && localAudio)
+    readonly property bool canShowInGuide: browsing && liveVideo
+    // Native video stays underneath the opaque page. Embedded video uses the
+    // same renderer as the full player, in the space before the title.
+    readonly property bool showVideo: visible && localMinimized && liveVideo && player.embeddedVideoOutput
+    readonly property int pictureHeight: Math.max(0, height - Metrics.scaled(16))
+    readonly property int pictureWidth: Math.round(pictureHeight * 16 / 9)
+    readonly property bool playerExpanded: player.visible && !(localMinimized && (localAudio || liveVideo))
     readonly property var snapshot: remote.state
     readonly property bool targetSelected: remote.selectedTargetId.length > 0
     readonly property bool remotePlaying: targetSelected && ["playing", "paused", "buffering"].includes(snapshot.state)
@@ -53,8 +61,9 @@ FocusScope {
     // Pause takes focus at either end of a queue, before the new file has loaded.
     readonly property bool canToggle: localMinimized ? player.fileLoaded || (trackButtons && player.visible) :
                                                        remotePlaying && commands.includes(toggleAction)
-    readonly property bool canSeek: localMinimized ? player.fileLoaded && Boolean(player.seekable) : remotePlaying
-                                                     && commands.includes("seek") && Boolean(remote.positionTicks)
+    readonly property bool canSeek: localMinimized ? !liveVideo && player.fileLoaded && Boolean(player.seekable) :
+                                                     remotePlaying && commands.includes("seek") && Boolean(
+                                                         remote.positionTicks)
     readonly property bool trackButtons: {
         if (localMinimized)
             return localItem.itemType === "Audio" && Boolean(queue?.hasMultipleMusicTracks)
@@ -94,20 +103,21 @@ FocusScope {
     height: visible ? implicitHeight : 0
     implicitHeight: Math.max(Metrics.scaled(isTV ? 82 : 62), Metrics.touchTargetPx + Metrics.scaled(8))
 
-    function minimizeLocal() {
-        if (!canMinimize)
+    function minimizeLocal(forGuide = false) {
+        if (forGuide ? !canShowInGuide : !canMinimize)
             return false
         localMinimized = true
         return true
     }
 
     function resetMinimizedIfEnded() {
-        if ((player.visible && !localAudio) || (!player.visible && !playbackTransition))
+        if ((player.visible && !localAudio && !liveVideo) || (!player.visible && !playbackTransition))
             localMinimized = false
     }
 
     // The controller publishes the next-track transition after clearing the
     // old session. Let that update settle before deciding the queue is done.
+    onLiveVideoChanged: Qt.callLater(resetMinimizedIfEnded)
     onLocalAudioChanged: Qt.callLater(resetMinimizedIfEnded)
     onPlaybackTransitionChanged: Qt.callLater(resetMinimizedIfEnded)
 
@@ -264,6 +274,7 @@ FocusScope {
             Layout.fillWidth: true
             Layout.fillHeight: true
             padding: Metrics.scaled(root.isTV ? 10 : 4)
+            leftPadding: padding + (root.showVideo ? root.pictureWidth + Metrics.scaled(8) : 0)
             focusPolicy: Metrics.keyboardFocusActive ? Qt.TabFocus : Qt.NoFocus
             hoverEnabled: Metrics.pointerActive
             Accessible.name: qsTr("Open player: %1").arg(root.title)
@@ -288,10 +299,10 @@ FocusScope {
                     Layout.preferredWidth: Metrics.scaled(42)
                     Layout.preferredHeight: Layout.preferredWidth
                     Layout.alignment: Qt.AlignVCenter
-                    visible: expandButton.availableWidth >= Metrics.scaled(180)
+                    visible: !root.showVideo && expandButton.availableWidth >= Metrics.scaled(180)
                     artworkEnabled: root.visible
                     imageUrl: root.localMinimized ? Art.url(root.localItem, "poster") : root.snapshot.artwork || ""
-                    fallbackIcon: root.localMinimized ? "music_note" : "play_arrow"
+                    fallbackIcon: root.liveVideo ? "tv" : root.localMinimized ? "music_note" : "play_arrow"
                     fallbackTint: Theme.accentPanel
                     bordered: false
                     Accessible.ignored: true

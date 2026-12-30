@@ -222,7 +222,7 @@ SPOOL_TEST_MAIN("router-controller")
     }
 
     Spool::RouterController recoveredSession;
-    recoveredSession.beginSession(true);
+    recoveredSession.recoverIfRequested(QStringLiteral("memoryReclaim"));
     require(recoveredSession.recoveryPending(), "requested session recovery is pending");
     require(recoveredSession.route() == QStringLiteral("libraryGrid"), "recovered route");
     require(recoveredSession.args().value(QStringLiteral("libraryId")).toString() == QStringLiteral("library-1"),
@@ -230,9 +230,28 @@ SPOOL_TEST_MAIN("router-controller")
     require(recoveredSession.args().value(QStringLiteral("focusIndex")).toInt() == 742, "recovered grid index");
     require(!recoveredSession.args().contains(QStringLiteral("model")), "runtime model is not persisted");
     require(recoveredSession.canPop(), "recovered navigation stack");
+    Spool::RouterController again;
+    again.recoverIfRequested(QStringLiteral("memoryReclaim"));
+    require(!again.recoveryPending(), "the request is consumed before the page opens");
     recoveredSession.finishRecovery();
     require(!recoveredSession.recoveryPending(), "recovery acknowledgement clears pending state");
     recoveredSession.markCleanShutdown();
+    Spool::RouterController normal;
+    normal.recoverIfRequested(QStringLiteral("memoryReclaim"));
+    require(!normal.recoveryPending(), "a normal close does not reopen the page");
+
+    normal.requestRecoveryOnNextLaunch(QStringLiteral("memoryReclaim"));
+    Spool::RouterController early;
+    early.recoverIfRequested(QStringLiteral("memoryReclaim"));
+    require(!early.recoveryPending(), "a close before session start cannot revive an earlier run");
+
+    normal.beginSession(false);
+    normal.reset(QStringLiteral("home"));
+    normal.requestRecoveryOnNextLaunch(QStringLiteral("shellClose"));
+    normal.markCleanShutdown();
+    Spool::RouterController shellClosed;
+    shellClosed.recoverIfRequested(QStringLiteral("memoryReclaim"));
+    require(!shellClosed.recoveryPending(), "a shell close is not a memory reclaim");
 
     // A source's page reopens on the same source, not on its provider's page.
     {

@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QLocale>
 #include <QPointer>
+#include <QProcess>
 #include <QQmlEngine>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -170,6 +171,10 @@ void localeTagsNormalize()
         manager.setLocale(QStringLiteral("en-GB"));
         manager.setLocale(QString::fromLatin1(row.input));
         const QString expected = QString::fromLatin1(row.expected);
+        const auto system = QLocale::system();
+        const auto clock = system.language() == QLocale::C ? QLocale(expected) : system;
+        require(manager.shortTimeFormat() == clock.timeFormat(QLocale::ShortFormat),
+            "the guide and player use the system clock pattern independently of the catalog");
         require(manager.currentLocale() == expected, "locale tag did not resolve to a supported canonical tag");
         require(manager.bcp47Locale() == expected, "protocol locale differs from the selected locale");
         require(!manager.useSystemLocale(), "explicit locale selection retained system mode");
@@ -265,7 +270,11 @@ void switchingSignalsAndLifetime()
 SPOOL_TEST_MAIN("localization-manager")
 {
     // Read once, before the application: a system that names no language.
-    qputenv("LC_ALL", "C.UTF-8");
+    const auto expectedClock = qgetenv("SPOOL_TEST_CLOCK");
+    if (expectedClock.isEmpty()) {
+        qputenv("LC_ALL", "C.UTF-8");
+        qunsetenv("LC_TIME");
+    }
     QCoreApplication app(argc, argv);
     QTemporaryDir directory;
     require(directory.isValid(), "temporary settings directory was not created");
@@ -274,6 +283,39 @@ SPOOL_TEST_MAIN("localization-manager")
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
     QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, directory.path());
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    if (!expectedClock.isEmpty()) {
+        LocalizationManager manager;
+        manager.setLocale(QStringLiteral("en-US"));
+        return manager.shortTimeFormat() == QLocale(QString::fromLatin1(expectedClock)).timeFormat(QLocale::ShortFormat)
+            ? EXIT_SUCCESS
+            : EXIT_FAILURE;
+    }
+    // Qt reads the locale once per process. Match the C LANG set at startup.
+    struct Clock {
+        const char *lang, *all, *time, *expected;
+    };
+    const Clock clocks[] = { { "C.UTF-8", "", "de_DE.UTF-8", "de_DE" }, { "C.UTF-8", "", "en_GB.UTF-8", "en_GB" },
+        { "C.UTF-8", "de_DE.UTF-8", "en_US.UTF-8", "de_DE" }, { "C.UTF-8", "", "", "en_US" }, { "", "", "", "en_US" } };
+    for (const auto& [lang, all, time, expected] : clocks) {
+        auto env = QProcessEnvironment::systemEnvironment();
+        const auto set = [&](const QString& name, const char *value) {
+            if (*value)
+                env.insert(name, value);
+            else
+                env.remove(name);
+        };
+        set("LANG", lang);
+        set("LC_ALL", all);
+        set("LC_TIME", time);
+        env.insert("SPOOL_TEST_CLOCK", expected);
+        QProcess child;
+        child.setProcessEnvironment(env);
+        child.start(QCoreApplication::applicationFilePath(), { "--child", "localization-manager" });
+        require(child.waitForFinished() && child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0,
+            qPrintable(QStringLiteral("US English clock for LANG=%1 LC_ALL=%2 LC_TIME=%3").arg(lang, all, time)));
+    }
+#endif
     shippedCatalogsLoad();
     catalogsCountAndSpell();
     unnamedSystemLanguage();

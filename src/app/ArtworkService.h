@@ -87,6 +87,7 @@ public:
     // Artwork downloads open at once per server: zero adapts to the server's
     // latency and load, a positive number is fixed.
     void setDownloadLimit(int fixed);
+    void setOffline(bool offline);
     void setMetered(bool metered);
     void setOpeningItem(const QString& itemId);
     // Called once per origin on the GUI thread, before the first download.

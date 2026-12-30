@@ -138,8 +138,23 @@ void RouterController::beginSession(bool broughtBack)
     persistSnapshot();
 }
 
+void RouterController::recoverIfRequested(const QString& expectedReason)
+{
+    QSettings settings;
+    if (!settings.value(QLatin1String(kRestoreNextLaunchKey)).toBool())
+        return;
+    const QString reason = settings.value(QLatin1String(kRestoreReasonKey)).toString();
+    settings.remove(QLatin1String(kRestoreNextLaunchKey));
+    settings.remove(QLatin1String(kRestoreReasonKey));
+    settings.sync();
+    if (reason == expectedReason)
+        beginSession(true);
+}
+
 void RouterController::requestRecoveryOnNextLaunch(const QString& reason)
 {
+    if (!m_sessionStarted)
+        return;
     m_recoveryRequested = true;
     persistSnapshot();
     QSettings settings;

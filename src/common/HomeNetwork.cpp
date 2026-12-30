@@ -9,10 +9,12 @@
 #include <QNetworkProxy>
 #include <QPromise>
 #include <QSet>
+#include <QThreadPool>
 #include <QTimer>
 #include <QtEndian>
 
 #include <algorithm>
+#include <memory>
 
 namespace Spool::HomeNetwork {
 namespace {
@@ -24,6 +26,7 @@ namespace {
     QHash<QString, Answer> answers;
     using Pending = std::shared_ptr<QPromise<Place>>;
     QHash<QString, Pending> pending;
+    QSet<Pending> locating;
     QSet<QString> approvedHosts;
     Lookup replacedLookup;
 
@@ -55,13 +58,33 @@ namespace {
             || address.isInSubnet(QHostAddress(QHostAddress::AnyIPv4), 8);
     }
 
-    bool proxied(const QUrl& url)
+    struct ProxyDecision {
+        QNetworkProxy proxy;
+        bool authenticated = false;
+    };
+    struct Route {
+        std::shared_ptr<QPromise<ProxyDecision>> answer;
+        Purpose purpose;
+        QDeadlineTimer wait;
+        QDeadlineTimer until;
+    };
+    QHash<QUrl, Route> routes;
+    quint64 network = 0;
+
+    template <typename T, typename Callback> void whenReady(const QFuture<T>& future, QObject *context, Callback found)
     {
-        // The player's curl heeds these where Qt may not.
-        if (!qEnvironmentVariableIsEmpty("all_proxy") || !qEnvironmentVariableIsEmpty("ALL_PROXY"))
-            return true;
-        const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
-        return !proxies.isEmpty() && proxies.first().type() != QNetworkProxy::NoProxy;
+        if (future.isFinished())
+            return found(future.result());
+        // A poster worker can leave before the route is ready. Create
+        // the watcher on its owner's thread so the reply still arrives.
+        QMetaObject::invokeMethod(context, [future, context, found = std::move(found)]() mutable {
+            auto *watcher = new QFutureWatcher<T>(context);
+            QObject::connect(watcher, &QFutureWatcherBase::finished, context, [watcher, found = std::move(found)] {
+                watcher->deleteLater();
+                found(watcher->result());
+            });
+            watcher->setFuture(future);
+        });
     }
 } // namespace
 
@@ -75,13 +98,93 @@ bool localHost(const QUrl& url)
     return address.setAddress(host) && localAddress(address);
 }
 
-QFuture<Place> locate(const QUrl& url)
+static bool environmentProxy(const QUrl& url)
 {
-    if (localHost(url))
-        return QtFuture::makeReadyValueFuture(Place::Home);
-    const QString host = plainHost(url);
-    if (QHostAddress().setAddress(host) || proxied(url))
+    // Leave curl in charge of explicit environment settings, including no_proxy.
+    const bool https = url.scheme() == QLatin1String("https");
+    return !qEnvironmentVariableIsEmpty("all_proxy") || !qEnvironmentVariableIsEmpty("ALL_PROXY")
+        || (https ? !qEnvironmentVariableIsEmpty("https_proxy") || !qEnvironmentVariableIsEmpty("HTTPS_PROXY")
+                  : !qEnvironmentVariableIsEmpty("http_proxy"));
+}
+
+static Route proxyFor(const QUrl& url, Purpose purpose)
+{
+    // Qt serializes these calls behind a global lock. Keep the general
+    // pool free and let a film pass posters that have not started yet.
+    struct ProxyPool : QThreadPool {
+        ProxyPool()
+        {
+            setMaxThreadCount(1);
+        }
+    };
+    static ProxyPool pool;
+    QMutexLocker locker(&mutex);
+    auto route = routes.find(url);
+    if (route == routes.end() || route->until.hasExpired()) {
+        if (routes.size() >= 256)
+            routes.clear();
+        auto answer = std::make_shared<QPromise<ProxyDecision>>();
+        answer->start();
+        route = routes.insert(
+            url, { answer, purpose, QDeadlineTimer(proxyWaitMs, Qt::PreciseTimer), QDeadlineTimer(60000) });
+    } else if (purpose == Purpose::Other || route->purpose == Purpose::Playback
+        || route->answer->future().isFinished()) {
+        return *route;
+    }
+    route->purpose = purpose;
+    pool.start(
+        [url, revision = network, answer = route->answer] {
+            // Promoting a queued lookup posts it a second time. The single
+            // worker answers just once, whichever copy runs first.
+            if (answer->future().isFinished())
+                return;
+            QMutexLocker lock(&mutex);
+            const bool current = revision == network;
+            lock.unlock();
+            ProxyDecision decision;
+            if (current) {
+                const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
+                const auto proxy = proxies.value(0, QNetworkProxy::NoProxy);
+                // Qt can still use a named proxy for pictures. Never cache credentials.
+                decision.authenticated = !proxy.user().isEmpty() || !proxy.password().isEmpty();
+                decision.proxy = decision.authenticated ? QNetworkProxy(proxy.type()) : proxy;
+            }
+            answer->addResult(decision);
+            answer->finish();
+        },
+        purpose == Purpose::Playback ? 1 : 0);
+    return *route;
+}
+
+void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetworkProxy)> found)
+{
+    // Qt always bypasses these hosts, but only after taking its global
+    // proxy lock. Other private addresses can still have explicit PAC rules.
+    const auto host = url.host();
+    if (environmentProxy(url) || host == QLatin1String("localhost") || host.startsWith(QLatin1String("localhost."))
+        || QHostAddress(host).isLoopback())
+        return found(QNetworkProxy::NoProxy);
+    QMutexLocker locker(&mutex);
+    const auto revision = network;
+    locker.unlock();
+    whenReady(proxyFor(url, Purpose::Playback).answer->future(), context,
+        [url, context, revision, found = std::move(found)](const ProxyDecision& decision) {
+            QMutexLocker lock(&mutex);
+            const bool changed = revision != network;
+            lock.unlock();
+            if (changed)
+                return playbackProxy(url, context, found);
+            found(decision.authenticated ? QNetworkProxy(QNetworkProxy::DefaultProxy) : decision.proxy);
+        });
+}
+
+static QFuture<Place> resolve(const QUrl& url, const QNetworkProxy& proxy)
+{
+    if (proxy.type() == QNetworkProxy::DefaultProxy)
+        return QtFuture::makeReadyValueFuture(Place::Unknown);
+    if (proxy.type() != QNetworkProxy::NoProxy)
         return QtFuture::makeReadyValueFuture(Place::Elsewhere);
+    const QString host = plainHost(url);
     Lookup lookup;
     Pending request;
     {
@@ -124,13 +227,74 @@ QFuture<Place> locate(const QUrl& url)
     return request->future();
 }
 
+QFuture<Place> locate(const QUrl& url, Purpose purpose)
+{
+    if (localHost(url))
+        return QtFuture::makeReadyValueFuture(Place::Home);
+    if (QHostAddress().setAddress(plainHost(url)))
+        return QtFuture::makeReadyValueFuture(Place::Elsewhere);
+    auto request = std::make_shared<QPromise<Place>>();
+    request->start();
+    {
+        QMutexLocker locker(&mutex);
+        locating.insert(request);
+    }
+    const auto settle = [request](Place place) {
+        {
+            QMutexLocker locker(&mutex);
+            if (!locating.remove(request))
+                return;
+        }
+        request->addResult(place);
+        request->finish();
+    };
+    const auto route = proxyFor(url, purpose);
+    const auto proxy = route.answer->future();
+    // Share the deadline too. A poster checks again when its wait ends.
+    // Once Qt answers, DNS has its own independent limit.
+    if (!proxy.isFinished()) {
+        const auto remaining = route.wait.remainingTime();
+        if (!remaining) {
+            settle(Place::Unknown);
+            return request->future();
+        }
+        QTimer::singleShot(remaining, Qt::PreciseTimer, qApp, [url, answer = route.answer, settle] {
+            if (answer->future().isFinished())
+                return;
+            // A Windows timer can beat the deadline by a tick. End the
+            // shared wait before waking a poster that will check again.
+            {
+                QMutexLocker locker(&mutex);
+                auto active = routes.find(url);
+                if (active != routes.end() && active->answer == answer)
+                    active->wait = QDeadlineTimer();
+            }
+            settle(Place::Unknown);
+        });
+    }
+    whenReady(proxy, qApp, [request, url, settle](const ProxyDecision& decision) {
+        {
+            QMutexLocker locker(&mutex);
+            if (!locating.contains(request))
+                return;
+        }
+        whenReady(resolve(url, decision.proxy), qApp, settle);
+    });
+    return request->future();
+}
+
 void networkChanged()
 {
-    QHash<QString, Pending> previous;
+    QSet<Pending> previous;
     {
         QMutexLocker locker(&mutex);
         answers.clear();
-        previous.swap(pending);
+        ++network;
+        routes.clear();
+        previous.swap(locating);
+        for (const auto& request : std::as_const(pending))
+            previous.insert(request);
+        pending.clear();
     }
     for (const auto& request : std::as_const(previous)) {
         request->addResult(Place::Unknown);
@@ -155,28 +319,14 @@ bool needsCheck(const QUrl& url)
     return !approvedHosts.contains(plainHost(url));
 }
 
-// QFuture::then supports a single continuation. Each caller needs its own.
-static void locate(const QUrl& url, QObject *context, std::function<void(Place)> found)
-{
-    const auto future = locate(url);
-    if (future.isFinished())
-        return found(future.result());
-    auto *watcher = new QFutureWatcher<Place>(context);
-    QObject::connect(watcher, &QFutureWatcherBase::finished, context, [watcher, found = std::move(found)] {
-        watcher->deleteLater();
-        found(watcher->result());
-    });
-    watcher->setFuture(future);
-}
-
 void mayFetch(const QUrl& url, QObject *context, std::function<void(bool)> decide, const QUrl& from)
 {
     if (!needsCheck(url))
         return decide(true);
-    locate(url, context, [context, decide = std::move(decide), from](Place place) {
+    whenReady(locate(url), context, [context, decide = std::move(decide), from](Place place) {
         if (place != Place::Home || from.isEmpty())
             return decide(place == Place::Elsewhere);
-        locate(from, context, [decide](Place origin) { decide(origin == Place::Home); });
+        whenReady(locate(from), context, [decide](Place origin) { decide(origin == Place::Home); });
     });
 }
 

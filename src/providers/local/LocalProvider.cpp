@@ -2,6 +2,7 @@
 
 #include "../../app/BrowseIndex.h"
 #include "../../common/AsyncTask.h"
+#include "../../common/MediaPath.h"
 #include "../../common/SavedChanges.h"
 #include "../../common/StateFile.h"
 #include "../../common/StorageSpace.h"
@@ -222,20 +223,23 @@ LocalProvider::LocalProvider(
     QString accountId, QStringList libraryRoots, QObject *parent, QVariantList downloadedFiles, QString stateRoot)
     : Provider(parent)
     , m_accountId(std::move(accountId))
-    , m_roots(std::move(libraryRoots))
     , m_downloadedFiles(std::move(downloadedFiles))
     , m_stateRoot(std::move(stateRoot))
     , m_playback(new Playback(this))
 {
-    if (m_roots.isEmpty() && m_downloadedFiles.isEmpty() && m_stateRoot.isEmpty())
+    if (libraryRoots.isEmpty() && m_downloadedFiles.isEmpty() && m_stateRoot.isEmpty())
         throw std::runtime_error("Choose at least one media folder.");
-    for (QString& folder : m_roots) {
+    QSet<QString> roots;
+    for (const auto& folder : libraryRoots) {
         const QUrl url(folder);
-        folder = QFileInfo(url.isLocalFile() ? url.toLocalFile() : folder).canonicalFilePath();
-        if (folder.isEmpty() || !QFileInfo(folder).isDir())
+        const auto root = mediaPath(QFileInfo(url.isLocalFile() ? url.toLocalFile() : folder));
+        if (root.path.isEmpty() || !QFileInfo(root.path).isDir())
             throw std::runtime_error("A selected media folder is unavailable.");
+        if (!roots.contains(root.key)) {
+            roots.insert(root.key);
+            m_roots.append(root.path);
+        }
     }
-    m_roots.removeDuplicates();
     const bool downloads = m_roots.isEmpty();
     if (m_stateRoot.isEmpty()) {
         const QString key
@@ -678,17 +682,18 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
             if (!video && !audioSuffixes().contains(suffix))
                 continue;
             Record record;
-            record.path = info.canonicalFilePath();
-            if (record.path.isEmpty() || seen.contains(record.path))
+            const auto media = mediaPath(info);
+            if (media.path.isEmpty() || seen.contains(media.key))
                 continue;
-            seen.insert(record.path);
+            seen.insert(media.key);
+            record.path = media.path;
 #ifndef Q_OS_WIN
             watch(record.path);
 #endif
             record.modified = info.lastModified();
             MovieItem& item = record.item;
-            item.id = QString::fromLatin1(
-                QCryptographicHash::hash(record.path.toUtf8(), QCryptographicHash::Sha256).toHex());
+            item.id
+                = QString::fromLatin1(QCryptographicHash::hash(media.key.toUtf8(), QCryptographicHash::Sha256).toHex());
             item.title = info.completeBaseName();
             item.itemType = video ? QStringLiteral("Movie") : QStringLiteral("Audio");
             item.path = record.path;
@@ -713,17 +718,14 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
     const auto groupId = [](const QString& key) {
         return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
     };
-    QSet<QString> existing;
-    for (const Record& record : result.records)
-        existing.insert(record.path);
     for (const QVariant& value : downloads) {
         const QVariantMap file = value.toMap();
-        QString path = file.value(QStringLiteral("path")).toString();
-        const QUrl url(path);
+        const auto sourcePath = file.value(QStringLiteral("path")).toString();
+        const QUrl url(sourcePath);
         const bool content = url.scheme() == QStringLiteral("content");
-        if (!content)
-            path = QFileInfo(path).canonicalFilePath();
-        if (path.isEmpty() || existing.contains(path))
+        const auto media = content ? MediaPath { sourcePath, sourcePath } : mediaPath(QFileInfo(sourcePath));
+        const auto& path = media.path;
+        if (path.isEmpty() || seen.contains(media.key))
             continue;
         const QVariantMap meta = file.value(QStringLiteral("metadata")).toMap();
         Record record;
@@ -732,7 +734,8 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         MovieItem& item = record.item;
         item.id = file.value(QStringLiteral("downloadId")).toString();
         if (item.id.isEmpty())
-            item.id = QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex());
+            item.id
+                = QString::fromLatin1(QCryptographicHash::hash(media.key.toUtf8(), QCryptographicHash::Sha256).toHex());
         item.title = meta.value(QStringLiteral("title")).toString();
         item.itemType = meta.value(QStringLiteral("type"), QStringLiteral("Movie")).toString();
         item.overview = meta.value(QStringLiteral("overview")).toString();
@@ -810,7 +813,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         source.size = file.value(QStringLiteral("size")).toLongLong();
         item.mediaSources.push_back(source);
         result.records.push_back(std::move(record));
-        existing.insert(path);
+        seen.insert(media.key);
     }
     for (auto& group : parents)
         result.records.push_back(std::move(group));

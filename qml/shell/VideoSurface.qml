@@ -7,6 +7,7 @@ FocusScope {
     id: root
 
     property bool active: false
+    property rect miniPicture
     property rect notice
     property bool canMinimize: false
     property bool dialogOpen: false
@@ -42,7 +43,7 @@ FocusScope {
     signal minimizeRequested
     signal guideRequested
 
-    visible: active
+    visible: active || miniPicture.width > 0
     enabled: active
     focus: active
 
@@ -121,7 +122,7 @@ FocusScope {
     Rectangle {
         anchors.fill: parent
         color: "black"
-        visible: Player.embeddedVideoOutput || Player.mediaKind === "audio"
+        visible: root.active && (Player.embeddedVideoOutput || Player.mediaKind === "audio")
         z: -1
     }
 
@@ -144,12 +145,13 @@ FocusScope {
 
     // Registered dynamically by main.cpp, so no static .qmltypes entry exists.
     MpvVideoItem {
-        x: root.videoArea.x
-        y: root.videoArea.y
-        width: root.videoArea.width
-        height: root.videoArea.height
+        readonly property rect picture: root.miniPicture.width > 0 ? root.miniPicture : root.videoArea
+        x: picture.x
+        y: picture.y
+        width: picture.width
+        height: picture.height
         hdrOutput: NativeWindow.hdrOutput
-        visible: root.active && Player.embeddedVideoOutput
+        visible: Player.embeddedVideoOutput
         opacity: 1.0
         z: 0
     }

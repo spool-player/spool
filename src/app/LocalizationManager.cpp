@@ -36,6 +36,21 @@ LocalizationManager::LocalizationManager(QObject *parent)
     }
 }
 
+QString LocalizationManager::shortTimeFormat() const
+{
+    const auto system = QLocale::system();
+    if (system.language() != QLocale::C)
+        return system.timeFormat(QLocale::ShortFormat);
+    // Startup sets LANG to C for the player. Qt can still have a regional
+    // clock even when it reports C for the system language.
+    for (const char *key : { "LC_ALL", "LC_TIME" }) {
+        const QLocale clock(qEnvironmentVariable(key));
+        if (clock.language() != QLocale::C)
+            return clock.timeFormat(QLocale::ShortFormat);
+    }
+    return QLocale(m_currentLocale).timeFormat(QLocale::ShortFormat);
+}
+
 QString LocalizationManager::currentLocale() const
 {
     return m_currentLocale;

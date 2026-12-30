@@ -1,4 +1,5 @@
 #include "common/StateFile.h"
+#include "common/PrivateFile.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -6,8 +7,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
-#include <QSaveFile>
-#include <QThread>
 
 namespace Spool {
 
@@ -99,21 +98,7 @@ bool StateFile::saveWith(const QJsonObject& changed, const std::function<bool(QS
     if (!m_lock || data.size() > MaxSize)
         return false;
 
-    // On Windows a reader can keep the target from being replaced even
-    // while we hold the write lock. A failed commit discards the temporary
-    // file, so write the same bytes again, briefly, under that same lock.
-    // Five tries, however long one takes: a slow disk must not use them up.
-    for (int pauseMs = 10;; pauseMs *= 2) {
-        QSaveFile file(m_path);
-        if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
-            || file.write(data) != data.size())
-            return false;
-        if (commit(file))
-            return true;
-        if (file.error() != QFileDevice::RenameError || pauseMs > 80)
-            return false;
-        QThread::msleep(pauseMs);
-    }
+    return savePrivateFile(m_path, data, commit);
 }
 
 } // namespace Spool
