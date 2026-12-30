@@ -2673,12 +2673,53 @@ void playsFilesFromTheCommandLine(const QString& app, const QString& control, co
     plays("--platform");
     const auto launchAgain = [&](const QStringList& arguments) {
         QProcess later;
-        later.setProcessEnvironment(environment);
+        auto child = environment;
+        child.insert("QT_FORCE_STDERR_LOGGING", "1");
+        later.setProcessEnvironment(child);
         later.setWorkingDirectory(directory);
-        later.setStandardErrorFile(QProcess::nullDevice());
+        QElapsedTimer timer;
+        timer.start();
         later.start(app, QStringList { "--data-dir", environment.value("SPOOL_DATA_HOME") } + arguments);
-        require(later.waitForStarted(5000) && finish(later, 15000) && later.exitCode() == 0,
-            "a second launch did not hand over its file");
+        const bool started = later.waitForStarted(5000);
+        const auto startMs = timer.elapsed();
+        // plays() already found the running app. Give its 30 s receipt
+        // deadline time to report an error before killing the sender.
+        qint64 timedOutAt = 0;
+        const bool ended = started && finish(later, 35'000, [&] { timedOutAt = timer.elapsed(); });
+        const auto elapsed = timedOutAt ? timedOutAt : timer.elapsed();
+        if (ended && later.exitStatus() == QProcess::NormalExit && later.exitCode() == 0)
+            return;
+
+        // Only these complete, fixed diagnostics are safe. Loader and Qt
+        // messages can contain paths, account names or command arguments.
+        const auto output = later.readAllStandardError().trimmed();
+        if (output.isEmpty())
+            std::cerr << "app-journey: second launch stderr was empty\n";
+        const auto lines = output.split('\n');
+        for (const auto& raw : lines.last(qMin<qsizetype>(6, lines.size()))) {
+            const auto line = raw.trimmed();
+            if (line.isEmpty())
+                continue;
+            const bool safe = line == "Spool is already running and did not confirm opening the files."
+                || line == "Nothing was opened: the data directory cannot be locked, so Spool may be using it."
+                || line == "could not create the requested data directory"
+                || line == "could not resolve the requested data directory";
+            std::cerr << "app-journey: second launch stderr: " << (safe ? line.constData() : "[withheld]") << '\n';
+        }
+        QString reason;
+        if (!started)
+            reason = QStringLiteral("did not start (process error %1)").arg(int(later.error()));
+        else if (!ended)
+            reason = QStringLiteral("did not finish");
+        else
+            reason = QStringLiteral("%1 with code %2")
+                         .arg(later.exitStatus() == QProcess::CrashExit ? "crashed" : "exited")
+                         .arg(later.exitCode());
+        throw std::runtime_error(QStringLiteral("second launch %1 after %2 ms (start wait %3 ms)")
+                .arg(reason)
+                .arg(elapsed)
+                .arg(startMs)
+                .toStdString());
     };
     launchAgain({ second });
     plays("second film");
