@@ -433,6 +433,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/TlsTrust.h
     src/common/VariantUtils.cpp
     src/common/VariantUtils.h
+    src/media/MediaLength.cpp
+    src/media/MediaLength.h
     src/media/MediaTypes.cpp
     src/media/MediaTypes.h
     src/media/LiveTv.h
@@ -1172,6 +1174,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         download-answers tests/app/DownloadQueueTest.cpp
         download-seasons tests/app/DownloadQueueTest.cpp
         download-busy-server tests/app/DownloadQueueTest.cpp
+        download-length tests/app/DownloadQueueTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp
         search-controller tests/app/SearchControllerTest.cpp
         group-clock tests/app/GroupClockTest.cpp
@@ -1225,6 +1228,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     )
     set(SPOOL_TESTS_media
         media-types tests/media/MediaTypesTest.cpp
+        media-length tests/media/MediaLengthTest.cpp
     )
     set(SPOOL_TESTS_platform
         local-media-session tests/platform/LocalMediaSessionTest.cpp

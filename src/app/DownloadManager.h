@@ -277,6 +277,8 @@ private:
         const ArtworkSource::ImageResource& resource, int width);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
     void startOver(const std::shared_ptr<Job>& job);
+    // The server named no size: finishes the download if the file is as long as it should be.
+    void checkLength(const std::shared_ptr<Job>& job);
     void consume(const std::shared_ptr<Job>& job);
     void finish(
         const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false, int pausedForSpace = 0);

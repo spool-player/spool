@@ -9,6 +9,7 @@
 #include "../common/StorageSpace.h"
 #include "../common/TlsTrust.h"
 #include "../common/UserErrorFormatter.h"
+#include "../media/MediaLength.h"
 #include "../platform/AndroidDownloadStorage.h"
 #include "../platform/PlatformCapabilities.h"
 #include "../platform/PlatformPaths.h"
@@ -97,6 +98,10 @@ struct DownloadManager::Job {
     bool answerGone = false;
     // Its part is not of the file that was chosen last.
     bool replaced = false;
+    // How long the chosen file is by its source, or -1 if that is not known.
+    qint64 wantedMs = -1;
+    // How far the last try got that ended too early, for a file without a size.
+    qint64 shortMs = -1;
     // Its source has a question, which waits until another one is closed.
     bool wouldAsk = false;
 #ifdef SPOOL_WEBOS
@@ -723,6 +728,29 @@ namespace {
         return choiceGone(code) || code == QStringLiteral("download_not_finite")
             || code == QStringLiteral("media_head_unsupported") || code == QStringLiteral("quality_unavailable")
             || code == QStringLiteral("download_quality_unavailable");
+    }
+    // The length of the file that is downloaded. Versions of one film differ,
+    // and a part of one is shorter than the film, so an answer that names no
+    // version leaves it open.
+    qint64 lengthOf(const MovieItem& item, const QVariantMap& answer)
+    {
+        const auto milliseconds = [](qint64 ticks) { return ticks > 0 ? ticks / 10'000 : -1; };
+        const auto& versions = item.mediaSources;
+        if (versions.isEmpty())
+            return answer.isEmpty() ? milliseconds(item.runtimeTicks) : -1;
+        const QString chosen = answer.value(QStringLiteral("variantId")).toString();
+        if (!answer.isEmpty()) {
+            const auto version = std::ranges::find(versions, chosen, &MediaSourceInfo::id);
+            if (chosen.isEmpty() || version == versions.cend())
+                return -1;
+            return version->runtimeTicks > 0 || versions.size() > 1 ? milliseconds(version->runtimeTicks)
+                                                                    : milliseconds(item.runtimeTicks);
+        }
+        // The source took one without a word.
+        qint64 shortest = std::ranges::min(versions, {}, &MediaSourceInfo::runtimeTicks).runtimeTicks;
+        if (shortest <= 0 && versions.size() == 1)
+            shortest = item.runtimeTicks;
+        return milliseconds(shortest);
     }
     // The server answered without saying anything about the title: it is
     // starting, overloaded, or something else answers in its place.
@@ -1949,9 +1977,15 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     request.ask = [guard, job, generation, followed = !(request.follow.isEmpty() && job->answer.isEmpty())] {
         return guard && !job->stopped && job->generation == generation && guard->mayAsk(job, followed);
     };
-    request.answered = [guard, job, generation](const QVariantMap& answer, bool lasting) {
-        if (guard && !job->stopped && job->generation == generation)
-            guard->answered(job, answer, lasting);
+    QVariantMap chosen = job->answer;
+    if (chosen.isEmpty() && !request.variantId.isEmpty())
+        chosen.insert(QStringLiteral("variantId"), request.variantId);
+    job->wantedMs = lengthOf(item, chosen);
+    request.answered = [guard, job, generation, item](const QVariantMap& answer, bool lasting) {
+        if (!guard || job->stopped || job->generation != generation)
+            return;
+        job->wantedMs = lengthOf(item, answer);
+        guard->answered(job, answer, lasting);
     };
     DownloadPlan plan;
     for (bool negotiated = false; !negotiated;) {
@@ -2020,6 +2054,8 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             plan = std::move(job->plan);
         }
     }
+    if (job->replaced)
+        job->shortMs = -1;
     job->replaced = false;
     job->metadata.insert(QStringLiteral("container"), plan.container);
     if (!job->temporary.isEmpty()) {
@@ -2402,8 +2438,40 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
         // The last buffered bytes can be the first write to hit ENOSPC.
         else if (!job->file.flush())
             writeFailed(job);
+        else if (job->total < 0)
+            checkLength(job);
         else
             finish(job);
+    });
+}
+void DownloadManager::checkLength(const std::shared_ptr<Job>& job)
+{
+    auto measured = Async::driveTask([part = job->temporary] {
+        QFile file(part);
+        const bool open = part.startsWith(QStringLiteral("content://"))
+            ? AndroidDownloadStorage::openFile(QUrl(part), file, QIODevice::ReadOnly)
+            : file.open(QIODevice::ReadOnly);
+        return open && !file.isSequential() ? mediaLength(file) : MediaLength {};
+    });
+    const QPointer<DownloadManager> guard(this);
+    Async::deferred(std::move(measured)).then([guard, job, generation = job->generation](const MediaLength& length) {
+        if (!guard || job->stopped || job->generation != generation)
+            return;
+        // The converter wrote its own length from the file it reads, so that
+        // counts before what the library says of the title.
+        const qint64 wanted = length.promisedMs > 0 ? length.promisedMs : job->wantedMs;
+        // Twice the same end is the end: then the library is wrong, or there is no more to be had.
+        const bool again = job->shortMs >= 0 && std::abs(job->shortMs - length.reachedMs) <= 2000;
+        if (again || !clearlyShorter(length.reachedMs, wanted)) {
+            job->shortMs = -1;
+            guard->finish(job);
+            return;
+        }
+        job->shortMs = length.reachedMs;
+        guard->finish(job,
+            tr("Incomplete: the server sent only %1 of %2 minutes. Try again.")
+                .arg(length.reachedMs / 60'000)
+                .arg((wanted + 30'000) / 60'000));
     });
 }
 void DownloadManager::startOver(const std::shared_ptr<Job>& job)
@@ -3439,6 +3507,8 @@ QJsonObject DownloadManager::list() const
             { QStringLiteral("state"), job->state }, { QStringLiteral("error"), job->error },
             { QStringLiteral("received"), QString::number(job->received) },
             { QStringLiteral("total"), QString::number(job->total) } });
+        if (job->shortMs >= 0)
+            row.insert(QStringLiteral("shortMs"), job->shortMs);
         if (!job->answer.isEmpty())
             row.insert(QStringLiteral("answer"), QJsonObject::fromVariantMap(job->answer));
         rows.push_back(row);
@@ -3644,6 +3714,7 @@ void DownloadManager::restore()
         job->metadata = row.value(QStringLiteral("metadata")).toObject().toVariantMap();
         job->batch = row.value(QStringLiteral("batch")).toString();
         job->answer = row.value(QStringLiteral("answer")).toObject().toVariantMap();
+        job->shortMs = row.value(QStringLiteral("shortMs")).toInteger(-1);
         if (!job->answer.isEmpty() && !job->batch.isEmpty() && !m_batchAnswers.contains(job->batch))
             m_batchAnswers.insert(job->batch, job->answer);
         job->anyNetwork = row.value(QStringLiteral("anyNetwork")).toBool();

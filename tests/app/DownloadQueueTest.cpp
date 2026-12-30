@@ -1,3 +1,4 @@
+#include "../media/MediaLengthFixture.h"
 #include "../providers/ProviderFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -155,9 +156,9 @@ struct Source {
         const auto all = calls.value("download/" + name);
         return all.isEmpty() ? QJsonObject {} : all.back();
     }
-    QJsonObject plan(const QString& file) const
+    QJsonObject plan(const QString& file, const QString& container = "mp4") const
     {
-        return { { "url", origin + "/file/" + file }, { "container", "mp4" } };
+        return { { "url", origin + "/file/" + file }, { "container", container } };
     }
     // Another film of the same length.
     QByteArray otherFilm(char mark) const
@@ -217,6 +218,12 @@ struct Source {
                 item.insert("episode", int(episodes.indexOf(id)) + 1);
                 item.insert("playable", true);
                 item.insert("variants", QJsonArray { QJsonObject { { "id", "file-" + id } } });
+            }
+            if (versionTicks.contains(id)) {
+                QJsonArray variants;
+                for (const auto& [version, ticks] : versionTicks.value(id))
+                    variants.append(QJsonObject { { "id", version }, { "runtimeTicks", ticks } });
+                item.insert("variants", variants);
             }
             return item;
         };
@@ -287,6 +294,7 @@ struct Source {
     QString insteadOf;
     QHash<QString, File> files;
     QHash<QString, QString> runtimeTicks;
+    QHash<QString, QList<std::pair<QString, QString>>> versionTicks;
     QStringList episodes;
     QHash<QString, QPointer<QTcpSocket>> held;
     QHash<QString, QList<QJsonObject>> calls;
@@ -601,8 +609,84 @@ int busyServerTest(int argc, char **argv)
     }
     return 0;
 }
+
+// A conversion comes without a size. Whether all of it is there, only its length tells.
+int lengthTest(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    using namespace MediaLengthFixture;
+    Source at;
+    const auto ticks = [](int minutes) { return QString::number(qint64(minutes) * 60 * 10'000'000); };
+    const auto serve = [&](const QString& name, const QByteArray& body, int minutes) {
+        at.answers[name]
+            = [&at, name, body](const QJsonObject&) { return at.plan(name, body.startsWith("\x1a") ? "mkv" : "mp4"); };
+        at.files[name] = { body, false, false };
+        at.runtimeTicks[name] = minutes < 0 ? QString("0") : ticks(minutes);
+    };
+    auto downloads = at.manager("length");
+    const auto ends = [&](const QString& name, const char *state) {
+        at.start(*downloads, name, true);
+        at.waitForState(*downloads, name, state);
+    };
+    const QByteArray hour = matroska(3600), film = fragments(3600);
+    // The converter broke off after 26 of 60 minutes, and the server ended the answer in good order.
+    for (const auto& [name, body] : { std::pair { "mkv", hour }, std::pair { "mp4", film } }) {
+        serve(name, body.first(body.size() * 26 / 60), 60);
+        ends(name, "failed");
+        const QString error = at.field(*downloads, name, "error").toString();
+        require(error.startsWith("Incomplete: the server sent only 2") && error.endsWith(" of 60 minutes. Try again."),
+            qPrintable(error));
+        require(downloads->libraryFiles().isEmpty() && partsIn(at.root.filePath("length-files")) == 0,
+            "half a film is not offered offline");
+        at.files[name].body = body;
+        downloads->retry(at.row(*downloads, name));
+        at.waitForState(*downloads, name, "complete");
+        downloads->remove(at.row(*downloads, name));
+    }
+    // The header of the file knows better than the library, both ways.
+    serve("promise", matroska(1500, 3600), -1);
+    ends("promise", "failed");
+    serve("wrong-title", matroska(3600, 3600), 90);
+    ends("wrong-title", "complete");
+    serve("credits", matroska(3600 - 110), 60);
+    ends("credits", "complete");
+    serve("no-title-length", hour, -1);
+    ends("no-title-length", "complete");
+    serve("not-understood", at.film, 60);
+    at.files["not-understood"].body.replace("mvhd", "free");
+    ends("not-understood", "complete");
+    // Nothing but the library says that this one should be longer. The second
+    // try ends at the same place, so that is how long it is, also after a restart.
+    serve("library-is-wrong", hour, 90);
+    ends("library-is-wrong", "failed");
+    downloads.reset();
+    downloads = at.manager("length");
+    downloads->retry(at.row(*downloads, "library-is-wrong"));
+    at.waitForState(*downloads, "library-is-wrong", "complete");
+    // A shorter version of a longer film.
+    serve("versions", hour, 90);
+    at.versionTicks["versions"] = { { "long", ticks(90) }, { "short", ticks(60) } };
+    at.answers["versions"] = [&at](const QJsonObject& args) -> QJsonObject {
+        if (args.contains("variantId") || args.contains("part"))
+            return at.plan("versions", "mkv");
+        return { { "pick",
+            QJsonObject {
+                { "kind", "download" }, { "variants", QJsonArray { QJsonObject { { "id", "short" } } } } } } };
+    };
+    at.start(*downloads, "versions", true);
+    at.question(1)->complete({ { "variantId", "short" } });
+    at.waitForState(*downloads, "versions", "complete");
+    // One part of a film is no film cut short.
+    at.answers["part"] = at.answers["versions"];
+    at.runtimeTicks["part"] = ticks(120);
+    at.start(*downloads, "part", true);
+    at.question(2)->complete({ { "part", "1" } });
+    at.waitForState(*downloads, "part", "complete");
+    return 0;
+}
 } // namespace
 
 [[maybe_unused]] const bool answersRegistered = SpoolTests::registerTest("download-answers", answersTest);
 [[maybe_unused]] const bool busyServerRegistered = SpoolTests::registerTest("download-busy-server", busyServerTest);
+[[maybe_unused]] const bool lengthRegistered = SpoolTests::registerTest("download-length", lengthTest);
 [[maybe_unused]] const bool seasonsRegistered = SpoolTests::registerTest("download-seasons", seasonsTest);
