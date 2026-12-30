@@ -240,12 +240,20 @@ TestCase {
             route = nextRoute
             router.routeChanged()
         }
-        function pushRoute(nextRoute) {
-            left.push(Object.assign({}, routeArgs, router.kept))
-            show(nextRoute, {})
+        // As AppShell: the page on screen says where it is left.
+        function pushRoute(nextRoute, args) {
+            const leaving = route === "personDetails" ? testCase.personPage : testCase.page
+            if (leaving && leaving.rememberPlace)
+                leaving.rememberPlace()
+            left.push({
+                          "route": route,
+                          "args": Object.assign({}, routeArgs, router.kept)
+                      })
+            show(nextRoute, args || {})
         }
         function pop() {
-            show("itemDetails", left.pop())
+            const frame = left.pop()
+            show(frame.route, frame.args)
         }
     }
 
@@ -713,6 +721,246 @@ TestCase {
         compare(collectionOpens, [["studio", "Fixture Pictures"]])
         shellFixture.pop()
         tryVerify(() => page.focusZone === "metadata" && selectedChips().join() === "Fixture Pictures")
+    }
+
+    function card(id, type) {
+        return {
+            "movieId": id,
+            "id": id,
+            "itemType": type,
+            "type": type,
+            "title": id,
+            "name": id,
+            "playable": true
+        }
+    }
+
+    // What the server answers for the title on screen, details before rows.
+    function answerTitle(id, ids, zone) {
+        const model = zone === "context" ? seasonsModel : zone === "extras" ? extrasModel : similarModel
+        const film = Object.assign(chipFilm(), card(id, zone === "context" ? "Season" : "Movie"))
+        film.people = zone === "people" ? ids.map(name => card(name, "Actor")) : []
+        content.detailItem = film
+        content.detailItemBusy = false
+        if (zone !== "people")
+            ids.forEach(row => model.append(card(row, "Movie")))
+        content.detailRowsBusy = false
+        content.detailRowsChanged()
+        return film
+    }
+
+    function clearTitle() {
+        content.detailItem = ({})
+        content.detailItemBusy = content.detailRowsBusy = true
+        seasonsModel.clear()
+        extrasModel.clear()
+        similarModel.clear()
+        content.detailRowsChanged()
+    }
+
+    function titleArgs(id, zone) {
+        return {
+            "itemId": id,
+            "itemType": zone === "context" ? "Season" : "Movie",
+            "title": id
+        }
+    }
+
+    function checkPlace(zone, index, message) {
+        tryVerify(() => page.focusZone === zone && page[zone + "Row"].currentIndex === index, 5000, message)
+        verify(page[zone + "Row"].activeFocus, "the card has the focus, not just its row's place")
+        const row = page[zone + "Row"]
+        tryVerify(() => row.mapToItem(page, 0, 0).y < page.height && row.mapToItem(page, 0, 0).y + row.height > 0, 5000,
+        "and is on screen")
+    }
+
+    function test_backReturnsToTheCardThatLedAway_data() {
+        const ids = ["a", "b", "c", "d", "e", "f"]
+        const rows = []
+        for (const zone of ["similar", "people", "context", "extras"])
+            for (const rebuilt of [false, true])
+                rows.push({
+                              tag: zone + (rebuilt ? ", rebuilt page" : ""),
+                              zone: zone,
+                              rebuilt: rebuilt,
+                              back: ids,
+                              expected: 4
+                          })
+        return rows.concat([
+                               {
+                                   tag: "the row has changed",
+                                   zone: "similar",
+                                   rebuilt: false,
+                                   back: ["e", "a", "b", "c"],
+                                   expected: 0
+                               },
+                               {
+                                   tag: "the title has gone",
+                                   zone: "similar",
+                                   rebuilt: false,
+                                   back: ["a", "b", "c"],
+                                   expected: 2
+                               }
+                           ])
+    }
+    function test_backReturnsToTheCardThatLedAway(data) {
+        const ids = ["a", "b", "c", "d", "e", "f"]
+        clearTitle()
+        openDetails(answerTitle("film", ids, data.zone))
+        tryVerify(() => page[data.zone + "Row"] && page[data.zone + "Row"].count === 6)
+        page.focusNamedZone(data.zone)
+        page[data.zone + "Row"].currentIndex = 4
+
+        // A title opened anew starts on Play, also when it is the same page.
+        shellFixture.pushRoute("itemDetails", titleArgs("other", data.zone))
+        clearTitle()
+        wait(0)
+        answerTitle("other", ids, data.zone)
+        tryVerify(() => page.focusZone === "actions" && page.orderedActions()[0].activeFocus)
+        compare(page[data.zone + "Row"].currentIndex, 0)
+
+        clearTitle()
+        if (data.rebuilt)
+            page.destroy()
+        wait(0)
+        shellFixture.pop()
+        if (data.rebuilt) {
+            page = createTemporaryObject(detailsComponent, testCase)
+            page.forceActiveFocus()
+        }
+        wait(0)
+        answerTitle("film", data.back, data.zone)
+        checkPlace(data.zone, data.expected, "Back finds the card")
+        wait(0)
+        // It is there once: what the row does later is not the way back.
+        page.focusDefaultAction()
+        content.detailRowsChanged()
+        wait(0)
+        compare(page.focusZone, "actions")
+    }
+
+    function test_theSameTitleTwiceKeepsTwoPlaces() {
+        const ids = ["a", "b", "c", "d", "e", "f"]
+        clearTitle()
+        openDetails(answerTitle("film", ids, "similar"))
+        tryVerify(() => page.similarRow && page.similarRow.count === 6)
+        for (const [next, index] of [["other", 1], ["film", 2], ["other", 5]]) {
+            page.focusNamedZone("similar")
+            page.similarRow.currentIndex = index
+            shellFixture.pushRoute("itemDetails", titleArgs(next, "similar"))
+            clearTitle()
+            wait(0)
+            answerTitle(next, ids, "similar")
+            tryVerify(() => page.focusZone === "actions")
+        }
+        for (const [title, index] of [["film", 5], ["other", 2], ["film", 1]]) {
+            clearTitle()
+            shellFixture.pop()
+            compare(shellFixture.routeArgs.itemId, title)
+            answerTitle(title, ids, "similar")
+            checkPlace("similar", index)
+        }
+    }
+
+    function test_aKeyEndsTheWayBack() {
+        const ids = ["a", "b", "c", "d", "e", "f"]
+        clearTitle()
+        openDetails(answerTitle("film", ids, "similar"))
+        tryVerify(() => page.similarRow && page.similarRow.count === 6)
+        page.focusNamedZone("similar")
+        page.similarRow.currentIndex = 4
+        shellFixture.pushRoute("itemDetails", titleArgs("other", "similar"))
+        clearTitle()
+        wait(0)
+        answerTitle("other", ids, "similar")
+        clearTitle()
+        shellFixture.pop()
+        wait(0)
+        verify(router.kept.rowKey === "", "the place is taken")
+        press(page, Qt.Key_Right)
+        answerTitle("film", ids, "similar")
+        wait(50)
+        verify(page.focusZone !== "similar", "somebody who has moved on is left there")
+    }
+
+    function test_closingAnExtraReturnsToIt() {
+        clearTitle()
+        openDetails(answerTitle("film", ["a", "b", "c"], "extras"))
+        tryVerify(() => page.extrasRow && page.extrasRow.count === 3)
+        page.focusNamedZone("extras")
+        page.extrasRow.currentIndex = 1
+        page.playRelatedMedia(content.detailExtras, 1)
+        compare(plays, [["playFromModel", 1, false]])
+        page.focusDefaultAction()
+        verify(page.returnFromPlayback("c"), "the one the player went on to")
+        checkPlace("extras", 2)
+        verify(!page.returnFromPlayback("film"), "a title played from elsewhere is the shell's to show")
+    }
+
+    function creditRow(title, ids) {
+        const model = Qt.createQmlObject("import QtQuick; ListModel {}", testCase)
+        ids.forEach(row => model.append(card(row, "Movie")))
+        return {
+            "title": title,
+            "kind": "poster",
+            "model": model
+        }
+    }
+
+    function test_backReturnsToAPersonsTitle_data() {
+        return [
+                    {
+                        tag: "resident page",
+                        rebuilt: false
+                    },
+                    {
+                        tag: "rebuilt page",
+                        rebuilt: true
+                    }
+                ]
+    }
+    function test_backReturnsToAPersonsTitle(data) {
+        const credits = () => [creditRow("Movies", ["a", "b", "c", "d"]), creditRow("Shows", ["e", "f", "g"])]
+        shellFixture.show("personDetails", {
+                              "personId": "someone"
+                          })
+        personPage = createTemporaryObject(personComponent, testCase)
+        personPage.forceActiveFocus()
+        const rowsOf = target => findChild(target, "personCredits")
+        content.personItemRows = credits()
+        tryCompare(rowsOf(personPage), "currentSection", 0)
+        press(personPage, Qt.Key_Down)
+        tryCompare(rowsOf(personPage), "currentSection", 1)
+        tryVerify(() => rowsOf(personPage).currentRow().activeFocus)
+        verify(waitForPolish(personPage.Window.window))
+        press(personPage, Qt.Key_Right)
+        press(personPage, Qt.Key_Right)
+        compare(personPage.currentMediaItem().movieId, "g")
+
+        shellFixture.pushRoute("itemDetails", titleArgs("g", "similar"))
+        if (data.rebuilt) {
+            personPage.destroy()
+            wait(0)
+        }
+        content.personItemRows = []
+        shellFixture.pop()
+        if (data.rebuilt)
+            personPage = createTemporaryObject(personComponent, testCase)
+        personPage.forceActiveFocus()
+        wait(0)
+        content.personItemRows = credits()
+        tryVerify(() => String(personPage.currentMediaItem().movieId || "") === "g")
+        wait(50)
+        compare(personPage.currentMediaItem().movieId, "g", "and stays there")
+
+        shellFixture.show("personDetails", {
+                              "personId": "another"
+                          })
+        content.personItemRows = []
+        wait(0)
+        content.personItemRows = credits()
+        wait(50)
+        compare(personPage.currentMediaItem().movieId, "a", "another person's page starts at its first title")
     }
 
     function test_typeLabelsCoverProviderSchemaAndPassThroughUnknown() {

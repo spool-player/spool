@@ -39,13 +39,25 @@ FocusScope {
     readonly property int contentMargin: Metrics.pageMarginPx
     readonly property int portraitWidth: Math.min(Metrics.scaled(176), Math.max(Metrics.scaled(128), width * 0.1))
     readonly property bool contentReady: !Content.personItemsBusy
+    // The title that led away from this page, until its credits are back.
+    property var returnPlace: null
     focus: true
 
     Component.onCompleted: {
         rows.reset()
         schedulePersonRefresh()
     }
-    onSectionsChanged: rows.reset()
+    onSectionsChanged: {
+        rows.reset()
+        Qt.callLater(restorePlace)
+    }
+    // Once the rows have taken the sections in.
+    function restorePlace() {
+        if (!returnPlace || sections.length <= 0)
+            return
+        rows.returnTo(returnPlace)
+        returnPlace = null
+    }
     onPersonChanged: schedulePersonRefresh()
     onRouteActiveChanged: {
         if (routeActive)
@@ -60,12 +72,23 @@ FocusScope {
         routeRefreshScheduled = true
         Qt.callLater(function () {
             root.routeRefreshScheduled = false
-            if (root.routeActive)
-                Content.loadPersonItems(String(root.person.id || ""))
+            if (!root.routeActive)
+                return
+            root.returnPlace = RoutePolicy.parsePlace(root.shell.routeArgs.rowKey)
+            Content.loadPersonItems(String(root.person.id || ""))
         })
     }
 
+    function rememberPlace() {
+        if (routeActive)
+            Router.checkpoint({
+                                  "rowKey": rows.placeKey()
+                              })
+    }
+
     function routeKey(key, phase, repeat) {
+        if (phase !== "release")
+            returnPlace = null
         return rows.routeKey(key, phase, repeat)
     }
 
@@ -96,6 +119,7 @@ FocusScope {
 
     RowStackView {
         id: rows
+        objectName: "personCredits"
 
         anchors.fill: parent
         anchors.margins: root.contentMargin

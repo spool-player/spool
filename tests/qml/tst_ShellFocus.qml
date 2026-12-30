@@ -950,6 +950,29 @@ TestCase {
         checkFocus(shell.activePage, "Up returns immediately")
     }
 
+    function test_pageIsLeftWithItsPlace() {
+        const shell = openHome()
+        const page = openPage(shell, "personDetails")
+        content.personItemRows = [
+                    {
+                        model: [
+                            {
+                                movieId: "fixture:film",
+                                itemType: "Movie"
+                            }
+                        ],
+                        title: "Films",
+                        kind: "poster"
+                    }
+                ]
+        content.personItemsBusy = false
+        tryVerify(() => page.currentMediaItem().movieId === "fixture:film")
+        shell.pushRoute("search")
+        shell.popRoute("home")
+        compare(shell.route, "personDetails")
+        compare(JSON.parse(shell.routeArgs.rowKey), ["credit0", 0, "fixture:film"])
+    }
+
     function test_tvWaitForDetails() {
         const {
             shell,

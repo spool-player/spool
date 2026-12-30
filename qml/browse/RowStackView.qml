@@ -5,6 +5,7 @@ import Spool
 import "../theme"
 import "../primitives"
 import "../primitives/ModelAccess.js" as ModelAccess
+import "../shell/RoutePolicy.js" as RoutePolicy
 
 // A vertical stack of horizontal media rows, walked top to bottom by a
 // remote and scrolled by a wheel or a finger.
@@ -250,6 +251,48 @@ FocusScope {
         }
         currentSection = nextPopulated(0, 1)
         Qt.callLater(focusCurrentSection)
+    }
+
+    // Where the focus is, for the route to keep while another page is shown.
+    function placeKey() {
+        const row = currentRow()
+        const section = sectionAt(currentSection)
+        return row && section ? RoutePolicy.placeKey(section.key, row.currentIndex, currentItem()) : ""
+    }
+
+    // Back to a card placeKey() named, or to the one that took its place.
+    function returnTo(place) {
+        const own = (sections || []).findIndex(section => String(section.key || "") === place.zone)
+        const candidates = own >= 0 ? [own] : []
+        for (let index = 0; index < sectionCount; ++index)
+            if (index !== own)
+                candidates.push(index)
+        let target = -1
+        let card = -1
+        for (const index of candidates) {
+            const model = sectionAt(index).model
+            card = RoutePolicy.placeIndex(place, ModelAccess.count(model), row => ModelAccess.at(model, row))
+            if (card >= 0) {
+                target = index
+                break
+            }
+        }
+        if (target < 0) {
+            if (own < 0 || !isPopulated(own))
+                return false
+            target = own
+            card = Math.min(place.index, ModelAccess.count(sectionAt(own).model) - 1)
+        }
+        sectionList.positionViewAtIndex(target, ListView.Contain)
+        sectionList.forceLayout()
+        currentSection = target
+        const row = currentRow()
+        if (!row)
+            return false
+        row.currentIndex = card
+        if (activeFocus && Metrics.keyboardFocusActive)
+            row.focusList()
+        return true
     }
 
     // Keep focus somewhere sensible when rows repopulate underneath it.

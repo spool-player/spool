@@ -845,8 +845,12 @@ FocusScope {
         }
     }
 
-    onDetailsSettledChanged: if (detailsSettled)
-                                 Qt.callLater(rememberLayout)
+    onDetailsSettledChanged: {
+        if (detailsSettled) {
+            Qt.callLater(rememberLayout)
+            Qt.callLater(focusReturnRow)
+        }
+    }
     function rememberLayout() {
         if (!shell || !detailsSettled)
             return
@@ -873,6 +877,7 @@ FocusScope {
         else {
             overflowOpen = false
             returnChip = ""
+            returnRow = null
             Content.cancelDetailRequests()
         }
     }
@@ -882,6 +887,7 @@ FocusScope {
             Qt.callLater(function () {
                 if (root.routeActive && root.activeFocus && root.focusZone === "actions" && !root.focusReturnChip())
                     root.focusDefaultAction()
+                root.focusReturnRow()
             })
         }
     }
@@ -929,6 +935,7 @@ FocusScope {
         heldOverviewHeight = 0
         heldCreditsHeight = 0
         returnChip = ""
+        returnRow = null
         seasonPickerOpen = false
         overflowOpen = false
         if (routeActive)
@@ -937,12 +944,18 @@ FocusScope {
     // The chip that led away from this page, until Back has put the focus on
     // it again. A rebuilt page has no chips before its details load.
     property string returnChip: ""
+    // The card that led away, the same way: { zone, index, id }. Its row is
+    // read again, so it is looked for until the page has all its rows.
+    property var returnRow: null
+    // The trailers or extras playing from this page.
+    property var relatedPlays: null
 
     function enterRoute(resetFocus) {
         if (resetFocus) {
             const marked = String(shell && shell.routeArgs.rowKey || "")
             if (marked.length > 0) {
-                returnChip = marked
+                returnRow = RoutePolicy.parsePlace(marked)
+                returnChip = returnRow ? "" : marked
                 Router.checkpoint({
                                       "rowKey": ""
                                   })
@@ -951,6 +964,76 @@ FocusScope {
                 focusDefaultAction()
         }
         scheduleActiveRouteRefresh()
+        focusReturnRow()
+    }
+
+    function rowModel(zone) {
+        switch (zone) {
+        case "context":
+            return Content.detailSeasons
+        case "people":
+            return people
+        case "trailers":
+            return Content.detailTrailers
+        case "extras":
+            return Content.detailExtras
+        case "similar":
+            return Content.detailSimilarItems
+        default:
+            return null
+        }
+    }
+
+    // The route is left: keep the card that led away for its return.
+    function rememberPlace() {
+        const model = routeActive ? rowModel(focusZone) : null
+        const row = model ? zoneTarget(focusZone) : null
+        if (row)
+            Router.checkpoint({
+                                  "rowKey": RoutePolicy.placeKey(focusZone, row.currentIndex, ModelAccess.at(model,
+                                                                                                             row.currentIndex))
+                              })
+    }
+
+    function focusReturnRow() {
+        // Another title's rows can still be on their way out, and a dialog can
+        // have taken the keyboard.
+        if (!returnRow || !routeActive || !visible || !loadedDetailKey.startsWith(String(routeItem.movieId || "")
+                                                                                  + ":") || (
+                    Metrics.keyboardFocusActive && !activeFocus))
+            return
+        const zone = returnRow.zone
+        const model = rowModel(zone)
+        const count = ModelAccess.count(model)
+        const settled = detailsSettled && !loadingDetailRows
+        let index = RoutePolicy.placeIndex(returnRow, count, row => ModelAccess.at(model, row))
+        if (index < 0 && settled && count > 0)
+            index = Math.min(returnRow.index, count - 1)
+        const row = index >= 0 ? zoneTarget(zone) : null
+        if (row) {
+            if (zone === "context")
+                contextPositionPending = false
+            row.currentIndex = index
+            focusNamedZone(zone)
+        }
+        if (settled)
+            returnRow = null
+    }
+
+    // The player closes over the title it played, unless that was a trailer.
+    function returnFromPlayback(itemId) {
+        const plays = relatedPlays
+        const index = plays ? plays.ids.indexOf(itemId) : -1
+        relatedPlays = null
+        if (index < 0)
+            return false
+        returnRow = {
+            "zone": plays.zone,
+            "index": index,
+            "id": itemId
+        }
+        Qt.callLater(focusReturnRow)
+        return true
     }
 
     function focusReturnChip() {
@@ -981,6 +1064,7 @@ FocusScope {
         function onDetailRowsChanged() {
             root.updateDetailCounts()
             root.rebuildSeasonEntries()
+            Qt.callLater(root.focusReturnRow)
         }
     }
 
@@ -1120,14 +1204,9 @@ FocusScope {
         similarRowIndex = clamped(Content.detailSimilarItems, similarRowIndex, 0)
         trailersRowIndex = clamped(Content.detailTrailers, trailersRowIndex, -1)
         extrasRowIndex = clamped(Content.detailExtras, extrasRowIndex, -1)
-        if (contextRow)
+        // The other rows follow their own titles.
+        if (albumDetail && contextRow)
             contextRow.currentIndex = contextRowIndex
-        if (similarRow)
-            similarRow.currentIndex = similarRowIndex
-        if (trailersRow)
-            trailersRow.currentIndex = trailersRowIndex
-        if (extrasRow)
-            extrasRow.currentIndex = extrasRowIndex
         if (routeActive && ((focusZone === "trailers" && trailerCount === 0) || (focusZone === "extras" && extraCount
                                                                                  === 0)))
             focusDefaultAction()
@@ -1161,14 +1240,14 @@ FocusScope {
         similarRowIndex = 0
         trailersRowIndex = 0
         extrasRowIndex = 0
-        if (contextRow)
+        if (albumDetail && contextRow)
             contextRow.currentIndex = 0
-        if (similarRow)
-            similarRow.currentIndex = 0
-        if (trailersRow)
-            trailersRow.currentIndex = 0
-        if (extrasRow)
-            extrasRow.currentIndex = 0
+        else if (contextRow)
+            contextRow.startOver()
+        for (const row of [peopleRow, similarRow, trailersRow, extrasRow]) {
+            if (row)
+                row.startOver()
+        }
         Content.loadDetailRows(itemId, typeText, seriesIdText, seasonIdText)
     }
 
@@ -1687,8 +1766,15 @@ FocusScope {
     }
 
     function playRelatedMedia(model, index) {
-        if (!App.busy && model && index >= 0 && index < model.count)
-            App.playFromModel(model, index)
+        if (App.busy || !model || index < 0 || index >= model.count)
+            return
+        relatedPlays = {
+            "zone": model === Content.detailExtras ? "extras" : "trailers",
+            "ids": Array.from({
+                                  "length": model.count
+                              }, (_, row) => RoutePolicy.itemIdFor(model.get(row)))
+        }
+        App.playFromModel(model, index)
     }
 
     function openSimilarItem(index) {
@@ -1716,7 +1802,10 @@ FocusScope {
     }
 
     function routeKey(key, phase, repeat) {
-        returnChip = ""
+        if (phase !== "release") {
+            returnChip = ""
+            returnRow = null
+        }
         if (seasonPickerOpen)
             return seasonPickerList ? seasonPickerList.routeKey(key, phase, repeat) : true
         if (sourcePickerOpen)
@@ -2059,6 +2148,7 @@ FocusScope {
         const kind = String(row.kind || "")
         if (kind === "person" ? !(value && value.id) : !chipText(value))
             return
+        focusZone = "metadata"
         Router.checkpoint({
                               "rowKey": metadataPanel.chipKey(row, value)
                           })
@@ -2148,8 +2238,10 @@ FocusScope {
         contentHeight: Math.max(height, contentColumn.implicitHeight + root.contentMargin)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
+        onMovementStarted: root.returnRow = null
         FastWheelHandler {
             flickable: detailsFlick
+            onScrolled: root.returnRow = null
         }
 
         Behavior on contentY {

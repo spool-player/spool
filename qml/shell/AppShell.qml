@@ -916,6 +916,9 @@ KeyRouter {
         const itemId = RoutePolicy.itemIdFor(item)
         if (itemId.length <= 0)
             return false
+        if (route === "itemDetails" && activePage && activePage.returnFromPlayback && activePage.returnFromPlayback(
+                    itemId))
+            return true
         const returnRoute = route === "itemDetails" ? String(routeArgs.returnRoute || "home") : route
         return openDetailsRoute({
                                     "model": PlayQueue,
@@ -927,11 +930,12 @@ KeyRouter {
                                 })
     }
 
-    // Every listing shares one grid and one browse session, so a grid route
-    // records what it showed as it is left, and shows that again on return.
-    function rememberGrid() {
+    // Pages serve one route after another, so a route records where it was
+    // left, and shows that again on return. Every listing shares one grid and
+    // one browse session, so a grid route records what it showed as well.
+    function rememberPlace() {
         const page = routeStack.activeItem
-        if (route === "libraryGrid" && page && page.rememberPlace)
+        if (routeStack.activeRoute === route && page && page.rememberPlace)
             page.rememberPlace()
     }
 
@@ -944,7 +948,7 @@ KeyRouter {
     }
 
     function popRoute(fallback) {
-        rememberGrid()
+        rememberPlace()
         Router.pop(fallback)
         returnToGrid()
         InputKeys.focus(routeStack)
@@ -956,7 +960,7 @@ KeyRouter {
     }
 
     function pushRoute(nextRoute, args) {
-        rememberGrid()
+        rememberPlace()
         Router.push(nextRoute, argsFor(nextRoute, args))
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
@@ -1326,7 +1330,7 @@ KeyRouter {
             return true
         if (!Router.canForward)
             return false
-        rememberGrid()
+        rememberPlace()
         if (!Router.forward())
             return false
         returnToGrid()
