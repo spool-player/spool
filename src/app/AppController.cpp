@@ -76,6 +76,12 @@ namespace {
     constexpr int kPlaybackTransitionTimeoutMs = 12000;
     // Away this long, the app asks again what other devices changed.
     constexpr qint64 kStaleAfterAwayMs = 60000;
+    // Home is read again on a visit or a return to the window this long after
+    // the last time. Rows may miss what no server announced until then.
+    constexpr qint64 kHomeStaleMs = 10 * 60000;
+    // The changed items are asked for before Home, whose reading then covers
+    // the rows they would have refreshed. It waits this long for them.
+    constexpr int kHomeAfterItemsMs = 5000;
     // Reopening a library within this window shows the cached page as-is;
     // a server refresh so soon after the last one only causes delegate churn.
     constexpr qint64 kFreshLibraryCacheMs = 30000;
@@ -376,8 +382,6 @@ AppController::AppController(
     connect(m_player, &PlayerController::sessionActiveChanged, m_outbox,
         [this] { m_outbox->setHeld(m_shuttingDown || m_player->sessionActive()); });
     connect(m_itemState, &UserItemStateController::playbackStopped, m_home, &HomeModelController::notePlaybackStopped);
-    connect(
-        m_itemState, &UserItemStateController::playbackRowsStale, m_home, &HomeModelController::refreshPlaybackRows);
     connect(m_itemState, &UserItemStateController::itemsRead, m_content, &ContentModelController::refreshItems);
     connect(m_content, &ContentModelController::loadedDuringChange, m_itemState,
         &UserItemStateController::noteSourceChanges);
@@ -476,13 +480,37 @@ AppController::AppController(
             }
             checkForWake({ now });
             const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
-            if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs)
+            const bool away = awaySince > 0 && now - awaySince >= kStaleAfterAwayMs;
+            if (away)
                 refreshAfterAway();
+            if (homeIsOld())
+                m_homeOutdated.start(away ? kHomeAfterItemsMs : 0);
         });
         auto *wakeTimer = new QTimer(this);
         connect(wakeTimer, &QTimer::timeout, this, [this] { checkForWake({}); });
         wakeTimer->start(30'000);
     }
+    m_homeOutdated.setSingleShot(true);
+    connect(&m_homeOutdated, &QTimer::timeout, this, [this] {
+        // Behind a film nobody sees it, and a film that plays or is about to
+        // needs the line.
+        m_homeWaitsForPlayer = homeCovered();
+        if (!m_homeWaitsForPlayer && !m_shuttingDown)
+            refreshHome();
+    });
+    const auto readWaitingHome = [this] {
+        if (m_homeWaitsForPlayer && !homeCovered() && !homeIsDue())
+            m_homeOutdated.start(kHomeAfterItemsMs);
+    };
+    connect(m_player, &PlayerController::visibleChanged, this, readWaitingHome);
+    connect(this, &AppController::playbackStartingChanged, this, readWaitingHome);
+    connect(this, &AppController::playbackTransitionChanged, this, readWaitingHome);
+    connect(m_itemState, &UserItemStateController::playbackRowsStale, this, [this] {
+        if (homeIsDue())
+            m_homeOutdated.start(0);
+        else
+            m_home->refreshPlaybackRows();
+    });
     m_group = new GroupPlaybackController(provider, player, m_playQueue, this);
     connect(
         m_group, &GroupPlaybackController::membershipNotice, this, [this](const QString& text) { showToast(text); });
@@ -509,6 +537,13 @@ AppController::AppController(
                     qInfo() << "remote: refused, remote control is off";
             } else if (type == QStringLiteral("userStateStale")) {
                 m_itemState->refreshAccount(accountId);
+                // Several accounts reconnect together, and some do it often:
+                // Home is read once for them all, and not every minute.
+                if (m_homeReadAtMs > 0 && !m_homeOutdated.isActive()) {
+                    const qint64 age = QDateTime::currentMSecsSinceEpoch() - m_homeReadAtMs;
+                    m_homeOutdated.start(
+                        int(qBound<qint64>(kHomeAfterItemsMs, kStaleAfterAwayMs - age, kStaleAfterAwayMs)));
+                }
                 m_prefetch->expirePages();
                 m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
             } else if (type == QStringLiteral("playbackQueueStatus")
@@ -668,6 +703,7 @@ AppController::AppController(
         // No item: an account came or went, or a whole library changed, so
         // the library list and home rows are rebuilt too.
         m_home->invalidate();
+        noteHomeRead();
         loadLibraries();
         if (!m_provider->offline())
             refreshBrowse();
@@ -694,6 +730,7 @@ AppController::AppController(
     });
     connect(m_provider, &Provider::sessionStarted, this, [this]() {
         m_home->loadCachedPayload();
+        noteHomeRead();
         loadLibraries();
     });
 
@@ -939,6 +976,29 @@ void AppController::checkForWake(ClockSample now)
         m_awaySinceMs = now.wall;
     emit woke();
     refreshAfterAway();
+    m_homeOutdated.start(kHomeAfterItemsMs);
+}
+
+bool AppController::homeIsOld() const
+{
+    return m_homeReadAtMs > 0 && QDateTime::currentMSecsSinceEpoch() - m_homeReadAtMs >= kHomeStaleMs;
+}
+
+bool AppController::homeIsDue() const
+{
+    return m_homeOutdated.isActive() && m_homeOutdated.remainingTime() <= kHomeAfterItemsMs;
+}
+
+bool AppController::homeCovered() const
+{
+    return m_player->visible() || playbackStarting() || m_playbackTransition;
+}
+
+void AppController::noteHomeRead()
+{
+    m_homeReadAtMs = QDateTime::currentMSecsSinceEpoch();
+    m_homeOutdated.stop();
+    m_homeWaitsForPlayer = false;
 }
 
 void AppController::refreshAfterAway()
@@ -1026,6 +1086,7 @@ void AppController::resetVisibleModels()
     m_libraryRetry.stop();
     m_libraryRetries = 0;
     m_unconfirmedEmptyAccounts.clear();
+    m_unansweredAccounts.reset();
     m_browse->clear();
     m_home->reset();
     m_content->reset();
@@ -1124,7 +1185,9 @@ void AppController::goHome()
     m_libraryFilterOptionsGeneration.invalidate();
     m_browse->cancelPendingRetries();
     m_catalog->cancelRequests(BrowseScope);
-    if (m_librariesLoading || hasMissingSourceLibraries())
+    if (homeIsOld())
+        refreshHome();
+    else if (m_librariesLoading || hasUnansweredSource())
         loadLibraries();
     else
         m_home->refresh(m_libraries.libraries());
@@ -1135,6 +1198,7 @@ void AppController::refreshHome()
     if (!m_provider->ready())
         return;
     m_home->invalidate();
+    noteHomeRead();
     loadLibraries();
 }
 
@@ -3378,16 +3442,13 @@ void AppController::showProblem(const QString& message, bool background)
         showErrorToast(message);
 }
 
-bool AppController::hasMissingSourceLibraries() const
+bool AppController::hasUnansweredSource() const
 {
-    QSet<QString> loadedAccounts;
-    for (const LibraryItem& library : m_libraries.libraries())
-        loadedAccounts.insert(m_provider->accountOf(library.id));
-    for (Provider *source : m_provider->sources()) {
-        if (!loadedAccounts.contains(source->id()))
-            return true;
-    }
-    return false;
+    // One with no library has answered as well: the downloads often have none.
+    const auto sources = m_provider->sources();
+    return !m_unansweredAccounts || std::any_of(sources.cbegin(), sources.cend(), [this](const Provider *source) {
+        return m_unansweredAccounts->contains(source->id());
+    });
 }
 
 void AppController::loadLibraries(bool retry)
@@ -3400,16 +3461,27 @@ void AppController::loadLibraries(bool retry)
         m_home->setLibrariesLoading(true);
     }
     const RequestGeneration::Token generation = m_libraryListGeneration.next();
+    std::function<void(const SourceHub::LibraryListing&)> partial;
+    if (!retry) {
+        partial = [this, guard = QPointer(this), generation](const SourceHub::LibraryListing& listing) {
+            if (!guard || !m_libraryListGeneration.isCurrent(generation))
+                return;
+            m_libraries.setLibraries(listing.libraries);
+            m_home->publishLibraries(m_libraries.libraries(), listing.unansweredAccounts(), false);
+        };
+    }
     Async::runLatest(
-        this, m_provider->fetchLibraryListing(m_libraries.libraries(), m_unconfirmedEmptyAccounts),
+        this, m_provider->fetchLibraryListing(m_libraries.libraries(), m_unconfirmedEmptyAccounts, std::move(partial)),
         m_libraryListGeneration, generation,
         [this, retry](const SourceHub::LibraryListing& listing) {
+            const bool answersChanged
+                = std::exchange(m_unansweredAccounts, listing.unansweredAccounts()) != listing.unansweredAccounts();
             m_unconfirmedEmptyAccounts = listing.unconfirmedEmptyAccounts;
             const std::vector<LibraryItem> previous = m_libraries.libraries();
             m_libraries.setLibraries(listing.libraries);
             if (!retry)
                 m_librariesLoading = false;
-            if (!retry || listing.complete() || m_libraries.libraries() != previous)
+            if (!retry || answersChanged || m_libraries.libraries() != previous)
                 m_home->publishLibraries(m_libraries.libraries(), listing.unansweredAccounts());
             if (listing.complete()) {
                 m_libraryRetries = 0;
@@ -3424,6 +3496,7 @@ void AppController::loadLibraries(bool retry)
             if (retry)
                 return;
             m_librariesLoading = false;
+            m_unansweredAccounts.reset();
             m_home->setLibrariesLoading(false);
             setErrorText(exceptionMessage(error));
         });

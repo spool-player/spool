@@ -26,7 +26,7 @@ FocusScope {
             const row = source[index]
             const episodeRow = String((row && row.kind) || "") === "landscape"
             result.push({
-                            "key": "credit" + index,
+                            "key": String((row && row.key) || ""),
                             "title": String((row && row.title) || ""),
                             "model": row ? row.model : null,
                             "kind": episodeRow ? "landscape" : "poster",
@@ -39,13 +39,27 @@ FocusScope {
     readonly property int contentMargin: Metrics.pageMarginPx
     readonly property int portraitWidth: Math.min(Metrics.scaled(176), Math.max(Metrics.scaled(128), width * 0.1))
     readonly property bool contentReady: !Content.personItemsBusy
+    readonly property int headerHeight: Math.max(Metrics.scaled(172), portraitWidth * 1.22) + Metrics.scaled(22)
+    readonly property string loadError: String(Content.personItemsError || "")
+    // The title that led away from this page, until its credits are back.
+    property var returnPlace: null
     focus: true
 
     Component.onCompleted: {
         rows.reset()
         schedulePersonRefresh()
     }
-    onSectionsChanged: rows.reset()
+    onSectionsChanged: {
+        rows.reset()
+        Qt.callLater(restorePlace)
+    }
+    // Once the rows have taken the sections in.
+    function restorePlace() {
+        if (!returnPlace || sections.length <= 0)
+            return
+        rows.returnTo(returnPlace)
+        returnPlace = null
+    }
     onPersonChanged: schedulePersonRefresh()
     onRouteActiveChanged: {
         if (routeActive)
@@ -60,12 +74,39 @@ FocusScope {
         routeRefreshScheduled = true
         Qt.callLater(function () {
             root.routeRefreshScheduled = false
-            if (root.routeActive)
-                Content.loadPersonItems(String(root.person.id || ""))
+            if (!root.routeActive)
+                return
+            root.returnPlace = RoutePolicy.parsePlace(root.shell.routeArgs.rowKey)
+            Content.loadPersonItems(String(root.person.id || ""))
         })
     }
 
+    onLoadErrorChanged: {
+        if (loadError.length > 0 ? activeFocus : loadErrorPlaceholder.actionButton.activeFocus)
+            focusContents()
+    }
+    onActiveFocusChanged: if (activeFocus)
+                              focusContents()
+
+    function focusContents() {
+        InputKeys.focus(loadError.length > 0 ? loadErrorPlaceholder.actionButton : rows)
+    }
+
+    function rememberPlace() {
+        if (routeActive)
+            Router.checkpoint({
+                                  "rowKey": rows.placeKey()
+                              })
+    }
+
     function routeKey(key, phase, repeat) {
+        if (phase !== "release")
+            returnPlace = null
+        if (loadError.length > 0) {
+            if (phase === "press" && key === Qt.Key_Up && shell)
+                shell.focusNavBar()
+            return InputKeys.isDirection(key)
+        }
         return rows.routeKey(key, phase, repeat)
     }
 
@@ -78,7 +119,10 @@ FocusScope {
     }
 
     function activate() {
-        rows.activate()
+        if (loadError.length > 0)
+            loadErrorPlaceholder.actionTriggered()
+        else
+            rows.activate()
     }
 
     function longPress() {
@@ -96,6 +140,7 @@ FocusScope {
 
     RowStackView {
         id: rows
+        objectName: "personCredits"
 
         anchors.fill: parent
         anchors.margins: root.contentMargin
@@ -116,7 +161,7 @@ FocusScope {
 
         header: RowLayout {
             width: rows.width
-            height: Math.max(Metrics.scaled(172), root.portraitWidth * 1.22) + Metrics.scaled(22)
+            height: root.headerHeight
             spacing: Metrics.scaled(22)
 
             ImageCard {
@@ -153,10 +198,26 @@ FocusScope {
 
         footer: EmptyPlaceholder {
             width: rows.width
-            height: rows.height
-            visible: root.sections.length === 0 && !Content.personItemsBusy
+            height: root.loadError.length > 0 ? 0 : rows.height
+            visible: root.sections.length === 0 && !Content.personItemsBusy && root.loadError.length === 0
             title: qsTr("No items")
             detail: qsTr("Nothing from this person in your libraries.")
         }
+    }
+
+    EmptyPlaceholder {
+        id: loadErrorPlaceholder
+        objectName: "personErrorPlaceholder"
+        anchors.top: parent.top
+        anchors.topMargin: root.contentMargin + root.headerHeight
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(parent.width - 2 * root.contentMargin, Metrics.scaled(480))
+        visible: root.loadError.length > 0
+        error: true
+        title: qsTr("Couldn’t load these titles")
+        detail: root.loadError
+        actionText: qsTr("Try again")
+        actionObjectName: "personRetryButton"
+        onActionTriggered: Content.loadPersonItems(String(root.person.id || ""))
     }
 }

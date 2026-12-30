@@ -2,6 +2,7 @@
 
 #include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
+#include "../common/Gathering.h"
 #include "../common/UserErrorFormatter.h"
 #include "ItemStateLedger.h"
 #include "PortableProvider.h"
@@ -32,6 +33,9 @@ namespace {
     constexpr qsizetype kPrefix = 8;
     // Accounts joining or changing in a burst are announced once, this long after the last.
     constexpr int kSettleMs = 150;
+
+    // The titles on this device: always there, and no word of any server.
+    constexpr QLatin1String kDownloadsAccount("spool-downloads");
 
     QString prefixOf(const QString& accountId)
     {
@@ -1305,7 +1309,8 @@ bool SourceHub::homeAccountsReady(const HomeQuery& query, const QSet<QString>& u
     const auto asked = homeSources(query);
     return std::all_of(asked.cbegin(), asked.cend(), [&](const Provider *provider) {
         return provider->ready() && !unanswered.contains(provider->id())
-            && m_accountConnectionStates.value(provider->id()) == QStringLiteral("active");
+            && (onDevice(provider->id())
+                || m_accountConnectionStates.value(provider->id()) == QStringLiteral("active"));
     });
 }
 
@@ -1320,44 +1325,67 @@ QString SourceHub::homeScopeKey(const HomeQuery& query) const
 template <typename Fetch>
 QCoro::Task<std::vector<MovieItem>> SourceHub::gatherHome(HomeQuery query, Fetch fetch, int limit)
 {
+    using Rows = Async::Gathering<std::vector<MovieItem>>;
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
-    struct Pending {
-        QString accountId;
-        QPointer<Provider> provider;
-        QCoro::Task<std::vector<MovieItem>> task;
-    };
-    std::vector<Pending> pending;
-    for (Provider *provider : homeSources(query))
-        pending.push_back({ provider->id(), provider, fetch(provider) });
-    std::vector<std::vector<MovieItem>> lists;
-    for (auto& request : pending) {
-        try {
-            auto items = co_await std::move(request.task);
-            if (!guard)
-                co_return {};
-            // A viewer can be withdrawn while its request is in flight.
-            if (request.provider && source(request.accountId) == request.provider
-                && containsHomeItem(query, scoped(request.accountId, QStringLiteral("home"))))
-                lists.push_back(scopedRows(std::move(items), request.accountId, read));
-        } catch (const std::exception& error) {
-            qWarning().noquote() << "hub: Home feed unavailable from" << failureSource(guard, request.accountId, error);
-            if (!guard)
-                co_return {};
-            if (query.failedAccounts)
-                query.failedAccounts->insert(request.accountId);
-            auto& retained = lists.emplace_back();
+    const auto asked = homeSources(query);
+    std::vector<std::pair<QString, QPointer<Provider>>> accounts;
+    for (Provider *provider : asked)
+        accounts.emplace_back(provider->id(), provider);
+    const auto rows = std::make_shared<Rows>(asked.size());
+    const auto merged = [&] {
+        std::vector<std::vector<MovieItem>> lists;
+        for (size_t index = 0; index < accounts.size(); ++index) {
+            const auto& [accountId, provider] = accounts[index];
+            const auto& answer = rows->answers()[index];
+            auto& list = lists.emplace_back();
+            if (answer.arrived && !answer.error) {
+                // A viewer can be withdrawn while its request is in flight.
+                if (provider && source(accountId) == provider
+                    && containsHomeItem(query, scoped(accountId, QStringLiteral("home"))))
+                    list = scopedRows(answer.value, accountId, read);
+                continue;
+            }
             for (const auto& item : query.previous) {
-                if (accountOf(item.id) == request.accountId)
-                    retained.push_back(item);
+                if (accountOf(item.id) == accountId)
+                    list.push_back(item);
             }
         }
+        for (auto& items : lists)
+            std::erase_if(items, [this, &query](const MovieItem& item) { return !containsHomeItem(query, item.id); });
+        return interleave(std::move(lists), limit);
+    };
+    std::vector<QCoro::Task<void>> pending;
+    for (size_t index = 0; index < asked.size(); ++index)
+        pending.push_back(Rows::receive(rows, index, fetch(asked[index])));
+    if (query.partial && !rows->complete()) {
+        Rows::tellLate(rows, this, query.knownLate ? Async::kKnownLateMs : Async::kLateMs, [&] {
+            const auto& answers = rows->answers();
+            for (size_t index = 0; guard && index < answers.size() && !rows->complete(); ++index) {
+                if (answers[index].arrived && !answers[index].error && accounts[index].first != kDownloadsAccount) {
+                    query.partial(merged());
+                    return;
+                }
+            }
+        });
     }
+    for (auto& request : pending)
+        co_await std::move(request);
+    rows->stop();
     if (!guard)
         co_return {};
-    for (auto& items : lists)
-        std::erase_if(items, [this, &query](const MovieItem& item) { return !containsHomeItem(query, item.id); });
-    co_return interleave(std::move(lists), limit);
+    for (size_t index = 0; index < accounts.size(); ++index) {
+        try {
+            if (const auto& error = rows->answers()[index].error)
+                std::rethrow_exception(error);
+        } catch (const std::exception& error) {
+            qWarning().noquote() << "hub: Home feed unavailable from"
+                                 << failureSource(guard, accounts[index].first, error);
+            if (query.failedAccounts)
+                query.failedAccounts->insert(accounts[index].first);
+        }
+    }
+    co_return merged();
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::fetchHomeResumeItems(HomeQuery query, int limit)
@@ -2656,61 +2684,96 @@ QCoro::Task<std::vector<LibraryItem>> SourceHub::fetchLibraries()
 }
 
 QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing(
-    std::vector<LibraryItem> previous, QSet<QString> confirmEmpty)
+    std::vector<LibraryItem> previous, QSet<QString> confirmEmpty, std::function<void(const LibraryListing&)> partial)
 {
+    using Libraries = Async::Gathering<std::vector<LibraryItem>>;
     const auto generation = ++m_listingGeneration;
-    bool downloads = false;
     const QPointer<SourceHub> guard(this);
-    std::vector<std::pair<QString, QCoro::Task<std::vector<LibraryItem>>>> pending;
-    for (Provider *provider : sources())
-        pending.emplace_back(provider->id(), provider->catalog()->fetchLibraries());
-    LibraryListing listing;
-    const auto retain = [&](const QString& accountId) {
-        const auto before = listing.libraries.size();
-        for (const auto& library : previous) {
-            if (accountOf(library.id) == accountId)
-                listing.libraries.push_back(library);
-        }
-        return listing.libraries.size() != before;
-    };
-    QStringList recovered;
-    for (auto& [accountId, task] : pending) {
-        try {
-            auto libraries = co_await std::move(task);
-            if (!guard)
-                co_return listing;
-            if (accountId == QStringLiteral("spool-downloads"))
-                downloads = !libraries.empty();
-            if (libraries.empty() && !confirmEmpty.contains(accountId) && retain(accountId))
+    const auto asked = sources();
+    QStringList accounts;
+    for (Provider *provider : asked)
+        accounts.append(provider->id());
+    const auto libraries = std::make_shared<Libraries>(asked.size());
+    const auto listed = [&] {
+        LibraryListing listing;
+        const auto retain = [&](const QString& accountId) {
+            const auto before = listing.libraries.size();
+            for (const auto& library : previous) {
+                if (accountOf(library.id) == accountId)
+                    listing.libraries.push_back(library);
+            }
+            return listing.libraries.size() != before;
+        };
+        for (qsizetype index = 0; index < accounts.size(); ++index) {
+            const QString& accountId = accounts[index];
+            const auto& answer = libraries->answers()[size_t(index)];
+            if (!answer.arrived || answer.error) {
+                // One unreachable server must not hide the others' libraries.
+                listing.unavailableAccounts.append(accountId);
+                retain(accountId);
+                // A failure says nothing either way, so an earlier empty
+                // answer still waits for its confirmation.
+                if (confirmEmpty.contains(accountId))
+                    listing.unconfirmedEmptyAccounts.insert(accountId);
+                continue;
+            }
+            if (answer.value.empty() && !confirmEmpty.contains(accountId) && retain(accountId))
                 listing.unconfirmedEmptyAccounts.insert(accountId);
-            for (LibraryItem& library : libraries) {
+            for (LibraryItem library : answer.value) {
                 library.id = scoped(accountId, library.id);
                 listing.libraries.push_back(std::move(library));
             }
+        }
+        return listing;
+    };
+    std::vector<QCoro::Task<void>> pending;
+    for (size_t index = 0; index < asked.size(); ++index)
+        pending.push_back(Libraries::receive(libraries, index, asked[index]->catalog()->fetchLibraries()));
+    if (partial && !libraries->complete()) {
+        Libraries::tellLate(libraries, this, Async::kLateMs, [&] {
+            const auto& answers = libraries->answers();
+            for (size_t index = 0; guard && index < answers.size() && !libraries->complete(); ++index) {
+                if (answers[index].arrived && !answers[index].error
+                    && accounts[qsizetype(index)] != kDownloadsAccount) {
+                    partial(listed());
+                    return;
+                }
+            }
+        });
+    }
+    for (auto& request : pending)
+        co_await std::move(request);
+    libraries->stop();
+    if (!guard)
+        co_return LibraryListing {};
+    // A later listing knows better who can be reached.
+    if (generation != m_listingGeneration)
+        co_return listed();
+
+    bool downloads = false;
+    QStringList recovered;
+    for (qsizetype index = 0; index < accounts.size(); ++index) {
+        const QString& accountId = accounts[index];
+        const auto& answer = libraries->answers()[size_t(index)];
+        try {
+            if (answer.error)
+                std::rethrow_exception(answer.error);
+            if (accountId == kDownloadsAccount)
+                downloads = !answer.value.empty();
             if (setTransientlyUnavailable(accountId, false))
                 recovered.append(accountId);
         } catch (const std::exception& error) {
-            // One unreachable server must not hide the others' libraries.
             qWarning().noquote() << "hub: libraries unavailable from" << failureSource(guard, accountId, error);
-            listing.unavailableAccounts.append(accountId);
-            if (!guard)
-                co_return listing;
-            retain(accountId);
-            // A failure says nothing either way, so an earlier empty answer
-            // still waits for its confirmation.
-            if (confirmEmpty.contains(accountId))
-                listing.unconfirmedEmptyAccounts.insert(accountId);
             if (classifyItemLookupFailure(QString::fromUtf8(error.what())) == ItemLookupFailure::Transient)
                 setTransientlyUnavailable(accountId, true);
         }
     }
-    if (guard) {
-        if (generation == m_listingGeneration) {
-            m_hasDownloads = downloads;
-            m_failedListings = listing.unavailableAccounts;
-            emit serversUnavailableChanged();
-        }
-        for (const QString& accountId : std::as_const(recovered))
+    const LibraryListing listing = listed();
+    m_hasDownloads = downloads;
+    m_failedListings = listing.unavailableAccounts;
+    emit serversUnavailableChanged();
+    for (const QString& accountId : std::as_const(recovered)) {
+        if (guard)
             emit sourceAvailable(accountId);
     }
     co_return listing;

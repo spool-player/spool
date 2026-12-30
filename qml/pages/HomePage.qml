@@ -478,6 +478,7 @@ FocusScope {
         shell: root.shell
         sections: root.homeRows.sections
         loading: !root.downloadsOnly && Home.loading
+        reserveRows: loading && !Home.settled
         refreshable: true
         onRefreshRequested: App.refreshHome()
         contextReturnRoute: "home"

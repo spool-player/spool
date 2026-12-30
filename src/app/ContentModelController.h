@@ -38,6 +38,7 @@ class ContentModelController final : public QObject, public ItemStateFollower {
     // How many titles the opened collection or album has, loaded or not. 0 while unknown.
     Q_PROPERTY(int detailContextTotal MEMBER m_detailContextTotal NOTIFY detailRowsChanged)
     Q_PROPERTY(bool personItemsBusy READ personItemsBusy NOTIFY personItemsChanged)
+    Q_PROPERTY(QString personItemsError MEMBER m_personItemsError NOTIFY personItemsChanged)
 
 public:
     ContentModelController(
@@ -130,6 +131,8 @@ private:
     // A quiet refresh keeps what is on screen and says nothing when it fails.
     void fetchDetailItem(const QString& itemId, bool quiet);
     struct PersonItemSection {
+        // Names the row to the way back, whatever else comes and goes.
+        QString key;
         QString title;
         QString kind;
         std::unique_ptr<MovieGridModel> model;
@@ -170,6 +173,8 @@ private:
     RequestGeneration m_detailItemGeneration;
     int m_detailRowsPending = 0;
     bool m_personItemsBusy = false;
+    // Why a person's titles did not load, for the page to say.
+    QString m_personItemsError;
     RequestGeneration m_personItemsGeneration;
 };
 

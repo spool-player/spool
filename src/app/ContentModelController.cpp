@@ -1,6 +1,7 @@
 #include "ContentModelController.h"
 
 #include "../common/AsyncTask.h"
+#include "../diagnostics/Diagnostics.h"
 #include "../provider/ItemStateLedger.h"
 #include "LibraryPrefetchController.h"
 
@@ -63,6 +64,7 @@ QVariantList ContentModelController::personItemRows() const
         if (!section.model || section.model->rowCount() <= 0)
             continue;
         rows.push_back(QVariantMap {
+            { QStringLiteral("key"), section.key },
             { QStringLiteral("title"), section.title },
             { QStringLiteral("kind"), section.kind },
             { QStringLiteral("model"), QVariant::fromValue(static_cast<QObject *>(section.model.get())) },
@@ -392,8 +394,8 @@ void ContentModelController::loadPersonItems(const QString& personId)
         [this](const std::exception_ptr& error) {
             clearPersonItems();
             m_personItemsBusy = false;
+            m_personItemsError = Diagnostics::userError(exceptionMessage(error));
             emit personItemsChanged();
-            emit errorOccurred(exceptionMessage(error));
         });
 }
 
@@ -428,6 +430,7 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
     }
 
     struct SeasonGroup {
+        QString seriesId;
         QString seriesName;
         int seasonNumber = 0;
         std::vector<MovieItem> episodes;
@@ -463,7 +466,7 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
             std::sort(seasonEpisodes.begin(), seasonEpisodes.end(),
                 [](const MovieItem& left, const MovieItem& right) { return left.episodeNumber < right.episodeNumber; });
             const QString seriesName = !related.title.isEmpty() ? related.title : seasonEpisodes.front().seriesName;
-            seasonGroups.push_back(SeasonGroup { seriesName, seasonIt.key(), std::move(seasonEpisodes) });
+            seasonGroups.push_back(SeasonGroup { seriesId, seriesName, seasonIt.key(), std::move(seasonEpisodes) });
         }
     }
 
@@ -481,30 +484,34 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
         return nameOrder != 0 ? nameOrder < 0 : seasonOrder(left.seasonNumber) < seasonOrder(right.seasonNumber);
     });
 
-    auto appendSection = [this](QString title, QString kind, std::vector<MovieItem> items) {
+    auto appendSection = [this](QString key, QString title, QString kind, std::vector<MovieItem> items) {
         if (items.empty())
             return;
         auto model = std::make_unique<MovieGridModel>(ledger());
         model->setMovies(std::move(items));
         m_prefetch->prefetchPosters(model->movies());
-        m_personItemSections.push_back(PersonItemSection { std::move(title), std::move(kind), std::move(model) });
+        m_personItemSections.push_back(
+            PersonItemSection { std::move(key), std::move(title), std::move(kind), std::move(model) });
     };
 
-    appendSection(tr("Movies"), QStringLiteral("poster"), std::move(movies));
-    appendSection(tr("Shows"), QStringLiteral("poster"), std::move(shows));
+    appendSection(QStringLiteral("movies"), tr("Movies"), QStringLiteral("poster"), std::move(movies));
+    appendSection(QStringLiteral("shows"), tr("Shows"), QStringLiteral("poster"), std::move(shows));
     for (SeasonGroup& group : seasonGroups) {
         const QString seasonName = group.seasonNumber < 0 ? tr("Episodes")
             : group.seasonNumber > 0                      ? tr("Season %1").arg(group.seasonNumber)
                                                           : tr("Specials");
-        appendSection(QStringLiteral("%1 · %2").arg(group.seriesName, seasonName), QStringLiteral("landscape"),
+        appendSection(QStringLiteral("%1/%2").arg(group.seriesId).arg(group.seasonNumber),
+            QStringLiteral("%1 · %2").arg(group.seriesName, seasonName), QStringLiteral("landscape"),
             std::move(group.episodes));
     }
-    appendSection(tr("TV Episodes"), QStringLiteral("landscape"), std::move(ungroupedEpisodes));
+    appendSection(
+        QStringLiteral("episodes"), tr("TV Episodes"), QStringLiteral("landscape"), std::move(ungroupedEpisodes));
 }
 
 void ContentModelController::clearPersonItems()
 {
     m_personItemSections.clear();
+    m_personItemsError.clear();
 }
 
 void ContentModelController::prepareLinkedItem(const QString& itemId, const QString& title, const QString& itemType,

@@ -55,6 +55,20 @@ struct AppControllerTestAccess {
         app.m_lastTick = { 1000, 1000 };
         app.checkForWake({ 3'601'000, steady + 1000 });
     }
+    static void ageHome(AppController& app, qint64 ms)
+    {
+        app.m_homeReadAtMs -= ms;
+    }
+    // How long until Home is read again by itself, or -1.
+    static int homeDueIn(AppController& app)
+    {
+        return app.m_homeOutdated.remainingTime();
+    }
+    static void homeIsDue(AppController& app)
+    {
+        SpoolTests::require(app.m_homeOutdated.isActive(), "Home is to be read");
+        app.m_homeOutdated.start(0);
+    }
     static void interruptStream(PlayerController& player)
     {
         mpv_event_end_file end {};
@@ -155,7 +169,7 @@ export function createSource(configuration, sourceHost) {
     let missingPage = false;
     let lost = '';
     let expired = false;
-    let reads = 0;
+    let reads = 0, listings = 0, homeCalls = 0;
     let away = false;
     const remoteState = {state: 'playing', positionTicks: '0', runtimeTicks: '600000000', commands: ['play', 'stop', 'seek']};
     return {
@@ -183,6 +197,8 @@ export function createSource(configuration, sourceHost) {
             return {};
         },
         libraries() {
+            ++listings;
+            ++homeCalls;
             return gated('libraries', () => {
                 if (listing === 'failed') throw new Error('offline');
                 return {items: listing === 'empty' ? [] : [{id: 'films', title: 'Films', collectionType: 'movies'}]};
@@ -230,11 +246,13 @@ export function createSource(configuration, sourceHost) {
         },
         resume() {
             ++reads;
+            ++homeCalls;
             if (offline) throw new Error('offline');
-            return {items: Object.values(items).filter(item => Number(item.resumeTicks) > 0), exhausted: true};
+            return asAsked('resume',
+                () => ({items: Object.values(items).filter(item => Number(item.resumeTicks) > 0), exhausted: true}));
         },
-        nextUp() { return asAsked('nextUp', () => ({items: [], exhausted: true})); },
-        latest() { return asAsked('latest', () => ({items: [items.m1], exhausted: true})); },
+        nextUp() { ++homeCalls; return asAsked('nextUp', () => ({items: [], exhausted: true})); },
+        latest() { ++homeCalls; return asAsked('latest', () => ({items: [items.m1], exhausted: true})); },
         personItems() { return asAsked('person', () => ({items: [items.m1], exhausted: true})); },
         report(args) {
             return gated(args.event + ':' + args.itemId, () => {
@@ -263,7 +281,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {parents, queues, groupStarts, reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {parents, queues, groupStarts, reports, positions, stopped, starts, advances, resolved, asked, reads, listings, homeCalls, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return gated('details:' + args.itemId, () => asAsked('details', () => ({item: items[args.itemId]}))); },
         played(args) {
@@ -382,6 +400,22 @@ export function createSource(configuration, sourceHost) {
     {
         emit hub->accountChanged(
             { id, AccountPhase::Running, data == AccountData::Forget ? AccountPhase::Gone : AccountPhase::Off, data });
+    }
+
+    // The same provider on another server.
+    QString addServer(const QString& name = QStringLiteral("b"))
+    {
+        const auto before = hub->sources().size();
+        const QString id = registry->finishSetup({},
+            { { "module", package.manifest.id }, { "account", name }, { "group", name }, { "label", name },
+                { "configuration", QVariantMap {} } });
+        waitUntil([&] { return hub->sources().size() == before + 1; }, "another server starts");
+        return id;
+    }
+
+    QVariant stat(const QString& server, const QString& name)
+    {
+        return QCoro::waitFor(hub->call(server, QStringLiteral("stats"))).value(name);
     }
 
     QString scoped(const QString& id) const
@@ -2058,6 +2092,239 @@ void refreshAfterSleep()
         waitUntil([&] { return rows->count() == 1 && rows->get(0).resumeTicks == 200'000'000; },
             "a gap refreshes the still active window");
     }
+}
+
+// Home is read as a whole after a sleep, a reconnect and a long absence, once
+// for all accounts, and stays on screen meanwhile. A short one changes nothing.
+void homeIsReadAgainAfterAnAbsence()
+{
+    Fixture f;
+    const QString second = f.addServer();
+    auto *home = f.app->home();
+    const auto listings = [&] {
+        return f.stats().value("listings").toInt()
+            + QCoro::waitFor(f.hub->call(second, "stats")).value("listings").toInt();
+    };
+    waitUntil(
+        [&] { return !home->loading() && home->libraries()->rowCount() == 2 && home->latestLibraryRows().size() == 2; },
+        "both servers are on Home");
+    turn(700);
+    int emptied = 0;
+    QObject::connect(home, &HomeModelController::latestLibraryRowsChanged, home,
+        [&] { emptied += home->latestLibraryRows().size() != 2 || home->libraries()->rowCount() != 2; });
+    int before = listings();
+    const auto readOnce = [&](const char *when) {
+        waitUntil([&] { return listings() == before + 2 && !home->loading(); }, when);
+        turn(2500);
+        require(listings() == before + 2, "and each server is asked once");
+        before = listings();
+    };
+    using WindowSystem = QWindowSystemInterface;
+    const auto comeBack = [] {
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationInactive);
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+    };
+
+    f.app->goHome();
+    comeBack();
+    turn(500);
+    require(listings() == before, "a short switch to another app asks for nothing");
+    f.announce("userStateStale");
+    turn(2500);
+    require(listings() == before, "nor does a reconnect right after a reading");
+
+    AppControllerTestAccess::ageHome(*f.app, 11 * 60'000);
+    f.app->goHome();
+    readOnce("a visit to Home after a long time reads it again");
+    AppControllerTestAccess::ageHome(*f.app, 11 * 60'000);
+    comeBack();
+    readOnce("so does a return to the window");
+    AppControllerTestAccess::ageHome(*f.app, 2 * 60'000);
+    f.announce("userStateStale");
+    QCoro::waitFor(f.hub->call(second, "announce", { { "type", "userStateStale" }, { "payload", QVariantMap {} } }));
+    readOnce("a reconnect of both servers is one reading");
+    AppControllerTestAccess::wake(*f.app, 3'600'000);
+    readOnce("and so is a wake");
+    require(emptied == 0, "nothing on screen goes away for it");
+}
+
+// A source without a library has answered too, as the downloads mostly do.
+void sourceWithoutLibrariesDoesNotKeepHomeOld()
+{
+    Fixture f;
+    const QString empty = f.addServer();
+    QCoro::waitFor(f.hub->call(empty, "setListing", { { "state", "empty" } }));
+    auto *home = f.app->home();
+    turn(700);
+    f.app->refreshHome();
+    waitUntil([&] { return !home->loading() && f.app->libraryRetries() == 0 && home->libraries()->rowCount() == 1; },
+        "one of two sources has a library");
+    turn(700);
+    const auto listings = [&] { return f.stats().value("listings").toInt(); };
+    int before = listings();
+    f.announce("userStateStale");
+    f.app->goHome();
+    turn(500);
+    require(listings() == before, "a visit to Home soon after asks for no libraries");
+    require(AppControllerTestAccess::homeDueIn(*f.app) > 10'000,
+        "and leaves the reading that waits for the end of the minute");
+    AppControllerTestAccess::homeIsDue(*f.app);
+    waitUntil([&] { return listings() == before + 1 && !home->loading(); }, "which then comes");
+    turn(3000); // The items that the reconnect left open.
+
+    before = listings();
+    const int rows = f.stats().value("reads").toInt();
+    AppControllerTestAccess::ageHome(*f.app, 11 * 60'000);
+    f.app->goHome();
+    waitUntil([&] { return listings() == before + 1 && f.stats().value("reads").toInt() == rows + 1; },
+        "a visit after a long time reads the rows as well");
+}
+
+// Three servers that come back together cost one reading of Home.
+void reconnectsShareOneReading()
+{
+    Fixture f;
+    const QStringList servers { f.account, f.addServer("b"), f.addServer("c") };
+    auto *home = f.app->home();
+    waitUntil([&] { return !home->loading() && home->latestLibraryRows().size() == 3; }, "three servers are on Home");
+    turn(1000);
+    const auto calls = [&] {
+        int total = 0;
+        for (const QString& server : servers)
+            total += f.stat(server, "homeCalls").toInt();
+        return total;
+    };
+    const auto cost = [&](int before) {
+        waitUntil([&] { return calls() >= before + 12 && !home->loading(); }, "Home is read again");
+        turn(6500);
+        return calls() - before;
+    };
+    AppControllerTestAccess::ageHome(*f.app, 2 * 60'000);
+    int before = calls();
+    for (const QString& server : servers)
+        QCoro::waitFor(
+            f.hub->call(server, "announce", { { "type", "userStateStale" }, { "payload", QVariantMap {} } }));
+    const int reconnected = cost(before);
+    before = calls();
+    AppControllerTestAccess::wake(*f.app, 3'600'000);
+    const int woken = cost(before);
+    qInfo() << "home calls: reconnect" << reconnected << "wake" << woken;
+    require(reconnected == 12, "a listing, two feeds and the latest titles of each server");
+    require(woken == 12, "and no more after a sleep");
+}
+
+// Home is read neither behind a film nor while the next one starts.
+void homeWaitsForTheFilm()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { "m0", "m1" });
+    auto *home = f.app->home();
+    waitUntil([&] { return !home->loading() && home->latestLibraryRows().size() == 1; }, "Home is read");
+    turn(700);
+    auto items = f.movies(2);
+    for (auto& item : items)
+        item.itemType = "Audio";
+    f.app->playQueue()->playNow(items, 0);
+    f.app->playQueueItem(0);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the first item starts");
+    const auto listings = [&] { return f.stats().value("listings").toInt(); };
+    const int before = listings();
+    f.app->refreshHome();
+    waitUntil([&] { return listings() == before + 1 && !home->loading(); }, "Home can be read by hand");
+    AppControllerTestAccess::wake(*f.app, 3'600'000);
+    AppControllerTestAccess::homeIsDue(*f.app);
+    turn(500);
+    require(f.player->visible() && listings() == before + 1, "nothing is read behind a film");
+    f.hold("resolve:m1");
+    f.player->seek(59.5);
+    waitUntil([&] { return f.heldCalls("resolve:m1") == 1 && !f.player->visible(); }, "the next one is asked for");
+    turn(500);
+    require(
+        listings() == before + 1 && AppControllerTestAccess::homeDueIn(*f.app) < 0, "nor is anything while it starts");
+    f.release("resolve:m1");
+    waitUntil([&] { return f.player->playbackStarted(); }, "the next one starts");
+    f.app->stopPlayback();
+    waitUntil([&] { return listings() == before + 2; }, "Home is read once nothing plays");
+}
+
+// One slow server holds back only its own part of Home.
+void lateServerDoesNotHoldHomeUp()
+{
+    Fixture f;
+    const QString second = f.addServer();
+    auto *home = f.app->home();
+    auto *resume = home->resumeItems();
+    const auto on = [&](const QString& account, const QString& call, const QVariantMap& arguments) {
+        QCoro::waitFor(f.hub->call(account, call, arguments));
+    };
+    const auto position = [&](const QString& account, qint64 ticks, bool offline = false) {
+        on(account, "position", { { "id", "m1" }, { "ticks", ticks }, { "offline", offline } });
+    };
+    const auto shown = [&](const QString& account) -> qint64 {
+        for (const MovieItem& item : resume->movies()) {
+            if (item.id == f.hub->scoped(account, "m1"))
+                return item.resumeTicks;
+        }
+        return 0;
+    };
+    const auto order = [&] {
+        QStringList ids;
+        for (const MovieItem& item : resume->movies())
+            ids.append(item.id);
+        for (const QVariant& row : home->latestLibraryRows())
+            ids.append(row.toMap().value("libraryId").toString());
+        for (int row = 0; row < home->libraries()->rowCount(); ++row)
+            ids.append(home->libraries()->get(row).value("libraryId").toString());
+        return ids;
+    };
+    const auto saved = [&] {
+        return QCoro::waitFor(
+            f.database.loadHomePayloadAsync(f.hub->homeScopeKey({}), HomeModelController::kHomePayloadSchemaVersion))
+            .value("resumeItems")
+            .toArray();
+    };
+    turn(700); // Both servers have joined.
+    position(f.account, 100'000'000);
+    position(second, 100'000'000);
+    f.app->refreshHome();
+    waitUntil([&] { return !home->loading() && shown(f.account) && shown(second); }, "both servers are on Home");
+    const QStringList before = order();
+    require(before.size() == 6 && saved().size() == 2, "with a film, a library and its latest titles each");
+
+    const QStringList calls { "libraries", "resume", "nextUp", "latest" };
+    for (const QString& call : calls)
+        f.hold(call);
+    position(f.account, 300'000'000);
+    position(second, 200'000'000);
+    f.app->refreshHome();
+    waitUntil([&] { return shown(second) == 200'000'000; }, "the healthy server's rows are there without the late one");
+    require(home->loading() && f.heldCalls("libraries") == 1, "which has yet to answer");
+    require(order() == before && shown(f.account) == 100'000'000, "and keeps what it had, in its place");
+    home->refreshPlaybackRows();
+    turn(2000);
+    require(saved().size() == 2, "the saved Home still has the late server's rows");
+    for (const QString& call : calls)
+        f.release(call);
+    waitUntil([&] { return !home->loading() && shown(f.account) == 300'000'000; }, "the late server's answer is added");
+    require(order() == before, "in the usual order");
+    waitUntil(
+        [&] {
+            const auto items = saved();
+            return items.size() == 2 && std::all_of(items.cbegin(), items.cend(), [](const QJsonValue& item) {
+                return item.toObject().value("resumeTicks").toVariant().toLongLong() > 100'000'000;
+            });
+        },
+        "and the whole of Home is saved");
+
+    // Away for a while, and back with other rows but the same libraries.
+    on(f.account, "setListing", { { "state", "failed" } });
+    position(f.account, 300'000'000, true);
+    f.app->refreshHome();
+    waitUntil([&] { return !home->loading(); }, "Home is read without a server that is down");
+    require(order() == before, "whose rows stay");
+    position(f.account, 400'000'000);
+    on(f.account, "setListing", { { "state", "full" } });
+    waitUntil([&] { return shown(f.account) == 400'000'000; }, "its new rows come when it is back");
 }
 
 void staleSourcesAreReadOnceABurst()
@@ -3907,6 +4174,11 @@ void appStateRefresh(QGuiApplication&)
     reportAnswersReachTheCards();
     refreshAfterSleep();
     staleSourcesAreReadOnceABurst();
+    homeIsReadAgainAfterAnAbsence();
+    sourceWithoutLibrariesDoesNotKeepHomeOld();
+    reconnectsShareOneReading();
+    homeWaitsForTheFilm();
+    lateServerDoesNotHoldHomeUp();
 }
 
 void appStopAndRetry(QGuiApplication& application)

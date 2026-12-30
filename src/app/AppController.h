@@ -432,7 +432,7 @@ private:
     void retryQueue(const QString& accountId, bool rolledBack = false);
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
-    bool hasMissingSourceLibraries() const;
+    bool hasUnansweredSource() const;
     void loadMoreCurrentItems();
     void loadBrowseBlock(int start);
     void loadBrowseIndex();
@@ -651,6 +651,8 @@ private:
     QTimer m_libraryRetry;
     int m_libraryRetries = 0;
     QSet<QString> m_unconfirmedEmptyAccounts;
+    // Whom the last library listing went without; none before the first.
+    std::optional<QSet<QString>> m_unansweredAccounts;
     WatchHistoryModel m_watchHistory;
     // A new lookup may replace m_activePlaybackItem before the old player
     // session emits its final checkpoint, including when the IDs are equal.
@@ -728,6 +730,14 @@ private:
     // Wall-clock time the app left the foreground; a monotonic clock stops
     // while the device sleeps.
     qint64 m_awaySinceMs = 0;
+    // The same clock, for when the libraries and rows of Home were last asked for.
+    qint64 m_homeReadAtMs = 0;
+    QTimer m_homeOutdated;
+    bool m_homeWaitsForPlayer = false;
+    bool homeIsOld() const;
+    bool homeIsDue() const;
+    bool homeCovered() const;
+    void noteHomeRead();
     QTimer m_sleepTimer;
     // Playback saves nothing until it pauses or stops, so the disk is looked at.
     QTimer m_storageCheck;

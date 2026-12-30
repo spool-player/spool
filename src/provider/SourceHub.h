@@ -179,6 +179,11 @@ public:
         QStringList hiddenModuleIds; // Empty means every currently authorized browsing source.
         std::vector<MovieItem> previous = {};
         std::shared_ptr<QSet<QString>> failedAccounts = {};
+        // Told the row as it stands while an account is late with its part,
+        // which is `previous` until then.
+        std::function<void(std::vector<MovieItem>)> partial = {};
+        // The library listing has waited for that account already.
+        bool knownLate = false;
     };
     QVariantList homeProviderChoices() const;
     QVariantMap homeProviderStatus(const QStringList& hiddenModuleIds) const;
@@ -243,7 +248,8 @@ public:
     int inFlightRequests() const;
 
     // Keep an account's last libraries until it answers, and confirm a
-    // transition to no libraries with a second successful reading.
+    // transition to no libraries with a second successful reading. While an
+    // account is late, `partial` is told what the others have.
     struct LibraryListing {
         std::vector<LibraryItem> libraries;
         QStringList unavailableAccounts;
@@ -257,8 +263,8 @@ public:
             return unavailableAccounts.isEmpty() && unconfirmedEmptyAccounts.isEmpty();
         }
     };
-    QCoro::Task<LibraryListing> fetchLibraryListing(
-        std::vector<LibraryItem> previous = {}, QSet<QString> confirmEmpty = {});
+    QCoro::Task<LibraryListing> fetchLibraryListing(std::vector<LibraryItem> previous = {},
+        QSet<QString> confirmEmpty = {}, std::function<void(const LibraryListing&)> partial = {});
 
     enum class ItemLookupFailure {
         Transient,

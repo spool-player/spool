@@ -142,7 +142,17 @@ FocusScope {
                                     closeMenus()
     onVisibleChanged: if (!visible)
                           resetOpenMenus(false)
-    onBrowseIdentityChanged: resetOpenMenus(true)
+    onBrowseIdentityChanged: {
+        // Another listing starts at its top; the way back names its row after
+        // this. Its rows may take the place of these without a gap. A page
+        // that is being made has its row from the route.
+        if (made) {
+            savedIndex = 0
+            awaitingRow = scrolledAway = false
+            Qt.callLater(grid.restoreIndex)
+        }
+        resetOpenMenus(true)
+    }
     onShowingLoadErrorChanged: {
         if (showingLoadError) {
             if (visible && (activeFocus || grid.activeFocus) && !libraryOpen && !sortOpen && !filtersOpen)
@@ -157,13 +167,17 @@ FocusScope {
     // delegate that was never coming used to hold that transition open until
     // the route host gave up on it.
     readonly property bool contentReady: grid.count === 0 || gridReveal.firstDelegateReady
+    property bool made: false
     // Grid position to restore across model resets (sort/filter/library
     // changes); the page itself is resident, so this survives navigation.
     property int savedIndex: shell ? Number(shell.routeArgs.focusIndex || 0) : 0
     // savedIndex is further on than the listing has been read. Its pages are
     // asked for until it is there, the listing ends, or the viewer moves.
     property bool awaitingRow: false
-    readonly property int placeIndex: awaitingRow ? savedIndex : Math.max(0, grid.currentIndex)
+    // A finger or the wheel has left the selected row behind: savedIndex is
+    // the first row in view instead.
+    property bool scrolledAway: false
+    readonly property int placeIndex: awaitingRow || scrolledAway ? savedIndex : Math.max(0, grid.currentIndex)
     property bool navigationFocusVisible: true
     property bool pointerNavigationPending: false
     property var pendingScrollController: null
@@ -171,6 +185,7 @@ FocusScope {
                                        "key": 0
                                    })
     Component.onCompleted: {
+        made = true
         syncStableGridHeight()
         if (activeFocus)
             InputKeys.focus(showingLoadError ? loadErrorPlaceholder.actionButton : grid)
@@ -278,7 +293,18 @@ FocusScope {
                           })
     }
 
+    function followPointer() {
+        if (awaitingRow || !pointerNavigationPending || !visible)
+            return
+        const row = grid.topLeftVisibleIndex()
+        if (row < 0)
+            return
+        scrolledAway = !grid.selectionInView()
+        savedIndex = scrolledAway ? row : grid.currentIndex
+    }
+
     function rememberPlace() {
+        followPointer()
         Router.checkpoint(Object.assign({
                                             focusIndex: placeIndex
                                         }, App.browsePlace()))
@@ -288,6 +314,7 @@ FocusScope {
     // row it was left at, now or once its rows arrive.
     function returnToPlace(index) {
         savedIndex = Math.max(0, index)
+        scrolledAway = false
         gridReveal.reset()
         grid.restoreIndex()
     }
@@ -1027,6 +1054,23 @@ FocusScope {
     }
 
     Connections {
+        target: Browse.items
+        function onModelReset() {
+            if (!root.scrolledAway)
+                return
+            root.scrolledAway = false
+            root.awaitingRow = true
+            Qt.callLater(root.resumeScrolledRow)
+        }
+    }
+
+    // The view takes a reset in after this page does.
+    function resumeScrolledRow() {
+        if (awaitingRow && savedIndex < grid.count)
+            grid.restoreIndex()
+    }
+
+    Connections {
         target: Browse
         function onPagingChanged() {
             // The listing ended before the row it was left on: its last one.
@@ -1095,6 +1139,12 @@ FocusScope {
         if (index < 0 || index >= grid.count)
             return
         awaitingRow = false
+        // The way back leads to this row, wherever the selection was before
+        // the view was scrolled here.
+        const contentY = grid.contentY
+        grid.currentIndex = index
+        grid.contentY = contentY
+        scrolledAway = false
         savedIndex = index
         const item = Browse.items ? (Browse.items.get(index) || ({})) : ({})
         // browseRoute is empty because this page already is the browse route:
@@ -1707,7 +1757,7 @@ FocusScope {
                 }
                 onCurrentIndexChanged: {
                     if (currentIndex >= 0) {
-                        root.awaitingRow = false
+                        root.awaitingRow = root.scrolledAway = false
                         root.savedIndex = currentIndex
                     }
                     letterBar.reveal()
@@ -1760,6 +1810,7 @@ FocusScope {
 
                 function restoreIndex() {
                     const target = root.savedIndex
+                    root.awaitingRow = false
                     currentIndex = count > 0 ? Math.max(0, Math.min(target, count - 1)) : -1
                     if (count > 0 && target >= count && (Browse.loadingMore || Browse.hasMore)) {
                         root.savedIndex = target
@@ -1845,6 +1896,7 @@ FocusScope {
                     interval: 60
                     repeat: false
                     onTriggered: {
+                        root.followPointer()
                         grid.requestMoreIfNeeded()
                     }
                 }
