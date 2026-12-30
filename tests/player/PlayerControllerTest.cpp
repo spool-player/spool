@@ -5479,6 +5479,49 @@ void convertedFilmSubtitles(NativeAppWindow& window)
     player.stop();
 }
 
+// Emby lists the last piece of a converted film at its full length, so the
+// stream claims up to six seconds more than there are.
+void convertedFilmEndsAtItsRunningTime(NativeAppWindow& window)
+{
+    QFile film(SpoolTests::fixturePath("tests/media/fixtures/subtitles.ts"));
+    require(film.open(QIODevice::ReadOnly), "the HLS segment opens");
+    const QByteArray segment = film.readAll();
+    LinkServer server;
+    server.answer = [&](const QByteArray& path) -> QByteArray {
+        if (path == "/film.m3u8")
+            return "#EXTM3U\n#EXT-X-TARGETDURATION:18\n#EXTINF:18,\nfilm.ts\n#EXT-X-ENDLIST\n";
+        return path == "/film.ts" ? segment : QByteArray();
+    };
+    for (const int seconds : { 12, 18 }) {
+        PlaybackSession session;
+        session.itemType = QStringLiteral("Movie");
+        session.itemId = session.title = QStringLiteral("rounded-film");
+        session.url = server.url(QStringLiteral("film.m3u8")).toString();
+        session.playMethod = QStringLiteral("Transcode");
+        session.runtimeTicks = seconds * 10'000'000LL;
+        PlayerController player(&window, nullptr, nullptr, {});
+        bool ended = false;
+        bool finished = false;
+        bool again = false;
+        QObject::connect(&player, &PlayerController::playbackStopped, &player,
+            [&](const QString&, qint64, bool, bool reachedEnd, quint64, bool) {
+                ended = true;
+                finished = reachedEnd;
+            });
+        QObject::connect(&player, &PlayerController::playbackInterrupted, &player,
+            [&](const QString&, qint64, bool, std::optional<bool>, bool) { again = true; });
+        player.play(session);
+        waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.2; }, "the film plays");
+        player.seek(9);
+        waitUntil([&] { return ended; }, "the stream runs out");
+        if (seconds == 12)
+            require(finished && !again, "a film that ran its whole time is finished");
+        else
+            require(!finished && again, "one that stops six seconds early is taken up again");
+        player.teardownMpv();
+    }
+}
+
 void fileMarksDecideAboutSubtitles()
 {
     NativeAppWindow window(QStringLiteral("marked-subtitles-window"));
@@ -6014,6 +6057,7 @@ SPOOL_TEST_MAIN("player-controller")
     window.show();
     waitUntil([&] { return swaps.load() > 0; }, "native player fixture presents its real first frame");
     convertedFilmSubtitles(window);
+    convertedFilmEndsAtItsRunningTime(window);
     systemProxyForFilm(directory.path(), window);
     {
         PlayerController music(&window, nullptr, nullptr, {});

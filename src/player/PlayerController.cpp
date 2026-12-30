@@ -6164,7 +6164,11 @@ void PlayerController::handleMpvEvent(
                 return failLoad(tr("The media server’s certificate could not be verified."));
             m_mpvLifecycle.cancelFileLoad();
             const double positionSeconds = m_positionTracker.position();
-            const double durationSeconds = m_positionTracker.duration();
+            double durationSeconds = m_positionTracker.duration();
+            // A converted stream is listed in whole pieces and can claim
+            // seconds the film does not have. The running time decides.
+            if (m_session.converted() && m_session.runtimeTicks > 0)
+                durationSeconds = std::min(durationSeconds, static_cast<double>(m_session.runtimeTicks) / 10000000.0);
             const bool live = m_session.live;
             const auto fileEnd = live ? PlaybackFailurePolicy::classifyLiveFileEnd(failed, endFileReason)
                                       : PlaybackFailurePolicy::classifyFileEnd(
