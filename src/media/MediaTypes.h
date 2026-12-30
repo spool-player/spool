@@ -259,6 +259,7 @@ struct MovieItem {
     Q_PROPERTY(QString endDate MEMBER endDate)
     Q_PROPERTY(QString status MEMBER status)
     Q_PROPERTY(QList<Spool::PersonItem> people MEMBER people)
+    Q_PROPERTY(int versionCount MEMBER versionCount)
     Q_PROPERTY(QList<Spool::MediaSourceInfo> mediaSources MEMBER mediaSources)
     Q_PROPERTY(QList<Spool::ExternalUrlInfo> externalUrls MEMBER externalUrls)
     Q_PROPERTY(QString channelNumber MEMBER channelNumber)
@@ -332,6 +333,7 @@ public:
     QString endDate;
     QString status;
     QList<PersonItem> people;
+    int versionCount = -1; // A listing can give the number of files without listing them.
     QList<MediaSourceInfo> mediaSources;
     QList<ExternalUrlInfo> externalUrls;
     // Live TV. A TvChannel carries its number and what is airing on it; a
@@ -574,6 +576,7 @@ struct PlaybackSession {
     QList<MediaStreamInfo> mediaStreams;
     std::vector<MediaSegment> segments;
     bool segmentsProvided = false;
+    QString segmentsVariantId;
     TrickplayInfo trickplay;
     std::vector<PlaybackQueueItem> nowPlayingQueue;
     int audioStreamIndex = -1;

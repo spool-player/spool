@@ -24,6 +24,7 @@
 #include <vector>
 
 namespace Spool {
+class DatabaseManager;
 
 class ItemStateLedger;
 class ItemStateRead;
@@ -157,6 +158,14 @@ public:
     std::vector<Provider *> sources() const;
     // Calls an operation on the account behind a scoped or account ID.
     QCoro::Task<QVariantMap> call(QString accountId, QString operation, QVariantMap arguments = {});
+    void loadVersionChoices(const QString& saved);
+    void chooseVersion(const MovieItem& item, int index, DatabaseManager *database);
+    qint64 resumeRuntime(const MovieItem& item) const;
+    bool hasVersionChoice(const MovieItem& item) const;
+    bool needsVersionDetails(const MovieItem& item) const;
+    int pickedVersion(const MovieItem& item) const;
+    bool onDevice(const QString& accountId) const;
+    QList<int> versions(const MovieItem& item, bool automatic = false) const;
     void setVideoCodecs(QStringList codecs, bool restrict);
     // Home has its own query scope; it never changes enabled accounts or
     // the sources used by browsing, search, playback and remote control.
@@ -421,7 +430,6 @@ private:
     void rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates);
     bool accountReachable(const QString& accountId) const;
     // A built-in source with no saved account: the downloads on this device.
-    bool onDevice(const QString& accountId) const;
     // originOf, or the built-in source's own name.
     QVariantMap sourceOrigin(const QString& scopedId) const;
     QStringList choiceIds(const QString& scopedId) const;
@@ -473,6 +481,7 @@ private:
     bool m_announced = false;
     qint64 m_bitrate = 0;
     int m_height = 0;
+    QVariantMap m_versionChoices;
     QStringList m_videoCodecs;
     bool m_restrictVideoCodecs = false;
     QVariantMap m_preferences;

@@ -1,11 +1,13 @@
 #include "SourceRanking.h"
 
 #include "../common/ByteSize.h"
+#include "../player/PlaybackTrackParser.h"
 #include "StreamQualityControl.h"
 
 #include <QCoreApplication>
-
-#include <QCoreApplication>
+#include <QHash>
+#include <QRegularExpression>
+#include <QSet>
 #include <algorithm>
 #include <cmath>
 #include <tuple>
@@ -71,15 +73,14 @@ bool decodable(const QString& codec, const QStringList& codecs, bool restrict)
         codecs.cbegin(), codecs.cend(), [&](const QString& known) { return normalizedCodec(known) == wanted; });
 }
 
-void applyDetails(SourceCandidate& candidate, const MovieItem& details)
+void applyDetails(SourceCandidate& candidate, const MovieItem& details, int index)
 {
     candidate.detailsKnown = true;
     candidate.lookupOnly = !details.playable;
     candidate.runtimeTicks = std::max<qint64>(0, details.runtimeTicks);
     if (details.mediaSources.isEmpty())
         return;
-    // The first variant is the one a play resolves.
-    const MediaSourceInfo& source = details.mediaSources.constFirst();
+    const MediaSourceInfo& source = details.mediaSources.at(index);
     for (const MediaStreamInfo& stream : source.streams) {
         if (stream.type.compare(QStringLiteral("Video"), Qt::CaseInsensitive) != 0)
             continue;
@@ -95,6 +96,166 @@ void applyDetails(SourceCandidate& candidate, const MovieItem& details)
     candidate.runtimeTicks = std::max<qint64>(0, runtime);
     if (candidate.bitrate <= 0 && candidate.sizeBytes > 0 && runtime >= kTicksPerSecond)
         candidate.bitrate = candidate.sizeBytes * 8 / (runtime / kTicksPerSecond);
+}
+
+namespace {
+    // Cropping and encoder alignment can take some pixels off either edge.
+    int pictureSize(int height)
+    {
+        for (const int size : { 2160, 1440, 1080, 720 })
+            if (height >= size * 95 / 100)
+                return size;
+        return height > 0 ? 480 : 0;
+    }
+
+    struct Languages {
+        QSet<QString> named;
+        bool complete = false; // There is sound, and every track names its language.
+    };
+
+    Languages languages(const MediaSourceInfo& source)
+    {
+        Languages result;
+        bool unnamed = false;
+        for (const auto& stream : source.streams) {
+            if (stream.type.compare(QStringLiteral("Audio"), Qt::CaseInsensitive) != 0)
+                continue;
+            const auto language = PlaybackTrackParser::languageKey(stream.language);
+            if (language.isEmpty())
+                unnamed = true;
+            else
+                result.named.insert(language);
+        }
+        result.complete = !unnamed && !result.named.isEmpty();
+        return result;
+    }
+
+    // Lower case, whole words, one space around each.
+    QString words(const QString& text)
+    {
+        static const QRegularExpression separators(
+            QStringLiteral(R"([^\p{L}\p{N}]+)"), QRegularExpression::UseUnicodePropertiesOption);
+        return QLatin1Char(' ') + text.toLower().replace(separators, QStringLiteral(" ")).trimmed() + QLatin1Char(' ');
+    }
+
+    // What sets a file apart as 3D, a commentary or an edition of its own. The
+    // film's title is not such a mark, whatever words it is made of.
+    QSet<QString> marks(const MovieItem& item, const MediaSourceInfo& source)
+    {
+        static const QRegularExpression mark(QStringLiteral(
+            "(?<= )(?:3d|(?:h|f|half|full) ?sbs|(?:h|half|full) ou|side by side|top and bottom|commentary|director ?s"
+            "|extended|unrated|theatrical|uncut|alternate cut|special edition|final cut|black and (?:white|chrome))(?= "
+            ")"));
+        QStringList texts { source.name, source.path, source.videoType };
+        for (const auto& stream : source.streams)
+            if (stream.type == "Video" || (stream.type == "Audio" && stream.isDefault))
+                texts << stream.title << stream.displayTitle;
+        QSet<QString> result;
+        for (const QString& raw : std::as_const(texts)) {
+            QString text = words(raw);
+            for (const QString& title : { words(item.title), words(item.seriesName) })
+                while (title.size() > 2 && text.contains(title))
+                    text.replace(title, QStringLiteral(" "));
+            for (auto match = mark.globalMatch(text); match.hasNext();)
+                result.insert(match.next().captured().remove(QLatin1Char(' ')));
+        }
+        return result;
+    }
+
+    // An unknown fact is neither a reason to leave a file nor a promise that
+    // another one plays.
+    enum class Fit { Plays, Unknown, Converts };
+
+    Fit fit(const SourceCandidate& facts, const MediaSourceInfo& file, const Limits& limits)
+    {
+        int lines = 0;
+        for (const auto& stream : file.streams) {
+            if (stream.type.compare(QStringLiteral("Video"), Qt::CaseInsensitive) == 0) {
+                lines = stream.height;
+                break;
+            }
+        }
+        if (!decodable(facts.videoCodec, limits.codecs, limits.restrictCodecs)
+            || (limits.bitrate > 0 && facts.bitrate > limits.bitrate)
+            || (limits.maxHeight > 0 && lines > limits.maxHeight))
+            return Fit::Converts;
+        const bool known = (!limits.restrictCodecs || !facts.videoCodec.isEmpty())
+            && (limits.bitrate <= 0 || facts.bitrate > 0) && (limits.maxHeight <= 0 || lines > 0);
+        return known ? Fit::Plays : Fit::Unknown;
+    }
+}
+
+QString edition(const MovieItem& item, int index)
+{
+    SourceCandidate file;
+    applyDetails(file, item, index);
+    const auto& name = item.mediaSources.at(index).name;
+    qsizetype prefix = name.size();
+    for (const auto& other : item.mediaSources) {
+        qsizetype n = 0;
+        while (n < prefix && n < other.name.size() && other.name[n] == name[n])
+            ++n;
+        prefix = n;
+    }
+    return QString::number(pictureSize(file.height)) + (file.hdr.isEmpty() ? "/sdr/" : "/hdr/")
+        + name.mid(prefix).trimmed().toCaseFolded();
+}
+
+int matchingEdition(const MovieItem& item, const QString& saved)
+{
+    if (saved.isEmpty())
+        return -1;
+    int match = -1;
+    for (int i = 0; i < item.mediaSources.size(); ++i) {
+        const auto candidate = edition(item, i);
+        if (candidate == saved)
+            return i;
+        if (match < 0 && candidate.section('/', 0, 1) == saved.section('/', 0, 1))
+            match = i;
+    }
+    return match;
+}
+
+QList<int> versions(const MovieItem& item, const Limits& limits, int picked)
+{
+    if (item.mediaSources.isEmpty())
+        return {};
+    const int base = std::max(0, picked);
+    const auto& first = item.mediaSources.at(base);
+    const auto audio = languages(first);
+    const auto edition = marks(item, first);
+    SourceCandidate cut;
+    applyDetails(cut, item, base);
+    const int size = pictureSize(cut.height);
+    const bool leave = picked < 0 && fit(cut, first, limits) == Fit::Converts;
+    // Converting the first file keeps up to this much of its picture, so a smaller file is no gain.
+    const int least = std::min({ size, 1080, limits.maxHeight > 0 ? pictureSize(limits.maxHeight) : size });
+
+    // Files to take instead of the first, the first, then those that are only
+    // better than nothing once it is refused.
+    using Key = std::tuple<int, bool, bool, int, bool>;
+    QHash<int, Key> keys { { base, Key { 1, false, false, 0, false } } };
+    QList<int> order { base };
+    for (int i = 0; i < item.mediaSources.size(); ++i) {
+        const auto& source = item.mediaSources.at(i);
+        SourceCandidate file;
+        applyDetails(file, item, i);
+        const auto spoken = languages(source);
+        const bool allNamed = spoken.named.contains(audio.named);
+        if (i == base || !sameRuntime(cut.runtimeTicks, file.runtimeTicks) || marks(item, source) != edition
+            || (!allNamed && spoken.complete))
+            continue;
+        const bool plays = fit(file, source, limits) == Fit::Plays;
+        const bool sameSound = audio.complete && allNamed;
+        const int picture = pictureSize(file.height);
+        // Whether this device can show a bigger picture than the first file's is not known.
+        const bool instead = leave && plays && sameSound && picture > 0 && picture >= least && picture <= size;
+        keys.insert(i, Key { instead ? 0 : 2, !plays, !sameSound, -picture, file.hdr.isEmpty() });
+        order.append(i);
+    }
+    std::sort(order.begin(), order.end(),
+        [&](int a, int b) { return std::pair(keys.value(a), a) < std::pair(keys.value(b), b); });
+    return order;
 }
 
 QString qualityLabel(const SourceCandidate& candidate)

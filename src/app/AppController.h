@@ -350,6 +350,9 @@ public:
         return m_activePlaybackItem.id;
     }
     QStringList playbackAlternates() const;
+    Q_INVOKABLE QVariantList versionRows(const QString& itemId, bool playing) const;
+    Q_INVOKABLE void selectVersion(const QString& itemId, const QString& file, bool playing, bool fromStart);
+    Q_INVOKABLE QVariantMap versionInfo(const QString& language) const;
     QVariantMap bufferingPrompt() const
     {
         return m_bufferingPrompt;
@@ -456,7 +459,8 @@ private:
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         PlayStart start = PlayStart::Fresh, std::optional<bool> initialMute = {},
         std::optional<SeriesTrackPreferences> carriedTracks = {}, bool resumeQueueItem = false,
-        bool autoAdvance = false, std::optional<qint64> switchingFromRuntime = {});
+        bool autoAdvance = false, std::optional<qint64> switchingFromRuntime = {}, QList<int> remainingVersions = {});
+    void noteDetails(const QString& itemId, const MovieItem& details);
     QCoro::Task<SeriesTrackPreferences> rememberedTracks(SeriesTrackScope scope);
     void restartForTracks();
     void playsOn();
@@ -649,6 +653,7 @@ private:
     // A step replaces what was on its way without giving the screen back.
     bool m_channelTakesOver = false;
     QString m_activeMediaSourceId;
+    QList<int> m_remainingVersions;
     qint64 m_activeSourceBitrate = 0;
     int m_activeSourceHeight = 0;
     int m_activeSourceWidth = 0;

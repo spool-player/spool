@@ -226,6 +226,9 @@ export interface Item {
     externalIds?: Record<string, string>;
     links?: { name: string; url: string }[];
     people?: { id: string; name: string; type?: string; role?: string; imageTag?: string }[];
+    /** Number of playable files when a list omits variants. Omit if unknown.
+     *  A count above one lets the host request the versions before playback. */
+    versionCount?: number;
     variants?: Variant[];
     /** False when this source only describes the title and has nothing to play for it, such as a
      *  catalogue entry with no stream source behind it. Absent or true: playable. Search shows a
@@ -346,6 +349,8 @@ export interface Resolved {
     /** The source's tracks, also when a converted stream carries only some of them: Spool offers the others and
      *  resolves again when one is chosen. A subtitle the server would draw into the picture is not `external`. */
     streams?: Stream[]; segments?: Segment[];
+    /** Set only for markers obtained for this exact variant's timeline. */
+    segmentsVariantId?: string;
     /** What the server says it put in a converted stream: its audio track, and the subtitle it carries or draws into
      *  the picture (-1: none). Absent: the server does not say, so Spool claims nothing. */
     audioStreamIndex?: number; subtitleStreamIndex?: number;

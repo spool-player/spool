@@ -3,9 +3,11 @@
 #include "TestWait.h"
 #include "app/AppController.h"
 #include "cache/DatabaseManager.h"
+#include "models/MovieGridModel.h"
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformCapabilities.h"
 #include "player/PlayerController.h"
+#include "provider/PortableProvider.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
@@ -15,6 +17,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
@@ -118,6 +122,7 @@ public:
     std::unique_ptr<NativeAppWindow> window;
     std::unique_ptr<PlayerController> player;
     std::unique_ptr<AppController> app;
+    QTcpServer origin;
     QString first;
     QString second;
 
@@ -127,8 +132,10 @@ public:
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
         require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "fixture database");
         require(QDir::setCurrent(directory.path()), "the fixture directory is the working directory");
+        require(origin.listen(QHostAddress::LocalHost), "local missing file fixture");
         auto package = ProviderFixture::withManifest(ProviderFixture::package(QStringLiteral("fixture.source-switch")),
-            { { "capabilities", QJsonArray { "search", "reporting", "remoteTargets" } } });
+            { { "capabilities", QJsonArray { "search", "reporting", "remoteTargets" } },
+                { "origins", QJsonArray { QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort()) } } });
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
 // No video stream: this test has no surface to show one on.
 const sourceStreams = [{index: 1, type: 'Audio', codec: 'ac3', language: 'eng', title: 'English - AC3 - 5.1', default: true},
@@ -141,6 +148,7 @@ export function createSource(configuration, host) {
     let transfer = {};
     let runtime = '1000000000';
     let failing = false;
+    let detailCount = 0;
     let detailsWait = false;
     const waitingDetails = [];
     let headers = {};
@@ -159,21 +167,30 @@ export function createSource(configuration, host) {
     let held = [];
     const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
         runtimeTicks: runtime,
-        variants: [{id: 'file', streams: [{index: 0, type: 'Video', codec: configuration.codec, height: 1080}]}]});
+        variants: mode.versions ? twoFiles(configuration.copy)
+            : [{id: 'file', streams: [{index: 0, type: 'Video', codec: configuration.codec, height: 1080}]}]});
     const listedStreams = () => sourceStreams
         .map(stream => stream.index === 1 && mode.extra ? Object.assign({}, stream, {title: mode.extra}) : stream)
         .map(stream => stream.index === 3 && mode.marks ? Object.assign({[mode.marks]: true}, stream) : stream)
         .concat(mode.text ? [Object.assign({url: configuration.text}, textFile)] : []);
+    const twoFiles = id => [
+        {id: 'large-' + id, label: 'UHD', runtimeTicks: runtime,
+            streams: [{index: 0, type: 'Video', codec: 'hevc', height: 2160, rangeType: 'HDR10'}].concat(listedStreams())},
+        {id: 'small-' + id, label: 'HD', runtimeTicks: mode.otherCut ? '1500000000' : runtime,
+            streams: [{index: 0, type: 'Video', codec: 'h264', height: 1080}].concat(listedStreams())}];
     const episode = (id, listed) => ({id: id, title: id, type: 'Episode', seriesId: 'series', season: 1,
-        episode: id === 'episode' ? 1 : 2, runtimeTicks: runtime,
-        variants: listed ? [{id: 'file', streams: listedStreams()}] : []});
+        episode: id === 'episode' ? 1 : 2, runtimeTicks: runtime, versionCount: mode.count,
+        variants: mode.versions && listed ? twoFiles(id) : listed ? [{id: 'file', streams: listedStreams()}] : []});
     const converted = args => {
         const audio = mode.deaf ? 1 : args.audioStreamIndex === undefined ? 1 : args.audioStreamIndex;
         const drawn = mode.draws === 'always' || mode.draws && args.subtitleStreamIndex === undefined
             || !mode.deaf && args.subtitleStreamIndex === 3 ? 3 : -1;
-        return Object.assign({url: mode.brokenQuality === args.maxBitrate ? 'missing.wav'
+        return Object.assign({segments: mode.otherCut ? [{type:'Outro', startTicks:'800000000', endTicks:'900000000'}] : undefined,
+            segmentsVariantId: mode.scopedMarks ? args.variantId : undefined,
+            url: mode.gone && args.variantId.startsWith('large-') ? mode.gone : mode.brokenQuality === args.maxBitrate ? 'missing.wav'
                 : mode.original ? 'film-tracks.mka' : configuration.media,
-            playMethod: mode.answer, variantId: 'file', headers: headers,
+            playMethod: mode.answer, headers: headers,
+            variantId: args.variantId || (mode.versions ? 'large-' + args.itemId : 'file'),
             timelineOriginTicks: mode.fromPosition ? String(args.positionTicks) : '0',
             streams: mode.unnamed ? [] : listedStreams()},
             mode.silent || mode.answer === 'DirectPlay' ? {} : {audioStreamIndex: audio, subtitleStreamIndex: drawn});
@@ -191,10 +208,14 @@ export function createSource(configuration, host) {
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
         search() { return {items: [film()], exhausted: true}; },
         details(args) {
+            ++detailCount;
             const item = args.itemId.startsWith('episode') ? episode(args.itemId, !mode.bare) : film();
             return detailsWait ? new Promise(done => waitingDetails.push(() => done({item: item}))) : {item: item};
         },
-        items(args) { return {items: args.ids.map(id => episode(id, true)), exhausted: true}; },
+        items(args) {
+            return {items: args.ids.map(id => mode.movieRow && id === configuration.copy
+                ? Object.assign(film(), {variants: [], versionCount: mode.count}) : episode(id, true)), exhausted: true};
+        },
         holdDetails(args) {
             detailsWait = Boolean(args.holding);
             if (!detailsWait) waitingDetails.splice(0).forEach(done => done());
@@ -209,6 +230,8 @@ export function createSource(configuration, host) {
         resolve(args) {
             log.push({itemId: args.itemId, positionTicks: String(args.positionTicks), variantId: args.variantId,
                 audio: args.audioStreamIndex, subtitle: args.subtitleStreamIndex, bitrate: args.maxBitrate});
+            if (mode.missing && args.variantId.startsWith('large-'))
+                throw new Error(mode.missingCode);
             if (failing)
                 throw new Error('source_unavailable');
             if (mode.answer) {
@@ -225,7 +248,7 @@ export function createSource(configuration, host) {
                 streams: [{index: 0, type: 'Audio', codec: 'pcm_s16le', default: true}]};
         },
         report() { return {}; },
-        stats() { return {log: log}; }
+        stats() { return {log: log, detailCount: detailCount}; }
     };
 }
 )JS");
@@ -1118,6 +1141,257 @@ void remoteChoiceBeforeLoading(Fixture& f)
     require(f.player->selectedAudioIndex() == kFrench, "and plays");
 }
 
+// Count host operations from a row. The film's credits lookup is independent
+// of version selection, and already happened when the page supplied the cast.
+void startRequests(Fixture& f)
+{
+    Converted c(f);
+    auto *provider = static_cast<PortableProvider *>(f.hub->source(f.first));
+    const auto flags = provider->capabilities();
+    const auto stats = [&] { return QCoro::waitFor(f.hub->call(f.first, "stats")); };
+    const auto play = [&](const QString& type, bool listed, bool credits, int details) {
+        MovieItem row;
+        row.id = f.hub->scoped(f.first, type == "Episode" ? "episode" : "a");
+        row.itemType = type;
+        row.title = type;
+        if (credits)
+            row.people.append(PersonItem {});
+        if (listed) {
+            MediaSourceInfo file;
+            file.id = "file";
+            row.mediaSources.append(file);
+        }
+        MovieGridModel model { nullptr };
+        model.setMovies({ row });
+        const auto before = stats();
+        f.opens([&] { f.app->playFromModel(&model, 0, false); }, "play a row");
+        const auto after = stats();
+        require(after.value("detailCount").toInt() - before.value("detailCount").toInt() == details
+                && after.value("log").toList().size() == before.value("log").toList().size() + 1,
+            "one resolve and only the expected details request");
+        c.stop();
+    };
+    play("Movie", false, false, 1);
+    play("Episode", false, false, 0);
+    provider->setCapabilities(flags | Provider::StreamQuality);
+    play("Movie", false, false, 1);
+    for (const int count : { 0, 1, 2 }) {
+        QVariantMap mode { { "movieRow", true } };
+        if (count)
+            mode.insert("count", count);
+        c.answer(mode);
+        const auto movies = QCoro::waitFor(f.hub->fetchItemsByIds({ f.hub->scoped(f.first, "a") }));
+        require(movies.size() == 1 && movies.front().mediaSources.isEmpty(), "a list row omits the files");
+        require(f.hub->needsVersionDetails(movies.front()) == (count > 1),
+            "only a known choice of files can delay playback");
+        MovieGridModel model { nullptr };
+        model.setMovies(movies);
+        for (bool hold : { false, true }) {
+            const auto before = stats();
+            f.configure(f.first, "holdDetails", { { "holding", hold } });
+            f.opens([&] { f.app->playFromModel(&model, 0, false); }, "the film opens even with details held");
+            const auto after = stats();
+            require(after.value("detailCount").toInt() == before.value("detailCount").toInt() + 1,
+                "the film asks once for details, including credits");
+            const auto log = after.value("log").toList();
+            require(log.size() == before.value("log").toList().size() + 1
+                    && log.last().toMap().value("variantId").toString().isEmpty() == (hold || count < 2),
+                "only timely details for a known multi-file row name a file");
+            f.configure(f.first, "holdDetails", { { "holding", false } });
+            c.settles("late film details leave the stream alone");
+            require(f.resolves(f.first).size() == log.size(), "late film details do not trigger a second resolve");
+            c.stop();
+        }
+    }
+    c.answer();
+    play("Movie", true, true, 0);
+    play("Episode", true, false, 0);
+    play("Audio", false, false, 0);
+    play("Trailer", false, false, 0);
+    provider->setCapabilities(flags);
+}
+
+void fileChoices(Fixture& f)
+{
+    Converted c(f);
+    for (const int count : { 0, 2 }) {
+        c.answer({ { "unlisted", true }, { "bare", true }, { "count", count } });
+        c.play(c.episode);
+        c.settles("an episode with no listed files plays");
+        f.configure(f.first, "holdDetails", { { "holding", true } });
+        const auto before = f.resolves(f.first).size();
+        f.opens([&] { f.app->playQueueNext(); }, "a queued episode starts even with details held");
+        const auto held = QCoro::waitFor(f.hub->call(f.first, "holdDetails", { { "holding", true } }));
+        require(held.value("held").toInt() == (count > 1 ? 1 : 0), "only a known multi-file episode gets a lookup");
+        f.configure(f.first, "holdDetails", { { "holding", false } });
+        c.settles("a late details reply leaves playback alone");
+        const auto log = f.resolves(f.first);
+        require(log.size() == before + 1 && log.last().toMap().value("variantId").toString().isEmpty(),
+            "the server's default file plays once");
+        c.stop();
+    }
+    auto& origin = f.origin;
+    QByteArray status;
+    const auto listener = QObject::connect(&origin, &QTcpServer::newConnection, &origin, [&] {
+        auto *socket = origin.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, status] {
+            socket->readAll();
+            socket->write("HTTP/1.1 " + status + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket->disconnectFromHost();
+        });
+    });
+    for (const auto code : { "404 Not Found", "410 Gone" }) {
+        status = code;
+        const auto before = f.resolves(f.first).size();
+        c.answer(
+            { { "versions", true }, { "gone", QStringLiteral("http://127.0.0.1:%1/gone").arg(origin.serverPort()) } });
+        f.opens([&] { c.play(c.episode); }, "a missing HTTP file falls through");
+        const auto log = f.resolves(f.first);
+        require(
+            log.size() == before + 2 && log.last().toMap().value("variantId") == "small-episode", "one open per file");
+        c.stop();
+    }
+    QObject::disconnect(listener);
+    for (const auto code : { "http_403", "http_401", "network_error" }) {
+        const auto before = f.resolves(f.first).size();
+        c.answer({ { "versions", true }, { "missing", true }, { "missingCode", code } });
+        c.play(c.episode);
+        waitUntil([&] { return !f.app->property("busy").toBool() && f.resolves(f.first).size() > before; },
+            "account failure settles");
+        require(
+            f.resolves(f.first).size() == before + 1 && !f.player->sessionActive(), "account failure stops at once");
+        c.stop();
+    }
+    for (const auto code :
+        { "selected_variant_unavailable", "selected_variant_unplayable", "multipart_playback_unsupported" }) {
+        const auto before = f.resolves(f.first).size();
+        c.answer({ { "versions", true }, { "missing", true }, { "missingCode", code } });
+        f.opens([&] { c.play(c.episode); }, "a missing first file falls through to the other version");
+        auto log = f.resolves(f.first);
+        require(log.size() == before + 2 && log.last().toMap().value("variantId") == "small-episode",
+            "a missing file is tried only once");
+        c.stop();
+    }
+    f.hub->setVideoCodecs({ QStringLiteral("h264") }, true);
+    c.answer({ { "versions", true }, { "otherCut", true } });
+    f.opens([&] { c.play(c.episode); }, "a different cut stays out of automatic selection");
+    require(f.resolves(f.first).last().toMap().value("variantId") == "large-episode", "the first length stays");
+    c.settles("the other cut can be chosen");
+    f.opens([&] { f.app->selectVersion(c.episode, "small-episode", true, false); }, "choose the longer file");
+    c.settles("longer file plays");
+    require(!f.player->creditsStartSeconds(), "item markers stay out of the longer cut");
+    f.opens([&] { f.player->selectAudio(kJapanese); }, "Japanese audio loads");
+    c.settles("Japanese audio is remembered");
+    require(f.player->selectedAudioIndex() == kJapanese, "Japanese audio plays");
+    c.stop();
+    c.answer({ { "versions", true }, { "otherCut", true }, { "scopedMarks", true }, { "refuse", QVariantList { 4 } } });
+    const auto requests = f.resolves(f.first).size();
+    f.opens([&] { f.app->playItemIdFrom(c.episode, 300'000'000, 1'000'000'000); }, "resume without the refused track");
+    const auto resumed = f.resolves(f.first);
+    require(resumed.size() == requests + 2, "a refused track is retried once");
+    require(resumed.at(requests).toMap().value("audio") == 4 && !resumed.last().toMap().value("audio").isValid(),
+        "leave out the refused remembered track");
+    require(resumed.last().toMap().value("variantId") == "small-episode"
+            && resumed.last().toMap().value("positionTicks") == "300000000",
+        "the longer cut retains its place");
+    require(f.player->creditsStartSeconds() == 80, "this file's own markers are usable");
+    c.settles("can return to automatic");
+    f.opens([&] { f.app->selectVersion(c.episode, {}, true, false); }, "reset the longer cut");
+    c.stop();
+    c.answer({ { "versions", true } });
+    f.opens([&] { c.play(c.episode); }, "the supported version plays");
+    require(f.resolves(f.first).last().toMap().value("variantId") == "small-episode", "avoid the unsupported codec");
+    c.settles("the version picker is ready");
+    f.opens([&] { f.app->selectVersion(c.episode, "large-episode", true, false); }, "the selected file plays");
+    c.stop();
+    f.opens([&] { c.play(c.next); }, "the next episode uses the same edition");
+    require(f.resolves(f.first).last().toMap().value("variantId") == "large-episode2", "the series remembers UHD");
+    c.settles("the next version picker is ready");
+    f.opens([&] { f.app->selectVersion(c.next, {}, true, false); }, "Automatic returns to the supported version");
+    require(f.resolves(f.first).last().toMap().value("variantId") == "small-episode2", "Automatic resets the pick");
+    c.stop();
+    f.hub->setVideoCodecs({}, false);
+}
+
+// What becomes of a choice when the place, the tracks or the file list come from elsewhere.
+void keptChoices(Fixture& f)
+{
+    Converted c(f);
+    const auto last = [&] { return f.resolves(f.first).last().toMap(); };
+    c.answer({ { "versions", true }, { "otherCut", true } });
+    f.opens([&] { c.play(c.episode); }, "the first file plays");
+    c.settles("the longer one can be chosen");
+    f.opens([&] { f.app->selectVersion(c.episode, "small-episode", true, false); }, "choose the longer file");
+    c.stop();
+    f.opens([&] { f.app->playItemIdFrom(c.next, 300'000'000, 1'000'000'000); }, "the next episode resumes");
+    require(last().value("variantId") == "small-episode2" && last().value("positionTicks") == "300000000",
+        "an episode that follows the series choice keeps its place");
+    c.settles("Japanese can be chosen");
+    f.opens([&] { f.player->selectAudio(kJapanese); }, "Japanese audio loads");
+    c.settles("Japanese is remembered");
+    c.stop();
+
+    c.answer({ { "versions", true }, { "otherCut", true }, { "refuse", QVariantList { 4 } }, { "code", "http_403" } });
+    auto before = f.resolves(f.first).size();
+    f.opens([&] { c.play(c.next); }, "a forbidden track does not stop the episode");
+    const auto log = f.resolves(f.first);
+    require(log.size() == before + 2 && log.at(before).toMap().value("audio") == 4 && !last().value("audio").isValid()
+            && last().value("variantId") == "small-episode2",
+        "the same file plays without it");
+    c.settles("can return to automatic");
+    f.opens([&] { f.app->selectVersion(c.next, {}, true, false); }, "forget the series choice");
+    c.stop();
+
+    // A film started from a row that does not list its files.
+    auto *provider = static_cast<PortableProvider *>(f.hub->source(f.first));
+    const auto flags = provider->capabilities();
+    provider->setCapabilities(flags | Provider::StreamQuality);
+    c.answer({ { "versions", true }, { "movieRow", true } });
+    const auto film = f.hub->scoped(f.first, "a");
+    MovieGridModel model { nullptr };
+    model.setMovies(QCoro::waitFor(f.hub->fetchItemsByIds({ film })));
+    const auto play = [&](const char *what) { f.opens([&] { f.app->playFromModel(&model, 0, false); }, what); };
+    const auto rows = [&] { return f.app->versionRows(film, true); };
+    const auto holdDetails = [&](bool holding) { f.configure(f.first, "holdDetails", { { "holding", holding } }); };
+    int menus = 0;
+    const auto changed
+        = QObject::connect(f.app.get(), &AppController::playbackSourcesChanged, [&] { menus = int(rows().size()); });
+    c.said.clear();
+    holdDetails(true);
+    play("the film plays before its details");
+    c.settles("the film runs");
+    require(rows().isEmpty() && last().value("variantId").toString().isEmpty(), "the server chose the file");
+    before = f.resolves(f.first).size();
+    holdDetails(false);
+    waitUntil([&] { return menus == 3; }, "the details bring the version menu");
+    require(rows().at(1).toMap().value("playing").toBool() && f.resolves(f.first).size() == before && c.said.isEmpty(),
+        "and leave the film alone");
+    f.opens([&] { f.app->selectVersion(film, "small-a", true, false); }, "choose the other file");
+    c.stop();
+
+    play("the choice counts from the row too");
+    require(last().value("variantId") == "small-a" && c.said.isEmpty(), "the details came in time");
+    c.stop();
+    holdDetails(true);
+    play("the server's file plays when they do not");
+    require(last().value("variantId").toString().isEmpty() && c.said.size() == 1, "and the viewer is told once");
+    c.settles("the server's file runs");
+    holdDetails(false);
+    waitUntil([&] { return menus == 3; }, "late details still bring the menu");
+    require(rows().at(1).toMap().value("playing").toBool() && rows().at(2).toMap().value("selected").toBool(),
+        "it shows the running file and the choice");
+    f.opens([&] { f.app->selectStreamingQuality(8'000'000, 0); }, "another quality");
+    require(last().value("variantId") == "large-a", "stays on the running file");
+    c.settles("the choice can be taken up");
+    f.opens([&] { f.app->selectVersion(film, "small-a", true, false); }, "take the chosen file");
+    require(last().value("variantId") == "small-a", "the choice still stands");
+    c.settles("back to automatic");
+    f.opens([&] { f.app->selectVersion(film, {}, true, false); }, "forget the film's choice");
+    c.stop();
+    QObject::disconnect(changed);
+    provider->setCapabilities(flags);
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("playback-source-switch")
@@ -1395,6 +1669,9 @@ SPOOL_TEST_MAIN("playback-source-switch")
         waitUntil([&] { return !f.player->sessionActive(); }, "re-added account playback stops");
     }
 
+    startRequests(f);
+    fileChoices(f);
+    keptChoices(f);
     choosingTracks(f);
     rememberedTracks(f);
     refusedTracks(f);

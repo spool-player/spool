@@ -147,13 +147,34 @@ FocusScope {
 
     }
     readonly property bool chooseSource: canPlay && sourceIds.length > 1
-    readonly property var sourceEntries: sourceRows().map(function (row) {
-        return {
-            "itemId": row.itemId,
-            "label": row.name,
-            "detail": SourceChoices.detail(row)
-        }
-    })
+    readonly property var versions: {
+        if (!(fullDetailItem.mediaSources?.length > 1))
+            return []
+        void App.playingItemId
+        void Settings.values
+        return App.versionRows(pageItemId, false)
+    }
+    readonly property bool mixedSources: chooseSource && versions.length > 0
+    readonly property var sourceEntries: sourceRows().concat(mixedSources ? [
+                                                                                {
+                                                                                    "section": true,
+                                                                                    "name": qsTr("Versions")
+                                                                                }
+                                                                            ] : [], versions).map(function (row) {
+                                                                                return {
+                                                                                    "itemId": row.itemId,
+                                                                                    "section": row.section === true,
+                                                                                    "labelElide": Text.ElideMiddle,
+                                                                                    "file": row.file,
+                                                                                    "selected": row.selected,
+                                                                                    "label": row.name,
+                                                                                    "detail": row.playing ? qsTr(
+                                                                                                                "Playing")
+                                                                                                            + " · " + row.quality :
+                                                                                                            SourceChoices.detail(
+                                                                                                                row)
+                                                                                }
+                                                                            })
 
     // The title's file on this device, or on its way here.
     readonly property var downloadJob: {
@@ -172,7 +193,11 @@ FocusScope {
     readonly property bool showDownload: item.itemType !== "Series" && (DownloadStatus.phase(downloadJob) !== ""
                                                                         || downloadOptions.length > 0)
 
-    readonly property bool hasProgress: Number(item.resumeTicks || 0) > 0 && Number(item.runtimeTicks || 0) > 0
+    readonly property var versionDetails: versions.length ? App.versionInfo("") : null
+    readonly property real selectedRuntime: Number(versionDetails?.runtimeTicks || item.runtimeTicks || 0)
+    readonly property bool hasProgress: versionDetails?.sameCut !== false && Number(item.resumeTicks || 0) > 0 && selectedRuntime
+                                        > 0
+
     readonly property string lane: Metrics.lane(width)
     readonly property bool compactLane: lane === "compact"
     readonly property bool regularLane: lane === "regular"
@@ -253,7 +278,7 @@ FocusScope {
         // only kinds that are containers rather than something with streams.
         if (!fullDetailItem.movieId || !mediaInfoAvailable)
             return null
-        return Content.detailMediaInfo(pref)
+        return versions.length > 0 ? App.versionInfo(pref) : Content.detailMediaInfo(pref)
     }
     readonly property real copyWidth: showSideArt ? (wideLane ? Math.min(width * 0.56, Metrics.scaled(940)) : Math.max(Metrics.scaled(
                                                                                                                            260), width
@@ -1214,8 +1239,10 @@ FocusScope {
             if (requestId !== root.sourceChoicesRequest || rows.length <= 0)
                 return
             // Rows reorder as quality arrives; the highlight stays on its copy.
-            const index = root.sourcePickerOpen ? SourceChoices.followHighlight(root.sourceEntries,
-                                                                                root.sourcePickerIndex, rows) : -1
+            const highlighted = root.sourceEntries[root.sourcePickerIndex]
+            const index = root.sourcePickerOpen && highlighted?.file === undefined ? SourceChoices.followHighlight(root.sourceEntries,
+                                                                                                                   root.sourcePickerIndex,
+                                                                                                                   rows) : -1
             root.sourceChoices = rows
             if (index >= 0)
                 root.sourcePickerIndex = index
@@ -1223,11 +1250,11 @@ FocusScope {
     }
 
     function openSourcePicker(fromStart, opener) {
-        if (!chooseSource)
+        if (!chooseSource && !versions.length)
             return
         sourceFromStart = fromStart === true
         sourcePickerOpener = opener || sourceAction
-        sourcePickerIndex = 0
+        sourcePickerIndex = chooseSource ? 0 : Math.max(0, versions.findIndex(row => row.selected))
         sourcePickerDefault = String((sourceEntries[0] || {}).itemId || "")
         // Under the buttons, wherever the page has scrolled to.
         sourcePickerTop = actionRow.mapToItem(root, 0, actionRow.height).y + Metrics.scaled(8)
@@ -1274,6 +1301,10 @@ FocusScope {
         const itemId = String(entry && entry.itemId || "")
         if (itemId.length <= 0)
             return
+        if (entry.file !== undefined) {
+            App.selectVersion(itemId, entry.file, false, sourceFromStart)
+            return
+        }
         // The progress the page shows is where any copy resumes.
         if (!sourceFromStart && hasProgress && itemId !== String(item.movieId || ""))
             App.playItemIdFrom(itemId, Number(item.resumeTicks), Number(item.runtimeTicks))
@@ -1830,7 +1861,10 @@ FocusScope {
     function primaryLabel() {
         if (canPlayEpisodicContainer)
             return Content.episodePlayLabel || qsTr("Play")
-        return canPlayAlbum ? qsTr("Play album") : (item.playActionLabel || qsTr("Play"))
+        if (versionDetails?.sameCut === false)
+            return qsTr("Start from beginning")
+        return canPlayAlbum ? qsTr("Play album") : (versionDetails?.playActionLabel || item.playActionLabel || qsTr(
+                                                        "Play"))
     }
 
     function runtimeText(ticks) {
@@ -1844,13 +1878,13 @@ FocusScope {
     }
 
     function remainingText() {
-        const remaining = Number(item.runtimeTicks || 0) - Number(item.resumeTicks || 0)
+        const remaining = selectedRuntime - Number(item.resumeTicks || 0)
         return remaining > 0 ? qsTr("%1 left").arg(runtimeText(remaining)) : ""
     }
 
     function progressText() {
         const watched = runtimeText(item.resumeTicks)
-        const total = runtimeText(item.runtimeTicks)
+        const total = runtimeText(selectedRuntime)
         if (watched.length <= 0)
             return ""
         return total.length > 0 ? qsTr("%1 of %2").arg(watched).arg(total) : watched
@@ -1946,7 +1980,7 @@ FocusScope {
         const parts = []
         const years = yearRange()
         const rating = ratingText()
-        const runtime = runtimeText(item.runtimeTicks)
+        const runtime = runtimeText(selectedRuntime)
         if (years.length > 0)
             parts.push(years)
         if (runtime.length > 0)
@@ -2456,9 +2490,11 @@ FocusScope {
                             objectName: "detailSourceAction"
                             iconName: starting ? "" : "dns"
                             starting: root.playStarting && root.pressedAction === sourceAction
-                            label: root.sourceEntries.length > 0 ? qsTr("Play from %1").arg(
-                                                                       root.sourceEntries[0].label) : ""
-                            visible: root.chooseSource && root.showPrimaryAction
+                            label: !root.chooseSource ? qsTr("Choose version") : root.sourceEntries.length > 0 ? qsTr(
+                                                                                                                     "Play from %1").arg(
+                                                                                                                     root.sourceEntries[0].label) :
+                                                                                                                 ""
+                            visible: (root.chooseSource || root.versions.length > 0) && root.showPrimaryAction
                             enabledButton: visible && !App.busy
                             onActivated: root.openSourcePicker(false, sourceAction)
                         }
@@ -3324,10 +3360,11 @@ FocusScope {
         model: root.sourceEntries
         currentIndex: root.sourcePickerIndex
         edgeEscapeItem: sourceAction
-        title: qsTr("Play from")
+        title: root.mixedSources ? qsTr("Accounts") : root.chooseSource ? qsTr("Play from") : qsTr("Choose version")
         // The copy preselected when the menu opened, wherever it moves to.
         checkedFor: function (entry) {
-            return Boolean(entry) && entry.itemId === root.sourcePickerDefault
+            return Boolean(entry) && (entry.file !== undefined ? entry.selected : entry.itemId
+                                                                 === root.sourcePickerDefault)
         }
         onMoved: index => root.sourcePickerIndex = index
         onDismissed: root.closeSourcePicker()

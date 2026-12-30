@@ -416,7 +416,8 @@ public:
                     ? saved
                     : QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact));
             };
-            if (!updateValue(PlayOutboxKey, forget) || !updateValue(ServerOverridesKey, forget))
+            if (!updateValue(PlayOutboxKey, forget) || !updateValue(ServerOverridesKey, forget)
+                || !updateValue(VersionChoicesKey, forget))
                 return;
             query.prepare(QStringLiteral("DELETE FROM series_track_preferences WHERE account_id = ?"));
             query.addBindValue(id);
@@ -562,11 +563,13 @@ private:
             live.insert(row.toObject().value(QStringLiteral("id")).toString());
 
         QSqlQuery query(m_database);
-        query.prepare(QStringLiteral("SELECT key, value FROM kv WHERE key GLOB ? "
-                                     "OR key IN ('settingsSync/overrides', 'settingsSync/audioFilterRecovery', ?, ?)"));
+        query.prepare(
+            QStringLiteral("SELECT key, value FROM kv WHERE key GLOB ? "
+                           "OR key IN ('settingsSync/overrides', 'settingsSync/audioFilterRecovery', ?, ?, ?)"));
         query.addBindValue(BackupPattern);
         query.addBindValue(QString(PlayOutboxKey));
         query.addBindValue(QString(ServerOverridesKey));
+        query.addBindValue(QString(VersionChoicesKey));
         if (!query.exec())
             return query.lastError();
         // A sign-in after damage gets a fresh local ID. Find all old IDs

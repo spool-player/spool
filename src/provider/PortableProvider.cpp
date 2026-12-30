@@ -298,6 +298,8 @@ public:
             throw std::runtime_error("playback_unavailable");
         }
         session.mediaSourceId = result.value(QStringLiteral("variantId")).toString();
+        if (session.mediaSourceId.isEmpty())
+            session.mediaSourceId = args.value(QStringLiteral("variantId")).toString();
         session.playSessionId = result.value(QStringLiteral("playSessionId")).toString();
         session.playMethod = result.value(QStringLiteral("playMethod"), QStringLiteral("DirectPlay")).toString();
         if (session.converted()) {
@@ -379,6 +381,7 @@ public:
         const QVariant segments = result.value(QStringLiteral("segments"));
         session.segmentsProvided = segments.typeId() == QMetaType::QVariantList;
         session.segments = segmentsFrom(segments.toList());
+        session.segmentsVariantId = result.value(QStringLiteral("segmentsVariantId")).toString();
         const QVariantMap trickplay = result.value(QStringLiteral("trickplay")).toMap();
         const bool previewsEnabled = m_owner->m_playbackContext.value(QStringLiteral("videoPreviews"), true).toBool();
         if (providerLogEnabled(ProviderLogLevel::Trace)) {

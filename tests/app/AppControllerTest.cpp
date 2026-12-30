@@ -3140,6 +3140,30 @@ void retryUsesTrackDefaults(bool failLoad, bool minimized)
     f.app->stopPlayback();
 }
 
+void groupKeepsItsCut()
+{
+    Fixture f;
+    f.enableAudio();
+    f.app->group()->joinGroup(f.scoped("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "join the group for a shared film");
+    auto movies = f.movies(2);
+    auto& movie = movies.back();
+    MediaSourceInfo version;
+    version.id = "original";
+    version.runtimeTicks = movie.runtimeTicks;
+    movie.mediaSources.append(version);
+    version.id = "longer";
+    version.runtimeTicks *= 2;
+    movie.mediaSources.append(version);
+    f.hub->chooseVersion(movie, 1, &f.database);
+    f.app->playQueue()->playNow(movies, 1, false);
+    emit f.app->group()->queuePlaybackRequested(100'000'000);
+    waitUntil([&] { return f.player->fileLoaded(); }, "group playback starts");
+    require(f.stats().value("resolved").toList().first() == "m1@100000000"
+            && AppControllerTestAccess::session(*f.player).mediaSourceId == "original",
+        "the group's timeline wins");
+}
+
 void groupRestoresFailedQuality()
 {
     Fixture f;
@@ -3591,6 +3615,7 @@ void appStopAndRetry(QGuiApplication& application)
     retryUsesTrackDefaults(true, false);
     retryUsesTrackDefaults(true, true);
     failedQualityChangeKeepsPlaying();
+    groupKeepsItsCut();
     groupRestoresFailedQuality();
     retryPlaybackPreservesPositionLiveEdgeAndQueue();
     groupOwnsPlaybackRetry();

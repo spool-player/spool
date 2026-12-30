@@ -483,6 +483,11 @@ FocusScope {
                             "action": "quality",
                             "label": qsTr("Quality")
                         })
+        if (typeof App.versionRows === "function" && App.versionRows(App.playingItemId, true).length > 0)
+            values.push({
+                            "action": "version",
+                            "label": qsTr("Version")
+                        })
         if (App.playbackAlternates.length > 1)
             values.push({
                             "action": "source",
@@ -573,7 +578,7 @@ FocusScope {
             return hasPlayer ? player.audioTracks : []
         if (menuKind === "quality")
             return qualityOptions
-        if (menuKind === "source")
+        if (menuKind === "source" || menuKind === "version")
             return sourceOptions
         if (menuKind === "debug")
             return debugOptions
@@ -910,6 +915,8 @@ FocusScope {
             return qsTr("Audio")
         if (menuKind === "quality")
             return qsTr("Quality")
+        if (menuKind === "version")
+            return qsTr("Choose version")
         if (menuKind === "source")
             return qsTr("Account")
         if (menuKind === "repeat")
@@ -930,7 +937,7 @@ FocusScope {
             return jumpLabel
         if (menuKind === "picture" || menuKind === "secondary")
             return item.label
-        if (menuKind === "source")
+        if (menuKind === "source" || menuKind === "version")
             return String(item && item.name || "")
         if (menuKind === "quality" || menuKind === "debug" || menuKind === "repeat" || menuKind === "sleep")
             return String(item && item.label || "")
@@ -944,6 +951,10 @@ FocusScope {
     function menuDetail(index) {
         if (menuKind === "quality")
             return String(qualityOptions[index] && qualityOptions[index].detail || "")
+        if (menuKind === "version") {
+            const row = sourceOptions[index]
+            return row && row.playing ? qsTr("Playing") + " · " + row.quality : SourceChoices.detail(row)
+        }
         if (menuKind === "source") {
             return SourceChoices.detail(sourceOptions[index])
         }
@@ -997,6 +1008,8 @@ FocusScope {
             return Boolean(menuOptions[index] && menuOptions[index].track === player.secondarySubtitleIndex)
         if (menuKind === "quality")
             return Boolean(qualityOptions[index] && qualityOptions[index].selected)
+        if (menuKind === "version")
+            return Boolean(sourceOptions[index]?.selected)
         if (menuKind === "source")
             return Boolean(sourceOptions[index] && sourceOptions[index].itemId === App.playingItemId)
         if (menuKind === "repeat")
@@ -1021,6 +1034,10 @@ FocusScope {
             chrome.closeSyncPlayMenu()
         if (kind === "quality" || (kind === "debug" && ProviderCapabilities.streamQuality))
             qualityOptions = App.streamingQualityOptions()
+        if (kind === "version") {
+            sourceOptionsRequest = 0
+            sourceOptions = App.versionRows(App.playingItemId, true)
+        }
         if (kind === "source") {
             // Names at once; quality and ranking follow from each copy's details.
             sourceOptions = Sources.sourceNames(App.playingItemId)
@@ -1049,7 +1066,7 @@ FocusScope {
             initialIndex = player.selectedAudioIndex
         else if (hasPlayer && kind === "subtitles")
             initialIndex = player.selectedSubtitleIndex
-        else if (kind === "picture" || kind === "secondary")
+        else if (kind === "picture" || kind === "secondary" || kind === "version")
             initialIndex = menuOptions.findIndex((entry, index) => menuItemSelected(index))
         else if (kind === "source")
             initialIndex = sourceOptionIndex(App.playingItemId)
@@ -1141,6 +1158,10 @@ FocusScope {
             if (!option)
                 return
             App.selectStreamingQuality(option.bitrate, option.height || 0)
+        } else if (kind === "version") {
+            const option = sourceOptions[index]
+            if (option)
+                App.selectVersion(option.itemId, option.file, true, false)
         } else if (kind === "source") {
             const option = sourceOptions[index]
             if (!option)
@@ -1196,7 +1217,8 @@ FocusScope {
                 openSyncPlayMenu()
                 return
             }
-            if (action === "quality" || action === "source" || action === "picture" || action === "secondary") {
+            if (action === "quality" || action === "version" || action === "source" || action === "picture" || action
+                    === "secondary") {
                 openMenu(action, origin)
                 return
             }

@@ -115,6 +115,7 @@ Loader {
                         width: list.width
                         section: Boolean(modelData && modelData.section)
                         actionable: !(modelData && (modelData.enabled === false || modelData.actionable === false))
+                        labelElide: modelData?.labelElide ?? Text.ElideRight
                         label: modelData && modelData.label ? modelData.label : ""
                         detail: modelData && modelData.detail ? modelData.detail : ""
                         checked: rowChecked
