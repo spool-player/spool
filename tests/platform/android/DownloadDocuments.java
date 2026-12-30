@@ -17,9 +17,12 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 // Private to the test APK. Each tree exercises a different storage provider.
 public final class DownloadDocuments extends DocumentsProvider {
+    private final CountDownLatch chapterListings = new CountDownLatch(2);
     private int renameFailures;
     private int evictedFailures;
 
@@ -69,6 +72,16 @@ public final class DownloadDocuments extends DocumentsProvider {
         for (String id : getContext().getFilesDir().list())
             if (isChildDocument(parent, id) && id.lastIndexOf(':') == parent.length())
                 add(rows, id);
+        // Both chapters see the same empty folder before either creates its part.
+        if (parent.equals("books:Music:Media:Media") && chapterListings.getCount() > 0) {
+            chapterListings.countDown();
+            try {
+                if (!chapterListings.await(10, TimeUnit.SECONDS))
+                    throw new IllegalStateException("second chapter did not list the folder");
+            } catch (InterruptedException interrupted) {
+                throw new IllegalStateException(interrupted);
+            }
+        }
         return rows;
     }
 
