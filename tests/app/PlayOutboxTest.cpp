@@ -3766,7 +3766,7 @@ void playsOnHere()
 }
 
 // The place of a downloaded copy is at the server it came from.
-void downloadedCopy(bool offline)
+void downloadedCopy(bool offline, bool dated = true)
 {
     PausedFilm film;
     film.server.runtime = 600 * kSecond;
@@ -3776,7 +3776,7 @@ void downloadedCopy(bool offline)
         film.id = first.id("film");
     }
     download(film.directory, { { film.id } });
-    film.server.items["film"] = { 5 * kSecond, false, now() - kDayMs };
+    film.server.items["film"] = { 5 * kSecond, false, now() - kDayMs, false, dated };
     Run& run = film.run.emplace(film.directory, film.server);
     const auto copy = run.downloads->offlineItemId(run.downloads->statusFor(film.id).value("id").toString());
     // The home page loads at its own pace, and would have the pause told then.
@@ -3789,6 +3789,7 @@ void downloadedCopy(bool offline)
     run.player->setPaused(true);
     waitUntil([&] { return run.player->paused() && run.waiting() == QStringList { "film" }; }, "the copy is paused");
     film.elsewhere(90);
+    film.server.items["film"].dated = dated;
     film.longAgo();
     film.server.away = offline;
     film.press();
@@ -3800,6 +3801,17 @@ void downloadedCopy(bool offline)
     }
     waitUntil([&] { return film.asked(); }, "the copy asks too");
     require(run.player->placeQuestion()["seconds"].toInt() == 90, "about the place at its source");
+    if (!dated) {
+        // Without a date only the place itself can say what the choice follows.
+        run.player->answerPlaceQuestion(false);
+        run.player->seek(30);
+        waitUntil([&] { return run.player->sampledPositionSeconds().value_or(0) >= 30; }, "the copy goes on here");
+        run.player->stop();
+        run.outbox().setHeld(false);
+        waitUntil([&] { return run.waiting().isEmpty(); }, "and tells its source");
+        require(qAbs(film.server.items["film"].position - 30 * kSecond) < 5 * kSecond, "which takes the chosen place");
+        return;
+    }
     run.player->stop();
     run.outbox().setHeld(false);
     waitUntil([&] { return run.waiting().isEmpty(); }, "the copy settles with its source");
@@ -4155,6 +4167,7 @@ void playOutboxPlaceQuestion(QGuiApplication&)
     playTakenBack(false);
     playTakenBack(true);
     watchedSinceTheLastCheck();
+    downloadedCopy(false, false);
     askedAtOnce(true);
     askedAtOnce(false);
     askedOverThePicture(true, false);

@@ -957,6 +957,12 @@ QCoro::Task<PlaybackPlace> PlayOutbox::lookElsewhere(PastPlay play, QString orig
     co_return place;
 }
 
+void PlayOutbox::follow(const QString& origin, const PastPlay::Known& held)
+{
+    // Its next report takes it from here.
+    m_before.insert(origin, held);
+}
+
 bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item, qint64 offset) const
 {
     const auto& play = entry.play;

@@ -62,6 +62,9 @@ public:
     // The same for a title about to go on. A downloaded copy is looked up at
     // its `origin`, which has not been told of this play yet.
     QCoro::Task<PlaybackPlace> lookElsewhere(PastPlay play, QString origin);
+    // The viewer has seen this place of a downloaded copy's `origin` and goes
+    // on. What is watched from here on follows it.
+    void follow(const QString& origin, const PastPlay::Known& held);
     QCoro::Task<void> rememberStop(QString itemId, qint64 ticks);
     // Tells every source that can be asked now.
     void send();

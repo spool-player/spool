@@ -130,6 +130,8 @@ signals:
     void watchedElsewhere(qint64 ticks);
     // The check beside the playback found nothing to ask about.
     void nothingElsewhere();
+    // The viewer goes on, knowing what the source of the title held.
+    void wentOn(const QString& itemId, const Spool::PastPlay::Known& held);
     // The session was closed for another play, and with it a conversion ends.
     void sessionClosed();
     void started(const QString& itemId);

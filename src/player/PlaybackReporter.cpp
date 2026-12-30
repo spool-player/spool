@@ -151,8 +151,10 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
         if (reason != QStringLiteral("seek") && (paused || m_looking))
             return;
         const auto held = std::exchange(m_held, {});
-        if (held->elsewhere)
+        if (held->elsewhere) {
             setKnown(m_report, *held->elsewhere);
+            emit wentOn(held->session.itemId, *held->elsewhere);
+        }
     }
 
     if (m_report->gaveWay && paused && reason != QStringLiteral("seek") && !m_report->newPause)
