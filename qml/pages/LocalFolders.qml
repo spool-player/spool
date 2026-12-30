@@ -10,16 +10,40 @@ FocusScope {
                                                                              ) : []
     property string error: ""
 
-    function addFolder(value) {
-        const folder = String(value || "").trim()
-        if (!folder.length)
+    property bool checking: false
+
+    function addFolder(value, saveAfter = false) {
+        if (checking)
             return
-        if (folders.indexOf(folder) < 0)
-            folders = folders.concat([folder])
-        path.text = ""
+        const folder = String(value || "").trim()
+        if (!folder || folders.includes(folder)) {
+            path.text = ""
+            if (saveAfter)
+                finishSave()
+            return
+        }
         error = ""
+        checking = true
+        function failed() {
+            checking = false
+            error = qsTr("Spool can’t open this folder. Check the path and your permissions.")
+        }
+        provider.request("checkFolder", {
+                             path: folder
+                         }).then(result => {
+                             if (!result.available)
+                                 return failed()
+                             checking = false
+                             folders = folders.concat([folder])
+                             path.text = ""
+                             if (saveAfter)
+                                 finishSave()
+                         }, failed)
     }
     function save() {
+        addFolder(path.text, true)
+    }
+    function finishSave() {
         if (!folders.length) {
             error = qsTr("Choose at least one folder. Nothing is added automatically.")
             return
@@ -89,10 +113,13 @@ FocusScope {
         TextFieldRow {
             id: path
             Layout.fillWidth: true
+            enabled: !root.checking
             label: qsTr("Folder path")
+            onTextEdited: root.error = ""
             onAccepted: root.addFolder(text)
         }
         RowLayout {
+            enabled: !root.checking
             ActionButton {
                 text: qsTr("Add folder")
                 enabled: path.text.trim().length > 0
@@ -114,6 +141,7 @@ FocusScope {
             Layout.fillWidth: true
             text: root.provider && root.provider.role === "settings" ? qsTr("Save folders and rescan") : qsTr(
                                                                            "Add library")
+            enabled: !root.checking
             kind: "primary"
             onClicked: root.save()
         }

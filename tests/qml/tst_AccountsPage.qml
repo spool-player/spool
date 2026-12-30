@@ -514,6 +514,56 @@ TestCase {
         compare(focusedKey(), "card:set-a3")
     }
 
+    function test_missingCredentialsOfferSignIn() {
+        twoPeople()
+        const rows = fixture.providers.accounts.slice()
+        rows[0] = Object.assign({}, rows[0], {
+                                    running: false,
+                                    connectionState: "failed",
+                                    issues: [
+                                        {
+                                            code: "credentials_unavailable",
+                                            severity: "error",
+                                            summary: "Sign-in unavailable"
+                                        }
+                                    ]
+                                })
+        fixture.providers.accounts = rows
+        open()
+        mouseClick(control("moreButton:set-a1"))
+        tryVerify(menuOpen)
+        compare(menu().options[1], "Sign in again")
+        keyClick(Qt.Key_Escape)
+        keyClick(Qt.Key_Left)
+        keyClick(Qt.Key_Down)
+        compare(focusedKey(), "person:a1")
+        keyClick(Qt.Key_Menu)
+        tryVerify(menuOpen)
+        compare(menu().options[0], "Sign in again")
+        keyClick(Qt.Key_Return)
+        tryVerify(() => fixture.called("beginSetup").length > 0)
+        compare(fixture.called("beginSetup"), [["example.server", "a1", "reconnect"]])
+    }
+
+    function test_changeFailedServerAddress() {
+        fixture.threeSources()
+        const rows = fixture.providers.accounts.slice()
+        rows[0] = Object.assign({}, rows[0], {
+                                    running: false,
+                                    connectionState: "failed",
+                                    canChangeAddress: true
+                                })
+        fixture.providers.accounts = rows
+        open()
+        mouseClick(control("moreButton:set-a1"))
+        tryVerify(menuOpen)
+        compare(menu().options[1], "Change address")
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => fixture.called("beginSetup").length > 0)
+        compare(fixture.called("beginSetup"), [["example.server", "a1", "reconnect"]])
+    }
+
     function test_moreMenuContentAndOrder() {
         twoPeople()
         open()

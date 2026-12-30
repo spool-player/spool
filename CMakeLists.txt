@@ -880,6 +880,7 @@ qt_add_qml_module(spool
         qml/shell/PlayProblemDialog.qml
         qml/shell/ShortcutsHelpDialog.qml
         qml/shell/ProviderSurface.qml
+        qml/shell/NetworkConsentDialog.qml
         qml/shell/ServerLogin.qml
         qml/shell/ServerIdentityRow.qml
         qml/shell/ProviderCodePanel.qml

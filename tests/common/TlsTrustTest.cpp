@@ -29,6 +29,11 @@ using Spool::TlsTrustController;
 
 namespace Spool {
 struct TlsTrustTestAccess {
+    static void endSession(TlsTrustController& trust)
+    {
+        trust.m_sessionCertificates.clear();
+    }
+
     static void enqueue(
         TlsTrustController& trust, const QUrl& url, const QSslCertificate& certificate, const QString& source)
     {
@@ -57,6 +62,8 @@ public:
     {
     }
 
+    int requests = 0;
+
 protected:
     void incomingConnection(qintptr descriptor) override
     {
@@ -67,7 +74,8 @@ protected:
         }
         socket->setLocalCertificate(m_certificate);
         socket->setPrivateKey(m_key);
-        connect(socket, &QSslSocket::readyRead, socket, [socket]() {
+        connect(socket, &QSslSocket::readyRead, socket, [this, socket]() {
+            ++requests;
             socket->readAll();
             socket->write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
             socket->flush();
@@ -172,12 +180,23 @@ SPOOL_TEST_MAIN("tls-trust")
     require(!trust.pendingErrors().isEmpty() && trust.pendingSource() == QStringLiteral("TLS fixture"),
         "trust decision should expose the verification error and request source");
 
+    require(server.requests == 0, "no HTTP request leaves while the certificate is untrusted");
     trust.trustOnce();
     const RequestResult once = request(manager, url, "trust once");
     require(once.error == QNetworkReply::NoError && once.body == QByteArrayLiteral("ok"),
-        "Trust Once should allow exactly the next matching request");
-    require(request(manager, url, "after trust once").error != QNetworkReply::NoError && trust.pending(),
-        "Trust Once should not persist after one matching request");
+        "Trust Once should allow a matching request");
+    require(request(manager, url, "after trust once").error == QNetworkReply::NoError && !trust.pending(),
+        "Trust Once should last across connections in this session");
+    require(server.requests == 2, "the server received both authorized requests");
+    require(trust.trustedCertificate(url) == certificate, "playback can use this session's certificate");
+    require(!TlsTrustController().isTrusted(url, certificate), "session trust ends when Spool closes");
+    require(!trust.isTrusted(QUrl(QStringLiteral("https://localhost:%1").arg(server.serverPort())), certificate),
+        "session trust must not spread to another host");
+    require(!trust.isTrusted(QUrl(QStringLiteral("https://127.0.0.1:1")), certificate),
+        "session trust must not spread to another port");
+    Spool::TlsTrustTestAccess::endSession(trust);
+    require(request(manager, url, "new session").error != QNetworkReply::NoError && trust.pending(),
+        "the next session must ask again");
 
     trust.remember();
     const RequestResult remembered = request(manager, url, "remember");
@@ -301,6 +320,7 @@ SPOOL_TEST_MAIN("tls-trust")
         const QSslCertificate otherCertificate(fixture("tls-test-second-cert.pem"), QSsl::Pem);
         require(!otherCertificate.isNull() && otherCertificate != certificate, "second TLS fixture certificate parses");
         resolvedCount = 0;
+        Spool::TlsTrustTestAccess::endSession(trust);
         fireConcurrent(url, 1);
         Spool::TlsTrustTestAccess::enqueue(trust, url, otherCertificate, QStringLiteral("rotated-cert"));
         require(trust.pending() && trust.pendingFingerprint() == TlsTrustController::displayFingerprint(certificate),
@@ -313,10 +333,11 @@ SPOOL_TEST_MAIN("tls-trust")
         trust.cancel();
         require(
             !trust.pending() && resolvedCount == 2, "Cancel settles the remaining queued different-certificate prompt");
-        require(request(manager, url, "consume once token after fingerprint split").error == QNetworkReply::NoError,
-            "consume one-shot token for original certificate");
+        require(request(manager, url, "session trust after fingerprint split").error == QNetworkReply::NoError,
+            "session trust for original certificate");
 
         resolvedCount = 0;
+        Spool::TlsTrustTestAccess::endSession(trust);
         fireConcurrent(url, 1);
         Spool::TlsTrustTestAccess::enqueue(trust, url, otherCertificate, QStringLiteral("rotated-cert-cancel"));
         require(trust.pending() && trust.pendingFingerprint() == TlsTrustController::displayFingerprint(certificate),
@@ -342,10 +363,10 @@ SPOOL_TEST_MAIN("tls-trust")
             "Trust Once does not drain queued requests for another endpoint");
         trust.cancel();
         require(!trust.pending(), "Cancel clears the remaining second endpoint");
-        // Consume the one-shot token for url so url prompts cleanly again.
-        require(request(manager, url, "consume once token").error == QNetworkReply::NoError,
-            "consume one-shot token for url");
 
+        require(request(manager, url, "session trust").error == QNetworkReply::NoError, "session trust for url");
+
+        Spool::TlsTrustTestAccess::endSession(trust);
         // Cancel drains matching queued concurrent requests, and is NOT a lasting refusal.
         resolvedCount = 0;
         fireConcurrent(url, 2);
@@ -385,6 +406,15 @@ SPOOL_TEST_MAIN("tls-trust")
     const QSslCertificate secondCertificate(fixture("tls-test-second-cert.pem"), QSsl::Pem);
     require(!secondCertificate.isNull() && secondCertificate != certificate,
         "second TLS fixture parses as a distinct certificate");
+    Spool::TlsTrustTestAccess::enqueue(trust, url, certificate, "renewal");
+    trust.trustOnce();
+    trust.rememberCertificate(url, secondCertificate);
+    require(trust.trustedCertificate(url) == secondCertificate && !trust.isTrusted(url, certificate),
+        "remembering a renewal replaces session trust");
+    Spool::TlsTrustTestAccess::enqueue(trust, url, certificate, "replacement");
+    trust.trustOnce();
+    trust.removeRemembered(storedKey);
+    require(trust.trustedCertificate(url).isNull(), "forgetting an endpoint also clears session trust");
     const QByteArray secondPem = secondCertificate.toPem();
     require(Spool::writeTrustBundle(bundleDirectory.path(), { secondPem }) == bundlePath,
         "updated trust bundle call returns bundle path");

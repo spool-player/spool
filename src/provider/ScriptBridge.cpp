@@ -22,6 +22,7 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSslConfiguration>
 #include <QUdpSocket>
 #include <QWebSocket>
 
@@ -400,12 +401,13 @@ bool ScriptAccess::allows(const QUrl& url) const
     if (scheme != QStringLiteral("https") && scheme != QStringLiteral("http") && scheme != QStringLiteral("wss")
         && scheme != QStringLiteral("ws"))
         return false;
-    const auto matches = [&url](const QUrl& origin) {
+    const auto matches = [this, &url](const QUrl& origin) {
         if (const QString domain = grantedDomain(origin); !domain.isEmpty())
             return domainCovers(domain, url);
-        return origin.toString() == QStringLiteral("*")
-            || (secure(origin.scheme()) == secure(url.scheme()) && origin.host() == url.host()
-                && defaultPort(origin) == defaultPort(url));
+        if (origin.toString() == QStringLiteral("*"))
+            return !loginDraft || secure(url.scheme());
+        return secure(origin.scheme()) == secure(url.scheme()) && origin.host() == url.host()
+            && defaultPort(origin) == defaultPort(url);
     };
     if (std::any_of(origins.cbegin(), origins.cend(), matches))
         return true;
@@ -665,7 +667,8 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
             // allowlist transport codes, so changing the JS rejection loses it.
             if (Http::timedOut(reply))
                 m_networkCause = "operation_timeout";
-            else if (reply->error() == QNetworkReply::SslHandshakeFailedError)
+            else if (reply->error() == QNetworkReply::SslHandshakeFailedError
+                && !reply->sslConfiguration().peerCertificate().isNull())
                 m_networkCause = "tls_error";
             else if (reply->error() == QNetworkReply::HostNotFoundError)
                 m_networkCause = "host_not_found";

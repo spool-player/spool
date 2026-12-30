@@ -52,6 +52,25 @@ TestCase {
                                                }), 2)
     }
 
+    function test_availabilityLabels() {
+        compare(SettingsNavigation.platformLabel("colourKeys"), "webOS and Android TV")
+        compare(SettingsNavigation.platformLabel("webos"), "webOS")
+        compare(SettingsNavigation.platformLabel("android"), "Android")
+        compare(SettingsNavigation.platformLabel("desktop"), "Computers, phones and tablets")
+        compare(SettingsNavigation.platformLabel("Apple"), "Apple devices")
+        compare(SettingsNavigation.platformLabel("macOS"), "macOS")
+        const output = {
+            type: "select",
+            choiceLabels: ["Automatic", "ALSA"],
+            choiceValues: ["auto", "alsa"]
+        }
+        compare(SettingsNavigation.dependencyLabel(output, "alsa"), "ALSA")
+        compare(SettingsNavigation.dependencyLabel(output, "missing"), "")
+        compare(SettingsNavigation.dependencyLabel({
+                                                       type: "toggle"
+                                                   }, "false"), "Off")
+    }
+
     function test_platformAndDependencyFiltering() {
         const values = {
             "playback/mpvConfigMode": "custom"

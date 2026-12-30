@@ -47,6 +47,7 @@ class TlsTrustController final : public QObject {
     Q_PROPERTY(QString pendingAuthority READ pendingAuthority NOTIFY pendingChanged)
     Q_PROPERTY(QString pendingFingerprint READ pendingFingerprint NOTIFY pendingChanged)
     Q_PROPERTY(QString pendingIssuer READ pendingIssuer NOTIFY pendingChanged)
+    Q_PROPERTY(bool checkClock READ checkClock NOTIFY pendingChanged)
     Q_PROPERTY(QString pendingErrors READ pendingErrors NOTIFY pendingChanged)
     Q_PROPERTY(QString pendingSource READ pendingSource NOTIFY pendingChanged)
     Q_PROPERTY(QVariantList rememberedCertificates READ rememberedCertificates NOTIFY rememberedCertificatesChanged)
@@ -58,6 +59,7 @@ public:
     QString pendingAuthority() const;
     QString pendingFingerprint() const;
     QString pendingIssuer() const;
+    bool checkClock() const;
     QString pendingErrors() const;
     QString pendingSource() const;
     QVariantList rememberedCertificates() const;
@@ -72,7 +74,7 @@ public:
     static QSslCertificate peerCertificate(QNetworkReply *reply, const QList<QSslError>& errors);
     static QByteArray fingerprint(const QSslCertificate& certificate);
     static QString displayFingerprint(const QSslCertificate& certificate);
-    static QString authority(const QUrl& url);
+    Q_INVOKABLE static QString authority(const QUrl& url);
     static QString endpointKey(const QUrl& url);
 
     Q_INVOKABLE void trustOnce();
@@ -85,6 +87,7 @@ public:
 signals:
     void pendingChanged();
     void rememberedCertificatesChanged();
+    void endpointResolved(const QString& authority, bool trusted);
     void decisionResolved(const QString& source, bool trusted, bool remembered);
 
 private:
@@ -111,7 +114,7 @@ private:
     mutable QMutex m_mutex;
     QHash<QString, QByteArray> m_fingerprints;
     QHash<QString, QByteArray> m_certificates;
-    QHash<QString, QByteArray> m_onceFingerprints;
+    QHash<QString, QSslCertificate> m_sessionCertificates;
     QVariantList m_rememberedCertificates;
     std::optional<Decision> m_current;
     QQueue<Decision> m_queue;

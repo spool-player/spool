@@ -647,10 +647,7 @@ KeyRouter {
             root.navigationTarget = routeStack
             InputKeys.focus(routeStack)
         }
-        // A new sign-in opens straight into its library. The profile just
-        // signed in to is what Spool opens with from now on, unless this
-        // server was already set to ask who is watching; both are changed on
-        // the accounts page, not asked about after every sign-in.
+        // Only the first profile on a server sets the startup choice.
         function onAccountSelectionFinished(accountId, selected) {
             if (accountId !== root.linkingAccountId)
                 return
@@ -660,7 +657,10 @@ KeyRouter {
                 return
             }
             const account = Providers.accounts.find(entry => entry.id === accountId)
-            if (!account || String(account.startupMode || "") !== "ask")
+            if (account && account.onboarding && !account.startupMode && !Providers.accounts.some(other => other.id
+                                                                                                           !== accountId
+                                                                                                           && other.profileSet
+                                                                                                           === account.profileSet))
                 Providers.setStartupChoice(accountId, "always")
             Providers.finishOnboarding(accountId)
             root.goHome()
@@ -694,7 +694,7 @@ KeyRouter {
                 toast.show(message, toast.actionDurationMs)
                 return
             }
-            toast.showAction(message, "What's new", function () {
+            toast.showAction(message, qsTr("What's new"), function () {
                 root.pushRoute("providerDetails", {
                                    "moduleId": detailsId
                                })
@@ -2283,38 +2283,8 @@ KeyRouter {
             anchors.fill: parent
             z: 240
             active: root.networkConsentPending
-            sourceComponent: ConfirmationDialog {
-                title: {
-                    const kind = root.networkConsent.kind
-                    if (kind === "lan")
-                        return qsTr("Search local network?")
-                    if (kind === "domain")
-                        return qsTr("Allow %1 and its servers?").arg(String(root.networkConsent.domain || ""))
-                    return qsTr("Allow provider connection?")
-                }
-                message: {
-                    const consent = root.networkConsent
-                    const owner = String(consent.provider || "") + (consent.account ? " — " + consent.account : "")
-                    if (consent.kind === "lan")
-                        return qsTr(
-                                    "%1 wants to search nearby private networks for servers.\n\nThis sends bounded, unauthenticated HTTP requests. It does not sign in or allow authenticated connections to discovered servers.").arg(
-                                    owner)
-                    if (consent.kind === "domain")
-                        return qsTr(
-                                    "%1 wants permission to connect to %2 and every server under it, over HTTPS, for this account.\n\nAllow only if you trust this destination.").arg(
-                                    owner).arg(String(consent.domain || ""))
-                    const request = qsTr("%1 wants permission to connect to this address:\n\n%2").arg(owner).arg(String(
-                                                                                                                     consent.origin
-                                                                                                                     || ""))
-                    const warning = consent.unencrypted ? "\n\n" + qsTr(
-                                                              "This connection is unencrypted. Other people on the network may be able to read or change its traffic.") :
-                                                          ""
-                    const home = consent.leadsHome ? "\n\n" + qsTr(
-                                                         "This address points to a device on the same network as you.") :
-                                                     ""
-                    return request + warning + home + "\n\n" + qsTr("Allow only if you trust this destination.")
-                }
-                confirmText: root.networkConsent.kind === "lan" ? qsTr("Search") : qsTr("Allow")
+            sourceComponent: NetworkConsentDialog {
+                request: root.networkConsent
                 onAccepted: root.resolveNetworkConsent(true)
                 onDismissed: root.resolveNetworkConsent(false)
             }

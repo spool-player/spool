@@ -234,6 +234,8 @@ FocusScope {
         const people = source.current ? source.current.accounts : []
         if (action === "manage")
             openDetails(source)
+        else if (action === "reconnect")
+            reconnect(source.current)
         else if (action === "settings")
             openAccountSettings(source)
         else if (action === "playback")
@@ -249,7 +251,7 @@ FocusScope {
     }
 
     function runPersonAction(entry, action) {
-        if (action === "signIn")
+        if (action === "signIn" || action === "reconnect")
             reconnect(entry)
         else if (action === "remove")
             removingPerson = entry

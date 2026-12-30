@@ -2,8 +2,10 @@
 #include "../platform/PlatformPaths.h"
 
 #include <QCryptographicHash>
+#include <QDate>
 #include <QDir>
 #include <QFileInfo>
+#include <QLocale>
 #include <QMetaObject>
 #include <QMutexLocker>
 #include <QNetworkAccessManager>
@@ -111,6 +113,17 @@ QString TlsTrustController::pendingIssuer() const
     return m_current ? m_current->certificate.issuerDisplayName() : QString();
 }
 
+bool TlsTrustController::checkClock() const
+{
+    if (!m_current)
+        return false;
+    const auto built = QLocale::c().toDate(QString::fromLatin1(__DATE__).simplified(), QStringLiteral("MMM d yyyy"));
+    return std::ranges::any_of(m_current->errors, [built](const QSslError& error) {
+        return error.error() == QSslError::CertificateNotYetValid
+            || (error.error() == QSslError::CertificateExpired && QDate::currentDate() < built);
+    });
+}
+
 QString TlsTrustController::pendingErrors() const
 {
     return m_current ? joinedErrors(m_current->errors) : QString();
@@ -173,7 +186,8 @@ bool TlsTrustController::isTrusted(const QUrl& url, const QSslCertificate& certi
         return false;
     const QString key = endpointKey(url);
     QMutexLocker locker(&m_mutex);
-    return !m_fingerprints.value(key).isEmpty() && m_fingerprints.value(key) == fingerprint(certificate);
+    return m_sessionCertificates.value(key) == certificate
+        || (!m_fingerprints.value(key).isEmpty() && m_fingerprints.value(key) == fingerprint(certificate));
 }
 
 QSslCertificate TlsTrustController::trustedCertificate(const QUrl& url) const
@@ -183,6 +197,8 @@ QSslCertificate TlsTrustController::trustedCertificate(const QUrl& url) const
     QByteArray expected;
     {
         QMutexLocker locker(&m_mutex);
+        if (m_sessionCertificates.contains(key))
+            return m_sessionCertificates.value(key);
         pem = m_certificates.value(key);
         expected = m_fingerprints.value(key);
     }
@@ -203,6 +219,10 @@ void TlsTrustController::rememberCertificate(const QUrl& url, const QSslCertific
     settings.setValue(key + QStringLiteral("/certificatePem"), certificate.toPem());
     settings.setValue(key + QStringLiteral("/issuer"), certificate.issuerDisplayName());
     settings.sync();
+    {
+        QMutexLocker locker(&m_mutex);
+        m_sessionCertificates.remove(key);
+    }
     reloadRemembered();
     emit rememberedCertificatesChanged();
 }
@@ -277,6 +297,11 @@ void TlsTrustController::forgetUnusedOrigins(
         unused.insert(endpointKey(origin));
     for (const auto& origin : kept)
         unused.remove(endpointKey(origin));
+    {
+        QMutexLocker locker(&m_mutex);
+        for (const auto& key : std::as_const(unused))
+            m_sessionCertificates.remove(key);
+    }
     QSettings settings;
     bool changed = false;
     for (const auto& key : std::as_const(unused)) {
@@ -304,6 +329,10 @@ void TlsTrustController::removeRemembered(const QString& key)
     QSettings settings;
     settings.remove(key);
     settings.sync();
+    {
+        QMutexLocker locker(&m_mutex);
+        m_sessionCertificates.remove(key);
+    }
     reloadRemembered();
     emit rememberedCertificatesChanged();
 }
@@ -319,16 +348,6 @@ void TlsTrustController::handleNetworkErrors(
     if (isTrusted(reply->url(), certificate)) {
         reply->ignoreSslErrors(errors);
         return;
-    }
-    {
-        QMutexLocker locker(&m_mutex);
-        const QString key = endpointKey(reply->url());
-        const QByteArray onceFingerprint = m_onceFingerprints.value(key);
-        if (!onceFingerprint.isEmpty() && onceFingerprint == fingerprint(certificate)) {
-            m_onceFingerprints.remove(key);
-            reply->ignoreSslErrors(errors);
-            return;
-        }
     }
     Decision decision { reply->url(), certificate, errors, reply, nullptr, source };
     if (thread() == QThread::currentThread()) {
@@ -347,16 +366,6 @@ void TlsTrustController::handleSocketErrors(QWebSocket *socket, const QUrl& url,
     if (isTrusted(url, certificate)) {
         socket->ignoreSslErrors(errors);
         return;
-    }
-    {
-        QMutexLocker locker(&m_mutex);
-        const QString key = endpointKey(url);
-        const QByteArray onceFingerprint = m_onceFingerprints.value(key);
-        if (!onceFingerprint.isEmpty() && onceFingerprint == fingerprint(certificate)) {
-            m_onceFingerprints.remove(key);
-            socket->ignoreSslErrors(errors);
-            return;
-        }
     }
     Decision decision { url, certificate, errors, nullptr, socket, source };
     if (thread() == QThread::currentThread()) {
@@ -392,7 +401,7 @@ void TlsTrustController::resolveCurrent(bool trusted, bool remembered)
     m_current.reset();
     if (trusted && !remembered) {
         QMutexLocker locker(&m_mutex);
-        m_onceFingerprints.insert(endpointKey(decision.url), fingerprint(decision.certificate));
+        m_sessionCertificates.insert(endpointKey(decision.url), decision.certificate);
     }
     if (trusted && remembered)
         rememberCertificate(decision.url, decision.certificate);
@@ -400,6 +409,7 @@ void TlsTrustController::resolveCurrent(bool trusted, bool remembered)
         allowDecision(decision);
     else
         rejectDecision(decision);
+    emit endpointResolved(authority(decision.url), trusted);
     emit decisionResolved(decision.source, trusted, remembered);
 
     const QString resolvedEndpoint = endpointKey(decision.url);

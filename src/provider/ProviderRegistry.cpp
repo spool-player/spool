@@ -393,15 +393,42 @@ namespace {
             || QHostAddress(host).isLoopback();
     }
 
-    QUrl grantOrigin(const QUrl& url)
+    QUrl checkedOrigin(const QUrl& url)
     {
         if (!url.isValid() || url.isRelative() || url.host().isEmpty() || !url.userInfo().isEmpty()
             || url.authority().contains(QLatin1Char('@')) || url.host().contains(QLatin1Char('*')) || url.port() == 0
             || (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https")))
-            throw std::runtime_error("origin_denied");
+            return {};
         QUrl origin = originOf(url);
         if (origin.port() == (origin.scheme() == QStringLiteral("https") ? 443 : 80))
             origin.setPort(-1);
+        return origin;
+    }
+
+    // A server can have several routes (home, remote, relay). Configuration
+    // identifies which grants belong together, never grants access by itself.
+    QList<QUrl> serverOrigins(const QVariantMap& configuration)
+    {
+        QList<QUrl> result;
+        const auto add = [&](const QVariant& address) {
+            const auto origin = checkedOrigin(QUrl(address.toString(), QUrl::StrictMode));
+            if (!origin.isEmpty() && !result.contains(origin))
+                result.append(origin);
+        };
+        add(configuration.value(QStringLiteral("server")));
+        if (result.isEmpty())
+            return result;
+        const auto connections = configuration.value(QStringLiteral("connections")).toList();
+        for (const auto& connection : connections)
+            add(connection.toMap().value(QStringLiteral("uri")));
+        return result;
+    }
+
+    QUrl grantOrigin(const QUrl& url)
+    {
+        const auto origin = checkedOrigin(url);
+        if (origin.isEmpty())
+            throw std::runtime_error("origin_denied");
         return origin;
     }
 
@@ -966,7 +993,7 @@ AccountPhase ProviderRegistry::sourcePhase(const ProviderAccount& account) const
     const ProviderModule *owner = module(account.module);
     if (m_preparing.contains(account.id))
         return AccountPhase::Starting;
-    if (m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id))
+    if (m_expired.contains(account.id) || (owner && owner->native && m_unavailableConfigurations.contains(account.id)))
         return AccountPhase::NeedsSignIn;
     if (m_failedAccounts.contains(account.id) || (owner && owner->failed))
         return AccountPhase::Failed;
@@ -2934,12 +2961,9 @@ bool ProviderRegistry::accountOriginAllowed(const QString& accountId, const QUrl
     const auto running = m_running.constFind(accountId);
     if (running == m_running.cend() || running->draft || !running->provider)
         return false;
-    QUrl candidate;
-    try {
-        candidate = grantOrigin(url);
-    } catch (const std::exception&) {
+    const auto candidate = checkedOrigin(url);
+    if (candidate.isEmpty())
         return false;
-    }
     for (const QUrl& approved : running->origins) {
         if (approved.toString() == QStringLiteral("*"))
             continue;
@@ -2948,12 +2972,8 @@ bool ProviderRegistry::accountOriginAllowed(const QString& accountId, const QUrl
                 return true;
             continue;
         }
-        try {
-            if (candidate == grantOrigin(approved))
-                return true;
-        } catch (const std::exception&) {
-            // Wildcard/malformed legacy grants never authorize a remote preview.
-        }
+        if (candidate == checkedOrigin(approved))
+            return true;
     }
     return false;
 }
@@ -3052,7 +3072,7 @@ void ProviderRegistry::handleInterrupted(const QString& moduleId)
         }
     }
     transitionAll();
-    reportProblem(QStringLiteral("%1 stopped responding and was turned off").arg(module.manifest.name), true);
+    reportProblem(tr("%1 stopped responding and was turned off.").arg(module.manifest.name), true);
     emit modulesChanged();
     emit accountsChanged();
 }
@@ -3104,6 +3124,9 @@ QVariantList ProviderRegistry::accounts() const
         const QString set = profileSet(account);
         const auto startup = m_startupChoices.value(set).toMap();
         list.append(QVariantMap { { QStringLiteral("id"), account.id }, { QStringLiteral("moduleId"), account.module },
+            { QStringLiteral("canChangeAddress"),
+                !address.isEmpty() && account.activationFamily.isEmpty() && !account.group.isEmpty()
+                    && account.configuration.value(QStringLiteral("serverId")).toString() == account.group },
             { QStringLiteral("address"), address }, { QStringLiteral("profileSet"), set },
             // One tile per person: an activation identity spans its servers.
             { QStringLiteral("profile"),
@@ -3135,7 +3158,8 @@ QVariantList ProviderRegistry::accounts() const
                     : connectionStateName(sourcePhase(account)) },
             { QStringLiteral("capabilities"), capabilities(account.id) },
             { QStringLiteral("needsSignIn"),
-                m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id) },
+                m_expired.contains(account.id)
+                    || (owner && owner->native && m_unavailableConfigurations.contains(account.id)) },
             { QStringLiteral("errorText"), m_accountErrors.value(account.id) },
             { QStringLiteral("hasSettings"), owner && owner->manifest.ui.contains(QStringLiteral("settings")) },
             { QStringLiteral("kind"), address.isEmpty() ? QStringLiteral("account") : QStringLiteral("server") },
@@ -3168,6 +3192,10 @@ QVariantList ProviderRegistry::accountIssues(const ProviderAccount& account) con
         if (owner && owner->native)
             issues.append(ProviderIssue::make(QStringLiteral("folders_unavailable"), QStringLiteral("error"),
                 folderReadError(), {}, QStringLiteral("settings")));
+        else if (m_unavailableConfigurations.contains(account.id))
+            issues.append(ProviderIssue::make(QStringLiteral("credentials_unavailable"), QStringLiteral("error"),
+                tr("Spool couldn’t read your sign-in. Unlock your credential store and try again or restart Spool."),
+                {}, QStringLiteral("retry")));
         else
             issues.append(ProviderIssue::make(QStringLiteral("sign_in_required"), QStringLiteral("error"),
                 tr("Sign in again to keep watching."), {}, QStringLiteral("signIn")));
@@ -3282,6 +3310,20 @@ void ProviderRegistry::retryAccount(const QString& accountId)
     if (m_operationFailures.remove(accountId))
         emit accountsChanged();
     const ProviderModule *owner = module(entry->module);
+    if (owner && !owner->native && m_unavailableConfigurations.contains(accountId)) {
+        Async::runScoped(
+            this, withConfigurations({ *entry }),
+            [this, accountId](std::vector<ProviderAccount> loaded) {
+                auto *current = account(accountId);
+                if (!current || loaded.empty() || removingAccount(accountId)
+                    || m_unavailableConfigurations.contains(accountId))
+                    return;
+                current->configuration = std::move(loaded.front().configuration);
+                retryAccount(accountId);
+            },
+            [](const std::exception_ptr&) {}, "retry saved sign-in");
+        return;
+    }
     if (owner && owner->failed) {
         restartModule(entry->module, true);
         return;
@@ -3330,6 +3372,7 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
             origins.cbegin(), origins.cend(), [](const QUrl& origin) { return grantedDomain(origin).isEmpty(); });
         setupContext = { { QStringLiteral("accountId"), accountId }, { QStringLiteral("purpose"), purpose },
             { QStringLiteral("serverId"), existingAccount->group },
+            { QStringLiteral("changeAddress"), sourcePhase(*existingAccount) == AccountPhase::Failed },
             { QStringLiteral("serverName"), existingAccount->detail },
             { QStringLiteral("serverOrigin"), server == origins.cend() ? QString() : server->toString() } };
         setupConfiguration = { { QStringLiteral("setupContext"), setupContext },
@@ -3362,11 +3405,16 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
     }
     const QString draftId = QStringLiteral("setup-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
     QList<QUrl> origins;
-    for (const QString& origin : owner->manifest.origins)
-        origins.append(QUrl(origin));
+    // A login draft needs fresh approval for plain HTTP, even when the
+    // installed package or a saved account already has that permission.
+    for (const QString& origin : owner->manifest.origins) {
+        const QUrl url(origin);
+        if (url.scheme() != QStringLiteral("http"))
+            origins.append(url);
+    }
     if (existingAccount) {
         for (const QUrl& origin : existingAccount->origins) {
-            if (!origins.contains(origin))
+            if (origin.scheme() != QStringLiteral("http") && !origins.contains(origin))
                 origins.append(origin);
         }
     }
@@ -3418,16 +3466,30 @@ QCoro::Task<void> ProviderRegistry::allowSetupOrigin(QString draftId, QUrl url)
     cancelNetworkConsent(draftId);
     const quint64 generation = running->generation;
     const quint64 revision = running->networkRevision;
-    ScriptRuntime *runtime = m_modules.value(running->module).runtime;
+    QPointer<ProviderRegistry> guard(this);
+    const auto current = [&] {
+        return guard && m_running.value(draftId).generation == generation
+            && m_running.value(draftId).networkRevision == revision;
+    };
+    if (origin.scheme() == QStringLiteral("http")) {
+        auto location = HomeNetwork::locate(origin, HomeNetwork::Purpose::SignIn);
+        const auto place = co_await qCoro(location).result();
+        if (!current())
+            throw std::runtime_error("source_changed");
+        if (place != HomeNetwork::Place::Home
+            && !co_await requestNetworkConsent(draftId, {}, QStringLiteral("signIn"), origin))
+            throw std::runtime_error("origin_denied");
+        if (!current())
+            throw std::runtime_error("source_changed");
+    }
+    ScriptRuntime *runtime = m_modules.value(m_running.value(draftId).module).runtime;
     if (!runtime)
         throw std::runtime_error("source_unavailable");
     // Keep provider-private link/member/session state in the same draft closure.
     // The grant remains unusable until this context survives the worker round trip.
     auto approval = std::make_shared<std::atomic_bool>(false);
-    QPointer<ProviderRegistry> guard(this);
     co_await runtime->grantOrigins(draftId, { origin }, approval);
-    if (!guard || m_running.value(draftId).generation != generation
-        || m_running.value(draftId).networkRevision != revision)
+    if (!current())
         throw std::runtime_error("source_changed");
     approval->store(true);
     if (!m_running[draftId].origins.contains(origin))
@@ -3698,6 +3760,20 @@ QString ProviderRegistry::admit(const Running& draft, const QVariantMap& result,
     candidate.origins = draft.origins;
     for (const QString& origin : m_modules[moduleId].manifest.origins)
         candidate.origins.removeAll(QUrl(origin));
+    auto selected = serverOrigins(candidate.configuration);
+    if (!selected.isEmpty() && candidate.origins.contains(selected.first())) {
+        selected.removeIf([&](const QUrl& origin) { return !candidate.origins.contains(origin); });
+        if (context.value(QStringLiteral("purpose")).toString() == QStringLiteral("reconnect")) {
+            auto previous = serverOrigins(existing->configuration);
+            if (previous.isEmpty())
+                previous.append(context.value(QStringLiteral("serverOrigin")).toUrl());
+            for (const auto& origin : existing->origins) {
+                if (!previous.contains(origin) && !selected.contains(origin))
+                    selected.append(origin);
+            }
+        }
+        candidate.origins = std::move(selected);
+    }
     const QString id = candidate.id;
     if (removingAccount(id))
         return {};
@@ -4052,7 +4128,7 @@ bool ProviderRegistry::setStartupChoice(const QString& accountId, const QString&
 {
     const ProviderAccount *entry = account(accountId);
     // Only the authorized, active viewer can become the one opened unasked.
-    if (!entry || (mode != QStringLiteral("ask") && mode != QStringLiteral("always"))
+    if (!entry || (mode != QStringLiteral("ask") && mode != QStringLiteral("always") && mode != QStringLiteral("last"))
         || (mode == QStringLiteral("always")
             && (!entry->enabled || !m_running.value(accountId).provider || m_expired.contains(accountId)
                 || m_removingAccounts.contains(accountId))))
@@ -4060,7 +4136,10 @@ bool ProviderRegistry::setStartupChoice(const QString& accountId, const QString&
     QVariantMap choice { { QStringLiteral("mode"), mode } };
     if (mode == QStringLiteral("always"))
         choice.insert(QStringLiteral("account"), accountId);
-    m_startupChoices.insert(profileSet(*entry), choice);
+    if (mode == QStringLiteral("last"))
+        m_startupChoices.remove(profileSet(*entry));
+    else
+        m_startupChoices.insert(profileSet(*entry), choice);
     m_onboarding.remove(accountId);
     persist();
     emit accountsChanged();
