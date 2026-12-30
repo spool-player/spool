@@ -238,6 +238,31 @@ public:
         reloadPagedList(false);
         return paged.get();
     }
+    // Every film a search finds, from servers that answer when told to:
+    // answerSearch() is all there is so far.
+    Q_INVOKABLE QObject *prepareSearch(QObject *window, QObject *settings)
+    {
+        paged = std::make_unique<Spool::BrowseSessionController>(&ledger, nullptr);
+        openSearch();
+        exposeBrowse(paged.get(), window, settings);
+        return paged.get();
+    }
+    Q_INVOKABLE void openSearch()
+    {
+        paged->enterSearch(&searchSource, QStringLiteral("film"), QStringLiteral("movies"), QStringLiteral("Movies"));
+    }
+    Q_INVOKABLE void answerSearch(const QStringList& ids)
+    {
+        Spool::SearchSource::Results results;
+        results.answered = results.partial = true;
+        for (const QString& id : ids) {
+            Spool::MovieItem item;
+            item.id = item.title = id;
+            item.itemType = QStringLiteral("Movie");
+            results.value.push_back(item);
+        }
+        searchSource.update(results);
+    }
     // Another list, whose first page may still be known.
     Q_INVOKABLE void openPagedList(const QString& id, int rows, bool known)
     {
@@ -379,6 +404,27 @@ signals:
     void requestsChanged();
 
 public:
+    struct LateSearch final : Spool::SearchSource {
+        bool signedIn() const override
+        {
+            return true;
+        }
+        QCoro::Task<std::vector<Spool::MovieItem>> searchItems(QString, int) override
+        {
+            co_return {};
+        }
+        QCoro::Task<std::vector<Spool::MovieItem>> fetchSearchSuggestions(int) override
+        {
+            co_return {};
+        }
+        QCoro::Task<void> searchProgressively(QString, int, SearchUpdate next, bool, QString) override
+        {
+            update = std::move(next);
+            co_return;
+        }
+        SearchUpdate update;
+    };
+
     void exposeBrowse(Spool::BrowseSessionController *browse, QObject *window, QObject *settings)
     {
         QQmlEngine::setObjectOwnership(browse, QQmlEngine::CppOwnership);
@@ -393,6 +439,7 @@ public:
 
     Spool::LibraryListModel libraries;
     Spool::ItemStateLedger ledger;
+    LateSearch searchSource;
     std::unique_ptr<Spool::BrowseSessionController> dense;
     QQmlEngine *engine = nullptr;
     QStringList requestedItems;

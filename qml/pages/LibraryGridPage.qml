@@ -8,6 +8,7 @@ import "../primitives/ItemTypes.js" as ItemTypes
 import "LibraryNavigation.js" as LibraryNavigation
 import "LibraryFilters.js" as LibraryFilters
 import "../shell/ItemActivation.js" as ItemActivation
+import "../shell/RoutePolicy.js" as RoutePolicy
 
 FocusScope {
     id: root
@@ -148,6 +149,7 @@ FocusScope {
         // that is being made has its row from the route.
         if (made) {
             savedIndex = 0
+            returnId = ""
             awaitingRow = scrolledAway = false
             Qt.callLater(grid.restoreIndex)
         }
@@ -177,6 +179,9 @@ FocusScope {
     // A finger or the wheel has left the selected row behind: savedIndex is
     // the first row in view instead.
     property bool scrolledAway: false
+    // The card a search was left on. A server that answers late can put others
+    // before it, so it is found again until the viewer moves.
+    property string returnId: ""
     readonly property int placeIndex: awaitingRow || scrolledAway ? savedIndex : Math.max(0, grid.currentIndex)
     property bool navigationFocusVisible: true
     property bool pointerNavigationPending: false
@@ -186,6 +191,8 @@ FocusScope {
                                    })
     Component.onCompleted: {
         made = true
+        if (search && shell)
+            returnId = String(shell.routeArgs.rowKey || "")
         syncStableGridHeight()
         if (activeFocus)
             InputKeys.focus(showingLoadError ? loadErrorPlaceholder.actionButton : grid)
@@ -305,21 +312,38 @@ FocusScope {
 
     function rememberPlace() {
         followPointer()
+        returnId = search && placeIndex < grid.count ? RoutePolicy.itemIdFor(Browse.items.get(placeIndex)) : ""
         Router.checkpoint(Object.assign({
-                                            focusIndex: placeIndex
+                                            focusIndex: placeIndex,
+                                            rowKey: returnId
                                         }, App.browsePlace()))
     }
 
     // The listing this route was left on has replaced a later one: go to the
     // row it was left at, now or once its rows arrive.
-    function returnToPlace(index) {
+    function returnToPlace(index, id) {
         savedIndex = Math.max(0, index)
+        returnId = search ? String(id || "") : ""
         scrolledAway = false
         gridReveal.reset()
         grid.restoreIndex()
     }
 
+    Connections {
+        target: root.search
+        function onResultsChanged() {
+            const row = root.returnId.length > 0 ? RoutePolicy.modelIndexForItemId(Browse.items, root.returnId,
+                                                                                   root.savedIndex) : -1
+            if (row < 0 || row === grid.currentIndex)
+                return
+            root.savedIndex = row
+            root.scrolledAway = false
+            grid.restoreIndex()
+        }
+    }
+
     function stopAwaitingRow() {
+        returnId = ""
         if (!awaitingRow)
             return
         awaitingRow = false

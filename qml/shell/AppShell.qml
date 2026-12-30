@@ -950,7 +950,7 @@ KeyRouter {
     function showGridPlace() {
         const page = routeStack.activeItem
         if (page && page.returnToPlace)
-            page.returnToPlace(Number(routeArgs.focusIndex || 0))
+            page.returnToPlace(Number(routeArgs.focusIndex || 0), routeArgs.rowKey)
     }
 
     function popRoute(fallback) {

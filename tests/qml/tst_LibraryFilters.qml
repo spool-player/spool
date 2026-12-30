@@ -356,6 +356,89 @@ TestCase {
         tryCompare(grid, "currentIndex", 130)
     }
 
+    function openSearch(routeArgs) {
+        ArtworkFixture.install("App", app)
+        ArtworkFixture.install("Router", router)
+        ArtworkFixture.prepareSearch(nativeWindow, settings)
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        const page = createTemporaryObject(component, testCase, {
+                                               width: testCase.width,
+                                               height: testCase.height,
+                                               shell: {
+                                                   route: "libraryGrid",
+                                                   routeArgs: routeArgs || {}
+                                               }
+                                           })
+        verify(page)
+        page.forceActiveFocus()
+        return page
+    }
+    readonly property var firstAnswer: ["f0", "f1", "f2", "f3", "f4", "f5"]
+    readonly property var allAnswers: ["g0", "f0", "g1", "f1", "f2", "g2", "f3", "f4", "f5"]
+
+    function test_aLateServerLeavesTheCardOfASearch_data() {
+        return [
+                    {
+                        tag: "while its page is open",
+                        expected: 6
+                    },
+                    {
+                        tag: "searched again on return",
+                        again: true,
+                        expected: 6
+                    },
+                    {
+                        tag: "on a page made anew",
+                        again: true,
+                        rebuilt: true,
+                        expected: 6
+                    },
+                    {
+                        tag: "unless the viewer moved on",
+                        moved: true,
+                        expected: 4
+                    },
+                    {
+                        tag: "from the first answer to the last",
+                        again: true,
+                        last: ["f3"],
+                        expected: 0
+                    }
+                ]
+    }
+    function test_aLateServerLeavesTheCardOfASearch(data) {
+        let page = openSearch()
+        let grid = findChild(page, "libraryResultsGrid")
+        ArtworkFixture.answerSearch(firstAnswer)
+        tryCompare(grid, "count", 6)
+        grid.currentIndex = 3
+        page.rememberPlace()
+        const place = router.kept
+        if (data.again) {
+            if (data.rebuilt) {
+                page.destroy()
+                wait(0)
+                page = openSearch(place)
+                grid = findChild(page, "libraryResultsGrid")
+            } else {
+                ArtworkFixture.openSearch()
+                page.returnToPlace(place.focusIndex, place.rowKey)
+            }
+            ArtworkFixture.answerSearch(["f0", "f1", "f2", "f4", "f5"])
+            wait(50)
+        }
+        if (data.moved) {
+            page.routeKey(Qt.Key_Right, "press", false)
+            page.routeKey(Qt.Key_Right, "release", false)
+            tryCompare(grid, "currentIndex", 4)
+        }
+        ArtworkFixture.answerSearch(data.last || allAnswers)
+        wait(50)
+        tryCompare(grid, "currentIndex", data.expected)
+        page.rememberPlace()
+        compare(router.kept.focusIndex, data.expected)
+    }
+
     function test_aNewPageStartsAtItsRoutesRow() {
         ArtworkFixture.install("App", app)
         ArtworkFixture.install("Router", router)
