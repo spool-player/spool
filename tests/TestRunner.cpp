@@ -1,5 +1,6 @@
 #include "CrashReport.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 #if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
 #include "common/DriveTask.h"
 #include "common/OpenSslProviderPin.h"
@@ -397,8 +398,9 @@ int fixture(const QString& name, int argc, char **argv)
         std::cout << qgetenv("XDG_DATA_HOME").constData() << '\n';
     QThread::msleep(120);
     if (name == QStringLiteral("fixture-fail")) {
-        std::cerr << "fixture-fail: deliberate failure\n";
-        return 1;
+        // Model a teardown crash if require runs exit handlers.
+        std::atexit([] { std::abort(); });
+        SpoolTests::require(false, "deliberate failure");
     }
     if (name == QStringLiteral("fixture-skip"))
         return skipExitCode;
@@ -416,6 +418,7 @@ bool save(const QString& path, const QJsonObject& state)
     return file.write(bytes) == bytes.size() && file.commit();
 }
 
+std::optional<QTemporaryDir> selectorDataHome;
 QString receiptPath;
 QJsonObject receipt;
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
@@ -622,8 +625,7 @@ int runBatch(const char *program, const QString& selectors, const QString& direc
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
         nativeStage("selector-entry");
 #endif
-        std::optional<QTemporaryDir> dataHome;
-        if (!useDataHome(dataHome))
+        if (!useDataHome(selectorDataHome))
             return 2;
         std::string argument0(program);
         // The credentials consumer echoes the launch nonce in its own receipt.
@@ -638,7 +640,7 @@ int runBatch(const char *program, const QString& selectors, const QString& direc
         std::fflush(stderr);
 #endif
         // Without this mark the selector ended the process itself (exit or
-        // a failed requirement) and the atexit handler wrote its receipt.
+        // a failed requirement) and wrote its own failure receipt.
         receipt.insert(QStringLiteral("returned"), true);
         receipt.insert(QStringLiteral("exitCode"), result);
         receipt.insert(QStringLiteral("status"),
@@ -649,6 +651,7 @@ int runBatch(const char *program, const QString& selectors, const QString& direc
         nativeStage("status-assigned");
 #endif
         finishReceipt();
+        selectorDataHome.reset();
     }
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
     SpoolTests::cleanupMobileFixtures();
@@ -992,6 +995,30 @@ int supervise(QCoreApplication& app)
 #endif
 } // namespace
 
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+// The sanitizer build links LeakSanitizer through AddressSanitizer.
+extern "C" int __lsan_do_recoverable_leak_check() __attribute__((weak));
+#endif
+
+[[noreturn]] void SpoolTests::failRequirement(const char *message)
+{
+    std::cerr << "spool-test-require: " << message << '\n';
+    finishReceipt();
+#ifdef SPOOL_MOBILE_TEST_BUNDLE
+    cleanupMobileFixtures();
+#endif
+    selectorDataHome.reset();
+    std::cout.flush();
+    std::cerr.flush();
+    std::fflush(nullptr);
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    if (__lsan_do_recoverable_leak_check)
+        __lsan_do_recoverable_leak_check();
+#endif
+    // Database and pool threads can still be using Qt during static destruction.
+    std::_Exit(EXIT_FAILURE);
+}
+
 static int runTests(int argc, char **argv)
 {
 #if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
@@ -1107,9 +1134,7 @@ static int runTests(int argc, char **argv)
         return supervise(app);
 #endif
     }
-    // Direct selectors can call std::exit(), which skips automatic destructors.
-    static std::optional<QTemporaryDir> dataHome;
-    if (!useDataHome(dataHome))
+    if (!useDataHome(selectorDataHome))
         return 2;
     if (selectorIndex >= argc)
         return 2;
