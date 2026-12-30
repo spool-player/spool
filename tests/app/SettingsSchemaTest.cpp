@@ -436,7 +436,12 @@ void syncPolicyRejectsUnsafeAndUnsupportedValues()
              QStringLiteral("appearance/uiScalePercent"), QStringLiteral("remote/acceptCommands"),
              QStringLiteral("playback/mpvConfigMode"), QStringLiteral("playback/mpvConfigDirectory"),
              QStringLiteral("appearance/systemFileDialogs"), QStringLiteral("appearance/macOSNavigateMenu"),
-             QStringLiteral("appearance/appleMediaControls"), QStringLiteral("action/accounts") }) {
+             QStringLiteral("appearance/appleMediaControls"), QStringLiteral("action/accounts"),
+             QStringLiteral("settings/audioDelayMs"), QStringLiteral("playback/audioPassthrough"),
+             QStringLiteral("playback/hdrOutput"), QStringLiteral("playback/hdrPeakNits"),
+             QStringLiteral("playback/videoOutput"), QStringLiteral("settings/audioOutputMode"),
+             QStringLiteral("playback/alsaBufferMs"), QStringLiteral("subtitles/hdrBrightnessPercent"),
+             QStringLiteral("downloads/onMobileData") }) {
         const auto& spec = requiredSpec(key);
         require(
             spec.syncPolicy == SettingSyncPolicy::Never && !settingAcceptsRemoteValue(spec, settingDefaultValue(spec)),

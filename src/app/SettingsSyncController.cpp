@@ -255,8 +255,10 @@ bool SettingsSyncController::valueSupported(const QString& key, const QVariant& 
 
 bool SettingsSyncController::retainDocumentKey(const QString& key)
 {
+    // Leave existing output and consent entries untouched on the server.
+    // No local value for these keys can be imported, seeded or repaired.
     if (const auto *spec = findSettingSpec(key))
-        return spec->syncPolicy != SettingSyncPolicy::Never;
+        return spec->syncPolicy != SettingSyncPolicy::Never || deviceOutputOrConsent(key);
     // Unknown future settings survive round trips, but reserved stores are never
     // application settings even when a peer supplies them as document entries.
     for (const auto& prefix :

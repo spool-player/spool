@@ -157,6 +157,27 @@ struct Replica {
     }
 };
 
+void outputStaysLocal()
+{
+    Server server;
+    const auto key = QStringLiteral("settings/audioDelayMs");
+    const auto account = server.add("output", { { "document", document({ { key, entry(250) } }) } });
+    Replica first(server, "first");
+    first.start();
+    first.sync->setSettingsEnabled({ key, "playback/maxStreamingHeight" }, true);
+    first.edit(key, 100);
+    first.edit("playback/maxStreamingHeight", "720");
+    first.cycle();
+    Replica second(server, "second");
+    second.start();
+    second.sync->setSettingsEnabled({ key, "playback/maxStreamingHeight" }, true);
+    second.cycle();
+    require(!first.state(key).value("eligible").toBool() && first.settings->value(key).toInt() == 100
+            && second.settings->value(key).toInt() == 0 && remoteValue(server.stats(account), key).toInt() == 250
+            && second.settings->value("playback/maxStreamingHeight") == "720",
+        "device opt-in shares streaming limits but neither imports nor replaces output calibration");
+}
+
 void bootstrapAndChannels()
 {
     Server server;
@@ -1929,6 +1950,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     syncRecoversWithoutHome();
     refusedSettingsWrite(false);
     refusedSettingsWrite(true);
+    outputStaysLocal();
     bootstrapAndChannels();
     provisionalAndReadbackRaces();
     weakConvergenceAndCas();

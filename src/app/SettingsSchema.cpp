@@ -404,29 +404,25 @@ namespace {
             QStringLiteral("artwork/downloads"), QStringLiteral("playback/maxStreamingHeight"),
             QStringLiteral("playback/manualStreamingBitrate"), QStringLiteral("playback/maxStreamingBitrateMbps"),
             QStringLiteral("playback/unlimitedLocalBitrate"), QStringLiteral("artwork/jpegQuality"),
-            QStringLiteral("settings/audioDelayMs"), QStringLiteral("playback/showVolumeSlider"),
-            QStringLiteral("playback/controlFadeDelaySeconds"), QStringLiteral("playback/seekPreviews"),
-            QStringLiteral("playback/accurateTrickplay"), QStringLiteral("playback/trickplayPreviewScalePercent"),
-            QStringLiteral("playback/videoOutput"), QStringLiteral("playback/softwareRenderer"),
+            QStringLiteral("playback/showVolumeSlider"), QStringLiteral("playback/controlFadeDelaySeconds"),
+            QStringLiteral("playback/seekPreviews"), QStringLiteral("playback/accurateTrickplay"),
+            QStringLiteral("playback/trickplayPreviewScalePercent"),
+
             QStringLiteral("playback/hardwareDecoding"), QStringLiteral("playback/renderQuality"),
-            QStringLiteral("playback/autoAdjustQuality"), QStringLiteral("playback/graphicsApi"),
-            QStringLiteral("playback/hdrOutput"), QStringLiteral("playback/hdrPeakNits"),
-            QStringLiteral("settings/audioOutputMode"), QStringLiteral("playback/alsaBufferMs"),
+            QStringLiteral("playback/autoAdjustQuality"),
+
             QStringLiteral("playback/forwardCacheSizeMiB"), QStringLiteral("playback/threadedStreaming"),
             QStringLiteral("playback/maxStreamingThreads"), QStringLiteral("playback/forceStreamingThreads"),
-            QStringLiteral("subtitles/hdrBrightnessPercent"), QStringLiteral("input/redButton"),
-            QStringLiteral("input/greenButton"), QStringLiteral("input/yellowButton"),
-            QStringLiteral("input/blueButton"), QStringLiteral("updates/automatic"),
-            QStringLiteral("providers/updates"), QStringLiteral("shell/diagnostics"),
-            QStringLiteral("settings/toneMappingVisualization"), QStringLiteral("shell/latencyGuard"),
-            QStringLiteral("shell/latencyOverlay"), QStringLiteral("theme/antialiasedText"),
-            QStringLiteral("theme/renderMode"), QStringLiteral("playback/streamingExplore"),
-            QStringLiteral("playback/manualStreamingMemory"), QStringLiteral("playback/streamingHttpVersion"),
-            QStringLiteral("playback/streamingReceiveWindowMode"),
-            QStringLiteral("playback/maxExtraStreamingMemoryMiB"),
-            // Tied to this device's receiver and storage, but kept with it in sync.
-            QStringLiteral("playback/audioPassthrough"), QStringLiteral("downloads/enabled"),
-            QStringLiteral("downloads/onMobileData"), QStringLiteral("subtitles/releaseBitmapMemory") };
+            QStringLiteral("input/redButton"), QStringLiteral("input/greenButton"),
+            QStringLiteral("input/yellowButton"), QStringLiteral("input/blueButton"),
+            QStringLiteral("updates/automatic"), QStringLiteral("providers/updates"),
+            QStringLiteral("shell/diagnostics"), QStringLiteral("settings/toneMappingVisualization"),
+            QStringLiteral("shell/latencyGuard"), QStringLiteral("shell/latencyOverlay"),
+            QStringLiteral("theme/antialiasedText"), QStringLiteral("theme/renderMode"),
+            QStringLiteral("playback/streamingExplore"), QStringLiteral("playback/manualStreamingMemory"),
+            QStringLiteral("playback/streamingHttpVersion"), QStringLiteral("playback/streamingReceiveWindowMode"),
+            QStringLiteral("playback/maxExtraStreamingMemoryMiB"), QStringLiteral("downloads/enabled"),
+            QStringLiteral("subtitles/releaseBitmapMemory") };
         return keys;
     }
 
@@ -955,7 +951,7 @@ const QVector<SettingSpec>& settingSpecs()
                 spec.syncPolicy = SettingSyncPolicy::PortableDefault;
             else if (deviceSyncKey(key))
                 spec.syncPolicy = SettingSyncPolicy::DeviceOptIn;
-            else if (spec.persisted && !localSyncKeys().contains(key))
+            else if (spec.persisted && !localSyncKeys().contains(key) && !deviceOutputOrConsent(key))
                 qWarning("Setting %s has no sync class; it stays on this device", spec.key);
             switch (spec.target) {
             case SettingTarget::AudioLanguage:
@@ -1147,6 +1143,17 @@ SettingSyncClassReport settingSyncClassReport()
         }
     }
     return report;
+}
+
+bool deviceOutputOrConsent(const QString& key)
+{
+    static const QStringList keys { QStringLiteral("settings/audioDelayMs"), QStringLiteral("playback/videoOutput"),
+        QStringLiteral("playback/softwareRenderer"), QStringLiteral("playback/graphicsApi"),
+        QStringLiteral("playback/hdrOutput"), QStringLiteral("playback/hdrPeakNits"),
+        QStringLiteral("settings/audioOutputMode"), QStringLiteral("playback/alsaBufferMs"),
+        QStringLiteral("subtitles/hdrBrightnessPercent"), QStringLiteral("playback/audioPassthrough"),
+        QStringLiteral("downloads/onMobileData") };
+    return keys.contains(key);
 }
 
 SettingSyncPolicy settingSyncPolicy(const SettingSpec& spec, const QVariant& value)
