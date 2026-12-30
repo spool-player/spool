@@ -1761,11 +1761,12 @@ export function createSource(config, sourceHost) {
         folder("full");
         const QString full = beginDocument("resume-full");
         const QString behind = beginDocument("queue-document-behind");
-        ended(full);
+        waitUntil([&] { return stateOf(full) == "paused"; }, "the full document store pauses the transfer");
         require(downloads->statusFor(full).value("error").toString().contains("Not enough space")
                 && stateOf(behind) == "paused" && requests["/queue-document-behind.mp4"].isEmpty(),
             "a full document store pauses queued work and explains the lack of space");
         downloads->cancel(idFor(busy));
+        downloads->cancel(idFor(full));
         downloads->cancel(idFor(behind));
         downloads->clearFinished();
         queueRequests.clear();
