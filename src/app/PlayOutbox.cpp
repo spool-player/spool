@@ -135,6 +135,7 @@ PlayOutbox::PlayOutbox(
 void PlayOutbox::begin(const QStringList& itemIds)
 {
     m_before.clear();
+    m_retryOpeningReadAt = m_now() + kRetryAfterFailureMs;
     if (itemIds.isEmpty() || m_sources->offline())
         return;
     Async::runScoped(
@@ -947,7 +948,10 @@ QCoro::Task<PlaybackPlace> PlayOutbox::lookElsewhere(PastPlay play, QString orig
 {
     if (origin.isEmpty())
         co_return co_await checkPlace(std::move(play), false, true);
-    if (m_sources->offline() || !m_sources->accountReachable(m_sources->ownerOf(origin)))
+    // A quick pause and Play must not repeat the opening read while it
+    // is still pending or its source has just failed to answer.
+    const bool unanswered = !m_before.contains(origin) && m_now() < m_retryOpeningReadAt;
+    if (unanswered || m_sources->offline() || !m_sources->accountReachable(m_sources->ownerOf(origin)))
         throw std::runtime_error("source_unavailable");
     play.itemId = origin;
     const auto entry = entryOf(origin);

@@ -120,6 +120,7 @@ private:
     UserItemStateController *m_itemState;
     // Before the download that plays, by item.
     QHash<QString, PastPlay::Known> m_before;
+    qint64 m_retryOpeningReadAt = 0;
     // Oldest first within an account, refused lookups moved to the back.
     std::vector<Entry> m_entries;
     // The same as this window last read or saved them. Another window's plays
