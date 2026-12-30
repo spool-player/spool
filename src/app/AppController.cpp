@@ -62,6 +62,8 @@ namespace {
 
     constexpr int kLibraryPageSize = 100;
     constexpr int kQueueRows = 5000;
+    // How far a song is looked for in a list that does not say how long it is.
+    constexpr int kSongSearchPages = 200;
     // A group's echoed queue must fit the bridge's 5000 nodes and 256 KiB,
     // with an item ID and queue entry ID per row plus the event envelope.
     constexpr int kGroupRows = 1000;
@@ -1497,6 +1499,9 @@ QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneratio
     // A song can stand further down than the queue is long. Then only the last rows before it stay.
     int dropped = 0;
     int emptyPages = 0;
+    QSet<QString> passed; // songs before the one looked for
+    int searched = 0;
+    int total = 0;
     bool failed = false;
     while (!pages.track.isEmpty() || pages.offset - dropped < limit) {
         if (pages.cursor) {
@@ -1533,11 +1538,21 @@ QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneratio
         if (!page.items.empty())
             emptyPages = 0;
         pages.offset += int(page.items.size());
+        // A source that does not know the length says there is one more.
+        if (page.totalRecordCount != pages.offset + 1)
+            total = page.totalRecordCount;
         if (!pages.track.isEmpty()) {
             const auto track = std::find_if(page.items.begin(), page.items.end(),
                 [&pages](const MovieItem& item) { return item.id == pages.track; });
-            earlier.insert(earlier.end(), page.items.begin(), track);
             const bool found = track != page.items.end();
+            const auto known = passed.size();
+            for (const auto& item : page.items)
+                passed.insert(item.id);
+            if (!found
+                && (++searched >= kSongSearchPages || (total > 0 && pages.offset >= total)
+                    || (!page.items.empty() && passed.size() == known)))
+                break;
+            earlier.insert(earlier.end(), page.items.begin(), track);
             if (int(earlier.size()) >= limit || (found && dropped > 0)) {
                 const int over = std::max(0, int(earlier.size()) - limit / 2);
                 earlier.erase(earlier.begin(), earlier.begin() + over);

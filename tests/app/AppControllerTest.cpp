@@ -152,6 +152,7 @@ export function createSource(configuration, sourceHost) {
     let offline = false;
     let listing = 'full';
     let missingPage = false;
+    let lost = '';
     let expired = false;
     let reads = 0;
     let away = false;
@@ -186,6 +187,9 @@ export function createSource(configuration, sourceHost) {
             });
         },
         setMissingPage(args) { missingPage = args.enabled; return {}; },
+        // A list that never gets to the song it is asked for: it starts over
+        // on every page, goes on past its own total or has no end at all.
+        setLost(args) { lost = args.how; return {}; },
         browse(args) {
             const start = Number(args.offset || args.cursor || 0);
             parents.push(args.parentType || "");
@@ -193,6 +197,12 @@ export function createSource(configuration, sourceHost) {
                 return {items: ['m0', 'm1', 'm0'].map(id => ({id, title: id, type: 'Audio', entryId: id})), exhausted: true};
             browses.push(start);
             if (offline) throw new Error('offline');
+            if (lost && args.parentId === 'album') {
+                const row = lost === 'repeats' ? 0 : start;
+                const rows = Array.from({length: 100}, (_, i) => ({id: 'x' + (row + i), title: 'Song', type: 'Audio'}));
+                const page = {items: rows, exhausted: start >= 60000, cursor: String(start + 100)};
+                return lost === 'past' ? Object.assign(page, {total: 1000}) : page;
+            }
             const all = Object.values(items).filter(item => item.type !== 'TvChannel');
             if (missingPage) return asAsked('browse', () => ({items: [], total: all.length, exhausted: true}));
             const end = start + Number(args.limit || 100);
@@ -3474,6 +3484,31 @@ void songBeyondTheLimit()
         "the songs around it join the queue");
 }
 
+// The album does not hold the song it is said to be on.
+void songThatIsNotThere()
+{
+    for (const auto& [how, most] : { std::pair("repeats", 2), std::pair("past", 10), std::pair("endless", 200) }) {
+        Fixture f;
+        f.set("m1", { { "type", "Audio" }, { "albumId", "album" } });
+        QCoro::waitFor(f.hub->call(f.account, "setLost", { { "how", how } }));
+        MovieGridModel shelf(f.ledger);
+        shelf.setMovies(QCoro::waitFor(f.hub->fetchItemsByIds({ f.scoped("m1") })));
+        f.app->playFromModel(&shelf, 0);
+        waitUntil([&] { return f.browses() > 0; }, "the album of the song is read");
+        qsizetype asked = 0;
+        waitUntil(
+            [&] {
+                const auto before = std::exchange(asked, f.browses());
+                SpoolTests::waitForEvent([] { return false; }, 500);
+                return f.browses() == before;
+            },
+            "the search ends");
+        std::cout << "pages read for a song that is not there (" << how << "): " << asked << "\n";
+        require(asked <= most, "a song that is not there is not looked for without end");
+        require(f.queue() == QStringList { "m1" }, "and plays alone");
+    }
+}
+
 void queueingSaysSo()
 {
     Fixture f;
@@ -3673,6 +3708,7 @@ void appBrowseAndQueue(QGuiApplication&)
     longGroupPlaylist();
     lateAlbumTrack();
     songBeyondTheLimit();
+    songThatIsNotThere();
     queueingSaysSo();
     queueHasRoomFor(false);
     queueHasRoomFor(true);
