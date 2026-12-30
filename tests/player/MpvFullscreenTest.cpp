@@ -18,6 +18,8 @@
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
+#include <tuple>
 #include <vector>
 
 #ifdef Q_OS_MACOS
@@ -89,6 +91,17 @@ public:
     {
         for (id observer : m_observers)
             [NSNotificationCenter.defaultCenter removeObserver:observer];
+    }
+
+    int steps() const
+    {
+        return m_notifications[0] + m_notifications[1] + m_notifications[2] + m_notifications[3];
+    }
+
+    bool settled(bool entering) const
+    {
+        return m_notifications[0] == m_notifications[1] && m_notifications[2] == m_notifications[3]
+            && bool(m_native.styleMask & NSWindowStyleMaskFullScreen) == entering;
     }
 
     void log(const char *event, int direction) const
@@ -191,12 +204,65 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
     NativeFullscreenReceipt nativeReceipt(window);
 #endif
 
+    // A software renderer can present several old-size frames during one
+    // AppKit animation. Give each new frame or native step time to finish,
+    // but bound even a window that keeps drawing at the wrong size.
+    const auto waitForWindow = [&](bool entering, std::optional<int> previousSwaps = {}) {
+        const int fullscreenWidth = window.screen()->size().width();
+        const auto progress = [&] {
+            int steps = 0;
+#ifdef Q_OS_MACOS
+            steps = nativeReceipt.steps();
+#endif
+            return std::tuple(swaps.load(), window.width(), window.visibility(), steps);
+        };
+        auto last = progress();
+        QElapsedTimer elapsed;
+        elapsed.start();
+        qint64 changedAt = 0;
+        bool complete = false;
+        SpoolTests::waitForCondition(
+            [&] {
+                const auto now = progress();
+                if (now != last) {
+                    last = now;
+                    changedAt = elapsed.elapsed();
+                }
+                complete = window.fullScreen() == entering;
+                if (previousSwaps) {
+                    // Wayland decorations can alter the restored content size.
+                    // Require its configured frame, not a guessed border size.
+                    const bool configured = entering ? window.width() == fullscreenWidth
+                                                     : window.width() > 0 && window.width() < fullscreenWidth;
+                    complete &= configured && swaps.load() > *previousSwaps && swappedWidth.load() == window.width();
+                }
+#ifdef Q_OS_MACOS
+                // A configured frame can arrive before didEnter. Do not start
+                // the opposite transition while this one is still in flight.
+                complete &= nativeReceipt.settled(entering);
+#endif
+                return complete || elapsed.elapsed() - changedAt >= 10'000;
+            },
+            60'000);
+        if (!complete) {
+#ifdef Q_OS_MACOS
+            nativeReceipt.log("timeout", entering);
+#endif
+            std::fprintf(stderr,
+                "fullscreen predicate: entering=%d actual_full=%d width=%d full_width=%d swaps=%d previous=%d "
+                "swapped_width=%d exposed=%d visibility=%d elapsed_ms=%lld no_progress_ms=%lld\n",
+                entering, window.fullScreen(), window.width(), fullscreenWidth, swaps.load(),
+                previousSwaps.value_or(-1), swappedWidth.load(), window.isExposed(), int(window.visibility()),
+                static_cast<long long>(elapsed.elapsed()), static_cast<long long>(elapsed.elapsed() - changedAt));
+        }
+        return complete;
+    };
+
     bool responsive = true;
     double previousGuiTurnMs = processFor(100);
     const auto transitions = [&](const char *state) {
         for (int index = 0; index < 6; ++index) {
             const bool entering = !window.fullScreen();
-            const int fullscreenWidth = window.screen()->size().width();
             const int previousSwaps = swaps.load();
             QElapsedTimer timer;
 #ifdef Q_OS_MACOS
@@ -209,21 +275,8 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
 #ifdef Q_OS_MACOS
             nativeReceipt.log("requested", entering);
 #endif
-            const bool presented = waitUntil([&] {
-                // Wayland client decorations can alter the restored content
-                // size. Require its configured frame, not a guessed border size.
-                const bool configured = entering ? window.width() == fullscreenWidth
-                                                 : window.width() > 0 && window.width() < fullscreenWidth;
-                return configured && window.fullScreen() == entering && swaps.load() > previousSwaps
-                    && swappedWidth.load() == window.width();
-            });
-            if (!presented)
-                std::fprintf(stderr,
-                    "fullscreen predicate: entering=%d actual_full=%d width=%d full_width=%d swaps=%d previous=%d "
-                    "swapped_width=%d exposed=%d visibility=%d\n",
-                    entering, window.fullScreen(), window.width(), fullscreenWidth, swaps.load(), previousSwaps,
-                    swappedWidth.load(), window.isExposed(), int(window.visibility()));
-            require(presented, "fullscreen transition presents a frame at the configured size");
+            require(waitForWindow(entering, previousSwaps),
+                "fullscreen transition presents a frame at the configured size");
             const double swapMs = timer.nsecsElapsed() / 1e6;
             const double guiTurnMs = processFor(100);
             // Account for scheduling stalls in the neighboring event-loop turns.
@@ -329,14 +382,14 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
     nativeReceipt.log("binding-request", 1);
 #endif
     press(Qt::Key_F9);
-    require(waitUntil([&] { return window.fullScreen(); }), "custom mpv binding enters native fullscreen");
+    require(waitForWindow(true), "custom mpv binding enters native fullscreen");
     settle(100);
     require(window.fullScreen(), "fullscreen echo does not reverse a custom mpv binding");
 #ifdef Q_OS_MACOS
     nativeReceipt.log("binding-request", 0);
 #endif
     press(Qt::Key_F10);
-    require(waitUntil([&] { return !window.fullScreen(); }), "custom mpv binding leaves native fullscreen");
+    require(waitForWindow(false), "custom mpv binding leaves native fullscreen");
     settle(100);
     require(!window.fullScreen(), "windowed echo does not reverse a custom mpv binding");
 
