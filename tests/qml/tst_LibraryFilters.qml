@@ -232,6 +232,56 @@ TestCase {
                         <= grid.contentY + grid.height + 1, 5000, "the row is on screen")
     }
 
+    function test_placeOfAPointer_data() {
+        return [
+                    {
+                        tag: "a pressed row, opened again",
+                        press: 130,
+                        inPlace: false
+                    },
+                    {
+                        tag: "a pressed row, refreshed in place",
+                        press: 130,
+                        inPlace: true
+                    },
+                    {
+                        tag: "scrolled to, opened again",
+                        press: -1,
+                        inPlace: false
+                    },
+                    {
+                        tag: "scrolled to, refreshed in place",
+                        press: -1,
+                        inPlace: true
+                    }
+                ]
+    }
+    function test_placeOfAPointer(data) {
+        const page = openPagedList(180, 130)
+        const grid = findChild(page, "libraryResultsGrid")
+        grid.currentIndex = 0
+        verify(waitForPolish(grid.Window.window))
+        page.beginPointerNavigation(null)
+        grid.positionViewAtIndex(130, GridView.Center)
+        verify(waitForPolish(grid.Window.window))
+        const contentY = grid.contentY
+        const place = data.press >= 0 ? data.press : grid.topLeftVisibleIndex()
+        verify(place > 60)
+        if (data.press >= 0)
+            page.openDetailsAt(data.press)
+        fuzzyCompare(grid.contentY, contentY, 1, "pressing a card moves nothing")
+        page.rememberPlace()
+        compare(router.kept.focusIndex, place)
+
+        ArtworkFixture.reloadPagedList(data.inPlace)
+        answerPage()
+        while (grid.count <= place)
+            answerPage("the list is read on to the row")
+        tryCompare(grid, "currentIndex", place)
+        tryVerify(() => grid.currentItem && grid.currentItem.y >= grid.contentY && grid.currentItem.y
+                        + grid.currentItem.height <= grid.contentY + grid.height + 1, 5000, "the row is on screen")
+    }
+
     function test_returnStopsWhereTheListEnds() {
         const page = openPagedList(180, 130)
         const grid = findChild(page, "libraryResultsGrid")
@@ -258,7 +308,8 @@ TestCase {
                     },
                     {
                         tag: "by scrolling",
-                        move: page => page.beginPointerNavigation(null)
+                        move: page => page.beginPointerNavigation(null),
+                        seen: true
                     }
                 ]
     }
@@ -272,7 +323,8 @@ TestCase {
         const chosen = grid.currentIndex
         verify(chosen < 50)
         page.rememberPlace()
-        compare(router.kept.focusIndex, chosen)
+        compare(router.kept.focusIndex, data.seen ? grid.topLeftVisibleIndex() : chosen,
+                "a finger has left the selection behind: its place is what is in view")
         while (grid.count < 180) {
             Browse.prefetchNextPage()
             answerPage()
