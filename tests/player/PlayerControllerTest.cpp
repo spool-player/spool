@@ -5820,6 +5820,14 @@ int playerListSpeed(int argc, char **argv)
     player.setPlaybackSpeed(1.25);
     require(play("Audio", 2) == 1.25, "the third track keeps the speed chosen on the second");
     require(play("Audio", 3) == 1.0, "the next album starts at normal speed");
+    media.runtimeTicks = 3 * 3600 * 10'000'000LL;
+    require(play("Audio", 4) == 1.0, "a podcast starts at normal speed");
+    player.setPlaybackSpeed(1.5);
+    media.itemId.chop(1);
+    require(play("Audio", 5) == 1.5, "a podcast opened again keeps its speed");
+    require(play("Audio", 5) == 1.5, "and passes it on to the next one of its list");
+    media.runtimeTicks = 0;
+    require(play("Audio", 6) == 1.0, "another list starts at normal speed");
     player.setPlaybackSpeed(1.5);
     require(play("Movie", 3) == 1.0, "a film never takes the album speed");
     return EXIT_SUCCESS;

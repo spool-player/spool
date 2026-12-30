@@ -3740,6 +3740,20 @@ void appStateRefresh(QGuiApplication&)
         f.app->itemState()->recordPlaybackStopped(rows[0], rows[0].id, 200000000, false, {}, 0);
         require(!f.app->playQueue()->itemAt(0).resumeTicks, "a skip leaves no song position");
     }
+    // Podcasts and mixes that a source calls Audio, one without a length.
+    for (const auto& [runtime, place] : { std::pair { 10800, 6000 }, std::pair { 0, 6000 } }) {
+        Fixture f;
+        f.set("m0",
+            { { "type", "Audio" }, { "runtimeTicks", QString::number(runtime * 10'000'000LL) },
+                { "resumeTicks", QString::number(place * 10'000'000LL) } });
+        const auto rows = f.movies(1);
+        f.app->playItemId(rows[0].id);
+        waitUntil([&] { return !f.busy() && !f.stats().value("starts").toList().isEmpty(); }, "it is played");
+        require(f.stats().value("starts").toStringList() == QStringList { "60000000000" },
+            "a long podcast goes on at its place");
+        f.app->itemState()->recordPlaybackStopped(rows[0], rows[0].id, 61'000'000'000, false, {}, 0);
+        require(f.app->playQueue()->itemAt(0).resumeTicks == 61'000'000'000, "and keeps the one it was left at");
+    }
     keptStateStaysWithItsAccount();
     firstAnswerCountsEverywhere();
     answersCarryLaterChanges();

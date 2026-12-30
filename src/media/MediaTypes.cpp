@@ -1157,6 +1157,13 @@ bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks)
     return resumeTicks < runtimeTicks;
 }
 
+bool keepsPlace(QStringView itemType, qint64 runtimeTicks, qint64 positionTicks)
+{
+    if (itemType != u"Audio")
+        return true;
+    return runtimeTicks > 0 ? runtimeTicks >= 20 * 60 * kTicksPerSecond : positionTicks > 10 * 60 * kTicksPerSecond;
+}
+
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks)
 {
     return isMeaningfulResumePosition(resumeTicks, runtimeTicks) ? resumeTicks : 0;

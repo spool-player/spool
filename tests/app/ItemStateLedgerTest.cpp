@@ -30,11 +30,25 @@ void singleItem()
     ItemStateLedger ledger;
     auto song = movie("track");
     song.itemType = "Audio";
+    song.runtimeTicks = 200 * second;
     song.resumeTicks = 30 * second;
     ledger.overlay(song);
     require(!song.resumeTicks, "an old song position is ignored on read");
     setItemUserState(song, song.id, { .resumeTicks = 60 * second });
     require(!song.resumeTicks, "source events cannot give songs a position");
+    // Podcasts and mixes that a source calls Audio, by length or, without one, by how far they were heard.
+    for (const auto& [runtime, position, kept] : { std::tuple { 1199, 1100, false }, std::tuple { 1200, 60, true },
+             std::tuple { 0, 590, false }, std::tuple { 0, 6000, true } }) {
+        auto spoken = movie("spoken");
+        spoken.itemType = "Audio";
+        spoken.runtimeTicks = runtime * second;
+        spoken.resumeTicks = position * second;
+        ledger.overlay(spoken);
+        require(spoken.resumeTicks == (kept ? position * second : 0), "long spoken audio keeps its place on read");
+        spoken.resumeTicks = 0;
+        setItemUserState(spoken, spoken.id, { .resumeTicks = position * second });
+        require(spoken.resumeTicks == (kept ? position * second : 0), "and takes the place its source tells");
+    }
     MovieItem item = movie("film");
     item.resumeTicks = 60 * second;
     const MovieItem fromSource = item;

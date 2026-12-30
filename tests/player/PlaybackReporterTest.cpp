@@ -562,6 +562,16 @@ void reachedPositions()
     require(reached.size() == 1 && reached.front().first.played && !reached.front().first.positionTicks
             && reached.front().first.deviceAtMs > 0 && reached.front().first.deviceAtMs <= finished,
         "a finished song leaves one dated play and no checkpoint");
+
+    reached.clear();
+    auto podcast = song;
+    podcast.runtimeTicks = 3 * 3600 * second;
+    podcast.startTimeTicks = 6000 * second;
+    reporter.start(podcast, 1, 100, false);
+    reporter.stop(6100 * second, false);
+    source.release(source.calls.size() - 1);
+    require(!reached.empty() && reached.back().first.positionTicks == 6100 * second && !reached.back().first.played,
+        "and leaves its new place like a film");
 }
 
 void retryOrdering()

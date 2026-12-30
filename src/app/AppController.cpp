@@ -49,6 +49,7 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -2439,7 +2440,7 @@ MovieItem AppController::queueItemToPlay()
     MovieItem item = m_playQueue->currentItem();
     if (m_attempt->startTicks) {
         item.resumeTicks = std::max<qint64>(0, *m_attempt->startTicks);
-    } else if (m_attempt->fromStart || item.itemType == u"Audio"
+    } else if (m_attempt->fromStart || !keepsPlace(item.itemType, item.runtimeTicks, item.resumeTicks)
         || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks)) {
         item.resumeTicks = 0;
     }
@@ -2691,7 +2692,9 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 co_return;
             session = std::move(*opened);
         } else {
-            if (resumeQueueItem && playItem.itemType != u"Audio" && m_itemState->awaitsSource(playItem)) {
+            constexpr auto anywhere = std::numeric_limits<qint64>::max();
+            if (resumeQueueItem && keepsPlace(playItem.itemType, playItem.runtimeTicks, anywhere)
+                && m_itemState->awaitsSource(playItem)) {
                 co_await m_itemState->readNow(itemCoveredIds(playItem));
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     co_return;

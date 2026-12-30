@@ -31,6 +31,8 @@ struct PastPlay {
     Known known {};
     // A source that accepted the start may already have counted this play.
     bool startReported = false;
+    // A song has only its play to tell, never a place.
+    bool song = false;
     bool operator==(const PastPlay&) const = default;
 };
 

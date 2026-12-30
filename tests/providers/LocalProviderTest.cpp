@@ -99,6 +99,8 @@ void downloadedLibrary()
             { "episodeNumber", i }, { "album", "Sun" }, { "artist", "Cloud" }, { "albumId", "account:album" } };
         if (i == 4)
             meta.insert("resumeTicks", "900000000");
+        if (i >= 4)
+            meta.insert("runtimeTicks", "2000000000");
         files.append(QVariantMap { { "path", path }, { "downloadId", id }, { "metadata", meta } });
     }
     LocalProvider local("downloads", {}, nullptr, files, fixture.filePath("state"));
@@ -124,6 +126,18 @@ void downloadedLibrary()
     require(!tracks.front().resumeTicks && !QCoro::waitFor(local.fetchItemDetails("5")).resumeTicks
             && QCoro::waitFor(local.fetchResumeItems()).empty(),
         "downloaded songs ignore imported and new positions");
+    files.append(QVariantMap { { "path", fixture.filePath("podcast.mp3") }, { "downloadId", "podcast" },
+        { "metadata",
+            QVariantMap { { "type", "Audio" }, { "title", "Podcast" }, { "runtimeTicks", "108000000000" },
+                { "resumeTicks", "60000000000" } } } });
+    writeMedia(fixture.filePath("podcast.mp3"));
+    LocalProvider spoken("downloads", {}, nullptr, files.mid(files.size() - 1), fixture.filePath("spoken"));
+    spoken.scan();
+    require(QCoro::waitFor(spoken.fetchItemDetails("podcast")).resumeTicks == 60'000'000'000,
+        "a downloaded podcast brings its place");
+    QCoro::waitFor(spoken.setItemPlaybackPosition("podcast", 900000000));
+    require(QCoro::waitFor(spoken.fetchItemDetails("podcast")).resumeTicks == 900000000, "and keeps a new one");
+    files.removeLast();
     const auto seasonPage = QCoro::waitFor(
         local.fetchBrowsePage(BrowseDescriptor::seasonEpisodes(show, seasons.front().id), 1, 1, {}, std::nullopt));
     require(seasonPage.items.size() == 1 && seasonPage.items.front().id == "2", "season page uses episode order");
@@ -723,6 +737,37 @@ SPOOL_TEST_MAIN("local-provider")
             "a search result brings only its folder's songs in numeric filename order");
         QCoro::waitFor(local.setItemPlaybackPosition(song.id, 900000000));
         require(!QCoro::waitFor(local.fetchItemDetails(song.id)).resumeTicks, "folder songs never resume");
+        QCoro::waitFor(local.setItemPlaybackPosition(song.id, 60'000'000'000));
+        require(QCoro::waitFor(local.fetchItemDetails(song.id)).resumeTicks == 60'000'000'000,
+            "a file heard for over an hour keeps its place");
+        local.shutdown();
+        require(QThreadPool::globalInstance()->waitForDone(10000), "the place is saved");
+        Spool::LocalProvider reopened("folder-songs", { music.path() }, nullptr, {}, music.filePath("state"));
+        reopened.scan();
+        require(QCoro::waitFor(reopened.fetchItemDetails(song.id)).resumeTicks == 60'000'000'000,
+            "and still has it after a restart");
+    }
+    {
+        QTemporaryDir music;
+        writeMedia(music.filePath("1 Rain.flac"), "the larger file");
+        for (const auto file : { "1 Rain.mp3", "1 rain.ogg", "2 Rain.mp3" })
+            writeMedia(music.filePath(file));
+        Spool::LocalProvider local("folder-formats", { music.path() }, nullptr, {}, music.filePath("state"));
+        local.scan();
+        auto album = Spool::BrowseDescriptor::folderChildren(QCoro::waitFor(local.searchItems("2 Rain")).at(0).albumId);
+        const auto files = [&] {
+            QStringList names;
+            for (const auto& item : QCoro::waitFor(local.fetchBrowsePage(album, 0, 30, {}, std::nullopt)).items)
+                names.append(QFileInfo(item.path).fileName());
+            names.sort();
+            return names;
+        };
+        require(files() == QStringList { "1 Rain.flac", "1 rain.ogg", "2 Rain.mp3" },
+            "a song in two formats plays once, from the larger file");
+        for (const auto& item : QCoro::waitFor(local.searchItems("1 Rain")))
+            if (item.path.endsWith("mp3"))
+                album.openedFrom = item.id;
+        require(files() == QStringList { "1 Rain.mp3", "1 rain.ogg", "2 Rain.mp3" }, "or from the one that was chosen");
     }
     downloadedOrder();
     homeDoesNotWaitForFolders();

@@ -2281,7 +2281,11 @@ void PlayerController::playSession(
     const bool music = session.itemType == u"Audio" || (!localFiles.isEmpty() && audio);
     const bool wasMusic = m_session.itemType == u"Audio" || (m_localPlaylist && m_mediaKind == u"audio");
     const bool changingBook = (session.itemType == u"AudioBook") != (m_session.itemType == u"AudioBook");
-    const bool newMusicList = music && (!session.listId || session.listId != m_session.listId);
+    // One that keeps its place also keeps its speed when it is opened again.
+    const bool reopened = !session.itemId.isEmpty() && session.itemId == m_session.itemId
+        && keepsPlace(
+            session.itemType, std::max(session.runtimeTicks, m_session.report.runtimeTicks), session.startTimeTicks);
+    const bool newMusicList = music && !reopened && (!session.listId || session.listId != m_session.listId);
     if (!continuing && (music != wasMusic || newMusicList || changingBook)) {
         setPlaybackSpeed(1.0);
         if (generation != m_playGeneration)

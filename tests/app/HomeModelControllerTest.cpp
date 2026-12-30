@@ -676,6 +676,13 @@ void testPlaybackReconciliation()
     song.resumeTicks = 90 * 10'000'000LL;
     home.applyCachedPayload({ { "resumeItems", QJsonArray { metaToJson(song) } } });
     require(!home.resumeItems()->count(), "an old saved song position stays out of Continue Watching");
+    auto podcast = song;
+    podcast.id = "podcast";
+    podcast.runtimeTicks = 3 * 3600 * 10'000'000LL;
+    home.applyCachedPayload({ { "resumeItems", QJsonArray { metaToJson(song), metaToJson(podcast) } } });
+    require(home.resumeItems()->count() == 1 && home.resumeItems()->get(0).id == "podcast",
+        "a long podcast stays in Continue Watching");
+    home.reset();
     auto completed = movie("episode-1", "Episode");
     completed.seriesId = QStringLiteral("series");
     auto successor = completed;

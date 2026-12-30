@@ -89,7 +89,7 @@ void UserItemStateController::recordPlaybackStopped(const MovieItem& item, const
         if (reportId != 0)
             m_unacceptedStops.insert(id, reportId);
     }
-    if (item.itemType == u"Audio")
+    if (!keepsPlace(item.itemType, item.runtimeTicks, positionTicks))
         positionTicks = 0;
     if (item.id == itemId)
         emit playbackStopped(item, positionTicks, watched, successor);

@@ -760,8 +760,9 @@ void LocalProvider::updateGroups()
 
 void LocalProvider::restoreState(MovieItem& item, const QJsonObject& state)
 {
-    item.resumeTicks
-        = item.itemType == u"Audio" ? 0 : state.value(QStringLiteral("resumeTicks")).toString().toLongLong();
+    item.resumeTicks = state.value(QStringLiteral("resumeTicks")).toString().toLongLong();
+    if (!keepsPlace(item.itemType, item.runtimeTicks, item.resumeTicks))
+        item.resumeTicks = 0;
     item.datePlayed = state.value(QStringLiteral("datePlayed")).toString();
     item.played = state.value(QStringLiteral("played")).toBool();
     item.favorite = state.value(QStringLiteral("favorite")).toBool();
@@ -997,8 +998,9 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         item.episodeNumberEnd = meta.value(QStringLiteral("episodeNumberEnd")).toInt();
         item.mediaFileId = meta.value(QStringLiteral("mediaFileId")).toString();
         item.runtimeTicks = meta.value(QStringLiteral("runtimeTicks")).toLongLong();
-        if (item.itemType != u"Audio")
-            item.resumeTicks = meta.value(QStringLiteral("resumeTicks")).toLongLong();
+        item.resumeTicks = meta.value(QStringLiteral("resumeTicks")).toLongLong();
+        if (!keepsPlace(item.itemType, item.runtimeTicks, item.resumeTicks))
+            item.resumeTicks = 0;
         item.album = meta.value(QStringLiteral("album")).toString();
         item.albumArtist = meta.value(QStringLiteral("artist")).toString();
         record.pictureId = meta.value(QStringLiteral("pictureId")).toString();
@@ -1503,9 +1505,9 @@ QCoro::Task<void> LocalProvider::setItemPlayed(QString itemId, bool played, qint
 QCoro::Task<void> LocalProvider::setItemPlaybackPosition(QString itemId, qint64 positionTicks)
 {
     if (Record *entry = record(itemId)) {
-        if (entry->item.itemType == u"Audio")
-            co_return;
         positionTicks = std::max<qint64>(0, positionTicks);
+        if (!keepsPlace(entry->item.itemType, entry->item.runtimeTicks, positionTicks))
+            positionTicks = 0;
         if (positionTicks != entry->item.resumeTicks && positionTicks > 0)
             entry->item.datePlayed = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
         entry->item.resumeTicks = positionTicks;

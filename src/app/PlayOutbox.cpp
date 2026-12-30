@@ -652,7 +652,9 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
     if (play.deviceAtMs > m_wallNow())
         return false;
     // Already played is normal for music. Only a later listen supersedes this one.
-    if (item.itemType == u"Audio") {
+    if (item.itemType == u"Audio"
+        && (play.played
+            || !keepsPlace(item.itemType, std::max(item.runtimeTicks, play.runtimeTicks), play.positionTicks))) {
         const auto last = QDateTime::fromString(item.datePlayed, Qt::ISODateWithMs);
         return play.played
             && (!last.isValid()
