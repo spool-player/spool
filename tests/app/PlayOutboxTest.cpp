@@ -2883,8 +2883,38 @@ void leftOutOfTheAnswer()
     require(server.writes == QStringList { "stop:film" } && server.releases.isEmpty(), "and so does the stop");
 }
 
+void closeRefused(bool heartbeat)
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForStartup();
+    const auto film = openFilm(run, server);
+    auto *reporter = run.player->reporter();
+    reporter->start(film, 1, 100, false);
+    reporter->reportProgress(12 * kSecond, true, 1, 100, false, "pause");
+    waitUntil([&] { return server.items["film"].position == 12 * kSecond && !run.hub->inFlightRequests(); },
+        "the source knows the pause");
+    server.items["film"] = { 45 * kSecond };
+    server.refuses["release"] = 500;
+    if (heartbeat)
+        reporter->reportProgress(12 * kSecond, true, 1, 100, false);
+    else
+        reporter->stop(12 * kSecond, false);
+    waitUntil([&] { return !server.releases.empty() && !run.hub->inFlightRequests(); }, "the close was refused");
+    server.refuses.clear();
+    if (heartbeat)
+        reporter->stop(12 * kSecond, false);
+    waitUntil([&] { return !reporter->holdsStop(film.itemId); }, "the stop settles");
+    require(server.items["film"].position == 45 * kSecond && server.writes.isEmpty()
+            && server.releases == QList<qint64> { 45 * kSecond, 45 * kSecond },
+        "a failed close retries only the close at the other place");
+}
+
 void playOutboxShutdown(QGuiApplication& application)
 {
+    closeRefused(true);
+    closeRefused(false);
     {
         QTemporaryDir directory;
         Server server;

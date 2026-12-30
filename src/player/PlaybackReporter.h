@@ -125,7 +125,7 @@ private:
         // Another play took the place while paused. The local player stays open.
         bool gaveWay = false;
         // The pause whose place another play took.
-        qint64 takenAtMs = 0;
+        qint64 takenAtMs = -1;
         // Its session was closed for that play.
         bool closed = false;
         bool stopPending = false;
@@ -157,6 +157,7 @@ private:
     void finishStop(const ReportPtr& report);
     void noteReached(const ReportPtr& report, qint64 positionTicks, bool tick = false);
     void sayReached(const ReportPtr& report);
+    void yieldStop(const ReportPtr& report);
     void loseStop(const ReportPtr& report);
     void takeReply(const ReportPtr& report, const PlaybackReply& reply);
     bool contextCurrent(const ReportPtr& report) const;
