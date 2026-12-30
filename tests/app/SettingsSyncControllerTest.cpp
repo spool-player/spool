@@ -430,6 +430,28 @@ void competingEdits()
         "matching edits converge without asking");
 }
 
+// A server answers with a copy from two changes ago.
+void olderCopyReturns()
+{
+    Server server;
+    const auto account = server.add("older");
+    Replica replica(server, "older");
+    replica.start();
+    const auto put = [&](const char *value, const char *clock) {
+        auto remote = records(server.stats(account));
+        remote.insert("theme/accent", entry(value, clock));
+        server.configure(account, { { "document", document(remote) } });
+        replica.cycle();
+    };
+    put("2", "1001");
+    put("1", "1002");
+    put("0", "1003");
+    require(replica.settings->value("theme/accent") == "0", "the changes of another device arrive");
+    put("2", "1001");
+    require(replica.settings->value("theme/accent") == "0" && remoteValue(server.stats(account), "theme/accent") == "0",
+        "the last change stays and is written back");
+}
+
 void staleReadBeforeWrite()
 {
     Server server;
@@ -2135,6 +2157,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     editsWhileSourceUnloaded();
     inactiveViewerEdits();
     competingEdits();
+    olderCopyReturns();
     staleReadBeforeWrite();
     weakConvergenceAndCas();
     unsentEditSurvivesSyncPause();

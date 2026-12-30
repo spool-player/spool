@@ -1594,15 +1594,18 @@ void SettingsSyncController::observeDocument(const Entries& observed)
         const bool bootstrap = row.value(QStringLiteral("bootstrap"), true).toBool();
         if (observed.contains(key)) {
             const auto entry = observed.value(key);
-            // A weak replacement can bring back the exact copy we superseded.
+            // A weak replacement can bring back one of the last copies we superseded.
             // A different stamp, even with a lower counter, is a fresh observation.
             const auto previous = m_replica.value(key);
-            if (!previous.clock.isEmpty() && row.value(QStringLiteral("replacedStamp")) == entry.clock + entry.nonce)
+            auto replaced = row.value(QStringLiteral("replacedStamps")).toStringList();
+            if (!previous.clock.isEmpty() && replaced.contains(entry.clock + entry.nonce))
                 continue;
             if (needsChoice(key, row, entry))
                 continue;
-            if (!previous.clock.isEmpty() && Doc::compareStamps(previous, entry) != 0)
-                row.insert(QStringLiteral("replacedStamp"), previous.clock + previous.nonce);
+            if (!previous.clock.isEmpty() && Doc::compareStamps(previous, entry) != 0) {
+                replaced.append(previous.clock + previous.nonce);
+                row.insert(QStringLiteral("replacedStamps"), replaced.last(std::min<qsizetype>(replaced.size(), 4)));
+            }
             m_replica.insert(key, entry);
             row.remove(QStringLiteral("sent"));
         }
