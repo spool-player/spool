@@ -131,6 +131,14 @@ PlaybackSession session(const QString& id = QStringLiteral("movie"))
     return result;
 }
 
+PlaybackSession film()
+{
+    auto result = session();
+    result.itemType = QStringLiteral("Movie");
+    result.runtimeTicks = 3600 * qint64(10'000'000);
+    return result;
+}
+
 void stopWithoutAStart()
 {
     ReportingSource source;

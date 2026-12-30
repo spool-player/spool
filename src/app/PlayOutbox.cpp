@@ -791,11 +791,12 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
     if (!guard || held.empty())
         co_return PlaybackPlace {};
     const auto& item = held.front();
+    // A stop in the credits is a place too. The watched mark follows it.
+    play.played = false;
     // Some sources only keep the stop, others already have our pause.
     // A session at that very place still needs its heartbeat and stop.
     if (newPause
-        || (!play.played && isSamePosition(placeOf(item), play.positionTicks)
-            && (!item.played || play.known.played.value_or(false)))
+        || (isSamePosition(placeOf(item), play.positionTicks) && (!item.played || play.known.played.value_or(true)))
         || leadsOver({ account, play }, item))
         co_return PlaybackPlace { stateOf(item), true };
     // Preserve even a small offset the player would round to the beginning.

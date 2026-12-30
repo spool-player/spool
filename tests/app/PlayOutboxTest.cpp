@@ -2433,6 +2433,87 @@ void retryAfterAnotherPlay()
     waitUntil([&] { return run.waiting().isEmpty(); }, "the superseded stop also leaves the outbox");
 }
 
+PlaybackSession openFilm(const Run& run, const Server& server)
+{
+    PlaybackSession film;
+    film.itemId = run.id("film");
+    film.itemType = "Movie";
+    film.playSessionId = "session";
+    film.runtimeTicks = server.runtime;
+    return film;
+}
+
+// Stopped in the credits, as the player says it.
+void stopWatched(Run& run, const Server& server)
+{
+    const auto id = run.player->reporter()->stop(52 * kSecond, false, 1, true);
+    MovieItem film;
+    film.id = run.id("film");
+    film.itemType = "Movie";
+    film.runtimeTicks = server.runtime;
+    run.app->itemState()->recordPlaybackStopped(film, film.id, 52 * kSecond, true, {}, id);
+}
+
+const QStringList kStoppedAndMarked { "stop:film", "played:film" };
+
+// The viewer pauses in the credits and leaves. Nobody else plays.
+void pausedInTheCredits()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForStartup();
+    auto *reporter = run.player->reporter();
+    const auto film = openFilm(run, server);
+    for (const bool rewatch : { false, true }) {
+        for (const bool dated : { false, true }) {
+            // On the way out the phone pauses and Spool stops at once.
+            for (const bool leaving : { false, true }) {
+                server.items["film"] = { .played = rewatch, .dated = dated };
+                server.writes.clear();
+                // A report of the place leaves the mark alone, as with Stremio.
+                server.onRequest = [&](const QString&) { server.items["film"].played |= rewatch; };
+                reporter->start(film, 1, 100, false);
+                reporter->reportProgress(48 * kSecond, false, 1, 100, false);
+                waitUntil([&] { return server.items["film"].position == 48 * kSecond; }, "the film plays");
+                waitUntil([&] { return !run.hub->inFlightRequests(); }, "and its source knows");
+                reporter->reportProgress(52 * kSecond, true, 1, 100, false, "pause");
+                if (!leaving) {
+                    waitUntil([&] { return server.items["film"].position == 52 * kSecond; }, "the pause arrives");
+                    waitUntil([&] { return !run.hub->inFlightRequests(); }, "and is answered");
+                    // Later heartbeats moved the date.
+                    server.items["film"].playedAtMs += kMinuteMs;
+                }
+                stopWatched(run, server);
+                waitUntil([&] { return server.writes.size() >= 2 || !reporter->holdsStop(film.itemId); }, "it stops");
+                waitUntil([&] { return !run.app->itemState()->writesPending(); }, "the mark settles");
+                require(server.writes == kStoppedAndMarked && server.releases.isEmpty(),
+                    "our own pause is not another play");
+                require(server.items["film"].played && !server.items["film"].position, "the film is watched");
+            }
+        }
+    }
+}
+
+// The same place, but the first stop fails.
+void rewatchedThroughARefusal()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    auto *reporter = run.player->reporter();
+    server.onRequest = [&](const QString&) { server.items["film"].played = true; };
+    server.refuses["stop"] = 503;
+    reporter->start(openFilm(run, server), 1, 100, false);
+    reporter->reportProgress(48 * kSecond, false, 1, 100, false);
+    waitUntil([&] { return server.items["film"].position == 48 * kSecond; }, "the film plays");
+    stopWatched(run, server);
+    waitUntil([&] { return !reporter->stopInFlight(); }, "the stop waits to be sent again");
+    server.refuses.clear();
+    waitUntil([&] { return !run.app->itemState()->writesPending(); }, "the retry settles");
+    require(server.writes == QStringList { "stop:film" } + kStoppedAndMarked, "and marks the film");
+}
+
 void playOutboxShutdown(QGuiApplication& application)
 {
     {
@@ -2449,6 +2530,8 @@ void playOutboxShutdown(QGuiApplication& application)
     giveUpSession();
     pausedOnAnotherDevice();
     retryAfterAnotherPlay();
+    pausedInTheCredits();
+    rewatchedThroughARefusal();
     quitting(application);
     endedInBackground(application);
 }
