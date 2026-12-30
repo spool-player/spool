@@ -269,6 +269,54 @@ TestCase {
         compare(title.mapToItem(page, 0, 0).y, top)
     }
 
+    // Titles of a late server join a row that a finger has pushed on.
+    function test_pushedRowStaysWhenTitlesJoinIt_data() {
+        return [
+                    {
+                        tag: "grown",
+                        ids: ["a", "x", "b", "y", "c", "z", "d", "e", "f", "g", "h", "i", "j"],
+                        stays: true
+                    },
+                    {
+                        tag: "shorter than it was pushed",
+                        ids: ["b", "a", "c", "d", "e"],
+                        stays: false
+                    }
+                ]
+    }
+    function test_pushedRowStaysWhenTitlesJoinIt(data) {
+        HomeSearchFixture.prepare(true)
+        HomeSearchFixture.showDownloads()
+        HomeSearchFixture.setResume(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])
+        Providers.restored = true
+        const page = openPage("Home")
+        page.height = 1600
+        tryCompare(page, "contentReady", true)
+        const isRow = item => item.model === Home.resumeItems && item.pageStep !== undefined
+        tryVerify(() => findItem(page, isRow) !== null)
+        const row = findItem(page, isRow)
+        const view = findChild(row, "mediaRowPointerArea").parent
+        tryVerify(() => view.contentWidth > view.width + 600)
+        verify(row.focusList())
+        Metrics.keyboardFocusActive = false
+        const pushed = data.stays ? 600 : view.contentWidth - view.width
+        view.contentX = view.originX + pushed
+        verify(waitForPolish(page.Window.window))
+        HomeSearchFixture.setResume(data.ids)
+        HomeSearchFixture.setResume(data.ids.concat("k").reverse())
+        tryCompare(row, "count", data.ids.length + 1)
+        wait(50)
+        const offset = view.contentX - view.originX
+        if (data.stays)
+            fuzzyCompare(offset, pushed, 1)
+        else
+            verify(offset < pushed)
+        if (!data.stays)
+            fuzzyCompare(offset, view.contentWidth - view.width + view.rightMargin, 1, "at its new end")
+        compare(row.itemAt(row.currentIndex).movieId, "a")
+        Metrics.keyboardFocusActive = true
+    }
+
     function test_retryReplacesWarningUntilSignIn() {
         HomeSearchFixture.prepare(false)
         const page = openPage("Home")

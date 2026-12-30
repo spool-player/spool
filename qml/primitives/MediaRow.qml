@@ -55,6 +55,9 @@ FocusScope {
     property bool settling: false
     property bool settlePending: false
     property bool settlingQuietly: false
+    // How far the cards were pushed when the model began anew, until they are
+    // back there. Null while the view follows the focus.
+    property var heldOffset: null
     // Nothing moves under a key or a finger that is down.
     readonly property bool held: InputKeys.keyHeld || cardTap.pressed || listView.moving
     onHeldChanged: if (!held && settlePending)
@@ -123,6 +126,7 @@ FocusScope {
             listView.reuseItems = true
         }
         settlingQuietly = false
+        heldOffset = null
         settle()
         syncViewCurrentIndex()
         Qt.callLater(syncViewCurrentIndex)
@@ -147,7 +151,7 @@ FocusScope {
     }
 
     function startOver() {
-        place = null
+        place = heldOffset = null
         settlePending = settlingQuietly = false
         settling = true
         currentIndex = modelCount() > 0 ? 0 : -1
@@ -199,11 +203,15 @@ FocusScope {
             settlePending = follows
     }
 
+    function viewFollowsFocus() {
+        return keyboardFocusActive && focusVisible
+    }
+
     // Only a remote or a keyboard has the view follow its focus. Otherwise
     // the cards stay where they were pushed, once the view has taken the
     // change in.
     function settleInPlace() {
-        if (keyboardFocusActive && focusVisible) {
+        if (viewFollowsFocus()) {
             settle()
             Qt.callLater(syncViewCurrentIndex)
             return
@@ -215,13 +223,23 @@ FocusScope {
     function settleQuietly() {
         if (!settlingQuietly)
             return
-        const contentX = listView.contentX
+        let contentX = listView.contentX
         listView.forceLayout()
         settle(true)
         syncViewCurrentIndex()
+        if (heldOffset !== null)
+            contentX = boundedContentX(listView.originX + heldOffset)
         if (listView.contentX !== contentX)
             listView.contentX = contentX
+        heldOffset = null
         settlingQuietly = false
+    }
+
+    function boundedContentX(contentX) {
+        const minimum = listView.originX - listView.leftMargin
+        const maximum = Math.max(minimum, listView.originX + listView.contentWidth - listView.width
+                                 + listView.rightMargin)
+        return Math.max(minimum, Math.min(maximum, contentX))
     }
 
     Component.onCompleted: {
@@ -283,6 +301,9 @@ FocusScope {
         ignoreUnknownSignals: true
 
         function onModelAboutToBeReset() {
+            // A second change can come before the first has settled.
+            if (!root.viewFollowsFocus() && root.heldOffset === null)
+                root.heldOffset = listView.contentX - listView.originX
             // Cancel delegate incubation while its indexes still exist.
             listView.model = null
         }
@@ -291,8 +312,11 @@ FocusScope {
             listView.model = root.model
             if (!root.publishingMove) {
                 root.finishMove()
-                root.settlingQuietly = false
-                root.settle()
+                root.settlingQuietly = root.heldOffset !== null
+                if (root.settlingQuietly)
+                    Qt.callLater(root.settleQuietly)
+                else
+                    root.settle()
             }
             Qt.callLater(root.syncViewCurrentIndex)
         }
@@ -810,10 +834,7 @@ FocusScope {
             const direction = root.dragPointerX < edge ? -1 : root.dragPointerX > listView.width - edge ? 1 : 0
             if (!direction)
                 return
-            const minimum = listView.originX - listView.leftMargin
-            const maximum = Math.max(minimum, listView.originX + listView.contentWidth - listView.width
-                                     + listView.rightMargin)
-            listView.contentX = Math.max(minimum, Math.min(maximum, listView.contentX + direction * Metrics.scaled(14)))
+            listView.contentX = root.boundedContentX(listView.contentX + direction * Metrics.scaled(14))
             root.updateDrag(root.dragPointerX, root.dragPointerY)
         }
     }
