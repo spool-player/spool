@@ -593,7 +593,8 @@ unset EXTRA_PLATFORM_PLUGINS
 bundle_wayland_plugins
 prune_appdir
 # Keep the fcitx libraries searchable while normalizing plugin RPATHs.
-fcitx="$(nix build --no-link --print-out-paths "$APP_ROOT#appimage-fcitx")"
+# The host's nix may be linked against an older glibc than the libraries here.
+fcitx="$(env -u LD_LIBRARY_PATH nix build --no-link --print-out-paths "$APP_ROOT#appimage-fcitx")"
 cp "$fcitx/lib/qt-6/plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so" \
   "$APPDIR/usr/plugins/platforminputcontexts/"
 append_library_path "$fcitx/lib"
