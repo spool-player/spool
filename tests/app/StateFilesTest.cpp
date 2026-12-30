@@ -14,6 +14,7 @@
 #include "cache/DatabaseManager.h"
 #include "cache/StateCopy.h"
 #include "common/FileLock.h"
+#include "common/PrivateFile.h"
 #include "common/StateFile.h"
 #include "diagnostics/Diagnostics.h"
 #include "media/MediaTypes.h"
@@ -361,6 +362,15 @@ void downloadSamples(SourceHub& hub, const QString& directory)
         require(downloads.destination() == u"/example/downloads"_s, "version 1 keeps the download folder");
 #endif
     }
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    write(list, sample("downloads-2-pending.json"));
+    {
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
+        require(downloads.checkingDestination() && downloads.destination() == u"/example/pending"_s
+                && downloads.statusFor(u"0123abcd:pending"_s).value("state") == "queued",
+            "version 2 rechecks an unfinished folder choice before resuming");
+    }
+#endif
     write(list, sample("downloads-2.json"));
     {
         DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
@@ -1434,9 +1444,8 @@ void noticeReplaced(const QString& directory, bool replace)
     Window second(directory);
     const auto path = first.database.removalNotice();
     if (replace) {
-        QSaveFile file(path);
-        require(file.open(QIODevice::WriteOnly) && file.write("replacement") > 0 && file.commit(),
-            "the notice is replaced atomically");
+        // On Windows the other window reading the notice can block one try.
+        require(savePrivateFile(path, "replacement"), "the notice is replaced atomically");
     } else {
         require(QFile::remove(path), "the notice is deleted");
         SpoolTests::waitUntil([&] { return QFile::exists(path); }, "a window recreates the missing notice");

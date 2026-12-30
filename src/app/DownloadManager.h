@@ -5,6 +5,7 @@
 #include "../provider/ArtworkSource.h"
 #include "../provider/DownloadSource.h"
 #include "DownloadVolume.h"
+#include <QFuture>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -62,9 +63,15 @@ public:
     // Inventory rows are a snapshot of the last change: constructed once per
     // change (not per progress-driven status read) and shared implicitly.
     QVariantList jobs() const;
+    // Steady clock, or -1 when no running transfer has written a byte.
+    qint64 lastTransferProgressMs() const;
     QString destination() const
     {
-        return m_destination;
+        return checkingDestination() ? m_selecting : m_destination;
+    }
+    bool checkingDestination() const
+    {
+        return !m_selecting.isEmpty();
     }
     QVariantList libraryFiles() const;
     bool supported() const;
@@ -175,8 +182,21 @@ signals:
 private:
     struct Job;
     QCoro::Task<void> prepare(std::shared_ptr<Job> job, int generation);
-    void startQueued();
-    bool driveConnected(const QString& folder) const;
+    void startQueued(const QString& checkedFolder = {});
+    struct Mount {
+        QString mountPoint;
+        bool connected = true;
+        bool writable = true;
+        QHash<QString, qint64> partSizes;
+    };
+    enum class Probe { Refresh, Choose, Restore };
+    QFuture<Mount> inspectMount(const QString& folder, Probe probe = Probe::Refresh) const;
+    QCoro::Task<void> selectFolder(QString path, Probe probe = Probe::Choose);
+    bool saveDestination(const QString& path);
+    QCoro::Task<void> refreshDrive(QString folder);
+    void applyDrive(const QString& folder, const Mount& drive);
+    bool needsProbe(const QString& folder) const;
+    bool driveConnected(const QString& folder);
     void waitForDrive(const QString& folder);
     void stop(const std::shared_ptr<Job>& job);
     // Says why nothing may start, or false.
@@ -217,7 +237,7 @@ private:
     bool cancelJob(const std::shared_ptr<Job>& job);
     bool removeJob(const std::shared_ptr<Job>& job, bool listOnly);
     using DocumentFolders = QHash<QString, QList<std::shared_ptr<Job>>>;
-    void checkAvailability(const std::shared_ptr<Job>& job, DocumentFolders *folders = nullptr) const;
+    void checkAvailability(const std::shared_ptr<Job>& job, DocumentFolders *folders = nullptr);
     // Reading a folder of thousands of files takes a while. It is read once for
     // all of its downloads, on another thread. Until that is done none of them
     // starts, and none counts as gone.
@@ -272,6 +292,12 @@ private:
     // Runs until this window owns the transfers and its last change is saved.
     QTimer *m_tryAgain;
     QJsonObject m_saved;
+    QJsonObject m_mounts;
+    QSet<QString> m_checkingDrives;
+    QHash<QString, quint64> m_folderRevision;
+    QSet<QString> m_away;
+    QString m_selecting;
+    QSet<QString> m_folderChecks;
     // The last save has to wait for another window.
     bool m_busy = false;
     QString m_destination;
@@ -289,7 +315,7 @@ private:
     DocumentLookup m_findDocuments;
     VolumeLookup m_volume;
     int m_lookupTimeoutMs;
-    QSet<QString> m_missingDrives;
+    QHash<QString, QTimer *> m_missingDrives;
     QSet<QString> m_fetchingPictures;
     QHash<QString, MovieItem> m_shows;
     QHash<QString, std::shared_ptr<Job>> m_jobs;

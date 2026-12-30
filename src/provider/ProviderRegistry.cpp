@@ -3781,7 +3781,8 @@ QObject *ProviderRegistry::openSettings(const QString& accountId)
         return nullptr;
     auto *context = createContext(accountId, QStringLiteral("settings"), entry->module);
     if (context && owner && owner->native)
-        context->setArguments({ { QStringLiteral("configuration"), entry->configuration } });
+        context->setArguments({ { QStringLiteral("configuration"), entry->configuration },
+            { QStringLiteral("nativeProvider"), QVariant::fromValue(m_running.value(accountId).provider.data()) } });
     return context;
 }
 

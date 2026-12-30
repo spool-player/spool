@@ -8,6 +8,7 @@ Item {
 
     required property var overlay
     property int seekKey: 0
+    property var pairedKeys: ({})
     property int downRepeats: 0
     readonly property bool previewing: seekKey !== 0
     readonly property bool segmentFocused: overlay.focusZone === "skip" || overlay.focusZone === "skipDismiss"
@@ -25,6 +26,7 @@ Item {
     }
 
     function reset(clearSpeedFeedback = true) {
+        pairedKeys = ({})
         const wasSeeking = seekKey !== 0
         seekKey = 0
         downRepeats = 0
@@ -77,6 +79,14 @@ Item {
         // These actions run on release, but their press belongs to Spool too.
         // Otherwise an unhandled press could also trigger the user's mpv binding.
         const action = Shortcuts.action(Shortcuts.Playback, key)
+        // The desktop reports the physical press. Pair it now even though
+        // the player waits for release, which can come much later.
+        if (!repeat && overlay.hasPlayer && (key === Qt.Key_AudioRewind || key === Qt.Key_AudioForward || key
+                                             === Qt.Key_MediaStop || action === Shortcuts.TogglePlayback || action
+                                             === Shortcuts.Play || action === Shortcuts.Pause))
+            pairedKeys[key] = !Shortcuts.acceptMediaKey(key)
+        if (key === Qt.Key_AudioRewind || key === Qt.Key_AudioForward)
+            return true
         const delta = seekDelta(action)
         if (action !== Shortcuts.NoAction && action !== Shortcuts.ShowControls && delta === 0)
             return true
@@ -267,6 +277,10 @@ Item {
     }
 
     function released(key, repeat) {
+        if (!repeat && pairedKeys[key]) {
+            delete pairedKeys[key]
+            return true
+        }
         if (key === seekKey) {
             // A synthetic release from key auto-repeat is not the end of the
             // gesture; the controller tells them apart. Either way the key is
@@ -304,8 +318,14 @@ Item {
             overlay.toggleDebugStats()
             return true
         }
+        if (overlay.hasPlayer && (key === Qt.Key_AudioForward || key === Qt.Key_AudioRewind)) {
+            if (!repeat && overlay.canSeek)
+                overlay.seekRelative(seekDelta(action) * tapSeconds)
+            return true
+        }
         if (action === Shortcuts.Stop && overlay.hasPlayer) {
-            overlay.player.stopWithReason("player-q", true)
+            if (!repeat)
+                overlay.player.stopWithReason("player-q", true)
             return true
         }
         if (action === Shortcuts.PreviousItem) {
@@ -316,9 +336,15 @@ Item {
             overlay.playNext()
             return true
         }
-        if (action === Shortcuts.TogglePlayback && overlay.hasPlayer) {
+        if (overlay.hasPlayer && (action === Shortcuts.TogglePlayback || action === Shortcuts.Play || action
+                                  === Shortcuts.Pause)) {
             if (!repeat) {
-                overlay.togglePlayback()
+                if (action === Shortcuts.TogglePlayback)
+                    overlay.togglePlayback()
+                else if (overlay.syncPlayActive)
+                    overlay.syncPlay.requestPause(action === Shortcuts.Pause)
+                else
+                    overlay.player.setPaused(action === Shortcuts.Pause)
                 overlay.showControls("actions")
             }
             return true

@@ -10,11 +10,13 @@ namespace Spool {
 struct DownloadVolume {
     bool connected = true;
     QByteArray fileSystem;
+    qint64 fatLimit = 1LL << 32;
+    QString mountPoint = {};
 
     bool tooLarge(qint64 bytes) const
     {
         // FAT stores a file's byte count in an unsigned 32-bit field.
-        if (bytes < (1LL << 32))
+        if (bytes < fatLimit)
             return false;
         const auto type = fileSystem.toLower();
         return type == "vfat" || type == "fat32" || type == "fat" || type == "msdos" || type == "msdosfs";

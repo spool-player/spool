@@ -2,9 +2,15 @@
 
 #include <QDBusConnection>
 #include <QDBusInterface>
+#include <QDBusPendingCallWatcher>
 #include <QDBusReply>
+#include <QDBusServiceWatcher>
+#include <QDBusVariant>
 #include <QDebug>
+#include <QDir>
+#include <QFile>
 #include <QGuiApplication>
+#include <QPointer>
 #include <QWindow>
 #include <qpa/qplatformwindow_p.h>
 
@@ -123,6 +129,151 @@ namespace {
 std::unique_ptr<ScreenSaverBackend> createPlatformScreenSaverBackend()
 {
     return std::make_unique<LinuxScreenSaverBackend>();
+}
+
+PowerSupply powerSupply()
+{
+    const QDir supplies(QStringLiteral("/sys/class/power_supply"));
+    if (!supplies.isReadable())
+        return PowerSupply::Unknown;
+    bool battery = false;
+    for (const auto& name : supplies.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QDir device(supplies.filePath(name));
+        const auto read = [&](const QString& field) {
+            QFile file(device.filePath(field));
+            return file.open(QIODevice::ReadOnly) ? file.readLine().trimmed() : QByteArray {};
+        };
+        if (read(QStringLiteral("scope")) == "Device")
+            continue;
+        const auto type = read(QStringLiteral("type"));
+        if (type.isEmpty())
+            return PowerSupply::Unknown;
+        if (type == "Battery" || type == "UPS") {
+            if (read(QStringLiteral("present")) != "0")
+                battery = true;
+        } else if (read(QStringLiteral("online")) == "1") {
+            return PowerSupply::Mains;
+        }
+    }
+    return battery ? PowerSupply::Unknown : PowerSupply::NoBattery;
+}
+
+namespace {
+    template <typename Done> void call(QDBusMessage request, Done done)
+    {
+        request.setAutoStartService(false);
+        auto *watcher = new QDBusPendingCallWatcher(
+            QDBusConnection::sessionBus().asyncCall(request), QCoreApplication::instance());
+        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [watcher, done] {
+            watcher->deleteLater();
+            const auto reply = watcher->reply();
+            if (reply.type() == QDBusMessage::ReplyMessage && reply.arguments().size() == 1)
+                done(reply.arguments().first());
+        });
+    }
+
+    QDBusMessage ownerOf(const QString& service)
+    {
+        auto request = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.DBus"),
+            QStringLiteral("/org/freedesktop/DBus"), QStringLiteral("org.freedesktop.DBus"),
+            QStringLiteral("GetNameOwner"));
+        request << service;
+        return request;
+    }
+
+    class SleepLease final : public QDBusServiceWatcher {
+    public:
+        void watch(bool gnome)
+        {
+            const auto service = gnome ? QStringLiteral("org.gnome.SessionManager")
+                                       : QStringLiteral("org.freedesktop.PowerManagement.Inhibit");
+            setConnection(QDBusConnection::sessionBus());
+            setWatchMode(WatchForOwnerChange);
+            addWatchedService(service);
+            const QPointer<SleepLease> lease(this);
+            const auto acquire = [lease, service, gnome](const QString& owner) {
+                if (!lease)
+                    return;
+                // An owner change retires both a cookie and any outstanding request.
+                QObject::disconnect(lease->release);
+                const auto revision = ++lease->generation;
+                if (owner.isEmpty())
+                    return;
+                const auto path = gnome ? QStringLiteral("/org/gnome/SessionManager")
+                                        : QStringLiteral("/org/freedesktop/PowerManagement/Inhibit");
+                auto request = QDBusMessage::createMethodCall(owner, path, service, QStringLiteral("Inhibit"));
+                request << QStringLiteral("Spool");
+                if (gnome)
+                    request << 0u;
+                request << QCoreApplication::translate("Downloads", "Downloading media");
+                if (gnome)
+                    request << 4u; // Suspend only. Idle is a separate flag.
+                call(request, [=](const QVariant& cookie) {
+                    if (lease && lease->generation != revision)
+                        return;
+                    // Address the unique owner even if the name changes before
+                    // the bus delivers its notification.
+                    auto message = QDBusMessage::createMethodCall(
+                        owner, path, service, gnome ? QStringLiteral("Uninhibit") : QStringLiteral("UnInhibit"));
+                    message << cookie;
+                    const auto send = [message] { QDBusConnection::sessionBus().send(message); };
+                    if (lease)
+                        lease->release = QObject::connect(lease, &QObject::destroyed, send);
+                    else
+                        send(); // The transfer ended before its cookie arrived.
+                });
+            };
+            connect(this, &QDBusServiceWatcher::serviceOwnerChanged, this,
+                [acquire](const QString&, const QString&, const QString& owner) { acquire(owner); });
+            call(ownerOf(service), [lease, acquire](const QVariant& owner) {
+                if (lease && !lease->generation)
+                    acquire(owner.toString());
+            });
+        }
+
+        void checkShell()
+        {
+            // Older session managers also block the viewer's own Suspend.
+            const QPointer<SleepLease> lease(this);
+            const auto shell = QStringLiteral("org.gnome.Shell");
+            call(ownerOf(shell), [lease, shell](const QVariant& value) {
+                static QString checked;
+                static bool supported = false;
+                const auto owner = value.toString();
+                if (!lease || owner.isEmpty())
+                    return;
+                if (checked == owner) {
+                    if (supported)
+                        lease->watch(true);
+                    return;
+                }
+                auto get = QDBusMessage::createMethodCall(owner, QStringLiteral("/org/gnome/Shell"),
+                    QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
+                get << shell << QStringLiteral("ShellVersion");
+                call(get, [lease, owner](const QVariant& version) {
+                    checked = owner;
+                    supported = version.value<QDBusVariant>().variant().toString().section('.', 0, 0).toInt() >= 50;
+                    if (supported && lease)
+                        lease->watch(true);
+                });
+            });
+        }
+
+    private:
+        quint64 generation = 0;
+        QMetaObject::Connection release;
+    };
+}
+
+std::unique_ptr<QObject> preventDownloadSleep()
+{
+    auto lease = std::make_unique<SleepLease>();
+    const auto desktops = qgetenv("XDG_CURRENT_DESKTOP").toUpper().split(':');
+    if (desktops.contains("GNOME"))
+        lease->checkShell();
+    else if (!desktops.contains("XFCE")) // Xfce also disables screen blanking.
+        lease->watch(false);
+    return lease;
 }
 
 } // namespace Spool

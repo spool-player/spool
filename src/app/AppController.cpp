@@ -412,14 +412,14 @@ AppController::AppController(
                     m_awaySinceMs = now;
                 return;
             }
+            checkForWake({ now });
             const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
-            if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs) {
-                m_outbox->send();
-                m_itemState->refreshFromSource();
-                m_prefetch->expirePages();
-                m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
-            }
+            if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs)
+                refreshAfterAway();
         });
+        auto *wakeTimer = new QTimer(this);
+        connect(wakeTimer, &QTimer::timeout, this, [this] { checkForWake({}); });
+        wakeTimer->start(30'000);
     }
     m_group = new GroupPlaybackController(provider, player, m_playQueue, this);
     connect(
@@ -883,6 +883,24 @@ int AppController::claimInstanceSlot()
     }
     return -1;
 #endif
+}
+
+void AppController::checkForWake(ClockSample now)
+{
+    if (!now.gapSince(std::exchange(m_lastTick, now), kStaleAfterAwayMs))
+        return;
+    if (m_awaySinceMs)
+        m_awaySinceMs = now.wall;
+    emit woke();
+    refreshAfterAway();
+}
+
+void AppController::refreshAfterAway()
+{
+    m_outbox->send();
+    m_itemState->refreshFromSource();
+    m_prefetch->expirePages();
+    m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
 }
 
 void AppController::initialize()

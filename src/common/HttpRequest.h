@@ -1,13 +1,29 @@
 #pragma once
 
 #include <QNetworkRequest>
+#include <QObject>
 
 #include <functional>
 #include <optional>
 
 class QNetworkReply;
+class QNetworkAccessManager;
 
 namespace Spool::Http {
+
+class ConnectionCaches final : public QObject {
+    Q_OBJECT
+public:
+    static ConnectionCaches& instance()
+    {
+        static ConnectionCaches caches;
+        return caches;
+    }
+    void watch(QNetworkAccessManager *manager);
+
+signals:
+    void reset();
+};
 
 // Public redirects may cross origins without forwarding private headers or a source query.
 enum class Redirects { SameOrigin, Public };

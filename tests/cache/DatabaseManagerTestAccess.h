@@ -16,6 +16,10 @@ namespace Spool {
 // Inspect connection-local PRAGMAs and counters on their owning thread. A
 // separate SQLite connection cannot observe synchronous, temp_store or changes.
 struct DatabaseManagerTestAccess {
+    static void useNetworkDrive(DatabaseManager& manager)
+    {
+        manager.m_networkDrive = [](const QString&) { return true; };
+    }
     static void inspect(DatabaseManager& manager, const std::function<void()>& callback)
     {
         SpoolTests::require(QMetaObject::invokeMethod(QAbstractEventDispatcher::instance(&manager.m_thread), callback,

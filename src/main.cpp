@@ -28,7 +28,9 @@
 #include "cache/DatabaseManager.h"
 #include "cache/StateCopy.h"
 #include "common/AsyncTask.h"
+#include "common/DriveTask.h"
 #include "common/FileLock.h"
+#include "common/HttpRequest.h"
 #include "common/LogRotation.h"
 #include "common/OpenSslProviderPin.h"
 #include "common/StorageSpace.h"
@@ -989,6 +991,8 @@ int main(int argc, char **argv)
         qputenv("LC_CTYPE", QByteArrayLiteral("en_US.UTF-8"));
     }
 
+    // Basic is the only Quick Controls style shipped on every platform.
+    qputenv("QT_QUICK_CONTROLS_STYLE", QByteArrayLiteral("Basic"));
     if (!Spool::configurePlatformEnvironment(appRootPath))
         return 1;
     if (!qgetenv("QSG_RENDER_LOOP").isEmpty())
@@ -1165,6 +1169,8 @@ int main(int argc, char **argv)
     // No disk cache: the update check and the provider store want the
     // server's answer, never a stored one.
     auto *networkAccessManager = new QNetworkAccessManager(&app);
+    auto& caches = Spool::Http::ConnectionCaches::instance();
+    caches.watch(networkAccessManager);
     const QString qmlImageCachePath = cachePath + QStringLiteral("/qml-image-cache");
     QDir().mkpath(cachePath);
     QObject *platformUpdateController = nullptr;
@@ -1175,6 +1181,20 @@ int main(int argc, char **argv)
     platformUpdateController = updateController.get();
 #endif
 
+    // Unwind the controllers and database first. Keep Qt and translations
+    // alive until even a late scan has stopped using them.
+    std::unique_ptr<Spool::LocalizationManager> localization;
+    int result = 1;
+    const auto stopDrives = qScopeGuard([&] {
+        if (!Spool::Async::stopDriveThreads()) {
+            // Local playback state is saved on the global pool.
+            QThreadPool::globalInstance()->waitForDone();
+            if (std::ranges::all_of(Spool::Async::driveThreads, [](auto *thread) { return thread->wait(0); }))
+                return;
+            logLine("shutdown: drive still blocked, skipping static destruction");
+            std::_Exit(result);
+        }
+    });
     Spool::DatabaseManager database;
     bool databaseInitFailed = false;
     QString databaseInitError;
@@ -1241,7 +1261,7 @@ int main(int argc, char **argv)
     if (providerSources != Spool::ProviderSources::Bundled)
         providers.setInstallDirectory(QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("providers")));
     providers.loadModules();
-    auto localization = std::make_unique<Spool::LocalizationManager>();
+    localization = std::make_unique<Spool::LocalizationManager>();
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     {
         Spool::ProviderManifest folder;
@@ -1255,10 +1275,17 @@ int main(int argc, char **argv)
             { QStringLiteral("settings"), QStringLiteral("LocalFolders.qml") } };
         providers.addNativeModule(
             folder,
-            [](const QString& accountId, const QVariantMap& configuration, QObject *parent) -> Spool::Provider * {
-                return new Spool::LocalProvider(accountId,
-                    configuration.value(QStringLiteral("folders")).toStringList(), parent, {},
-                    Spool::localStateDirectory(Spool::persistentDataRoot(), accountId));
+            [&window](
+                const QString& accountId, const QVariantMap& configuration, QObject *parent) -> Spool::Provider * {
+                auto *local
+                    = new Spool::LocalProvider(accountId, configuration.value(QStringLiteral("folders")).toStringList(),
+                        parent, {}, Spool::localStateDirectory(Spool::persistentDataRoot(), accountId));
+                const auto visibility = [local](QWindow::Visibility state) {
+                    local->setWindowVisible(state != QWindow::Hidden && state != QWindow::Minimized);
+                };
+                QObject::connect(&window, &QWindow::visibilityChanged, local, visibility);
+                visibility(window.visibility());
+                return local;
             },
             QUrl(QStringLiteral("qrc:/qt/qml/Spool/qml/pages/")));
     }
@@ -1325,6 +1352,31 @@ int main(int argc, char **argv)
     QObject::connect(player.get(), &Spool::PlayerController::playbackStateChanged, &app, updateScreenSaver);
     QObject::connect(player.get(), &Spool::PlayerController::sessionActiveChanged, &app, updateScreenSaver);
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    std::unique_ptr<QObject> downloadSleep;
+    QTimer checkPower;
+    checkPower.setInterval(5000);
+    const auto updateDownloadSleep = [&] {
+        const auto last = downloads.lastTransferProgressMs();
+        if (last < 0) {
+            checkPower.stop();
+            downloadSleep.reset();
+            return;
+        }
+        // Progress notifications are frequent. Read power only at the
+        // start and on the timer, including when bytes stop arriving.
+        if (checkPower.isActive())
+            return;
+        checkPower.start();
+        if (!Spool::inhibitDownloadSleep(last, QDeadlineTimer::current().deadline(), Spool::powerSupply()))
+            downloadSleep.reset();
+        else if (!downloadSleep)
+            downloadSleep = Spool::preventDownloadSleep();
+    };
+    checkPower.setSingleShot(true);
+    QObject::connect(&checkPower, &QTimer::timeout, &checkPower, updateDownloadSleep);
+    QObject::connect(&downloads, &Spool::DownloadManager::changed, &checkPower, updateDownloadSleep);
+    updateDownloadSleep();
+
     const auto updateApplicationIcon
         = [&app, &window, player = player.get(), &defaultApplicationIcon, &playerApplicationIcon] {
               const QIcon& icon = player->sessionActive() ? playerApplicationIcon : defaultApplicationIcon;
@@ -1339,6 +1391,7 @@ int main(int argc, char **argv)
         QObject::connect(controller.get(), &Spool::AppController::releasePreviewMemory, service,
             &Spool::TrickplayService::releaseMemory);
     appController = controller.get();
+    QObject::connect(controller.get(), &Spool::AppController::woke, &caches, &Spool::Http::ConnectionCaches::reset);
     if (!databaseInitError.isEmpty())
         controller->setStartupError(databaseInitError);
     controller->setDownloadOrigins([&downloads](const QString& id) { return downloads.originItemIds(id); });
@@ -1422,6 +1475,7 @@ int main(int argc, char **argv)
     });
     Spool::watchNetworkInUse(&firstPath, [&](bool metered, bool connected) {
         firstPath.stop();
+        emit caches.reset();
         providers.networkChanged(connected);
         if (restoreWithPath)
             std::exchange(restoreWithPath, {})();
@@ -1982,5 +2036,6 @@ int main(int argc, char **argv)
     Spool::Diagnostics::setInstanceState(
         QStringLiteral("app_exec_returned"), { { QStringLiteral("exitCode"), exitCode } });
     Spool::Diagnostics::shutdown();
-    return failedAtStartup ? 1 : exitCode;
+    result = failedAtStartup ? 1 : exitCode;
+    return result;
 }

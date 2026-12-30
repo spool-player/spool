@@ -1,4 +1,5 @@
 #include "app/ShortcutRegistry.h"
+#include "common/MediaKeys.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -63,6 +64,20 @@ SPOOL_TEST_MAIN("shortcut-registry")
     require(registry.action(Registry::Playback, Qt::Key_F) == Registry::Fullscreen, "F toggles full screen");
     require(registry.action(Registry::Playback, Qt::Key_MediaTogglePlayPause) == Registry::TogglePlayback,
         "remote play/pause toggles playback");
+    const auto play = registry.action(Registry::Playback, Qt::Key_MediaPlay);
+    const auto pause = registry.action(Registry::Playback, Qt::Key_MediaPause);
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    require(play == Registry::TogglePlayback, "XKB maps Play/Pause to MediaPlay");
+#else
+    require(play == Registry::Play, "dedicated play key");
+#endif
+    require(pause == Registry::Pause && registry.action(Registry::Playback, Qt::Key_Play) == Registry::Play
+            && registry.action(Registry::Playback, Qt::Key_Pause) == pause,
+        "dedicated play and pause keys are distinct from the toggle");
+    require(registry.action(Registry::Playback, Qt::Key_MediaStop) == Registry::Stop
+            && registry.action(Registry::Playback, Qt::Key_AudioRewind) == Registry::SeekBackward
+            && registry.action(Registry::Playback, Qt::Key_AudioForward) == Registry::SeekForward,
+        "transport keys stop and seek");
     require(registry.action(Registry::Playback, Qt::Key_A) == Registry::AudioMenu
             && registry.action(Registry::Playback, Qt::Key_S) == Registry::SubtitleMenu,
         "A and S open the audio and subtitle track menus");
@@ -81,6 +96,15 @@ SPOOL_TEST_MAIN("shortcut-registry")
             && registry.action(Registry::PlaybackSpeed, Qt::Key_Backspace, Qt::ControlModifier) == Registry::NoAction,
         "modified key presses are not playback speed shortcuts");
 
+    for (const bool system : { true, false }) {
+        Spool::MediaKeys keys;
+        require(keys.accept(Qt::Key_MediaPlay, system, 1000)
+                && !keys.accept(Qt::Key_MediaTogglePlayPause, !system, 1050)
+                && keys.accept(Qt::Key_AudioForward, system, 1100) && !keys.accept(Qt::Key_AudioForward, !system, 1150)
+                && keys.accept(Qt::Key_AudioForward, system, 1200) && keys.accept(Qt::Key_AudioForward, system, 1250)
+                && keys.accept(Qt::Key_AudioForward, !system, 2000),
+            "only the second route for the same press is ignored");
+    }
     const auto groups = registry.groups();
     const QStringList titles { QStringLiteral("Global / Navigation"), QStringLiteral("Playback"),
         QStringLiteral("Audio / Subtitles"), QStringLiteral("Queue / Chapters") };

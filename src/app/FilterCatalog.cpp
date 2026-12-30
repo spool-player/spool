@@ -68,6 +68,7 @@ FilterCatalog::FilterCatalog(QString cacheDirectory, QUrl index, QObject *parent
     , m_cacheDirectory(std::move(cacheDirectory))
     , m_index(std::move(index))
 {
+    Http::ConnectionCaches::instance().watch(&m_network);
 }
 
 QUrl FilterCatalog::indexUrl()

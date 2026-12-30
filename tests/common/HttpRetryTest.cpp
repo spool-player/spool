@@ -75,6 +75,17 @@ public:
         });
     }
 
+    void release()
+    {
+        holdUntil = 0;
+        releaseHeld();
+    }
+
+    bool holding() const
+    {
+        return !m_held.isEmpty();
+    }
+
     void doomEveryConnection()
     {
         for (const auto& socket : std::as_const(open)) {
@@ -197,6 +208,25 @@ try {
     KeepAliveServer server;
     require(server.listen(QHostAddress::LocalHost), "the server listens");
     const QUrl base(QStringLiteral("http://127.0.0.1:%1/").arg(server.serverPort()));
+    {
+        QNetworkAccessManager network;
+        auto& caches = Spool::Http::ConnectionCaches::instance();
+        caches.watch(&network);
+        require(get(network, base).ok, "the first connection is idle");
+        emit caches.reset();
+        require(get(network, base).ok && server.connections == 2, "the next request uses a new connection");
+        server.holdUntil = 100;
+        auto *reply = network.get(QNetworkRequest(base));
+        require(SpoolTests::waitForEvent([&] { return server.holding(); }, 10000), "a request is in progress");
+        emit caches.reset();
+        server.release();
+        require(SpoolTests::waitForEvent([&] { return reply->isFinished(); }, 10000)
+                && reply->error() == QNetworkReply::NoError && reply->readAll() == "ok",
+            "clearing idle connections leaves a running transfer alone");
+        const int used = server.connections;
+        require(get(network, base).ok && server.connections > used, "the deferred reset runs after the transfer");
+        server.connections = 0;
+    }
     {
         QNetworkAccessManager network;
         require(get(network, base.resolved(QUrl(QStringLiteral("one")))).ok && server.connections == 1,

@@ -1,6 +1,7 @@
 #include "DatabaseManager.h"
 #include "StateCopy.h"
 
+#include "../common/NetworkDrive.h"
 #include "../common/StateFile.h"
 #include "../common/StorageSpace.h"
 #include "../diagnostics/Diagnostics.h"
@@ -136,7 +137,8 @@ class DatabaseWorker final : public QObject {
     Q_OBJECT
 
 public:
-    bool initialize(const QString& cachePath, std::shared_ptr<StateCopyStore> store)
+    bool initialize(
+        const QString& cachePath, std::shared_ptr<StateCopyStore> store, bool (*networkDrive)(const QString&))
     {
         QElapsedTimer timer;
         timer.start();
@@ -160,6 +162,7 @@ public:
         QFile::setPermissions(
             cacheInfo.absolutePath(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 
+        m_networkDrive = networkDrive(cacheInfo.absolutePath());
         // A set a crash left half moved is finished before its file opens.
         if (!finishInterruptedMoves(statePath)) {
             qWarning() << "database: could not finish an interrupted backup move; not saving this session";
@@ -456,6 +459,7 @@ private:
     static constexpr int SqliteLocked = 6;
     static constexpr int SqliteNoMemory = 7;
     static constexpr int SqliteReadOnly = 8;
+    static constexpr int SqliteReadOnlyRollback = 776;
     static constexpr int SqliteIoError = 10;
     static constexpr int SqliteCorrupt = 11;
     static constexpr int SqliteFull = 13;
@@ -734,13 +738,26 @@ private:
 
     // NORMAL survives app crashes but may drop the last commits on power loss:
     // fine for the disposable cache, not for accounts and settings.
-    static QSqlError prepareConnection(QSqlDatabase& database, bool durable)
+    QSqlError prepareConnection(QSqlDatabase& database, bool durable)
     {
         QSqlQuery query(database);
-        for (const QString& pragma : { QStringLiteral("PRAGMA journal_mode = WAL"),
-                 durable ? QStringLiteral("PRAGMA synchronous = FULL") : QStringLiteral("PRAGMA synchronous = NORMAL"),
-                 QStringLiteral("PRAGMA temp_store = MEMORY"), QStringLiteral("PRAGMA busy_timeout = 5000") }) {
-            // Busy: another window is creating this file, and turns WAL on for both.
+        // SQLite checkpoints the WAL under an exclusive lock when changing
+        // back to DELETE. A busy writer or a refused mode must leave the
+        // database alone and take the usual read-only path.
+        if (m_networkDrive && database.databaseName() != QStringLiteral(":memory:")) {
+            if (!query.exec(QStringLiteral("PRAGMA journal_mode = DELETE")) || !query.next()
+                || query.value(0).toString() != QStringLiteral("delete"))
+                return QSqlError(QStringLiteral("Cannot switch journal mode"), query.lastError().text(),
+                    QSqlError::StatementError, QString::number(SqliteBusy));
+            query.finish();
+        } else if (!query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))
+            && (query.lastError().nativeErrorCode().toInt() & 0xff) != SqliteBusy) {
+            // Another window creating a local file turns WAL on for both.
+            return query.lastError();
+        }
+        for (const QString& pragma :
+            { durable ? QStringLiteral("PRAGMA synchronous = FULL") : QStringLiteral("PRAGMA synchronous = NORMAL"),
+                QStringLiteral("PRAGMA temp_store = MEMORY"), QStringLiteral("PRAGMA busy_timeout = 5000") }) {
             if (!query.exec(pragma) && (query.lastError().nativeErrorCode().toInt() & 0xff) != SqliteBusy)
                 return query.lastError();
         }
@@ -793,8 +810,27 @@ private:
                 result = failure(database.lastError());
             } else {
                 QSqlQuery query(database);
-                if (!query.exec(QStringLiteral("PRAGMA quick_check")) || !query.next()) {
-                    result = failure(query.lastError());
+                const auto check = [&] { return query.exec(QStringLiteral("PRAGMA quick_check")) && query.next(); };
+                bool checked = check();
+                if (!checked && query.lastError().nativeErrorCode().toInt() == SqliteReadOnlyRollback) {
+                    // SQLite needs write access to roll back an interrupted DELETE journal,
+                    // even if the profile has since moved to a local disk.
+                    query = QSqlQuery();
+                    database.close();
+                    database.setConnectOptions();
+                    if (database.open()) {
+                        QSqlQuery recover(database);
+                        recover.exec(QStringLiteral("PRAGMA user_version"));
+                    }
+                    database.close();
+                    database.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+                    if (database.open()) {
+                        query = QSqlQuery(database);
+                        checked = check();
+                    }
+                }
+                if (!checked) {
+                    result = failure(database.isOpen() ? query.lastError() : database.lastError());
                 } else if (query.value(0).toString() != QStringLiteral("ok")) {
                     result = { StoreStatus::Corrupt, SqliteCorrupt, query.value(0).toString() };
                 } else if (!query.exec(QStringLiteral("PRAGMA user_version")) || !query.next()) {
@@ -1445,6 +1481,7 @@ private:
     QString m_recoveryNotice;
     mutable QMutex m_unsavedLock;
     QString m_unsavedReason;
+    bool m_networkDrive = false;
     bool m_initialized = false;
     StateCopy m_copy;
     QTimer *m_copyTimer = nullptr;
@@ -1513,29 +1550,31 @@ bool DatabaseManager::initialize(const QString& databasePath, std::shared_ptr<St
     promise->start();
     m_initializationFuture = promise->future();
     QPointer<DatabaseManager> manager(this);
-    QMetaObject::invokeMethod(m_worker, [manager, worker = m_worker, databasePath, promise, copy = std::move(copy)]() {
-        const bool success = worker->initialize(databasePath, copy);
-        const QString recoveryNotice = worker->recoveryNotice();
-        promise->addResult(success);
-        promise->finish();
-        if (success && recoveryNotice.isEmpty())
-            return;
-        QMetaObject::invokeMethod(
-            manager,
-            [manager, success, recoveryNotice]() {
-                if (!manager)
-                    return;
-                if (success)
-                    emit manager->recoveryNotice(recoveryNotice);
-                else {
-                    manager->m_initializationError = QCoreApplication::translate("AppController",
-                        "Spool couldn’t open its storage. Restart Spool; if it keeps failing, check free space and "
-                        "folder permissions.");
-                    emit manager->initializationFailed(manager->m_initializationError);
-                }
-            },
-            Qt::QueuedConnection);
-    });
+    QMetaObject::invokeMethod(m_worker,
+        [manager, worker = m_worker, databasePath, promise, copy = std::move(copy),
+            networkDrive = m_networkDrive ? m_networkDrive : isNetworkDrive]() {
+            const bool success = worker->initialize(databasePath, copy, networkDrive);
+            const QString recoveryNotice = worker->recoveryNotice();
+            promise->addResult(success);
+            promise->finish();
+            if (success && recoveryNotice.isEmpty())
+                return;
+            QMetaObject::invokeMethod(
+                manager,
+                [manager, success, recoveryNotice]() {
+                    if (!manager)
+                        return;
+                    if (success)
+                        emit manager->recoveryNotice(recoveryNotice);
+                    else {
+                        manager->m_initializationError = QCoreApplication::translate("AppController",
+                            "Spool couldn’t open its storage. Restart Spool; if it keeps failing, check free space and "
+                            "folder permissions.");
+                        emit manager->initializationFailed(manager->m_initializationError);
+                    }
+                },
+                Qt::QueuedConnection);
+        });
     return true;
 }
 

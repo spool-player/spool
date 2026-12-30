@@ -46,6 +46,14 @@ public:
     {
         insert("lastStep", step);
     }
+    Q_INVOKABLE void seekBack()
+    {
+        insert("positionSeconds", value("positionSeconds").toInt() - 10);
+    }
+    Q_INVOKABLE void seekForward()
+    {
+        insert("positionSeconds", value("positionSeconds").toInt() + 10);
+    }
     Q_INVOKABLE void togglePause()
     {
         insert("paused", !value("paused").toBool());
@@ -249,6 +257,7 @@ public:
         placeholders->insert("lastStep", 0);
         placeholders->insert("title", QStringLiteral("Song"));
         placeholders->insert("seekable", true);
+        placeholders->insert("positionSeconds", 30);
         placeholders->insert("live", false);
         placeholders->insert("speedTest", false);
         placeholders->insert("updates", QVariantList {});

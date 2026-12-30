@@ -2,13 +2,15 @@
 
 #include "../../app/BrowseIndex.h"
 #include "../../common/AsyncTask.h"
+#include "../../common/DriveTask.h"
 #include "../../common/MediaPath.h"
+#include "../../common/NetworkDrive.h"
 #include "../../common/SavedChanges.h"
 #include "../../common/StateFile.h"
 #include "../../common/StorageSpace.h"
 #include "../../common/VariantUtils.h"
 #include "../../platform/PlatformPaths.h"
-#include <QCoroFuture>
+#include <QCoroSignal>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
@@ -17,6 +19,9 @@
 #include <QJsonObject>
 #include <QMutex>
 #include <QSet>
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
 #include <QStandardPaths>
 #include <QUrl>
 #ifdef Q_OS_WIN
@@ -27,11 +32,20 @@
 #endif
 
 #include <algorithm>
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include <filesystem>
+#endif
 #include <stdexcept>
 
 namespace Spool {
 
 namespace {
+
+    constexpr qint64 pollDelay(qint64 walkMs)
+    {
+        return std::max<qint64>(30000, 10 * walkMs);
+    }
+    static_assert(pollDelay(100) == 30000 && pollDelay(6000) == 60000);
 
     constexpr auto kLibraryId = "local";
     // Of each item's saved file. One without a version is the same format.
@@ -219,28 +233,36 @@ struct LocalProvider::StateWrites {
     bool save(const QString& root);
 };
 
-LocalProvider::LocalProvider(
-    QString accountId, QStringList libraryRoots, QObject *parent, QVariantList downloadedFiles, QString stateRoot)
+LocalProvider::LocalProvider(QString accountId, QStringList libraryRoots, QObject *parent, QVariantList downloadedFiles,
+    QString stateRoot, std::function<bool(const QString&)> networkDrive)
     : Provider(parent)
     , m_accountId(std::move(accountId))
     , m_downloadedFiles(std::move(downloadedFiles))
     , m_stateRoot(std::move(stateRoot))
+    , m_rescanTimer(this)
+    , m_pollTimer(this)
+    , m_initialDeadline(this)
+    , m_networkDrive(networkDrive ? std::move(networkDrive) : isNetworkDrive)
     , m_playback(new Playback(this))
 {
     if (libraryRoots.isEmpty() && m_downloadedFiles.isEmpty() && m_stateRoot.isEmpty())
         throw std::runtime_error("Choose at least one media folder.");
-    QSet<QString> roots;
+    // Keep the chosen spelling. Canonicalization, stat and mount probes can
+    // all block on a share and belong on the individual folder's worker.
     for (const auto& folder : libraryRoots) {
         const QUrl url(folder);
-        const auto root = mediaPath(QFileInfo(url.isLocalFile() ? url.toLocalFile() : folder));
-        if (root.path.isEmpty() || !QFileInfo(root.path).isDir())
-            throw std::runtime_error("A selected media folder is unavailable.");
-        if (!roots.contains(root.key)) {
-            roots.insert(root.key);
-            m_roots.append(root.path);
-        }
+        const auto path = url.isLocalFile() ? url.toLocalFile() : folder;
+        if (!path.isEmpty())
+            m_roots.append(QFileInfo(path).absoluteFilePath());
     }
+    m_roots.removeDuplicates();
     const bool downloads = m_roots.isEmpty();
+    if (downloads && !libraryRoots.isEmpty())
+        throw std::runtime_error("A selected media folder is unavailable.");
+    for (const auto& root : m_roots)
+        m_scans.insert(root, FolderScan {});
+    if (downloads)
+        m_scans.insert(QString(), FolderScan {});
     if (m_stateRoot.isEmpty()) {
         const QString key
             = QString::fromLatin1(QCryptographicHash::hash(m_accountId.toUtf8(), QCryptographicHash::Sha256).toHex());
@@ -261,8 +283,26 @@ LocalProvider::LocalProvider(
     connect(&m_filesystem, &QFileSystemWatcher::directoryChanged, this, [this] { m_rescanTimer.start(); });
     connect(&m_filesystem, &QFileSystemWatcher::fileChanged, this, [this] { m_rescanTimer.start(); });
 #endif
+    m_pendingRoots = QSet<QString>(m_roots.begin(), m_roots.end());
+    m_initialDeadline.setObjectName(QStringLiteral("initialFolderDeadline"));
+    m_initialDeadline.setSingleShot(true);
+    m_initialDeadline.setTimerType(Qt::PreciseTimer);
+    m_initialDeadline.setInterval(30000);
+    connect(&m_initialDeadline, &QTimer::timeout, this, [this] {
+        for (const auto& root : std::as_const(m_pendingRoots))
+            m_scans[root].snapshot.missing = { root };
+        m_pendingRoots.clear();
+        setRecords(combinedScan());
+        emit sessionStarted();
+        emit contentChanged({});
+    });
+    m_pollTimer.setObjectName(QStringLiteral("folderPoll"));
     m_pollTimer.setInterval(30000);
-    connect(&m_pollTimer, &QTimer::timeout, this, [this] { startScan(false); });
+    connect(&m_pollTimer, &QTimer::timeout, this, [this] { startScan(false, true); });
+    if (!downloads) {
+        m_pollTimer.setTimerType(Qt::PreciseTimer);
+        m_pollTimer.start();
+    }
     m_writes = StateWrites::forStore(m_stateRoot);
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(500);
@@ -299,6 +339,7 @@ void LocalProvider::shutdown()
         return;
     m_rescanTimer.stop();
     m_pollTimer.stop();
+    m_initialDeadline.stop();
     m_saveTimer.stop();
 #ifdef Q_OS_WIN
     m_windowsWatches.clear();
@@ -330,11 +371,13 @@ PlaybackSource *LocalProvider::playback()
 
 void LocalProvider::scan()
 {
-    if (!m_scanWatcher)
+    if (std::ranges::none_of(m_scans, [](const auto& scan) { return scan.watcher; }))
         rescan();
-    while (m_scanWatcher) {
-        m_scanWatcher->waitForFinished();
-        finishScan();
+    for (const auto& root : m_scans.keys()) {
+        while (auto *watcher = m_scans[root].watcher) {
+            watcher->waitForFinished();
+            finishScan(root);
+        }
     }
 }
 
@@ -366,54 +409,153 @@ void LocalProvider::setDownloadPicture(const QString& id, const QString& path, b
         emit contentChanged(item);
 }
 
-void LocalProvider::startScan(bool announce)
+void LocalProvider::setWindowVisible(bool visible)
+{
+    if (std::exchange(m_windowVisible, visible) == visible || !visible || m_shutdown)
+        return;
+    for (const auto& root : m_scans.keys()) {
+        const auto& scan = m_scans[root];
+        if (scan.snapshot.network && !scan.watcher)
+            scanRoot(root, true);
+    }
+}
+
+void LocalProvider::startScan(bool announce, bool poll)
 {
     if (m_shutdown)
         return;
-    m_announceScan |= announce;
+    if (!m_scanStarted && !m_pendingRoots.isEmpty())
+        m_initialDeadline.start();
     m_scanStarted = true;
-    m_rescanTimer.stop();
-    if (m_scanWatcher) {
-        m_rescanPending = true;
-        return;
+    if (!poll)
+        m_rescanTimer.stop();
+    for (const auto& root : m_scans.keys()) {
+        auto& scan = m_scans[root];
+        // Watch notifications on another root must never walk a share.
+        if (!announce && scan.snapshot.network && (!poll || !m_windowVisible || !scan.nextWalk.hasExpired()))
+            continue;
+        scan.announce |= announce;
+        if (scan.watcher) {
+            scan.pending |= !poll;
+            continue;
+        }
+        scanRoot(root, poll);
     }
-#ifdef Q_OS_WIN
-    // Cover changes made during the scan, including in directories it has already traversed.
-    syncWindowsWatches();
-#endif
-    m_scanWatcher = new QFutureWatcher<ScanResult>(this);
-    auto *watcher = m_scanWatcher;
-    connect(watcher, &QFutureWatcher<ScanResult>::finished, this, [this, watcher] {
-        if (m_scanWatcher == watcher)
-            finishScan();
+}
+
+void LocalProvider::scanRoot(const QString& root, bool poll)
+{
+    auto& scan = m_scans[root];
+    scan.walking.start();
+    auto *watcher = scan.watcher = new QFutureWatcher<ScanResult>(this);
+    connect(watcher, &QFutureWatcher<ScanResult>::finished, this, [this, root, watcher] {
+        if (m_scans[root].watcher == watcher)
+            finishScan(root);
     });
-    watcher->setFuture(Async::background([roots = m_roots, downloads = m_downloadedFiles, stateRoot = m_stateRoot,
-                                             writes = m_writes->result, opening = !m_initialScanApplied]() mutable {
-        // Only opening a library creates its folder. Outstanding edits and scans
-        // must never recreate progress after account removal deletes the folder.
+    // Healthy watches only need a mount check. A changed device means
+    // a mount over a watched directory, which does not notify the watch.
+    const auto previous = poll && !m_watchMissed && !scan.snapshot.network ? scan.snapshot.device : QByteArray();
+    watcher->setFuture(Async::driveTask([root, previous, networkDrive = m_networkDrive, downloads = m_downloadedFiles,
+                                            stateRoot = m_stateRoot, writes = m_writes->result,
+                                            opening = !m_initialScanApplied]() mutable {
+        if (Async::driveStopping())
+            return ScanResult {};
         if (opening)
             QDir().mkpath(stateRoot);
         if (opening && writes.isValid())
             writes.waitForFinished();
-        return scanFolders(roots, downloads, stateRoot);
+        if (Async::driveStopping())
+            return ScanResult {};
+        if (root.isEmpty())
+            return scanFolders({}, downloads, stateRoot, false);
+        const bool network = networkDrive(root);
+        if (Async::driveStopping())
+            return ScanResult {};
+        QByteArray device;
+#ifdef Q_OS_UNIX
+        struct stat info {};
+        if (stat(QFile::encodeName(root).constData(), &info) == 0)
+            device = QByteArray::number(qulonglong(info.st_dev)) + ':' + QByteArray::number(qulonglong(info.st_ino));
+#else
+        device = QStorageInfo(root).device();
+#endif
+        ScanResult result;
+        if (!network && !device.isEmpty() && device == previous)
+            result.unchanged = true;
+        else
+            result = scanFolders({ root }, {}, stateRoot, network);
+        result.device = device;
+        return result;
     }));
 }
 
-void LocalProvider::finishScan()
+void LocalProvider::finishScan(const QString& root)
 {
-    auto *watcher = m_scanWatcher;
-    m_scanWatcher = nullptr;
+    auto& scan = m_scans[root];
+    auto *watcher = std::exchange(scan.watcher, nullptr);
     watcher->deleteLater();
     if (m_shutdown)
         return;
-    const bool announce = std::exchange(m_announceScan, false);
-    const bool changed = setRecords(watcher->result()) || announce;
-    if (std::exchange(m_rescanPending, false))
-        startScan(false);
-    // An unchanged rescan (polling, unrelated sibling churn) must not make the
-    // app reload every account's libraries and home rows.
-    if (changed)
+    auto result = watcher->result();
+    if (result.network)
+        scan.nextWalk = QDeadlineTimer(pollDelay(scan.walking.elapsed()), Qt::PreciseTimer);
+    const bool announce = std::exchange(scan.announce, false);
+    const bool readyNow = m_pendingRoots.remove(root) && m_pendingRoots.isEmpty();
+    if (readyNow)
+        m_initialDeadline.stop();
+    bool changed = false;
+    if (!result.unchanged) {
+        if (m_scans.size() == 1) {
+            scan.snapshot.resolvedRoot = result.resolvedRoot;
+            scan.snapshot.device = result.device;
+            scan.snapshot.network = result.network;
+            changed = setRecords(std::move(result));
+        } else {
+            scan.snapshot = std::move(result);
+            changed = setRecords(combinedScan());
+        }
+    }
+    if (std::exchange(scan.pending, false) && (!scan.snapshot.network || announce))
+        scanRoot(root, false);
+    if (readyNow)
+        emit sessionStarted();
+    if (changed || announce || readyNow)
         emit contentChanged({});
+}
+
+LocalProvider::ScanResult LocalProvider::combinedScan() const
+{
+    ScanResult result;
+    QSet<QString> seen;
+    for (const auto& scan : m_scans) {
+        const auto& part = scan.snapshot;
+        result.missing += part.missing;
+        result.skipped.unite(part.skipped);
+#ifndef Q_OS_WIN
+        result.watchOverflow |= part.watchOverflow;
+        result.watchPaths += part.watchPaths;
+#endif
+        const auto before = result.records.size();
+        for (const auto& record : part.records) {
+            if (seen.contains(record.item.id))
+                continue;
+            seen.insert(record.item.id);
+            result.records.push_back(record);
+            if (part.states.contains(record.item.id))
+                result.states.insert(record.item.id, part.states.value(record.item.id));
+        }
+        // Each worker has already sorted its own folder.
+        std::inplace_merge(result.records.begin(), result.records.begin() + before, result.records.end(),
+            [](const Record& left, const Record& right) { return titleLess(left.item, right.item); });
+    }
+#ifndef Q_OS_WIN
+    result.watchPaths.removeDuplicates();
+    if (result.watchPaths.size() > 512) {
+        result.watchPaths.resize(512);
+        result.watchOverflow = true;
+    }
+#endif
+    return result;
 }
 
 bool LocalProvider::setRecords(ScanResult result)
@@ -434,6 +576,22 @@ bool LocalProvider::setRecords(ScanResult result)
                     && left.item.id == right.item.id && left.poster == right.poster && left.backdrop == right.backdrop
                     && left.item.mediaSources.value(0).size == right.item.mediaSources.value(0).size;
             });
+    QString notice;
+    if (!result.missing.isEmpty())
+        notice = result.missing.size() == m_roots.size()
+            ? tr("A selected media folder is unavailable.")
+            : tr("Unavailable folders: %1").arg(result.missing.join(QStringLiteral(", ")));
+    if (!result.skipped.isEmpty()) {
+        if (!notice.isEmpty())
+            notice += QLatin1Char('\n');
+        notice += tr("Files skipped because their names aren’t UTF-8: %1").arg(result.skipped.size());
+    }
+    if (m_folderNotice != notice) {
+        m_folderNotice = notice;
+        emit folderNoticeChanged();
+        if (!result.missing.isEmpty() && result.missing.size() == m_roots.size())
+            emit errorOccurred(notice);
+    }
     m_initialScanApplied = true;
     // Mutations made while the worker scanned win over its disk snapshot.
     for (auto it = result.states.constBegin(); it != result.states.constEnd(); ++it) {
@@ -469,10 +627,9 @@ bool LocalProvider::setRecords(ScanResult result)
             toAdd.push_back(path);
     }
     const bool missed = !toAdd.isEmpty() && !m_filesystem.addPaths(toAdd).isEmpty();
-    if (result.watchOverflow || missed)
-        m_pollTimer.start();
-    else
-        m_pollTimer.stop();
+    m_watchMissed = result.watchOverflow || missed;
+#else
+    syncWindowsWatches();
 #endif
     return changed;
 }
@@ -538,18 +695,20 @@ void LocalProvider::syncWindowsWatches()
         active->notifier.setHandle(active->request.hEvent);
         active->notifier.setEnabled(true);
         watches.emplace(path, std::move(watch));
+        // Cover changes between the walk and arming this watch.
+        if (!m_rescanTimer.isActive())
+            m_rescanTimer.start();
     };
     for (const QString& root : m_roots) {
+        const auto& scan = m_scans[root];
+        if (scan.snapshot.network || scan.snapshot.device.isEmpty())
+            continue;
         const QString parent = QFileInfo(root).absolutePath();
         if (parent != root)
             ensureWatch(m_windowsParentWatches, parent, false);
         ensureWatch(m_windowsWatches, root, true);
     }
-    if (missed) {
-        if (!m_pollTimer.isActive())
-            m_pollTimer.start();
-    } else
-        m_pollTimer.stop();
+    m_watchMissed = missed;
 }
 #endif
 
@@ -642,9 +801,10 @@ bool LocalProvider::StateWrites::save(const QString& stateRoot)
 }
 
 LocalProvider::ScanResult LocalProvider::scanFolders(
-    const QStringList& folders, const QVariantList& downloads, const QString& stateRoot)
+    const QStringList& folders, const QVariantList& downloads, const QString& stateRoot, bool network)
 {
     ScanResult result;
+    result.network = network;
     QSet<QString> seen;
 #ifndef Q_OS_WIN
     // Bound native watch handles. A periodic scan covers paths beyond the cap
@@ -652,7 +812,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
     constexpr qsizetype maxWatches = 512;
     QSet<QString> watched;
     const auto watch = [&](const QString& path) {
-        if (watched.contains(path))
+        if (network || watched.contains(path))
             return;
         if (result.watchPaths.size() >= maxWatches) {
             result.watchOverflow = true;
@@ -662,63 +822,116 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         result.watchPaths.push_back(path);
     };
     for (const QString& folder : folders) {
+        if (Async::driveStopping())
+            return {};
         // Renaming a directory may leave its native watch attached to the old
         // inode without reporting removal. Its parent observes both moves.
         watch(QFileInfo(folder).absolutePath());
         watch(folder);
     }
     for (const QString& folder : folders) {
+        if (Async::driveStopping())
+            return {};
+        if (network)
+            continue;
         QDirIterator directories(folder, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-        while (directories.hasNext())
+        while (!Async::driveStopping() && directories.hasNext())
             watch(directories.next());
     }
 #endif
     for (const QString& folder : folders) {
-        QDirIterator files(folder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
-        while (files.hasNext()) {
-            const QFileInfo info(files.next());
-            const QString suffix = info.suffix().toLower();
-            const bool video = videoSuffixes().contains(suffix);
-            if (!video && !audioSuffixes().contains(suffix))
-                continue;
-            Record record;
-            const auto media = mediaPath(info);
-            if (media.path.isEmpty() || seen.contains(media.key))
-                continue;
-            seen.insert(media.key);
-            record.path = media.path;
-#ifndef Q_OS_WIN
-            watch(record.path);
-#endif
-            record.modified = info.lastModified();
-            MovieItem& item = record.item;
-            item.id
-                = QString::fromLatin1(QCryptographicHash::hash(media.key.toUtf8(), QCryptographicHash::Sha256).toHex());
-            item.title = info.completeBaseName();
-            item.itemType = video ? QStringLiteral("Movie") : QStringLiteral("Audio");
-            item.path = record.path;
-            item.dateCreated = record.modified.toString(Qt::ISODate);
-            if (video) {
-                item.posterTag = QString::number(info.size()) + QLatin1Char('-')
-                    + QString::number(record.modified.toMSecsSinceEpoch());
-                item.thumbTag = item.posterTag;
-            }
-            MediaSourceInfo source;
-            source.id = item.id;
-            source.name = info.fileName();
-            source.path = record.path;
-            source.container = suffix;
-            source.protocol = QStringLiteral("File");
-            source.size = info.size();
-            item.mediaSources.push_back(source);
-            result.records.push_back(std::move(record));
+        if (Async::driveStopping())
+            return {};
+        if (!QFileInfo(folder).isDir()) {
+            result.missing.append(folder);
+            continue;
         }
+        result.resolvedRoot = mediaPath(QFileInfo(folder)).path;
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        // Qt silently drops entries it cannot decode. Keep the directory
+        // bytes until we know the media path can make a round trip.
+        namespace fs = std::filesystem;
+        std::error_code error;
+        std::vector<fs::path> pending { folder.toStdString() };
+        while (!pending.empty() && !Async::driveStopping()) {
+            const auto directory = std::move(pending.back());
+            pending.pop_back();
+            // Opening a vanished or unreadable child must not end its parent's walk.
+            for (fs::directory_iterator it(directory, error), end; it != end; it.increment(error)) {
+                if (Async::driveStopping())
+                    return {};
+                if (it->path().filename().native().front() == '.')
+                    continue;
+                if (fs::is_directory(it->symlink_status(error))) {
+                    pending.push_back(it->path());
+                    continue;
+                }
+                if (!it->is_regular_file(error))
+                    continue;
+                const auto& raw = it->path().native();
+                const QFileInfo info(QString::fromUtf8(raw.data(), raw.size()));
+#else
+        QDirIterator files(folder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+        while (!Async::driveStopping() && files.hasNext()) {
+            const QFileInfo info(files.next());
+#endif
+                const QString suffix = info.suffix().toLower();
+                const bool video = videoSuffixes().contains(suffix);
+                if (!video && !audioSuffixes().contains(suffix))
+                    continue;
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+                if (!QByteArrayView(raw).isValidUtf8()) {
+                    const auto relative = it->path().lexically_relative(folder.toStdString());
+                    const auto key = fs::path(result.resolvedRoot.toStdString()) / relative;
+                    result.skipped.insert(QByteArray::fromStdString(key.native()));
+                    continue;
+                }
+                if (!info.isReadable())
+                    continue;
+#endif
+                Record record;
+                const auto media = mediaPath(info);
+                if (media.path.isEmpty() || seen.contains(media.key))
+                    continue;
+                seen.insert(media.key);
+                record.path = media.path;
+#ifndef Q_OS_WIN
+                watch(record.path);
+#endif
+                record.modified = info.lastModified();
+                MovieItem& item = record.item;
+                item.id = QString::fromLatin1(
+                    QCryptographicHash::hash(media.key.toUtf8(), QCryptographicHash::Sha256).toHex());
+                item.title = info.completeBaseName();
+                item.itemType = video ? QStringLiteral("Movie") : QStringLiteral("Audio");
+                item.path = record.path;
+                item.dateCreated = record.modified.toString(Qt::ISODate);
+                if (video) {
+                    item.posterTag = QString::number(info.size()) + QLatin1Char('-')
+                        + QString::number(record.modified.toMSecsSinceEpoch());
+                    item.thumbTag = item.posterTag;
+                }
+                MediaSourceInfo source;
+                source.id = item.id;
+                source.name = info.fileName();
+                source.path = record.path;
+                source.container = suffix;
+                source.protocol = QStringLiteral("File");
+                source.size = info.size();
+                item.mediaSources.push_back(source);
+                result.records.push_back(std::move(record));
+            }
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        }
+#endif
     }
     QHash<QString, Record> parents;
     const auto groupId = [](const QString& key) {
         return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
     };
     for (const QVariant& value : downloads) {
+        if (Async::driveStopping())
+            return {};
         const QVariantMap file = value.toMap();
         const auto sourcePath = file.value(QStringLiteral("path")).toString();
         const QUrl url(sourcePath);
@@ -815,11 +1028,15 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         result.records.push_back(std::move(record));
         seen.insert(media.key);
     }
+    if (Async::driveStopping())
+        return {};
     for (auto& group : parents)
         result.records.push_back(std::move(group));
     std::sort(result.records.begin(), result.records.end(),
         [](const Record& left, const Record& right) { return titleLess(left.item, right.item); });
     for (const Record& record : result.records) {
+        if (Async::driveStopping())
+            return {};
         const StateFile file
             = StateFile::read(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
         auto state = file.status == StateFile::Status::Ready ? file.root : QJsonObject {};
@@ -945,7 +1162,7 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(BrowseDescriptor des
 
 QCoro::Task<MovieItem> LocalProvider::fetchItemDetails(QString itemId, QString)
 {
-    if (!co_await ensureScanned())
+    if (!co_await ensureScanned(!record(itemId)))
         co_return {};
     if (const Record *found = record(itemId))
         co_return found->item;
@@ -1134,30 +1351,21 @@ QCoro::Task<QVariantMap> LocalProvider::fetchLibraryFilterOptions(QString librar
                     { QStringLiteral("value"), QStringLiteral("Audio") } } } } };
 }
 
-QCoro::Task<bool> LocalProvider::ensureScanned()
+QCoro::Task<bool> LocalProvider::ensureScanned(bool allRoots)
 {
-    // Queue restoration can precede the first contentChanged notification.
-    // Await the background scan before deciding that saved local IDs are gone.
-    if (!m_initialScanApplied && !m_shutdown) {
-        if (!m_scanWatcher)
-            startScan(false);
-        if (m_scanWatcher) {
-            const QPointer<LocalProvider> guard(this);
-            const QFuture<void> scan = m_scanWatcher->future();
-            co_await scan;
-            if (!guard || m_shutdown)
-                co_return false;
-            if (!m_initialScanApplied && m_scanWatcher && m_scanWatcher->isFinished())
-                finishScan();
-            co_return guard && !m_shutdown;
-        }
-    }
-    co_return !m_shutdown;
+    if (!m_scanStarted && !m_shutdown)
+        startScan(false);
+    // Browse partial results immediately, but never prune an unknown saved ID
+    // until every root has answered or the initial deadline has expired.
+    const QPointer<LocalProvider> guard(this);
+    while (guard && !m_shutdown && (!m_initialScanApplied || (allRoots && !ready())))
+        co_await qCoro(this, &Provider::contentChanged);
+    co_return guard && !m_shutdown;
 }
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList itemIds)
 {
-    if (!co_await ensureScanned())
+    if (!co_await ensureScanned(std::ranges::any_of(itemIds, [this](const auto& id) { return !record(id); })))
         co_return {};
     std::vector<MovieItem> found;
     for (const QString& itemId : itemIds) {
@@ -1328,7 +1536,11 @@ bool LocalProvider::allowsLocalArtwork(const QUrl& url) const
                 downloadedPaths.push_back(entry.path);
         }
     }
-    return isLocalArtworkAllowedForRoots(url, m_roots, downloadedPaths);
+    QStringList roots;
+    for (const auto& scan : m_scans)
+        if (!scan.snapshot.resolvedRoot.isEmpty())
+            roots.append(scan.snapshot.resolvedRoot);
+    return isLocalArtworkAllowedForRoots(url, roots, downloadedPaths);
 }
 
 PlaybackSession LocalProvider::playbackSession(const QString& itemId, qint64 positionTicks) const

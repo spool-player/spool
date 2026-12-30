@@ -1,3 +1,4 @@
+#include "common/MediaKeys.h"
 #include "AppleSystemMediaControls.h"
 
 #include "app/SettingsController.h"
@@ -109,11 +110,11 @@ void AppleSystemMediaControls::syncPreference()
     m_registration = std::make_shared<std::atomic_bool>(true);
     auto *center = MPRemoteCommandCenter.sharedCommandCenter;
     auto *player = m_hooks.player;
-    installCommand(center.playCommand, [player](auto *) { player->setPaused(false); });
-    installCommand(center.pauseCommand, [player](auto *) { player->setPaused(true); });
-    installCommand(center.togglePlayPauseCommand, [player](auto *) { player->togglePause(); });
+    installCommand(center.playCommand, [player](auto *) { if (acceptMediaKey(Qt::Key_MediaPlay)) player->setPaused(false); });
+    installCommand(center.pauseCommand, [player](auto *) { if (acceptMediaKey(Qt::Key_MediaPause)) player->setPaused(true); });
+    installCommand(center.togglePlayPauseCommand, [player](auto *) { if (acceptMediaKey(Qt::Key_MediaTogglePlayPause)) player->togglePause(); });
     installCommand(center.stopCommand, [this](auto *) {
-        if (m_hooks.stopPlayback)
+        if (m_hooks.stopPlayback && acceptMediaKey(Qt::Key_MediaStop))
             m_hooks.stopPlayback();
     });
     installCommand(center.nextTrackCommand, [this](auto *) {

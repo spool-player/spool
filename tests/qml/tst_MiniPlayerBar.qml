@@ -30,6 +30,7 @@ TestCase {
         property bool paused: false
         property bool bufferingShown: false
         property bool seekable: true
+        property bool embeddedVideoOutput: false
         property bool live: false
         property real durationSeconds: 120
         property real positionSeconds: 30
@@ -627,6 +628,17 @@ TestCase {
             compare(remote.sent, data.tracks ? ["previous", "next"].filter(c => c !== data.missing) : [-10000, 10000])
         else
             compare(steps, data.group ? ["previous", "next"] : data.tracks ? [-1, 1] : [])
+    }
+
+    function test_liveVideoLeavesSeekKeysAlone() {
+        const fixture = createFixture()
+        player.live = true
+        startLocal("video")
+        verify(fixture.bar.minimizeLocal(true))
+        verify(!fixture.bar.canSeek)
+        verify(!fixture.bar.mediaKey(Qt.Key_AudioForward))
+        verify(!fixture.bar.mediaKey(Qt.Key_AudioRewind))
+        compare(fixture.localSkip, 0)
     }
 
     function test_liveAudio() {

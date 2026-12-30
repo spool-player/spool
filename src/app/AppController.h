@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../cache/DatabaseManager.h"
+#include "../common/ClockSample.h"
 #include "../common/FileLock.h"
 #include "../common/RequestGeneration.h"
 #include "../common/UserErrorFormatter.h"
@@ -365,6 +366,7 @@ public:
     Q_INVOKABLE void playAfterSignIn(const QString& accountId, bool signedIn);
 
 signals:
+    void woke();
     void busyChanged();
     void expandPlayerRequested();
     void playbackTransitionChanged();
@@ -630,6 +632,8 @@ private:
     QVariantMap m_bufferingPrompt;
     QTimer m_bufferingPromptExpiry;
     QSet<QString> m_offeredSourcePrompts; // by the title's first copy
+    void checkForWake(ClockSample now);
+    void refreshAfterAway();
     // Hands the attempt to the group and waits for it to start the title.
     void waitForGroup(const QString& busyText);
     // A row of the queue panel, or a step to it, while in a group.
@@ -671,6 +675,7 @@ private:
     MovieItem m_upNextItem;
     bool m_upNextUpdatePending = false;
     QElapsedTimer m_sleepTimerClock;
+    ClockSample m_lastTick;
     // Wall-clock time the app left the foreground; a monotonic clock stops
     // while the device sleeps.
     qint64 m_awaySinceMs = 0;

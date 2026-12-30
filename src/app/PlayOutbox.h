@@ -68,10 +68,11 @@ private:
     void save();
     bool prune();
     QCoro::Task<void> sendAll();
-    // Whether the source answered for any of them.
-    QCoro::Task<bool> tellDated(const QString& account, const std::vector<Entry>& entries);
-    QCoro::Task<bool> check(const Entry& entry);
-    QCoro::Task<void> tell(const Entry& entry);
+    QCoro::Task<void> sendAccount(const QString& account, const std::vector<Entry>& entries, bool dated);
+    QCoro::Task<void> tellDated(const QString& account, std::vector<PastPlay> plays);
+    enum class Read { Skipped, Send, Settled, Missing, Forbidden };
+    QCoro::Task<Read> check(const Entry& entry);
+    QCoro::Task<void> tell(const QString& account, const PastPlay& play);
     QString lockPath(const QString& itemId) const;
     // It is still the latest of its item, and nothing here is in its way.
     bool mayTell(const PastPlay& play) const;
@@ -87,7 +88,7 @@ private:
     UserItemStateController *m_itemState;
     // Before the download that plays, by item.
     QHash<QString, PastPlay::Known> m_before;
-    // Oldest first within an account.
+    // Oldest first within an account, refused lookups moved to the back.
     std::vector<Entry> m_entries;
     // The same as this window last read or saved them. Another window's plays
     // stay in the file for that window, or for the next start.

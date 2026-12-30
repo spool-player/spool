@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../common/ClockSample.h"
 #include "../provider/GroupPlayback.h"
 #include "GroupClock.h"
 
@@ -323,7 +324,9 @@ private:
     void applyInfo(const QVariantMap& info);
     void clearGroup();
     void executeScheduledCommand();
-    void correctPlaybackDrift(qint64 nowMs);
+    void clearCommand();
+    bool clockJumped(ClockSample now);
+    void correctPlaybackDrift(ClockSample now);
     void finishSpeedCorrection();
     void handlePlayerStateChanged();
     void handlePlaybackStopped(const QString& itemId, bool reachedEnd, bool autoAdvanceAllowed);
@@ -357,6 +360,10 @@ private:
     int m_leavesInFlight = 0;
     quint64 m_membership = 0; // counts the groups this member was in
     GroupClock m_clock;
+    ClockSample m_lastTick;
+    quint64 m_clockGeneration = 0;
+    bool m_waitingForClock = false;
+    QVariantMap m_deferredCommand;
     QTimer m_timeSyncTimer;
     QTimer m_commandTimer;
     QTimer m_correctionTimer;

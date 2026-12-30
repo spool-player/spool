@@ -69,7 +69,8 @@ struct GroupPlaybackControllerTestAccess {
         group.m_scheduledServerTimeMs = now + 1000;
         group.m_scheduledPositionTicks = 100'000'000 + qint64(differenceMs * 10000);
         group.m_lastCorrectionAtMs = 0;
-        group.correctPlaybackDrift(now);
+        group.m_lastTick = { now, now };
+        group.correctPlaybackDrift({ now, now });
     }
     // This member ran out of data `behindMs` ago, as the group plays on.
     static void stall(GroupPlaybackController& group, PlayerController& player, double behindMs)
@@ -134,9 +135,17 @@ struct GroupPlaybackControllerTestAccess {
         player.m_buffering = buffering;
         emit player.playbackStateChanged();
     }
+    static bool retrying(const GroupPlaybackController& group)
+    {
+        return group.m_timeSyncTimer.isActive() && group.m_timeSyncTimer.interval() == 2000;
+    }
+    static void wake(GroupPlaybackController& group, qint64 wallMs, qint64 steadyMs)
+    {
+        group.correctPlaybackDrift({ 1'000'000 + wallMs, 1'000'000 + steadyMs });
+    }
     static void correct(GroupPlaybackController& group)
     {
-        group.correctPlaybackDrift(QDateTime::currentMSecsSinceEpoch());
+        group.correctPlaybackDrift({});
     }
     // Playback ends here as the player reports it, without a core to end it.
     static void ended(PlayerController& player, const QString& itemId, bool reachedEnd)
@@ -206,6 +215,8 @@ public:
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
 export function createSource(configuration, host) {
     const actions = [];
+    let heldClock = null;
+    let releaseClock = null;
     let refusing = false;
     let holdingSends = false;
     let heldSends = [];
@@ -304,7 +315,16 @@ export function createSource(configuration, host) {
         serverKnows() { return {ignored: server.ignored, entry: server.entry, ready: server.ready,
             mistaken: mistaken, happened: happened}; },
         refuse(args) { refusing = args.value; return {}; },
-        clock() { return {received: 0, sent: 0}; },
+        holdClock() { heldClock = new Promise(resolve => releaseClock = resolve); return {}; },
+        releaseClock() { releaseClock(); return {}; },
+        clock() {
+            if (refusing === true) throw new Error('http_503');
+            if (!heldClock) return {received: 0, sent: 0};
+            return heldClock.then(() => {
+                const now = Date.now();
+                return {received: now, sent: now};
+            });
+        },
         stats() { return {actions: actions, pending: pending.length, completed: completed}; },
         holdItems() { held = true; return {}; },
         findItems() { held = false; return this.releaseItems(); },
@@ -1030,6 +1050,33 @@ void newestPressCounts(const char *only, bool foundBeforePress = false)
         }
     } else {
         require(false, "a known case");
+    }
+}
+
+void groupClockJump()
+{
+    {
+        Fixture f;
+        f.join();
+        Access::drift(*f.group, *f.player, 200);
+        f.set("refuse", true);
+        Access::wake(*f.group, 3600000, 1000);
+        waitUntil([&] { return Access::retrying(*f.group); }, "retry a failed clock sample after wake");
+    }
+    for (const auto [wall, steady] :
+        { std::pair { 3'600'000, 1000 }, std::pair { -3'600'000, 1000 }, std::pair { 3'600'000, 3'600'000 } }) {
+        Fixture f;
+        f.join();
+        QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdClock")));
+        Access::drift(*f.group, *f.player, 200);
+        Access::wake(*f.group, wall, steady);
+        require(f.player->positionSeconds() == 10 && f.group->clockOffsetMs() == 0 && !f.group->playbackDiffValid()
+                && f.player->effectivePlaybackSpeed() == 1,
+            "a clock jump drops the old command and offset without moving the film");
+        f.command("seek", 200'000'000);
+        require(f.player->positionSeconds() == 10, "a new command waits for a fresh clock sample");
+        QCoro::waitFor(f.hub->call(f.account, QStringLiteral("releaseClock")));
+        waitUntil([&] { return f.player->positionSeconds() == 20; }, "the server answers and the new seek lands");
     }
 }
 
@@ -2022,6 +2069,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
         newestPressCounts(name, false);
         newestPressCounts(name, true);
     }
+    groupClockJump();
     clockDriftAndDisconnect();
     groupWaitsForStalledMember();
     stoppedMemberIsNotWaitedFor();
