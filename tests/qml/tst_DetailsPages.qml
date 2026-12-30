@@ -660,7 +660,7 @@ TestCase {
         compare(selectedChips(), ["Comedy"])
         page.activate()
         compare(collectionOpens, [["genre", "Comedy"]])
-        verify(collectionOwner.length > 0 && collectionOwner === page.item.movieId)
+        compare(collectionOwner, "film", "a genre is opened for the account of its title")
         compare(shellFixture.route, "libraryGrid")
         compare(shellFixture.left.length, 1, "the title stays behind the genre's grid")
 
