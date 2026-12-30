@@ -2247,8 +2247,16 @@ export function createSource(config, sourceHost) {
                 waitUntil([&] { return status().value("state") == "complete"; }, "retry publishes the part");
                 require(downloadFiles(destination, { "*.mp4" }).size() == 1, "one song is published");
             }
-            removeAndWait(unsaved, id);
-            require(downloadFiles(destination).isEmpty(), "a kept part or finished song can be removed");
+            if (newer) {
+                unsaved.remove(id);
+                require(status().value("state") == "failed" && !unsaved.problem().isEmpty()
+                        && readFile(QDir(destination).filePath(parts.front())) == media,
+                    "a deletion that cannot be recorded leaves the file and reports the list problem");
+                unsaved.cancel(id);
+            } else {
+                removeAndWait(unsaved, id);
+            }
+            require(downloadFiles(destination).isEmpty(), "a kept part can be cancelled and a finished song removed");
             if (newer)
                 require(readFile(listPath) == newerList, "even removal leaves a newer list alone");
         }

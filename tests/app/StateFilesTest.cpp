@@ -1965,11 +1965,12 @@ void windowsTakeTurns(const QString& directory, const QDir& folder)
             FileLock other(list + ".lock");
             require(other.take() == FileLock::State::Mine, "another window saves the list");
             second.remove(row(second, "watched").value("id").toString());
-            SpoolTests::waitUntil([&] { return row(second, "watched").isEmpty(); }, "the watched file is removed");
-            expect(!QFile::exists(watched) && row(second, "watched").isEmpty(),
-                "6: removal takes effect here while the list is locked");
+            expect(QFile::exists(watched) && row(second, "watched").value("state") == "removing",
+                "6: deletion waits until the list can record it");
             expect(rows().size() == 3, "6: no save without the lock");
         }
+        SpoolTests::waitUntil([&] { return row(second, "watched").isEmpty(); }, "the watched file is removed");
+        expect(!QFile::exists(watched), "6: removal takes effect after the lock is released");
         SpoolTests::waitForEvent([&] { return rows().size() == 2; }, 8000);
         expect(rows() == QStringList { "paused", "failed" }, "6: and the change is saved later by itself");
         const auto paused = row(second, "paused").value("id").toString();
