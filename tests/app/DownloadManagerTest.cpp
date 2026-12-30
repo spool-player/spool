@@ -915,6 +915,42 @@ export function createSource(config, sourceHost) {
             "the first library snapshot has the saved file date");
     }
 #ifdef Q_OS_LINUX
+    if (!DownloadManager::mobile() && geteuid() != 0) {
+        SavedFilms films;
+        const auto id = films.add("film");
+        auto row = films.rows.first().toObject();
+        row.insert("metadata", QJsonObject { { "runtimeTicks", "600000000" } });
+        films.rows = { row };
+        films.save();
+        DownloadManager manager(&hub, films.root.path());
+        waitUntil([&] { return manager.fileAvailable(manager.offlineItemId(id)) == true; }, "film is ready");
+        LocalProvider local("spool-downloads", {}, nullptr, manager.libraryFiles(), films.root.filePath("state"));
+        local.scan();
+        QCoro::waitFor(local.setItemPlaybackPosition(id, 200000000));
+        QCoro::waitFor(local.setItemFavorite(id, true));
+        QObject::connect(&manager, &DownloadManager::libraryChanged, &local,
+            [&] { local.setDownloadedFiles(manager.libraryFiles()); });
+        require(::chmod(QFile::encodeName(films.folder).constData(), 0500) == 0, "make the film folder read-only");
+        manager.remove(id);
+        QCoro::waitFor(local.setItemPlaybackPosition(id, 300000000));
+        local.scan();
+        require(QCoro::waitFor(local.fetchLatestItems()).empty(), "a pending removal leaves the library immediately");
+        require(manager.playbackCopy("film").isEmpty() && manager.finishedCopy("film").isEmpty(),
+            "the server title no longer uses the pending copy");
+        waitUntil([&] { return manager.problem().contains("Could not remove"); }, "the drive refuses removal");
+        require(::chmod(QFile::encodeName(films.folder).constData(), 0700) == 0, "restore the film folder");
+        local.scan();
+        const auto film = QCoro::waitFor(local.fetchItemDetails(id));
+        require(film.resumeTicks == 200000000 && film.favorite,
+            "a failed removal restores the film with its place and mark");
+        QFile list(films.root.filePath("downloads.json"));
+        require(list.open(QIODevice::WriteOnly) && list.write(R"({"version":99})") > 0, "block changes to the list");
+        list.close();
+        manager.remove(id);
+        local.scan();
+        require(!manager.problem().isEmpty() && QCoro::waitFor(local.fetchItemDetails(id)).resumeTicks == 200000000,
+            "a removal that cannot be saved leaves the film and its place in the library");
+    }
     if (!DownloadManager::mobile()) {
         SavedFilms films;
         const auto first = films.add("first");
@@ -949,6 +985,7 @@ export function createSource(config, sourceHost) {
             "quit before the answer keeps the deletion");
         {
             DownloadManager restored(&hub, films.root.path());
+            require(restored.libraryFiles().isEmpty(), "a saved removal stays out of the library on restart");
             waitUntil([&] { return restored.jobs().isEmpty(); }, "restore completes the deletion");
             require(!QFile::exists(films.folder + "/film.mp4"), "the file was removed");
         }

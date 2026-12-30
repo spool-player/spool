@@ -825,6 +825,12 @@ void LocalProvider::persistState(const Record& record)
 {
     if (m_shutdown)
         return;
+    // A late stop can reach the old record while the replacement list is scanning.
+    if (m_roots.isEmpty() && m_scans[QString()].watcher
+        && std::ranges::none_of(m_downloadedFiles, [&](const QVariant& file) {
+               return file.toMap().value(QStringLiteral("downloadId")).toString() == record.item.id;
+           }))
+        return;
     const auto stateOf = [](const MovieItem& item) {
         return QJsonObject { { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) },
             { QStringLiteral("datePlayed"), item.datePlayed }, { QStringLiteral("played"), item.played },

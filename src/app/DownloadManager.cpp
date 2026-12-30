@@ -1335,6 +1335,9 @@ QVariantList DownloadManager::libraryFiles() const
     QVariantList files;
     for (const auto& id : m_order) {
         const auto job = m_jobs.value(id);
+        // Keep the identity for reports from an existing play until deletion finishes.
+        if (!job || job->removing)
+            continue;
         const auto offlineId = offlineItemId(id);
         if (!offlineId.isEmpty()) {
             const auto picture = [&](const QString& slot) {
@@ -4097,7 +4100,7 @@ void DownloadManager::resumeAll()
 void DownloadManager::removeJobs(const QList<std::shared_ptr<Job>>& jobs, const QStringList& listOnly)
 {
     DocumentFolders folders;
-    bool forgotten = false;
+    bool forgotten = false, library = false;
     for (const auto& job : jobs) {
         if (!job || job->removing || !job->stopped || job->publishing() || elsewhere(*job)
             || (job->looking && job->state != QStringLiteral("complete")))
@@ -4114,17 +4117,22 @@ void DownloadManager::removeJobs(const QList<std::shared_ptr<Job>>& jobs, const 
             forgetJob(job);
             continue;
         }
+        library |= !offlineItemId(job->id).isEmpty();
         job->removing = true;
         folders[job->destination].append(job);
     }
     if (folders.isEmpty() && !forgotten)
         return;
     const QPointer<DownloadManager> guard(this);
-    startRemovals(folders);
+    if (library || forgotten) {
+        m_libraryTimer->stop();
+        m_libraryFilesSnapshotValid = false;
+        emit libraryChanged();
+    }
+    if (guard)
+        startRemovals(folders);
     if (guard)
         notifyChanged();
-    if (guard && forgotten)
-        emit libraryChanged();
 }
 
 void DownloadManager::startRemovals(const DocumentFolders& folders)
@@ -4139,10 +4147,16 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
         if (m_busy)
             QTimer::singleShot(200, this, [this, folders] { startRemovals(folders); });
         else {
+            bool library = false;
             for (const auto& rows : folders)
-                for (const auto& job : rows)
+                for (const auto& job : rows) {
                     job->removing = false;
+                    library |= !offlineItemId(job->id).isEmpty();
+                }
+            const QPointer<DownloadManager> guard(this);
             notifyChanged();
+            if (guard && library)
+                emit libraryChanged();
         }
         return;
     }
@@ -4184,11 +4198,11 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
                     continue;
                 job->removing = job->restoredRemoval = false;
                 if (failed.contains(job->id)) {
+                    library |= !offlineItemId(job->id).isEmpty();
                     if (!job->unavailable && !m_away.contains(job->destination))
                         checks[job->destination].append(job);
                     continue;
                 }
-                library |= job->state == QStringLiteral("complete");
                 forgetJob(job);
                 removed = true;
             }
@@ -4205,13 +4219,13 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
                 settle();
             else if (!failed.isEmpty())
                 persist();
-            if (guard && library)
-                emit libraryChanged();
             if (guard && !failed.isEmpty()) {
                 checkFiles(checks);
                 m_problem = tr("Could not remove the downloaded file. Check the folder and try again.");
                 notifyChanged();
             }
+            if (guard && library)
+                emit libraryChanged();
         };
         if (files.isEmpty()) {
             finish({});
@@ -4376,7 +4390,7 @@ QString DownloadManager::playbackCopy(const QString& itemId) const
 QString DownloadManager::finishedCopy(const QString& itemId) const
 {
     const auto job = indexed(Key::Item, itemId, {}, [&](const Job& row) {
-        return row.itemId == itemId && row.state == QStringLiteral("complete") && !row.unavailable;
+        return row.itemId == itemId && !row.removing && row.state == QStringLiteral("complete") && !row.unavailable;
     });
     return job ? offlineItemId(job->id) : QString();
 }
