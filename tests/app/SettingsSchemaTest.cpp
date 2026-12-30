@@ -424,6 +424,8 @@ void everyPersistedSettingHasOneSyncClass()
 
 void syncPolicyRejectsUnsafeAndUnsupportedValues()
 {
+    require(QString::fromUtf8(requiredSpec("playback/rememberSeriesAudioTrack").description).contains("this device"),
+        QStringLiteral("the track switch explains where the selection stays"));
     const auto& font = requiredSpec(QStringLiteral("subtitles/font"));
     require(settingSyncPolicy(font, QStringLiteral("system:Example")) == SettingSyncPolicy::DeviceOptIn,
         QStringLiteral("installed font values must require explicit consent"));
@@ -436,7 +438,12 @@ void syncPolicyRejectsUnsafeAndUnsupportedValues()
              QStringLiteral("appearance/uiScalePercent"), QStringLiteral("remote/acceptCommands"),
              QStringLiteral("playback/mpvConfigMode"), QStringLiteral("playback/mpvConfigDirectory"),
              QStringLiteral("appearance/systemFileDialogs"), QStringLiteral("appearance/macOSNavigateMenu"),
-             QStringLiteral("appearance/appleMediaControls"), QStringLiteral("action/accounts") }) {
+             QStringLiteral("appearance/appleMediaControls"), QStringLiteral("action/accounts"),
+             QStringLiteral("settings/audioDelayMs"), QStringLiteral("playback/audioPassthrough"),
+             QStringLiteral("playback/hdrOutput"), QStringLiteral("playback/hdrPeakNits"),
+             QStringLiteral("playback/videoOutput"), QStringLiteral("settings/audioOutputMode"),
+             QStringLiteral("playback/alsaBufferMs"), QStringLiteral("subtitles/hdrBrightnessPercent"),
+             QStringLiteral("downloads/onMobileData") }) {
         const auto& spec = requiredSpec(key);
         require(
             spec.syncPolicy == SettingSyncPolicy::Never && !settingAcceptsRemoteValue(spec, settingDefaultValue(spec)),

@@ -70,6 +70,10 @@ export function createSource(config, sourceHost) {
             }
             ++storageReads;
             const snapshot = found ? {found: true, value: clone(doc), revision: String(revision)} : {found: false};
+            if (options.blockNextRead) {
+                options.blockNextRead = false;
+                return new Promise(resolve => { pendingResponses.heldRead = [() => resolve(snapshot)]; });
+            }
             return respond('dataRead', host, options.readDelay || 0, snapshot);
         },
         dataDelete(args) {
@@ -117,7 +121,12 @@ export function createSource(config, sourceHost) {
         preferencesRead(args, host) {
             if (options.preferencesUnavailable) throw new Error('preferences_unavailable');
             fail(); ++preferenceReads;
-            return respond('preferencesRead', host, options.nativeReadDelay || 0, {values: clone(native), writable: clone(writable)});
+            const snapshot = {values: clone(native), writable: clone(writable)};
+            if (options.blockNextPreferenceRead) {
+                options.blockNextPreferenceRead = false;
+                return new Promise(resolve => { pendingResponses.heldRead = [() => resolve(snapshot)]; });
+            }
+            return respond('preferencesRead', host, options.nativeReadDelay || 0, snapshot);
         },
         preferencesWrite(args, host) {
             fail();
