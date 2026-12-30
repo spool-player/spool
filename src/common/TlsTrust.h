@@ -112,7 +112,7 @@ private:
     mutable QMutex m_mutex;
     QHash<QString, QByteArray> m_fingerprints;
     QHash<QString, QByteArray> m_certificates;
-    QHash<QString, QByteArray> m_onceFingerprints;
+    QHash<QString, QSslCertificate> m_sessionCertificates;
     QVariantList m_rememberedCertificates;
     std::optional<Decision> m_current;
     QQueue<Decision> m_queue;
