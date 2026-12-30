@@ -23,6 +23,9 @@ namespace {
     // What is played and can be marked as watched, as in ItemTypes.js. Of sound see hasPlace.
     const QStringList kWatchable { QStringLiteral("Movie"), QStringLiteral("Episode"), QStringLiteral("Video"),
         QStringLiteral("MusicVideo") };
+    // What is worth a question. Music keeps its place without one.
+    const QStringList kAskedAbout { QStringLiteral("Movie"), QStringLiteral("Episode"), QStringLiteral("Video"),
+        QStringLiteral("AudioBook") };
 
     qint64 lengthOf(const PlaybackSession& session)
     {
@@ -611,7 +614,7 @@ std::optional<qint64> PlaybackReporter::lookElsewhere(qint64 hereTicks)
 {
     const auto paused = m_report;
     if (m_held || !paused || !paused->active || !paused->pausedAtMs || paused->newJump || paused->session.live
-        || !m_lookElsewhere || !hasPlace(paused->session, paused->movedToTicks))
+        || !m_lookElsewhere || !kAskedAbout.contains(paused->session.itemType))
         return std::nullopt;
     // The pause may still wait for its turn. By now it is not the newest play.
     ++m_looks;

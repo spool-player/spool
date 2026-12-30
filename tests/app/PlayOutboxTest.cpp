@@ -3899,6 +3899,14 @@ void watchedSinceTheLastCheck()
 
 void neverAsked()
 {
+    for (const QString type : { "MusicVideo", "Audio", "Trailer" }) {
+        PausedFilm film;
+        film.open(true, type);
+        film.elsewhere(400);
+        film.longAgo();
+        film.press();
+        film.playsHere("music and trailers go on without a question");
+    }
     PausedFilm film;
     film.open(true);
     film.elsewhere(400);
