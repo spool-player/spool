@@ -323,6 +323,10 @@ function settingsAccount(source) {
     return rows.find(account => account.running) || rows[0] || null
 }
 
+function missingCredentials(account) {
+    return account && (account.issues || []).some(issue => issue.code === "credentials_unavailable")
+}
+
 // The card's More menu, in order.
 function moreActions(source) {
     const account = settingsAccount(source)
@@ -334,6 +338,11 @@ function moreActions(source) {
     if (source.state === "failed" && account && account.canChangeAddress)
         actions.push({
                          label: qsTr("Change address"),
+                         value: "reconnect"
+                     })
+    if (source.state === "failed" && missingCredentials(account))
+        actions.push({
+                         label: qsTr("Sign in again"),
                          value: "reconnect"
                      })
     if (running && account.hasSettings)
@@ -374,7 +383,7 @@ function personActions(person) {
                          label: qsTr("Change address"),
                          value: "reconnect"
                      })
-    if (person.state === "signIn")
+    if (person.state === "signIn" || (person.state === "failed" && missingCredentials(person.accounts[0])))
         actions.push({
                          label: qsTr("Sign in again"),
                          value: "signIn"
