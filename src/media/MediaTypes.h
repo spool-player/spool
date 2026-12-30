@@ -487,6 +487,8 @@ struct PagedMovieItems {
     // Any row can be fetched by number and totalRecordCount is exact, so a
     // browse can load only what is on screen instead of walking from the top.
     bool seekable = false;
+    // An exact count from a folder already indexed on this device.
+    bool localTotal = false;
 };
 
 // How a name-sorted listing divides by leading character, in listing order:

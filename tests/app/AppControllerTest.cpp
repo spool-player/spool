@@ -22,6 +22,7 @@
 #include "provider/PlaybackSource.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
+#include "providers/local/LocalProvider.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -202,6 +203,7 @@ export function createSource(configuration, sourceHost) {
                 const row = lost === 'repeats' ? 0 : start;
                 const rows = Array.from({length: 100}, (_, i) => ({id: 'x' + (row + i), title: 'Song', type: 'Audio'}));
                 const page = {items: rows, exhausted: start >= 60000, cursor: String(start + 100)};
+                if (lost === 'huge') return Object.assign(page, {total: 60000});
                 return lost === 'past' ? Object.assign(page, {total: 1000}) : page;
             }
             const all = Object.values(items).filter(item => item.type !== 'TvChannel');
@@ -3483,6 +3485,28 @@ void lateAlbumTrack()
         "a song beyond the first two pages has the right neighbours");
 }
 
+void songBeyondServerSearchLimit()
+{
+    QTemporaryDir music;
+    require(music.isValid(), "a local folder");
+    for (int i = 1; i <= 20002; ++i) {
+        QFile file(music.filePath(QStringLiteral("%1 Song.mp3").arg(i)));
+        require(file.open(QIODevice::WriteOnly) && file.write("song") == 4, "a local song");
+    }
+    LocalProvider local("local-music", { music.path() }, nullptr, {}, music.filePath("state"));
+    local.scan();
+    Fixture f;
+    f.hub->addSource(&local);
+    const auto found = QCoro::waitFor(local.searchItems("20001 Song"));
+    require(found.size() == 1, "the song is in the folder");
+    MovieGridModel shelf(f.ledger);
+    shelf.setMovies(QCoro::waitFor(f.hub->fetchItemsByIds({ f.hub->scoped(local.id(), found.front().id) })));
+    f.app->playFromModel(&shelf, 0);
+    auto *queue = f.app->playQueue();
+    waitUntil([&] { return queue->count() > 1 && queue->canGoNext(); }, "a known folder continues past page 200");
+    require(queue->itemAt(queue->currentIndex() + 1).title == "20002 Song", "the next song follows");
+}
+
 void songBeyondTheLimit()
 {
     Fixture f;
@@ -3502,7 +3526,8 @@ void songBeyondTheLimit()
 // The album does not hold the song it is said to be on.
 void songThatIsNotThere()
 {
-    for (const auto& [how, most] : { std::pair("repeats", 2), std::pair("past", 10), std::pair("endless", 200) }) {
+    for (const auto& [how, most] :
+        { std::pair("repeats", 2), std::pair("past", 10), std::pair("huge", 200), std::pair("endless", 200) }) {
         Fixture f;
         f.set("m1", { { "type", "Audio" }, { "albumId", "album" } });
         QCoro::waitFor(f.hub->call(f.account, "setLost", { { "how", how } }));
@@ -3723,6 +3748,7 @@ void appBrowseAndQueue(QGuiApplication&)
     longGroupPlaylist();
     lateAlbumTrack();
     songBeyondTheLimit();
+    songBeyondServerSearchLimit();
     songThatIsNotThere();
     queueingSaysSo();
     queueHasRoomFor(false);

@@ -1200,6 +1200,7 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(BrowseDescriptor des
         if (!page.exhausted)
             page.nextCursor = QString::number(end);
         page.seekable = wholeLibrary;
+        page.localTotal = true;
     }
     co_return page;
 }

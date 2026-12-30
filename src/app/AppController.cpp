@@ -62,7 +62,7 @@ namespace {
 
     constexpr int kLibraryPageSize = 100;
     constexpr int kQueueRows = 5000;
-    // How far a song is looked for in a list that does not say how long it is.
+    // Bound requests even when a server claims a very large list.
     constexpr int kSongSearchPages = 200;
     // A group's echoed queue must fit the bridge's 5000 nodes and 256 KiB,
     // with an item ID and queue entry ID per row plus the event envelope.
@@ -1539,7 +1539,7 @@ QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneratio
             emptyPages = 0;
         pages.offset += int(page.items.size());
         // A source that does not know the length says there is one more.
-        if (page.totalRecordCount != pages.offset + 1)
+        if (page.localTotal || page.totalRecordCount != pages.offset + 1)
             total = page.totalRecordCount;
         if (!pages.track.isEmpty()) {
             const auto track = std::find_if(page.items.begin(), page.items.end(),
@@ -1548,8 +1548,9 @@ QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneratio
             const auto known = passed.size();
             for (const auto& item : page.items)
                 passed.insert(item.id);
+            const bool useLimit = !page.localTotal || total <= 0;
             if (!found
-                && (++searched >= kSongSearchPages || (total > 0 && pages.offset >= total)
+                && ((useLimit && ++searched >= kSongSearchPages) || (total > 0 && pages.offset >= total)
                     || (!page.items.empty() && passed.size() == known)))
                 break;
             earlier.insert(earlier.end(), page.items.begin(), track);
