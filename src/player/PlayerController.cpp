@@ -3902,7 +3902,11 @@ void PlayerController::stopWithReason(const QString& reason, bool explicitStop)
 
     // A paused resume may still show its seed. Completion uses the last
     // position mpv reported, never a requested seek or an estimated one.
-    explicitStop = readLanding() && explicitStop;
+    const bool landed = readLanding();
+    // Only completion needs mpv's length, which can come late or never.
+    if (explicitStop && sampledPositionSeconds())
+        m_positionTracker.accept();
+    explicitStop = landed && explicitStop;
 
     // Drop the UI synchronously so navigation never waits for backend unload.
     const quint64 generation = m_mpvEventGeneration;
@@ -4918,7 +4922,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     const bool autoAdvanceAllowed
         = reachedEnd && !m_paused && !m_seeking && !m_scrubbing && !m_positionTracker.seekInFlight();
     const bool watched = !session.live && (reachedEnd || watchedOnStop(explicitStop, failed));
-    if (explicitStop || reachedEnd)
+    if (reachedEnd)
         m_positionTracker.accept();
     const qint64 positionTicks = reachedEnd && session.runtimeTicks > 0
         ? session.runtimeTicks

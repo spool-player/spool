@@ -839,7 +839,8 @@ struct PlayerControllerTestAccess {
     }
 
     // Back right after a jump: the restart has come, mpv's clock has not.
-    static void runLandingContract(NativeAppWindow& window, const QString& film)
+    // Its length can still be on the way, or never come.
+    static void runLandingContract(NativeAppWindow& window, const QString& film, bool lengthKnown)
     {
         using SpoolTests::require;
         using SpoolTests::waitUntil;
@@ -862,6 +863,7 @@ struct PlayerControllerTestAccess {
             if (left || player.m_seeking || clock.seekInFlight() || clock.hasPlaybackPosition())
                 return;
             left = true;
+            player.m_mpvDurationKnown = lengthKnown;
             player.stop();
         });
         waitUntil([&] { return left; }, "the jump lands");
@@ -5973,8 +5975,9 @@ SPOOL_TEST_MAIN("player-controller")
 #if defined(__GLIBC__) && !defined(SPOOL_WEBOS)
     PlayerControllerTestAccess::runReplacementTrimContract(window, silence);
 #endif
-    PlayerControllerTestAccess::runLandingContract(
-        window, QUrl(audioSession(directory.path(), QStringLiteral("landing"), 20).url).toLocalFile());
+    const auto landing = QUrl(audioSession(directory.path(), QStringLiteral("landing"), 20).url).toLocalFile();
+    PlayerControllerTestAccess::runLandingContract(window, landing, true);
+    PlayerControllerTestAccess::runLandingContract(window, landing, false);
     PlayerControllerTestAccess::runSavedLevels(window);
     PlayerControllerTestAccess::runAudioDeviceContract(window);
     PlayerControllerTestAccess::runAudioFilterTrialContract(window);
