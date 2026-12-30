@@ -17,6 +17,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=tools/lib/build-common.sh
 source "$ROOT/tools/lib/build-common.sh"
+python3 "$ROOT/tools/webos-native/check-build-paths.py" heaptrack
 
 # The SDK the last build used: the published webOS dependency entry for this
 # worktree's inputs, else the tree's own (store off, or WEBOS_SDK_ROOT set).

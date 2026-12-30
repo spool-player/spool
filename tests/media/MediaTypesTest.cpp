@@ -70,18 +70,18 @@ void testRuntimeFormatting()
         { -ticksPerSecond, "" },
         { 0, "" },
         { ticksPerSecond - 1, "" },
-        { ticksPerSecond, "0:01" },
-        { 60 * ticksPerSecond - 1, "0:59" },
-        { 60 * ticksPerSecond, "1:00" },
-        { 3600 * ticksPerSecond - 1, "59:59" },
-        { 3600 * ticksPerSecond, "1:00:00" },
-        { 24 * 3600 * ticksPerSecond, "24:00:00" },
-        { maximumTicks, "256204778:48:05" },
+        { ticksPerSecond, "1 min" },
+        { 60 * ticksPerSecond - 1, "1 min" },
+        { 60 * ticksPerSecond, "1 min" },
+        { 3600 * ticksPerSecond - 1, "1 h 0 min" },
+        { 3600 * ticksPerSecond, "1 h 0 min" },
+        { 24 * 3600 * ticksPerSecond, "24 h 0 min" },
+        { maximumTicks, "256204778 h 48 min" },
     };
     for (const auto& test : cases) {
         item.runtimeTicks = test.ticks;
         require(formatMediaInfo(item, {}).value(QStringLiteral("runtime")).toString() == QLatin1String(test.label),
-            "runtime formatting uses whole seconds and preserves large hour counts");
+            "runtime formatting rounds to minutes and preserves large hour counts");
     }
     item.premiereDate = QStringLiteral("2024-02-29T22:00:00-05:00");
     require(formatMediaInfo(item, {}).value(QStringLiteral("date")).toString() == QStringLiteral("29 Feb 2024"),

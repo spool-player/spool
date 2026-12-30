@@ -1,5 +1,6 @@
 #include "ArtworkService.h"
 #include "../common/AsyncTask.h"
+#include "../common/HomeNetwork.h"
 #include "../common/HttpRequest.h"
 #include "../common/StorageSpace.h"
 #include "../common/TlsTrust.h"
@@ -14,6 +15,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
+#include <QFutureWatcher>
 #include <QImageReader>
 #include <QJSValue>
 #include <QMutexLocker>
@@ -230,7 +232,7 @@ public:
         m_prefetchQueue.retarget();
         QStringList idle;
         for (auto fetch = m_fetches.cbegin(); fetch != m_fetches.cend(); ++fetch) {
-            if (fetch->reply && fetch->waiters.isEmpty())
+            if (fetch->waiters.isEmpty())
                 idle.push_back(fetch.key());
         }
         for (const QString& key : std::as_const(idle))
@@ -305,10 +307,7 @@ public:
         for (const QString& key : keys) {
             const auto fetch = m_fetches.find(key);
             fetch->waiters.clear();
-            if (fetch->reply)
-                abandon(fetch);
-            else
-                m_fetches.erase(fetch);
+            abandon(fetch);
         }
     }
 
@@ -534,10 +533,14 @@ private:
             Qt::QueuedConnection);
     }
 
-    QNetworkReply *get(const QUrl& url, const QByteArray& headers = {})
+    // Not `online`: only from the disk cache, without a word to the network.
+    QNetworkReply *get(const QUrl& url, const QByteArray& headers, bool online)
     {
         QNetworkAccessManager *network = artworkKept(url) ? networkFor(url.fragment()) : m_network;
-        QNetworkReply *reply = network->get(artworkNetworkRequest(url, headers));
+        QNetworkRequest request = artworkNetworkRequest(url, headers);
+        if (!online)
+            request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysCache);
+        QNetworkReply *reply = network->get(request);
         trackNetworkReply(reply);
         Http::verifyRedirects(
             reply, headers.isEmpty() && !url.hasQuery() ? Http::Redirects::Public : Http::Redirects::SameOrigin);
@@ -564,6 +567,45 @@ private:
         return reply;
     }
 
+    // A disk hit needs no permission to make a connection. Use the same
+    // partition as get(), and never read a private, uncached preview by URL.
+    bool stored(const QUrl& url, const QByteArray& headers)
+    {
+        if (!m_diskCache || (!headers.isEmpty() && !artworkKept(url)))
+            return false;
+        auto *cache = artworkKept(url) ? networkFor(url.fragment())->cache() : m_network->cache();
+        const auto metadata = cache->metaData(url.adjusted(QUrl::RemoveFragment));
+        // Qt does not take these from the disk alone, however fresh.
+        const QByteArray control
+            = metadata.headers().combinedValue(QHttpHeaders::WellKnownHeader::CacheControl).toLower();
+        if (control.contains("must-revalidate") || control.contains("no-cache"))
+            return false;
+        return metadata.isValid()
+            && metadata.attributes().value(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
+    }
+
+    // Rejoin the queue after DNS so a whole row becoming ready together
+    // still respects the server limit. No download slot is held meanwhile.
+    void resume(const QString& key, qint64 started)
+    {
+        const auto fetch = m_fetches.find(key);
+        if (fetch == m_fetches.end() || fetch->startedNs != started)
+            return;
+        if (fetch->prefetch)
+            m_prefetchQueue.complete(fetch->url);
+        if (fetch->waiters.isEmpty()) {
+            m_prefetchQueue.enqueue(fetch->url);
+            m_fetches.erase(fetch);
+        } else {
+            fetch->prefetch = false;
+            fetch->queueId = fetch->waiters.front().requestId;
+            m_renderQueue.enqueue({ fetch->queueId, fetch->url, fetch->waiters.front().queuedNs, key, fetch->headers,
+                fetch->itemIds, fetch->preview });
+        }
+        drainRender();
+        drainPrefetch();
+    }
+
     void start(QHash<QString, Fetch>::iterator fetch, const QUrl& url, const QByteArray& headers, bool prefetch)
     {
         const QString key = fetch.key();
@@ -571,10 +613,24 @@ private:
         fetch->headers = headers;
         fetch->prefetch = prefetch;
         fetch->startedNs = monotonicNs();
-        QNetworkReply *reply = get(url, headers);
-        fetch->reply = reply;
+        bool online = !HomeNetwork::needsCheck(url);
+        if (!online && !stored(url, headers)) {
+            const auto future = HomeNetwork::locate(url);
+            if (!future.isFinished()) {
+                auto *watcher = new QFutureWatcher<HomeNetwork::Place>(this);
+                connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, key, started = fetch->startedNs] {
+                    watcher->deleteLater();
+                    resume(key, started);
+                });
+                watcher->setFuture(future);
+                return;
+            }
+            online = future.result() == HomeNetwork::Place::Elsewhere;
+        }
         if (!prefetch)
             holdSlot(*fetch);
+        QNetworkReply *reply = get(fetch->url, fetch->headers, online);
+        fetch->reply = reply;
         connect(reply, &QNetworkReply::requestSent, this, [this, key, reply] { sent(key, reply); });
         connect(reply, &QNetworkReply::metaDataChanged, this, [this, key, reply] {
             auto active = m_fetches.find(key);
@@ -700,6 +756,8 @@ private:
         // while it is not waiting on anything.
         int open = 0;
         for (const Fetch& fetch : std::as_const(m_fetches)) {
+            if (!fetch.reply)
+                continue;
             if (!fetch.waiters.isEmpty())
                 return;
             ++open;

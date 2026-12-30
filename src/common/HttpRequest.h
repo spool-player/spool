@@ -19,6 +19,7 @@ std::optional<QNetworkRequest> redirectedGet(const QNetworkRequest& request, QBy
 bool validHeader(QByteArrayView name, QByteArrayView value);
 void configure(QNetworkRequest& request, int stallMs,
     QNetworkRequest::RedirectPolicy redirects = QNetworkRequest::ManualRedirectPolicy);
+// None of them leads from the internet into the home network over plain HTTP.
 void verifyRedirects(QNetworkReply *reply, Redirects policy, std::function<bool(const QUrl&)> allowed = {});
 void abortAfter(QNetworkReply *reply, int milliseconds);
 void watchDownloadStall(QNetworkReply *reply, int milliseconds);

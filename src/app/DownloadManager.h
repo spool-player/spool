@@ -2,6 +2,7 @@
 
 #include "../common/StateFile.h"
 #include "../media/MediaTypes.h"
+#include "../provider/ArtworkSource.h"
 #include "../provider/DownloadSource.h"
 #include "DownloadVolume.h"
 #include <QHash>
@@ -231,6 +232,8 @@ private:
     static QCoro::Task<void> release(SourceHub *sources, DownloadPlan plan);
     void transfer(const std::shared_ptr<Job>& job, DownloadPlan plan);
     void savePictures(const std::shared_ptr<Job>& job, const MovieItem& item, const MovieItem& show);
+    void savePicture(const QString& owner, const QString& path, bool backdrop,
+        const ArtworkSource::ImageResource& resource, int width);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
     void startOver(const std::shared_ptr<Job>& job);
     void consume(const std::shared_ptr<Job>& job);

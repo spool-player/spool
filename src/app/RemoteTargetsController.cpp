@@ -394,8 +394,12 @@ void RemoteTargetsController::rebuildTargets()
 {
     QVariantList rows { QVariantMap { { "id", QString() }, { "name", tr("This device") }, { "isLocal", true },
         { "commands", QStringList() }, { "queueEditing", "none" } } };
+    using DeviceLine = QPair<QString, QString>;
+    QHash<DeviceLine, int> counts;
+    QHash<QString, QString> servers;
     // Persistent connection order, with progressive results within that order.
     for (const auto& account : m_registry->accountList()) {
+        servers.insert(account.id, account.detail);
         for (const auto& value : m_accountTargets.value(account.id)) {
             auto row = value.toMap();
             row.insert("accountLabel", account.label);
@@ -404,7 +408,17 @@ void RemoteTargetsController::rebuildTargets()
             row.insert("detail",
                 formatTargetDetail(
                     row.value("providerName").toString(), account.label, row.value("detail").toString()));
+            ++counts[{ row.value("name").toString(), row.value("detail").toString() }];
             rows.append(row);
+        }
+    }
+    for (auto& value : rows) {
+        auto row = value.toMap();
+        const auto detail = row.value("detail").toString();
+        const auto server = servers.value(row.value("accountId").toString());
+        if (!server.isEmpty() && counts.value({ row.value("name").toString(), detail }) > 1) {
+            row.insert("detail", server + QStringLiteral(" · ") + detail);
+            value = row;
         }
     }
     if (rows != m_targets) {

@@ -287,7 +287,7 @@ void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
 
     Async::runLatest(
         this, m_api->fetchItemDetails(itemId, DetailItemScope), m_detailItemGeneration, generation,
-        [this](MovieItem item) {
+        [this, quiet](MovieItem item) {
             if (item.itemType == QStringLiteral("Episode")) {
                 const auto& seasonEpisodes = m_detailSeasons.movies();
                 const auto collapsed
@@ -311,6 +311,8 @@ void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
             m_detailCache.insert(item.id, item);
             m_detailItem = std::move(item);
             m_detailItemBusy = false;
+            if (!quiet && m_detailItem.itemType == QStringLiteral("Movie"))
+                emit movieDetailsLoaded(m_detailItem.id);
             emit detailItemChanged();
         },
         [this, itemId, quiet](const std::exception_ptr& error) {

@@ -90,6 +90,7 @@ TestCase {
         useProfile("fold", true)
     }
     function cleanup() {
+        ThemeModule.Metrics.zoomPercent = 100
         page = null
     }
 
@@ -782,8 +783,26 @@ TestCase {
         verify(page)
         const grid = control("addProviderGrid")
         tryCompare(grid, "count", 6)
-        tryVerify(() => grid.itemAtIndex(5) !== null)
+        tryVerify(() => grid.itemAtIndex(5) !== null && grid.itemAtIndex(5).y > 0)
         return grid
+    }
+
+    function test_longWelcomeRowGrows() {
+        useProfile("phone")
+        const grid = openWelcome()
+        const row = grid.itemAtIndex(3)
+        const detail = findChild(row, "providerDetail")
+        detail.text = "Deine Mediathek, Erweiterungen und dein Fortschritt mit deinem eigenen Streamingserver"
+        tryVerify(() => detail.lineCount === 3 && !detail.truncated)
+        verify(row.height > grid.itemAtIndex(2).height)
+        verify(row.y + row.height <= grid.itemAtIndex(4).y)
+        verify(detail.mapToItem(row, 0, detail.height).y <= row.height)
+        const card = detail.parent.parent
+        for (const zoom of [100, 120]) {
+            ThemeModule.Metrics.zoomPercent = zoom
+            tryVerify(() => !detail.truncated && card.height - detail.mapToItem(card, 0, detail.height).y
+                            >= ThemeModule.Metrics.scaled(12))
+        }
     }
 
     function test_welcomeFitsAPhone() {
@@ -796,7 +815,8 @@ TestCase {
         for (let i = 0; i < 6; ++i) {
             const row = grid.itemAtIndex(i)
             verify(row.height >= ThemeModule.Metrics.touchTargetPx)
-            verify(!findChild(row, "providerDetail").truncated)
+            const detail = findChild(row, "providerDetail")
+            tryVerify(() => detail.width > 0 && !detail.truncated, 5000, "full description in row " + i)
         }
         // Folding the phone out turns the rows into cards, and back.
         useProfile("fold")

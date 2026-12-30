@@ -316,7 +316,7 @@ FocusScope {
                 wrapMode: Text.Wrap
             }
 
-            GridView {
+            Flow {
                 id: tiles
                 objectName: "addProviderGrid"
 
@@ -331,14 +331,14 @@ FocusScope {
 
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(rows ? 10 : 26)
-                Layout.preferredHeight: Math.ceil(count / columns) * cellHeight
-                interactive: false
                 focus: true
-                keyNavigationEnabled: false
-                highlightMoveDuration: 0
-                model: root.entries
-                cellWidth: Math.floor(width / columns)
-                cellHeight: rows ? Math.max(Metrics.touchTargetPx, Metrics.scaled(84)) + inset * 2 : Metrics.scaled(212)
+                property int currentIndex: -1
+                readonly property int count: services.count
+                readonly property Item currentItem: currentIndex >= 0 && currentIndex < count ? children[currentIndex] :
+                                                                                                null
+                function itemAtIndex(index) {
+                    return services.itemAt(index)
+                }
                 onCurrentIndexChanged: {
                     root.currentId = root.entries[currentIndex] ? String(root.entries[currentIndex].id || "") : ""
                     if (currentItem && activeFocus)
@@ -347,7 +347,13 @@ FocusScope {
                 onActiveFocusChanged: if (currentItem && activeFocus)
                                           root.reveal(currentItem)
 
-                delegate: Item {
+                Repeater {
+                    id: services
+                    model: root.entries
+                    delegate: tiles.tile
+                }
+
+                readonly property Component tile: Item {
                     id: slot
 
                     required property int index
@@ -356,11 +362,19 @@ FocusScope {
                     readonly property string updateVersion: serviceState === "ready" ? root.pendingUpdate(modelData) :
                                                                                        ""
 
-                    readonly property bool current: GridView.isCurrentItem && Metrics.keyboardFocusActive
+                    readonly property bool current: index === tiles.currentIndex && Metrics.keyboardFocusActive
                                                     && tiles.activeFocus && root.focusArea === "grid"
 
-                    width: tiles.cellWidth
-                    height: tiles.cellHeight
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData.name || ""
+                    Accessible.description: root.detailText(modelData)
+                    Accessible.focusable: true
+                    Accessible.focused: current
+                    Accessible.onPressAction: root.activateEntry(index)
+
+                    width: Math.floor(tiles.width / tiles.columns)
+                    height: tiles.rows ? Math.max(Metrics.touchTargetPx, Metrics.scaled(84), content.implicitHeight + 2
+                                                  * content.anchors.topMargin) + tiles.inset * 2 : Metrics.scaled(212)
 
                     Rectangle {
                         anchors.fill: parent
@@ -374,10 +388,9 @@ FocusScope {
                         // A card stacks its icon over the name; a row on a
                         // narrow page puts them side by side.
                         GridLayout {
+                            id: content
                             anchors.fill: parent
                             anchors.margins: Metrics.scaled(tiles.rows ? 14 : 20)
-                            anchors.topMargin: Metrics.scaled(tiles.rows ? 8 : 20)
-                            anchors.bottomMargin: anchors.topMargin
                             columnSpacing: Metrics.scaled(tiles.rows ? 14 : 12)
                             rowSpacing: Metrics.scaled(tiles.rows ? 2 : 8)
 
@@ -441,7 +454,7 @@ FocusScope {
                                 font.pixelSize: Metrics.scaled(17)
                                 wrapMode: Text.WordWrap
                                 elide: Text.ElideRight
-                                maximumLineCount: 2
+                                maximumLineCount: tiles.rows ? undefined : 2
                                 verticalAlignment: Text.AlignTop
                             }
 

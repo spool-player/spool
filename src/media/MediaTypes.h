@@ -567,6 +567,7 @@ struct PlaybackSession {
     qint64 runtimeTicks = 0;
     QList<MediaStreamInfo> mediaStreams;
     std::vector<MediaSegment> segments;
+    bool segmentsProvided = false;
     TrickplayInfo trickplay;
     std::vector<PlaybackQueueItem> nowPlayingQueue;
     int audioStreamIndex = -1;
@@ -623,6 +624,7 @@ constexpr bool isSamePosition(qint64 a, qint64 b)
 bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 playbackPositionTicks(double seconds);
+QString runtimeLabel(qint64 ticks);
 QVariantMap formatMediaInfo(const MovieItem& item, const QString& preferredAudioLanguage);
 // "Dolby Vision", "HDR10", "HLG", ... or empty for SDR and unknown ranges.
 QString hdrFormatLabel(const MediaStreamInfo& stream);

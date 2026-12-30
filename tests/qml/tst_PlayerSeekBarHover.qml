@@ -86,6 +86,7 @@ TestCase {
 
     Pages.PlayerSeekBar {
         id: seekBar
+        hoverPreview: preview
 
         anchors.centerIn: parent
         width: 600
@@ -95,11 +96,13 @@ TestCase {
 
     Pages.PlayerTrickplayPreview {
         id: preview
+        timeline: seekBar
         width: 800
         overlay: overlayDouble
     }
 
     function init() {
+        seekBar.height = 100
         mouseMove(testCase, 0, 0)
         overlayDouble.controlsReason = "local"
         overlayDouble.remoteScrubbing = false
@@ -109,6 +112,25 @@ TestCase {
         overlayDouble.scrubbing = false
         playerDouble.chapters = []
         playerDouble.trickplayAvailable = true
+    }
+
+    function test_timeBubbleAtTrackEnds() {
+        seekBar.height = 76
+        playerDouble.trickplayAvailable = false
+        const pill = findChild(preview, "trickplayCaptionPill")
+        const track = findChild(seekBar, "seekTrack")
+        verify(track)
+        for (const x of [0, seekBar.width - 1]) {
+            mouseMove(seekBar, x, 5)
+            tryVerify(() => pill.visible)
+            const corner = pill.mapToItem(testCase, 0, pill.height)
+            verify(corner.x >= 0 && corner.x + pill.width <= testCase.width)
+            verify(corner.y >= pill.height && corner.y <= testCase.height)
+            const gap = track.mapToItem(testCase, 0, 0).y - corner.y
+            verify(gap > 0 && gap <= seekBar.dp(7))
+            compare(findChild(seekBar, "seekPositionLabel").opacity, x === 0 ? 0.3 : 1)
+            compare(findChild(seekBar, "seekDurationLabel").opacity, x === 0 ? 1 : 0.3)
+        }
     }
 
     function test_hoverAboveAndBelowTrackPreviewsPosition() {
@@ -160,7 +182,7 @@ TestCase {
         verify(!overlayDouble.scrubbing)
     }
 
-    function test_chapterTitleFollowsHoverAndExactBoundary() {
+    function test_hoverLeavesPlaybackTimeAndChapterAlone() {
         playerDouble.chapters = [
                     {
                         title: "Opening",
@@ -180,8 +202,8 @@ TestCase {
         compare(title.text, "Opening")
 
         mouseMove(seekBar, 300, 5)
-        compare(timestamp.text, "60")
-        compare(title.text, "Act II")
+        compare(timestamp.text, "30")
+        compare(title.text, "Opening")
         verify(title.visible)
         compare(previewLabel.text, "60")
         compare(overlayDouble.committedSeconds, -1)
@@ -229,12 +251,15 @@ TestCase {
         const title = findChild(seekBar, "seekChapterTitle")
         verify(!title.visible)
         mouseMove(seekBar, 450, 5)
-        compare(title.text, "Act II")
-        verify(title.visible)
-        verify(!preview.visible)
+        verify(!title.visible)
+        const bubble = findChild(preview, "trickplayCaptionPill")
+        tryVerify(() => bubble.visible)
+        verify(bubble.mapToItem(preview, 0, 0).x > preview.width / 2)
 
         playerDouble.chapters = []
         verify(!title.visible)
         compare(findChild(preview, "trickplayPositionLabel").text, "90")
+        mouseMove(testCase, 0, 0)
+        verify(!bubble.visible)
     }
 }

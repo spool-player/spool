@@ -1,0 +1,190 @@
+#include "HomeNetwork.h"
+
+#include <QCoreApplication>
+#include <QDeadlineTimer>
+#include <QFutureWatcher>
+#include <QHash>
+#include <QHostAddress>
+#include <QMutex>
+#include <QNetworkProxy>
+#include <QPromise>
+#include <QSet>
+#include <QTimer>
+#include <QtEndian>
+
+#include <algorithm>
+
+namespace Spool::HomeNetwork {
+namespace {
+    struct Answer {
+        Place place = Place::Unknown;
+        QDeadlineTimer until;
+    };
+    QMutex mutex;
+    QHash<QString, Answer> answers;
+    using Pending = std::shared_ptr<QPromise<Place>>;
+    QHash<QString, Pending> pending;
+    QSet<QString> approvedHosts;
+    Lookup replacedLookup;
+
+    QString plainHost(const QUrl& url)
+    {
+        QString host = url.host().toLower();
+        if (host.endsWith(QLatin1Char('.')))
+            host.chop(1);
+        return host;
+    }
+
+    bool localAddress(QHostAddress address)
+    {
+        // An IPv4 address inside an IPv6 one: 6to4, or mapped, compatible (so
+        // are :: and ::1) and NAT64.
+        if (address.protocol() == QAbstractSocket::IPv6Protocol) {
+            const Q_IPV6ADDR bytes = address.toIPv6Address();
+            const auto within = [&address](const char *prefix, int length) {
+                return address.isInSubnet(QHostAddress(QLatin1String(prefix)), length);
+            };
+            if (within("2002::", 16))
+                address.setAddress(qFromBigEndian<quint32>(bytes.c + 2));
+            else if (within("::ffff:0:0", 96) || within("::", 96) || within("64:ff9b::", 96))
+                address.setAddress(qFromBigEndian<quint32>(bytes.c + 12));
+        }
+        return address.isLoopback() || address.isPrivateUse() || address.isLinkLocal() || address.isSiteLocal()
+            || address.isUniqueLocalUnicast() || address.isMulticast() || address.isBroadcast()
+            || address.isInSubnet(QHostAddress(QStringLiteral("100.64.0.0")), 10)
+            || address.isInSubnet(QHostAddress(QHostAddress::AnyIPv4), 8);
+    }
+
+    bool proxied(const QUrl& url)
+    {
+        // The player's curl heeds these where Qt may not.
+        if (!qEnvironmentVariableIsEmpty("all_proxy") || !qEnvironmentVariableIsEmpty("ALL_PROXY"))
+            return true;
+        const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
+        return !proxies.isEmpty() && proxies.first().type() != QNetworkProxy::NoProxy;
+    }
+} // namespace
+
+bool localHost(const QUrl& url)
+{
+    const QString host = plainHost(url);
+    if (host == QStringLiteral("localhost") || host.endsWith(QStringLiteral(".localhost"))
+        || host.endsWith(QStringLiteral(".local")))
+        return true;
+    QHostAddress address;
+    return address.setAddress(host) && localAddress(address);
+}
+
+QFuture<Place> locate(const QUrl& url)
+{
+    if (localHost(url))
+        return QtFuture::makeReadyValueFuture(Place::Home);
+    const QString host = plainHost(url);
+    if (QHostAddress().setAddress(host) || proxied(url))
+        return QtFuture::makeReadyValueFuture(Place::Elsewhere);
+    Lookup lookup;
+    Pending request;
+    {
+        QMutexLocker locker(&mutex);
+        const auto known = answers.constFind(host);
+        if (known != answers.cend() && !known->until.hasExpired())
+            return QtFuture::makeReadyValueFuture(known->place);
+        if (auto active = pending.value(host))
+            return active->future();
+        lookup = replacedLookup;
+        request = std::make_shared<QPromise<Place>>();
+        request->start();
+        pending.insert(host, request);
+    }
+    const auto settle = [host, request](Place place) {
+        {
+            QMutexLocker locker(&mutex);
+            if (pending.value(host) != request)
+                return;
+            pending.remove(host);
+            if (answers.size() >= 256)
+                answers.clear();
+            answers.insert(host, { place, QDeadlineTimer(place == Place::Unknown ? 5000 : 60000) });
+        }
+        request->addResult(place);
+        request->finish();
+    };
+    const auto judge = [settle](const QHostInfo& info) {
+        const auto addresses = info.addresses();
+        if (addresses.isEmpty())
+            return settle(Place::Unknown);
+        settle(std::ranges::any_of(addresses, localAddress) ? Place::Home : Place::Elsewhere);
+    };
+    // The first tile may disappear before another tile gets the answer.
+    QTimer::singleShot(5000, Qt::PreciseTimer, qApp, [settle] { settle(Place::Unknown); });
+    if (lookup)
+        lookup(url.host(), qApp, judge);
+    else
+        QHostInfo::lookupHost(url.host(), qApp, judge);
+    return request->future();
+}
+
+void networkChanged()
+{
+    QHash<QString, Pending> previous;
+    {
+        QMutexLocker locker(&mutex);
+        answers.clear();
+        previous.swap(pending);
+    }
+    for (const auto& request : std::as_const(previous)) {
+        request->addResult(Place::Unknown);
+        request->finish();
+    }
+}
+
+void setApprovedServers(const QList<QUrl>& servers)
+{
+    QSet<QString> hosts;
+    for (const QUrl& server : servers)
+        hosts.insert(plainHost(server));
+    QMutexLocker locker(&mutex);
+    approvedHosts = std::move(hosts);
+}
+
+bool needsCheck(const QUrl& url)
+{
+    if (url.scheme() != QStringLiteral("http"))
+        return false;
+    QMutexLocker locker(&mutex);
+    return !approvedHosts.contains(plainHost(url));
+}
+
+// QFuture::then supports a single continuation. Each caller needs its own.
+static void locate(const QUrl& url, QObject *context, std::function<void(Place)> found)
+{
+    const auto future = locate(url);
+    if (future.isFinished())
+        return found(future.result());
+    auto *watcher = new QFutureWatcher<Place>(context);
+    QObject::connect(watcher, &QFutureWatcherBase::finished, context, [watcher, found = std::move(found)] {
+        watcher->deleteLater();
+        found(watcher->result());
+    });
+    watcher->setFuture(future);
+}
+
+void mayFetch(const QUrl& url, QObject *context, std::function<void(bool)> decide, const QUrl& from)
+{
+    if (!needsCheck(url))
+        return decide(true);
+    locate(url, context, [context, decide = std::move(decide), from](Place place) {
+        if (place != Place::Home || from.isEmpty())
+            return decide(place == Place::Elsewhere);
+        locate(from, context, [decide](Place origin) { decide(origin == Place::Home); });
+    });
+}
+
+void setLookup(Lookup lookup)
+{
+    networkChanged();
+    QMutexLocker locker(&mutex);
+    replacedLookup = std::move(lookup);
+}
+
+} // namespace Spool::HomeNetwork

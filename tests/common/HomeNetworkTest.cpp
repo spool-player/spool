@@ -1,0 +1,244 @@
+#include "common/HomeNetwork.h"
+
+#include "TestMain.h"
+#include "TestWait.h"
+#include "common/HttpRequest.h"
+
+#include <QCoreApplication>
+#include <QHash>
+#include <QHostAddress>
+#include <QNetworkProxy>
+#include <QNetworkReply>
+#include <QTimer>
+
+#include <initializer_list>
+#include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+
+using namespace Spool;
+using HomeNetwork::Place;
+
+namespace {
+
+void require(bool condition, const std::string& message)
+{
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+// The name service of these tests: names without an entry cannot be found.
+QHash<QString, QStringList> names;
+QStringList asked;
+
+void answerNames()
+{
+    HomeNetwork::setLookup([](const QString& name, QObject *context, std::function<void(const QHostInfo&)> found) {
+        asked.append(name);
+        QHostInfo info;
+        QList<QHostAddress> addresses;
+        for (const QString& address : names.value(name))
+            addresses.append(QHostAddress(address));
+        info.setAddresses(addresses);
+        if (addresses.isEmpty())
+            info.setError(QHostInfo::HostNotFound);
+        QTimer::singleShot(0, context, [found, info] { found(info); });
+    });
+}
+
+Place place(const QString& url)
+{
+    const auto result = HomeNetwork::locate(QUrl(url));
+    SpoolTests::waitUntil([&] { return result.isFinished(); }, "a name is placed");
+    return result.result();
+}
+
+bool mayFetch(const QString& url, const QString& from = {})
+{
+    std::optional<bool> result;
+    HomeNetwork::mayFetch(QUrl(url), qApp, [&](bool may) { result = may; }, QUrl(from));
+    SpoolTests::waitUntil([&] { return result.has_value(); }, "an address is judged");
+    return *result;
+}
+
+// A reply that stands before a redirect, as Qt leaves it until it is allowed.
+class RedirectReply final : public QNetworkReply {
+public:
+    explicit RedirectReply(const QUrl& url)
+    {
+        setRequest(QNetworkRequest(url));
+        setUrl(url);
+    }
+    void abort() override
+    {
+        setFinished(true);
+        emit finished();
+    }
+
+private:
+    qint64 readData(char *, qint64) override
+    {
+        return -1;
+    }
+};
+
+bool follows(const QString& from, const QString& to)
+{
+    RedirectReply reply { QUrl(from) };
+    bool allowed = false;
+    QObject::connect(&reply, &QNetworkReply::redirectAllowed, &reply, [&] { allowed = true; });
+    Http::verifyRedirects(&reply, Http::Redirects::Public);
+    emit reply.redirected(QUrl(to));
+    SpoolTests::waitUntil([&] { return allowed || reply.isFinished(); }, "a redirect is judged");
+    require(allowed != reply.isFinished(), "a redirect is either followed or ended");
+    return allowed;
+}
+
+} // namespace
+
+SPOOL_TEST_MAIN("home-network")
+try {
+    QCoreApplication app(argc, argv);
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    qunsetenv("all_proxy");
+    qunsetenv("ALL_PROXY");
+    answerNames();
+    names = { { "router.evil.test", { "192.168.1.1" } }, { "self.evil.test", { "127.0.0.1" } },
+        { "both.evil.test", { "203.0.113.7", "fd00::1" } }, { "mapped.evil.test", { "::ffff:10.0.0.7" } },
+        { "tailnet.evil.test", { "100.101.102.103" } }, { "films.test", { "203.0.113.7", "2001:db8::7" } },
+        { "nas.home.test", { "192.168.1.20" } } };
+
+    for (const char *host : { "router", "self", "both", "mapped", "tailnet" })
+        require(place(QStringLiteral("http://%1.evil.test/x").arg(host)) == Place::Home,
+            std::string("a name that leads home is found out: ") + host);
+    require(place("http://films.test/x") == Place::Elsewhere, "a public name leads elsewhere");
+    require(place("http://gone.test/x") == Place::Unknown, "a name nobody knows leads nowhere known");
+
+    // Every spelling QUrl takes, as written and as a name service may answer.
+    struct Spelling {
+        const char *host;
+        bool home;
+    };
+    for (const auto& [host, home] :
+        std::initializer_list<Spelling> { { "192.168.1.1", true }, { "192.168.257", true }, { "127.1", true },
+            { "10.7", true }, // short
+            { "2130706433", true }, { "3232235777", true }, // decimal
+            { "0177.0.0.1", true }, { "0300.0250.1.1", true }, { "000000000000177.1", true }, // octal
+            { "0x7f.1", true }, { "0XC0A80101", true }, { "0xc0.0xA8.0x1.0x1", true }, // hexadecimal
+            { "127.0.0.1.", true }, { "127.1.", true }, { "0x7f000001.", true }, // trailing dot
+            { "LOCALHOST", true }, { "Media.LOCAL.", true }, { "a.LocalHost.", true }, // upper case
+            { "\uff11\uff12\uff17.0.0.1", true }, { "192\u3002168\uff0e1.1", true }, // full width
+            { "\uff4cocalhost", true }, { "%31%32%37.0.0.1", true }, { "127%2e1", true }, { "%6cocalhost", true },
+            { "0", true }, { "0.0.0.0", true }, { "0.0.0.1", true }, { "[::]", true }, { "[::1]", true }, // zero
+            { "[::ffff:10.0.0.7]", true }, { "[::FFFF:C0A8:101]", true }, { "[0:0:0:0:0:ffff:7f00:1]", true }, // mapped
+            { "[::ffff:0.0.0.0]", true }, { "[::127.0.0.1]", true }, { "[::c0a8:101]", true }, // compatible
+            { "[64:ff9b::a00:7]", true }, { "[64:ff9b::192.168.1.1]", true }, // NAT64
+            { "[2002:c0a8:101::]", true }, { "[2002:7f00:1::1]", true }, // 6to4
+            { "[fe80::1%25eth0]", true }, { "[fe80::1%251]", true }, { "[fd00::1%25lan]", true }, { "[ff02::1]", true },
+            { "203.0.113.7", false }, { "3405803783", false }, { "0xcb.0.0x71.7", false }, { "0313.0.0161.7.", false },
+            { "[2001:db8::7]", false }, { "[::ffff:203.0.113.7]", false }, { "[::203.0.113.7]", false },
+            { "[64:ff9b::203.0.113.7]", false }, { "[2002:cb00:7107::1]", false }, { "[2001:db8::7f00:1]", false } }) {
+        const QString written = QStringLiteral("http://%1:8096/a.png").arg(QString::fromUtf8(host));
+        const QUrl url(written);
+        asked.clear();
+        require(url.isValid() && HomeNetwork::localHost(url) == home
+                && place(written) == (home ? Place::Home : Place::Elsewhere) && mayFetch(written) != home
+                && follows("http://203.0.113.7/a", written) != home && asked.isEmpty(),
+            std::string("judged as written, without a lookup: ") + host);
+        if (QHostAddress address; address.setAddress(url.host())) {
+            names.insert("spelled.test", { address.toString() });
+            answerNames(); // Forgets the previous one.
+            require(mayFetch("http://spelled.test/a.png") != home, std::string("judged as looked up: ") + host);
+        }
+    }
+    for (const char *host : { "", ".", "[]", "127.0.0.1..", "[::1", "%00", "127.0.0.1%00.films.test" })
+        require(!mayFetch(QStringLiteral("http://%1/a.png").arg(host)), std::string("no host at all: ") + host);
+
+    require(!mayFetch("http://router.evil.test/reboot") && !mayFetch("http://192.168.1.1/reboot"),
+        "nobody else's picture address reaches a device at home, by name or by number");
+    require(mayFetch("http://films.test/a.png"), "a public picture is fetched");
+    require(!mayFetch("http://gone.test/a.png"), "a name that cannot be found is not asked for twice");
+
+    asked.clear();
+    answerNames();
+    for (int picture = 0; picture < 12; ++picture)
+        require(mayFetch(QStringLiteral("http://films.test/%1.png").arg(picture)), "a page of pictures is fetched");
+    require(asked == QStringList { "films.test" }, "one lookup does for a page of pictures");
+
+    asked.clear();
+    require(mayFetch("https://router.evil.test/a.png") && asked.isEmpty(),
+        "over HTTPS the certificate judges the name, without a lookup");
+    HomeNetwork::setApprovedServers(
+        { QUrl("http://nas.home.test:8096"), QUrl("https://192-168-1-20.ab.plex.direct:32400"),
+            QUrl("http://viewer.dyndns.test."), QUrl("http://192.168.1.30:8096") });
+    names.insert("viewer.dyndns.test", { "192.168.1.20" });
+    names.insert("192-168-1-20.ab.plex.direct", { "192.168.1.20" });
+    require(mayFetch("http://nas.home.test:8096/a.png") && mayFetch("http://viewer.dyndns.test/a.png")
+            && mayFetch("http://192-168-1-20.ab.plex.direct:32400/a.png") && mayFetch("http://192.168.1.30:8096/a.png")
+            && asked.isEmpty(),
+        "the viewer's own servers are used by any name, without a lookup of their own");
+
+    require(follows("http://films.test/a", "http://films.test/b"), "a redirect between public addresses is followed");
+    require(!follows("http://films.test/a", "http://router.evil.test/reboot")
+            && !follows("http://films.test/a", "http://192.168.1.1/reboot")
+            && !follows("http://films.test/a", "http://localhost/reboot")
+            && !follows("http://films.test/a", "http://gone.test/a"),
+        "a redirect does not lead from the internet to a device at home, or to a name that cannot be found");
+    require(follows("http://nas.home.test:8096/a", "http://192.168.1.20:9000/a"),
+        "a server at home may send on to another device at home");
+    require(follows("http://films.test/a", "http://nas.home.test:8096/a"), "and anyone to the viewer's own server");
+
+    asked.clear();
+    answerNames();
+    for (int i = 0; i < 12; ++i)
+        require(!mayFetch("http://missing.test/poster"), "a failed lookup sends no request");
+    require(asked.size() == 1, "one failure covers the whole row");
+
+    // The old network can still answer after the new one is in use.
+    std::function<void(const QHostInfo&)> late;
+    HomeNetwork::setLookup([&](const QString&, QObject *, auto found) { late = std::move(found); });
+    const auto previous = HomeNetwork::locate(QUrl("http://films.test"));
+    const auto oldAnswer = late;
+    HomeNetwork::networkChanged();
+    require(previous.isFinished() && previous.result() == Place::Unknown,
+        "the network change releases callers waiting on the old network");
+    const auto current = HomeNetwork::locate(QUrl("http://films.test"));
+    QHostInfo reply;
+    reply.setAddresses({ QHostAddress::LocalHost });
+    oldAnswer(reply);
+    require(!current.isFinished() && !HomeNetwork::locate(QUrl("http://films.test")).isFinished(),
+        "an answer from the old network neither settles nor answers for this one");
+    reply.setAddresses({ QHostAddress(QStringLiteral("203.0.113.7")) });
+    late(reply);
+    require(current.isFinished() && current.result() == Place::Elsewhere, "only the new network answers");
+
+    int started = 0;
+    int finished = 0;
+    HomeNetwork::setLookup([&](const QString&, QObject *, auto) { ++started; });
+    for (int i = 0; i < 12; ++i)
+        HomeNetwork::mayFetch(QUrl("http://silent.test/poster"), &app, [&](bool may) {
+            if (!may)
+                ++finished;
+        });
+    SpoolTests::waitUntil([&] { return finished == 12; }, "a silent name service releases every tile");
+    require(started == 1 && !mayFetch("http://silent.test/retry") && started == 1,
+        "the row shares a lookup and its timeout");
+    answerNames();
+    asked.clear();
+
+    QNetworkProxy::setApplicationProxy({ QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), 9 });
+    require(mayFetch("http://films.test/a.png") && mayFetch("http://router.evil.test/a.png")
+            && place("http://films.test/a") == Place::Elsewhere && asked.isEmpty(),
+        "no name is looked up beside a proxy");
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    qputenv("ALL_PROXY", "socks5h://127.0.0.1:9");
+    require(mayFetch("http://unasked.test/a.png") && asked.isEmpty(), "nor beside one only the player heeds");
+    qunsetenv("ALL_PROXY");
+
+    std::cout << "home-network: names, proxies, own servers and redirects passed\n";
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << "spool-test-require: " << error.what() << '\n';
+    return 1;
+}

@@ -98,7 +98,8 @@ SPOOL_TEST_MAIN("remote-targets")
     for (int n = 0; n < 5; ++n) {
         const QString account = registry.finishSetup({},
             { { "module", "fixture.remote" }, { "account", QString::number(n) },
-                { "label", QStringLiteral("Account %1").arg(n) }, { "configuration", QVariantMap() } });
+                { "label", QStringLiteral("Account %1").arg(n == 4 ? 3 : n) },
+                { "detail", QStringLiteral("Server %1").arg(n) }, { "configuration", QVariantMap() } });
         registry.useAccount(account);
         waitUntil([&] { return hub.source(account) != nullptr; }, "remote source starts");
         accounts.append(account);
@@ -158,6 +159,14 @@ SPOOL_TEST_MAIN("remote-targets")
         "one slow discovery does not hold fast account results behind it");
     waitUntil([&] { return !remote.busy(); }, "all discovery completes");
     require(remote.targets().size() == 11, "self target is excluded separately for each account");
+    for (const auto& target : remote.targets()) {
+        const auto row = target.toMap();
+        const int index = accounts.indexOf(row.value("accountId").toString());
+        if (index >= 0)
+            require(
+                row.value("detail").toString().startsWith(QStringLiteral("Server %1 · ").arg(index)) == (index >= 3),
+                "only matching device lines include the server name");
+    }
     for (const auto& id : accounts)
         require(QCoro::waitFor(hub.call(id, "stats")).value("lists").toInt() == 1,
             "each eligible account participates in bounded discovery");

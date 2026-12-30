@@ -13,6 +13,8 @@ Item {
     // The remote page owns its clock and gesture lifetime. Local playback also
     // supplies the overlay for live programmes, chapter marks and hover.
     property var overlay: null
+    property Item hoverPreview
+    readonly property real trackTop: track.y
     readonly property bool hasPlayer: Boolean(overlay && overlay.hasPlayer)
     property double duration: hasPlayer ? overlay.player.durationSeconds : 0
     property double position: hasPlayer ? overlay.positionSeconds() : 0
@@ -23,9 +25,7 @@ Item {
     readonly property bool hasLiveProgramme: liveMode && overlay.liveUntil.length > 0
     readonly property bool showElapsed: !hasLiveProgramme || overlay.canSeek
     readonly property double labelSeconds: !overlay ? position : overlay.scrubbing || overlay.remoteScrubbing
-                                                      ? overlay.scrubSeconds : overlay.timelineHovering
-                                                        && overlay.controlsReason !== "remote"
-                                                        ? overlay.timelineHoverSeconds : overlay.positionSeconds()
+                                                      ? overlay.scrubSeconds : overlay.positionSeconds()
     readonly property string chapterTitle: liveMode ? "" : ChapterNavigation.titleAt(hasPlayer ? overlay.player.chapters :
                                                                                                  [], labelSeconds)
     readonly property double ratio: {
@@ -82,6 +82,7 @@ Item {
         }
         AppText {
             id: positionLabel
+            opacity: root.hoverPreview && root.hoverPreview.covers(positionLabel) ? 0.3 : 1
             objectName: "seekPositionLabel"
             visible: root.showElapsed
             Layout.leftMargin: root.hasLiveProgramme ? root.dp(12) : 0
@@ -124,6 +125,7 @@ Item {
     }
     AppText {
         id: durationLabel
+        opacity: root.hoverPreview && root.hoverPreview.covers(durationLabel) ? 0.3 : 1
         objectName: "seekDurationLabel"
         anchors.right: parent.right
         anchors.top: parent.top
@@ -161,6 +163,7 @@ Item {
 
     Rectangle {
         id: track
+        objectName: "seekTrack"
         visible: !root.compact && (!root.liveMode || root.hasLiveProgramme)
         anchors.left: parent.left
         anchors.right: parent.right

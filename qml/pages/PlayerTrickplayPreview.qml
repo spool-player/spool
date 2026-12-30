@@ -8,6 +8,8 @@ Item {
     objectName: "playerTrickplayPreview"
 
     required property var overlay
+    property Item timeline
+    readonly property bool thumbnail: ready && previewImage.ready
     readonly property var previewPlayer: overlay.hasPlayer ? overlay.player : null
     readonly property bool localHovering: overlay.timelineHovering && overlay.controlsReason !== "remote"
     readonly property bool active: previewPlayer !== null && overlay.controlsVisible
@@ -70,6 +72,14 @@ Item {
         return overlay.dp(value)
     }
 
+    function covers(label) {
+        if (thumbnail || !localHovering || !visible)
+            return false
+        const corner = mapToItem(label, bubble.x + captionPill.x, captionPill.y)
+        return corner.x < label.width && corner.x + captionPill.width > 0 && corner.y < label.height && corner.y
+                + captionPill.height > 0
+    }
+
     function sourceCrop() {
         return ready ? Qt.rect(-trickplayData.offsetX, -trickplayData.offsetY, trickplayData.width,
                                trickplayData.height) : Qt.rect(0, 0, 0, 0)
@@ -78,17 +88,22 @@ Item {
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.bottom: parent.bottom
-    anchors.bottomMargin: dp(200)
-    height: displayHeight
-    visible: active
+    anchors.bottomMargin: visible && !thumbnail && timeline ? parent.height - timeline.mapToItem(parent, 0,
+                                                                                                 timeline.trackTop).y
+                                                              + dp(6) : dp(200)
+    height: thumbnail ? displayHeight : captionPill.height
+    visible: active || (localHovering && overlay.controlsVisible && overlay.hasPlayer)
     z: 22
 
     Item {
-        visible: root.ready && previewImage.ready
-        readonly property real imageWidth: root.displayWidth
-        readonly property real imageHeight: root.displayHeight
-        x: Math.max(root.dp(52), Math.min(parent.width - imageWidth - root.dp(52), root.previewRatio * parent.width
-                                          - imageWidth / 2))
+        id: bubble
+        visible: root.thumbnail || root.localHovering
+        readonly property real imageWidth: root.thumbnail ? root.displayWidth : captionText.implicitWidth + root.dp(36)
+        readonly property real imageHeight: root.height
+        readonly property real center: root.timeline ? root.timeline.mapToItem(root, root.previewRatio
+                                                                               * root.timeline.width, 0).x :
+                                                       root.previewRatio * root.width
+        x: Math.max(0, Math.min(parent.width - imageWidth, center - imageWidth / 2))
         width: imageWidth
         height: imageHeight
 
@@ -99,7 +114,7 @@ Item {
             height: parent.imageHeight
             color: "transparent"
             border.color: Theme.borderStrong
-            border.width: 1
+            border.width: root.thumbnail ? 1 : 0
             radius: Theme.radiusLarge
             clip: true
 
@@ -116,7 +131,7 @@ Item {
                 objectName: "trickplayCaptionPill"
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: root.dp(8)
+                anchors.bottomMargin: root.thumbnail ? root.dp(8) : 0
                 width: Math.min(parent.width - root.dp(16), captionText.implicitWidth + root.dp(20))
                 height: Math.ceil(captionText.implicitHeight) + root.dp(8)
                 radius: height / 2

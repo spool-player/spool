@@ -2,6 +2,7 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "app/ArtworkScheduling.h"
+#include "common/HomeNetwork.h"
 #include "player/MpvCore.h"
 
 #include <QBuffer>
@@ -11,8 +12,10 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QHash>
+#include <QHostAddress>
 #include <QHttp1Configuration>
 #include <QImage>
+#include <QMutex>
 #include <QNetworkProxy>
 #include <QPointer>
 #include <QQuickImageResponse>
@@ -305,7 +308,8 @@ constexpr int kLatencyMs = 100;
 // A slow image server: it answers each GET after a delay, or holds it until
 // released, and counts the GETs per image. The start of a name asks for
 // something else: "missing-*" images are 404s that still carry an image, as
-// servers sending a placeholder do.
+// servers sending a placeholder do, and "strict-*" ones may not be shown from a
+// cache unasked.
 class ImageServer final : public QObject {
 public:
     explicit ImageServer(bool cacheable = false)
@@ -468,8 +472,10 @@ private:
         if (encoding != "chunked")
             framing += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
         const QByteArray response = "HTTP/1.1 " + status + "\r\nContent-Type: image/png\r\n" + framing
-            + (m_cacheable ? "Cache-Control: public, max-age=31536000\r\n" : "Cache-Control: no-store\r\n") + "\r\n"
-            + body;
+            + (!m_cacheable                                    ? "Cache-Control: no-store\r\n"
+                    : name.startsWith(QLatin1String("strict")) ? "Cache-Control: max-age=31536000, Must-Revalidate\r\n"
+                                                               : "Cache-Control: public, max-age=31536000\r\n")
+            + "\r\n" + body;
         if (name == QLatin1String("stalled")) {
             m_stalled = socket;
             m_tail = response.right(128 * 1024);
@@ -1023,11 +1029,104 @@ void quitsWhileAThumbnailHangs()
 }
 #endif
 
+// Pictures at an address somebody else named never reach a device at home.
+void strangersPictures()
+{
+    ImageServer router;
+    QHash<QString, int> lookups;
+    QList<std::function<void()>> held;
+    bool hold = false;
+    QMutex mutex;
+    HomeNetwork::setLookup([&](const QString& name, QObject *context, std::function<void(const QHostInfo&)> found) {
+        QHostInfo info;
+        info.setAddresses({ QHostAddress(QStringLiteral("192.168.1.1")) });
+        const auto answer = [context, found, info] {
+            QMetaObject::invokeMethod(context, [found, info] { found(info); }, Qt::QueuedConnection);
+        };
+        QMutexLocker locker(&mutex);
+        ++lookups[name];
+        if (hold)
+            held.append(answer);
+        else
+            answer();
+    });
+    HomeNetwork::setApprovedServers({});
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    service.setDownloadLimit(2);
+    QStringList reboots { router.url("reboot"), "http://poster.evil.test/a.png" };
+    for (const char *host : { "127.1", "2130706433", "0177.0.0.1", "0x7F.1", "0", "127.0.0.1.", "LOCALHOST",
+             "[::ffff:127.0.0.1]", "\uff11\uff12\uff17.1" })
+        reboots.append(router.url("reboot").replace("127.0.0.1", QString::fromUtf8(host)));
+    const auto errors = finish(request(service, reboots));
+    require(!errors.contains(QString()) && router.total() == 0 && router.connections == 0
+            && lookups.value("poster.evil.test") == 1 && lookups.size() == 1,
+        "a device at home gets no request for a picture, by number or by name");
+
+    // Reopen the disk cache with no network. A stored picture needs no name service.
+    QTemporaryDir directory;
+    require(directory.isValid(), "picture cache has an isolated directory");
+    const QString cached = "http://pictures.test/cached.png";
+    const QString strict = "http://pictures.test/strict.png";
+    ImageServer server(true);
+    server.standInForAll(1);
+    {
+        ArtworkService writer(directory.path(), 8 * 1024 * 1024, 4 * 1024 * 1024, 1, nullptr);
+        require(finish(request(writer, { cached, strict })).count(QString()) == 2, "two posters reach disk");
+    }
+    {
+        ArtworkService reader(directory.path(), 8 * 1024 * 1024, 4 * 1024 * 1024, 1, nullptr);
+        require(finish(request(reader, { strict })).first().isEmpty(),
+            "a stored picture that the server wants checked again does not stay empty");
+    }
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    {
+        ArtworkService reader(directory.path(), 8 * 1024 * 1024, 4 * 1024 * 1024, 1, nullptr);
+        require(finish(request(reader, { cached })).first().isEmpty() && !lookups.contains("pictures.test"),
+            "a stored picture never needs a name lookup");
+    }
+    // Two stalled tiles do not occupy either slot needed to read from disk.
+    hold = true;
+    ArtworkService reopened(directory.path(), 8 * 1024 * 1024, 4 * 1024 * 1024, 1, nullptr);
+    reopened.setDownloadLimit(2);
+    const auto waiting = request(reopened, { "http://pictures.test/a", "http://pictures.test/b" });
+    require(finish(request(reopened, { cached })).first().isEmpty() && *waiting.finished == 0,
+        "a disk hit passes two tiles waiting for DNS");
+    require(lookups.value("pictures.test") == 1, "the two tiles share an answer");
+    reopened.cancelRequests();
+    finish(waiting);
+    for (const auto& answer : std::exchange(held, {}))
+        answer();
+
+    // Cancelling both tiles leaves their shared answer useful for the next one.
+    const auto gone = request(service, { "http://slow.evil.test/b.png", "http://slow.evil.test/c.png" });
+    SpoolTests::waitUntil(
+        [&] {
+            QMutexLocker locker(&mutex);
+            return held.size() == 1;
+        },
+        "the two tiles share one lookup");
+    service.cancelRequests();
+    finish(gone);
+    hold = false;
+    for (const auto& answer : std::exchange(held, {}))
+        answer();
+    require(!finish(request(service, { "http://slow.evil.test/d.png" })).first().isEmpty(),
+        "the next picture from there still gets its turn");
+
+    HomeNetwork::setApprovedServers({ QUrl(router.url("a")) });
+    const int before = lookups.size();
+    require(finish(request(service, { router.url("a"), router.url("b") })).count(QString()) == 2
+            && lookups.size() == before,
+        "the viewer's own server shows its pictures without a lookup");
+    HomeNetwork::setLookup({});
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("artwork-service")
 {
     QCoreApplication app(argc, argv);
+    strangersPictures(); // Leaves this device's servers approved.
     playbackBudget();
     renderCancellation();
     openingTitle();

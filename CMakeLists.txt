@@ -404,6 +404,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/ByteSize.h
     src/common/LogRotation.h
     src/common/MetaJson.h
+    src/common/HomeNetwork.cpp
+    src/common/HomeNetwork.h
     src/common/HttpRequest.cpp
     src/common/LentFile.cpp
     src/common/LentFile.h
@@ -1204,6 +1206,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         openssl-provider-pin tests/common/OpenSslProviderPinTest.cpp
         ranged-download tests/common/RangedDownloadTest.cpp
         http-retry tests/common/HttpRetryTest.cpp
+        home-network tests/common/HomeNetworkTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
         byte-size tests/common/ByteSizeTest.cpp

@@ -189,7 +189,7 @@ Item {
                                           ? root.overlay.actionTooltip(action) : ""
         readonly property bool waitingForSyncPlay: action === "pause" && root.overlay.syncPlayWaiting
         readonly property string badge: !root.overlay.audioOnly && (action === "prevQueue" || action === "nextQueue")
-                                        ? "EP" : action === "prevChapter" || action === "nextChapter" ? "CH" : ""
+                                        ? "EP" : ""
         Layout.minimumWidth: root.singleRow ? 0 : root.minTargetSize
         Layout.preferredWidth: targetSize
         Layout.preferredHeight: targetSize

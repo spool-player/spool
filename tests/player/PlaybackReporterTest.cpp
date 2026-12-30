@@ -131,6 +131,16 @@ PlaybackSession session(const QString& id = QStringLiteral("movie"))
     return result;
 }
 
+void stopWithoutAStart()
+{
+    ReportingSource source;
+    PlaybackReporter reporter(&source);
+    reporter.hold(session());
+    require(reporter.stop(500, false) != 0 && source.calls.size() == 1 && source.calls[0]->kind == ReportingSource::Stop
+            && source.calls[0]->failed,
+        "a play nobody saw ends on the server without moving its place");
+}
+
 void cadenceAndImmediateUpdates()
 {
     ReportingSource source;
@@ -687,6 +697,7 @@ void destructionDuringReport()
 SPOOL_TEST_MAIN("playback-reporter")
 {
     QCoreApplication app(argc, argv);
+    stopWithoutAStart();
     cadenceAndImmediateUpdates();
     startBarrierAndCoalescing();
     for (bool start : { false, true })

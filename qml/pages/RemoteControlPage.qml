@@ -171,7 +171,8 @@ FocusScope {
             result.unshift(section("devices", qsTr("Devices")))
             if (selected.customControls)
                 result.push(row("advanced", qsTr("Advanced device controls"), "settings_remote"))
-            result.push(row("disconnect", qsTr("Control this device instead"), "tv"))
+            if (!choosing)
+                result.push(row("disconnect", qsTr("Control this device instead"), "tv"))
         }
         return result
     }

@@ -19,7 +19,11 @@ Item {
     readonly property real backButtonRight: backButton.x + backButton.width
     readonly property real backButtonTop: backButton.y
     readonly property real backButtonBottom: backButton.y + backButton.height
-    // What the open menu leaves free, on a television above it. Nothing where it is a short popup.
+    // A short track popup moves only the subtitle, never the picture.
+    readonly property real trackPopupTop: {
+        const tracks = overlay.menuKind === "audio" || overlay.menuKind === "subtitles"
+        return menuDialog.visible && menuDialog.dropdown && tracks ? y + menuPanel.y : overlay.height
+    }
     readonly property rect menuRoom: {
         if (menuPanel.sheetShown)
             return Qt.rect(0, y, overlay.width, overlay.height - y - menuPanel.height)
@@ -293,6 +297,8 @@ Item {
     }
 
     PlayerTrickplayPreview {
+        id: hoverPreviewItem
+        timeline: seekBar
         overlay: root.overlay
     }
 
@@ -563,6 +569,7 @@ Item {
 
             PlayerSeekBar {
                 id: seekBar
+                hoverPreview: hoverPreviewItem
                 compact: hud.tightDropdown
                 overlay: root.overlay
             }

@@ -90,6 +90,8 @@ namespace {
     // hears mpv's answer first.
     constexpr int kAliveMs = 2000;
     constexpr int kAliveMisses = 15;
+    // Servers close an idle connection after a minute or so, some much sooner.
+    constexpr int kMediaConnectionFreshMs = 30000;
     // What a seek to the end leaves to play, and the shortest film it is taken
     // off. mpv ends a file once the last of its sound is buffered, 0.4 s early.
     constexpr double kEndMarginSeconds = 0.6;
@@ -826,8 +828,14 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         if (guard)
             emit playbackEndedBySource(issue);
     });
-    if (m_api)
+    if (m_api) {
         connect(m_api, &PlaybackSource::mediaOriginWanted, this, &PlayerController::preconnectMedia);
+        connect(m_api, &PlaybackSource::mediaOriginsDropped, this, [this] {
+            // A play that waits for this core connects by itself, if it may.
+            if (!m_wantedMediaOrigin.isEmpty() && !m_mpvPreparationContinuation)
+                destroyIdleMpv("an account it may have connected for is gone");
+        });
+    }
     scheduleIdleMpvPreparation();
 }
 
@@ -1118,11 +1126,10 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         m_mpvPreparationContinuation = {};
         // A play that is already waiting loads at once; a connection
         // opened now would only stand in its way.
-        const QUrl wanted = std::exchange(m_wantedMediaOrigin, {});
         if (continuation)
             continuation();
-        else if (!wanted.isEmpty())
-            warmForPlay(m_idleMpvHandle, wanted);
+        else if (!m_wantedMediaOrigin.isEmpty())
+            connectIdleCore();
     });
     watcher->setFuture(std::move(prepared));
     return true;
@@ -1192,7 +1199,13 @@ void PlayerController::preconnectMedia(const QUrl& origin, const QString& itemTy
     if (m_unclaimedCoreTimer.isActive())
         m_unclaimedCoreTimer.start();
     if (m_idleMpvHandle && m_idleMpvNeedsVideoSurface == surface && m_idleMpvEmbeddedVideo == embedded) {
-        warmForPlay(m_idleMpvHandle, origin);
+        // The details page and Play both name the origin, and one HEAD does
+        // for the two. The core that waits since launch can outlast many
+        // pages, so another server or an old connection needs a new one.
+        if (m_wantedMediaOrigin != origin || m_mediaConnectionFresh.hasExpired()) {
+            m_wantedMediaOrigin = origin;
+            connectIdleCore();
+        }
         return;
     }
     // Only the first play of a launch finds a core waiting: idle preparation
@@ -1211,10 +1224,17 @@ void PlayerController::preconnectMedia(const QUrl& origin, const QString& itemTy
     m_wantedMediaOrigin = origin;
 }
 
+void PlayerController::connectIdleCore()
+{
+    m_mediaConnectionFresh.setRemainingTime(kMediaConnectionFreshMs);
+    warmForPlay(m_idleMpvHandle, m_wantedMediaOrigin);
+}
+
 mpv_handle *PlayerController::takeIdleMpvHandle()
 {
     mpv_handle *handle = m_idleMpvHandle;
     m_idleMpvHandle = nullptr;
+    m_wantedMediaOrigin.clear();
     m_unclaimedCoreTimer.stop();
     m_adoptedMpvMetadata = std::exchange(m_idleMpvMetadata, std::nullopt);
     if (handle)
@@ -2227,7 +2247,9 @@ void PlayerController::playSession(
         if (generation != m_playGeneration)
             return;
     }
-    auto previousSegments = sameItem ? std::move(m_session.segments) : std::vector<MediaSegment>();
+    // Another version of the film has markers of its own, or none.
+    auto previousSegments = sameItem && m_session.mediaSourceId == session.mediaSourceId ? std::move(m_session.segments)
+                                                                                         : std::vector<MediaSegment>();
     m_session = session;
     m_session.report.transition = restartingSession ? QStringLiteral("restart") : QString();
     if (m_session.segments.empty())
@@ -2313,7 +2335,9 @@ void PlayerController::playSession(
     // transport chrome over a now playing stage instead of playing unseen.
     m_visible = true;
     m_sessionActive = true;
-    if (session.live)
+    // The server already works for these. Their stop is owed even if nothing
+    // was ever seen.
+    if (session.live || session.playMethod != QLatin1String("DirectPlay"))
         m_reporter.hold(session);
     if (m_logPlayerStats)
         m_playerStatsTimer.start();
@@ -4966,7 +4990,7 @@ void PlayerController::handleMpvEvent(
         break;
     }
     case MPV_EVENT_FILE_LOADED: {
-        postMpvEvent(generation, [this, generation]() {
+        postMpvEvent(generation, [this]() {
             m_mpvLifecycle.completeFileLoad();
             qInfo() << "player: file loaded";
             m_fileLoaded = true;
@@ -4998,19 +5022,17 @@ void PlayerController::handleMpvEvent(
             if (std::exchange(m_restoreAudioTrackAfterFilterFailure, false))
                 restoreAudioTrackAfterFilterFailure();
             notifyPlaybackStateChanged();
-            if (generation != m_mpvEventGeneration || !m_sessionActive)
-                return;
-            startProgressReporting();
         });
         break;
     }
     case MPV_EVENT_PLAYBACK_RESTART:
-        postMpvEvent(generation, [this]() {
+        postMpvEvent(generation, [this, generation]() {
             qInfo() << "player: playback restart";
             checkPicture();
             // The first restart has the final output parameters. Collect them
             // without holding up GUI synchronization or draining mpv events.
-            if (!m_seekDispatchReady) {
+            const bool first = !m_seekDispatchReady;
+            if (first) {
                 if (m_trimAfterStart || (!m_renderStrainReported && m_mediaKind == QStringLiteral("video")))
                     m_openingTimer.start();
                 for (const char *property : kColorDiagnosticProperties)
@@ -5041,6 +5063,10 @@ void PlayerController::handleMpvEvent(
                 }
             }
             notifyPlaybackStateChanged();
+            // Opening a file can still end in cancellation or a decoder
+            // failure. Only the first picture or sound starts a play.
+            if (first && generation == m_mpvEventGeneration && m_sessionActive && m_fileLoaded)
+                startProgressReporting();
         });
         break;
     case MPV_EVENT_SEEK:

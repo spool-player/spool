@@ -1,6 +1,7 @@
 #include "DownloadManager.h"
 #include "../common/AsyncTask.h"
 #include "../common/ByteSize.h"
+#include "../common/HomeNetwork.h"
 #include "../common/HttpRequest.h"
 #include "../common/SavedChanges.h"
 #include "../common/StorageSpace.h"
@@ -1397,39 +1398,13 @@ void DownloadManager::savePictures(const std::shared_ptr<Job>& job, const MovieI
         if (!Http::validUrl(resource.url))
             return;
         m_fetchingPictures.insert(path);
-        auto *reply = m_network->get(artworkNetworkRequest(resource.url, resource.headers));
-        Http::verifyRedirects(reply,
-            resource.headers.isEmpty() && !resource.url.hasQuery() ? Http::Redirects::Public
-                                                                   : Http::Redirects::SameOrigin);
-        Http::abortAfter(reply, 15000);
-        connect(reply, &QNetworkReply::readyRead, reply, [reply] {
-            if (reply->bytesAvailable() > 8 * 1024 * 1024)
-                reply->abort();
-        });
-        connect(reply, &QNetworkReply::finished, this, [this, owner, reply, path, backdrop, width = image.maxWidth] {
-            reply->deleteLater();
-            if (reply->error() != QNetworkReply::NoError) {
-                m_fetchingPictures.remove(path);
-                return;
-            }
-            Async::runScoped(
-                this, Async::deferred(Async::background([bytes = reply->readAll(), width] {
-                    return offlinePicture(bytes, width);
-                })),
-                [this, owner, path, backdrop](const QByteArray& bytes) {
+        HomeNetwork::mayFetch(
+            resource.url, this, [this, owner, path, backdrop, resource, width = image.maxWidth](bool may) {
+                if (may)
+                    savePicture(owner, path, backdrop, resource, width);
+                else
                     m_fetchingPictures.remove(path);
-                    if (bytes.isEmpty()
-                        || !std::ranges::any_of(m_jobs, [&](const auto& row) { return row->pictureId() == owner; })
-                        || !QDir().mkpath(QFileInfo(path).absolutePath()))
-                        return;
-                    QSaveFile file(path);
-                    if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit()) {
-                        m_libraryFilesSnapshotValid = false;
-                        emit pictureReady(owner, path, backdrop);
-                    }
-                },
-                [this, path](const std::exception_ptr&) { m_fetchingPictures.remove(path); }, "save download picture");
-        });
+            });
     };
     if (!show.posterTag.isEmpty() || !item.seriesPrimaryImageTag.isEmpty())
         fetch(item.seriesId, show.posterTag.isEmpty() ? item.seriesPrimaryImageTag : show.posterTag,
@@ -1443,6 +1418,43 @@ void DownloadManager::savePictures(const std::shared_ptr<Job>& job, const MovieI
     const auto& background = show.backdropTag.isEmpty() ? item : show;
     fetch(background.backdropItemId.isEmpty() ? background.id : background.backdropItemId, background.backdropTag,
         QStringLiteral("Backdrop"), true);
+}
+
+void DownloadManager::savePicture(
+    const QString& owner, const QString& path, bool backdrop, const ArtworkSource::ImageResource& resource, int width)
+{
+    auto *reply = m_network->get(artworkNetworkRequest(resource.url, resource.headers));
+    Http::verifyRedirects(reply,
+        resource.headers.isEmpty() && !resource.url.hasQuery() ? Http::Redirects::Public : Http::Redirects::SameOrigin);
+    Http::abortAfter(reply, 15000);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        if (reply->bytesAvailable() > 8 * 1024 * 1024)
+            reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, owner, reply, path, backdrop, width] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            m_fetchingPictures.remove(path);
+            return;
+        }
+        Async::runScoped(
+            this, Async::deferred(Async::background([bytes = reply->readAll(), width] {
+                return offlinePicture(bytes, width);
+            })),
+            [this, owner, path, backdrop](const QByteArray& bytes) {
+                m_fetchingPictures.remove(path);
+                if (bytes.isEmpty()
+                    || !std::ranges::any_of(m_jobs, [&](const auto& row) { return row->pictureId() == owner; })
+                    || !QDir().mkpath(QFileInfo(path).absolutePath()))
+                    return;
+                QSaveFile file(path);
+                if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit()) {
+                    m_libraryFilesSnapshotValid = false;
+                    emit pictureReady(owner, path, backdrop);
+                }
+            },
+            [this, path](const std::exception_ptr&) { m_fetchingPictures.remove(path); }, "save download picture");
+    });
 }
 
 QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generation)

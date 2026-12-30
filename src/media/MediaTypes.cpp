@@ -122,23 +122,18 @@ QString hdrFormatLabel(const MediaStreamInfo& stream)
     return {};
 }
 
-namespace {
+QString runtimeLabel(qint64 ticks)
+{
+    const qint64 seconds = ticks / kTicksPerSecond;
+    if (seconds <= 0)
+        return {};
+    const qint64 minutes = std::max<qint64>(1, (seconds + 30) / 60);
+    if (minutes < 60)
+        return QCoreApplication::translate("MediaTypes", "%1 min").arg(minutes);
+    return QCoreApplication::translate("MediaTypes", "%1 h %2 min").arg(minutes / 60).arg(minutes % 60);
+}
 
-    QString runtimeLabel(qint64 runtimeTicks)
-    {
-        const qint64 totalSeconds = runtimeTicks / kTicksPerSecond;
-        if (totalSeconds <= 0)
-            return {};
-        const qint64 hours = totalSeconds / 3600;
-        const qint64 minutes = (totalSeconds % 3600) / 60;
-        const qint64 seconds = totalSeconds % 60;
-        if (hours > 0)
-            return QStringLiteral("%1:%2:%3")
-                .arg(hours)
-                .arg(minutes, 2, 10, QLatin1Char('0'))
-                .arg(seconds, 2, 10, QLatin1Char('0'));
-        return QStringLiteral("%1:%2").arg(minutes).arg(seconds, 2, 10, QLatin1Char('0'));
-    }
+namespace {
 
     QString releaseDateLabel(const QString& premiereDate)
     {

@@ -472,7 +472,7 @@ FocusScope {
                 id: stack
                 sections: {
                     const rows = []
-                    rows.push(root.resultRow("movies", qsTr("Movies"), Search.movieResults))
+                    rows.push(root.resultRow("movies", qsTr("Films"), Search.movieResults))
                     rows.push(root.resultRow("series", qsTr("Series"), Search.seriesResults))
                     rows.push(root.resultRow("episodes", qsTr("Episodes"), Search.episodeResults))
                     rows.push(root.resultRow("people", qsTr("People"), Search.peopleResults))

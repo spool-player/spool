@@ -172,7 +172,7 @@ TestCase {
         compare(requestSpy.count, 1)
         verify(!Utils.text(page, "No matches. Try fewer words or another spelling."))
         tryVerify(() => Utils.text(page, "film Movie") !== null)
-        verify(Utils.text(page, "Movies"))
+        verify(Utils.text(page, "Films"))
         compare(Search.movieResults.get(0).title, "film Movie")
         compare(Search.seriesResults.get(0).title, "film Series")
         compare(Search.episodeResults.get(0).title, "film Episode")

@@ -15,9 +15,11 @@
 #include "common/StorageSpace.h"
 #include "models/MovieGridModel.h"
 #include "platform/NativeAppWindow.h"
+#include "player/MpvCore.h"
 #include "player/PlayQueueController.h"
 #include "player/PlayerController.h"
 #include "provider/ItemStateLedger.h"
+#include "provider/PlaybackSource.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 
@@ -27,17 +29,20 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSemaphore>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QThreadPool>
 
 #include <algorithm>
 #include <functional>
 #include <iostream>
 #include <mpv/client.h>
+#include <qpa/qwindowsysteminterface.h>
 
 using namespace Spool;
 
@@ -101,6 +106,7 @@ public:
         capabilities.append(QStringLiteral("itemActions"));
         capabilities.append(QStringLiteral("remoteTargets"));
         capabilities.append(QStringLiteral("liveTv"));
+        capabilities.append(QStringLiteral("segments"));
         if (!capabilities.contains(QStringLiteral("userState")))
             capabilities.append(QStringLiteral("userState"));
         if (!reporting)
@@ -144,7 +150,7 @@ export function createSource(configuration, sourceHost) {
     let away = false;
     const remoteState = {state: 'playing', positionTicks: '0', runtimeTicks: '600000000', commands: ['play', 'stop', 'seek']};
     return {
-        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, groupPlayback: true, search: true}}; },
+        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, segments: true, groupPlayback: true, search: true}}; },
         groupJoin() { return {}; },
         groupSend() { return {}; },
         clock() { return {received: Date.now(), sent: Date.now()}; },
@@ -258,14 +264,20 @@ export function createSource(configuration, sourceHost) {
                 playable.forEach(id => items[id].type = 'Audio');
             return {};
         },
+        segments() { return gated("segments", () => ({segments: []})); },
         resolve(args) {
             starts.push(args.positionTicks);
             advances.push(args.itemId + (args.autoAdvance ? ' advance' : ''));
             resolved.push(args.itemId + '@' + String(args.positionTicks));
             if (media && playable.includes(args.itemId))
-                return gated('resolve:' + args.itemId, () => ({
-                    url: media, playMethod: 'DirectPlay', streams: [{index: 0, type: 'Audio'}]
-                }));
+                return gated('resolve:' + args.itemId, () => {
+                    const result = {url: media, playMethod: 'DirectPlay', streams: [{index: 0, type: 'Audio'}]};
+                    if (args.itemId === 'm1')
+                        result.segments = [];
+                    if (args.itemId === 'm3')
+                        result.playMethod = 'Transcode';
+                    return result;
+                });
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
             return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
@@ -969,6 +981,134 @@ void backShowsTheListingLeft()
         "a playlist returns as an editable list");
     require(!f.app->returnToBrowse({}) && shows(QStringLiteral("playlist"), QStringLiteral("Road trip")),
         "a route with no recorded place changes nothing");
+}
+
+void movieDetailsPrepareOnlyKnownUnmeteredMedia()
+{
+    QTcpServer origin;
+    require(origin.listen(QHostAddress::LocalHost), "the movie server listens");
+    const QUrl address(QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort()));
+    Fixture f(Fixture::Install::Private, true, false, address.toString());
+    QList<QUrl> wanted;
+    QObject::connect(f.hub->playback(), &PlaybackSource::mediaOriginWanted, f.app.get(),
+        [&](const QUrl& url, const QString&) { wanted.append(url); });
+    const auto open = [&](const QString& id) {
+        f.app->content()->loadItemDetail(f.scoped(id));
+        waitUntil([&] { return f.app->content()->detailItem().id == f.scoped(id); }, "movie details load");
+    };
+    open("m0");
+    require(wanted.isEmpty(), "a server never used for playback is not guessed");
+    f.registry->rememberPlaybackOrigin(f.account, address);
+    f.hub->setMetered(true);
+    open("m1");
+    require(wanted.isEmpty(), "metered browsing opens no media connection");
+    f.hub->setMetered(false);
+    open("m2");
+    require(wanted == QList<QUrl> { address }, "details prepare only the last approved media origin");
+}
+
+// The core is still being built when the account goes. It must not connect to
+// a server the viewer has just left.
+void removedAccountGetsNoEarlyConnection()
+{
+    QTcpServer origin;
+    require(origin.listen(QHostAddress::LocalHost), "the movie server listens");
+    const QUrl address(QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort()));
+    Fixture f(Fixture::Install::Private, true, false, address.toString());
+    f.registry->rememberPlaybackOrigin(f.account, address);
+    // The builds wait for their thread until the test lets them go.
+    auto& threads = MpvCore::threads();
+    const int limit = threads.maxThreadCount();
+    threads.setMaxThreadCount(1);
+    QSemaphore gate;
+    threads.start([&gate] { gate.acquire(); });
+    f.app->content()->loadItemDetail(f.scoped("m1"));
+    waitUntil([&] { return f.app->content()->detailItem().id == f.scoped("m1"); }, "movie details load");
+    f.registry->removeAccount(f.account);
+    require(f.registry->removingAccount(f.account), "the removal is still being saved");
+    gate.release();
+    threads.setMaxThreadCount(limit);
+    turn(1500);
+    require(!origin.hasPendingConnections(), "a server the viewer left gets no connection");
+}
+
+void movieDetailsPrepareOnlyForThisScreen()
+{
+    const QUrl address(QStringLiteral("http://127.0.0.1:9"));
+    Fixture f(Fixture::Install::Private, true, false, address.toString());
+    f.registry->rememberPlaybackOrigin(f.account, address);
+    int wanted = 0;
+    QObject::connect(f.hub->playback(), &PlaybackSource::mediaOriginWanted, f.app.get(),
+        [&](const QUrl&, const QString&) { ++wanted; });
+    const auto open = [&](const QString& id) {
+        f.app->content()->loadItemDetail(f.scoped(id));
+        waitUntil([&] { return f.app->content()->detailItem().id == f.scoped(id); }, "movie details load");
+    };
+    using WindowSystem = QWindowSystemInterface;
+    const auto before = QGuiApplication::applicationState();
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationHidden);
+    open("m0");
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(before);
+    require(wanted == 0, "details that arrive in the background prepare nothing");
+    RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
+    connectRemote(f, remote);
+    open("m1");
+    require(wanted == 0, "a film that will play on another device prepares nothing here");
+    f.app->attachRemoteTargets(nullptr);
+    open("m2");
+    require(wanted == 1, "a film for this screen prepares its server");
+}
+
+void movieStartUsesPageCredits()
+{
+    Fixture f;
+    MovieGridModel model(nullptr);
+    model.setMovies(f.movies(2));
+    f.app->content()->loadItemDetail(f.scoped("m1"));
+    waitUntil([&] { return f.app->content()->detailItem().id == f.scoped("m1"); }, "the movie details load");
+    f.hold("details:m1");
+    f.hold("resolve:m1");
+    f.app->playFromModel(&model, 1);
+    waitUntil([&] { return f.heldCalls("resolve:m1") == 1; }, "the movie is being negotiated");
+    require(f.heldCalls("details:m1") == 0, "the page already supplied the credits, even when empty");
+    f.app->cancelPendingPlayback();
+    f.release("resolve:m1");
+}
+
+void playbackAsksOnlyForMissingSegments()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { "m1", "m2" });
+    f.hold("segments");
+    f.app->playItemId(f.scoped("m1"));
+    waitUntil([&] { return f.player->playbackStarted(); }, "the first item starts");
+    require(f.heldCalls("segments") == 0, "resolve already supplied the segments, even when empty");
+    f.app->playItemId(f.scoped("m2"));
+    waitUntil([&] { return f.heldCalls("segments") == 1; }, "a missing segment list is requested");
+    f.release("segments");
+}
+
+// The server converts a film from the moment it is asked for, and only a stop
+// report ends that.
+void leavingBeforeThePictureEndsTheConversion()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { "m2", "m3" });
+    const auto leave = [&](const QString& id) {
+        QMetaObject::Connection opened;
+        opened = QObject::connect(f.player.get(), &PlayerController::sessionActiveChanged, f.player.get(), [&] {
+            QObject::disconnect(opened);
+            QMetaObject::invokeMethod(f.player.get(), &PlayerController::stop, Qt::QueuedConnection);
+        });
+        f.app->playItemId(f.scoped(id));
+        waitUntil([&] { return !opened; }, "the film opens");
+        waitUntil([&] { return !f.player->sessionActive(); }, "and is left at once");
+        require(!f.player->playbackStarted(), "before its first picture");
+        turn(200);
+        return f.reports();
+    };
+    require(leave("m2").isEmpty(), "a plain file that never showed was never played");
+    require(leave("m3") == QStringList { "stop" }, "a conversion nobody watches is ended");
 }
 
 // An item changed on another device while its details are open.
@@ -3122,6 +3262,12 @@ void appBrowseAndQueue(QGuiApplication&)
     itemChangesRefreshOnlyTheGridOnScreen();
     editedPlaylistRefreshesInPlace();
     backShowsTheListingLeft();
+    movieDetailsPrepareOnlyKnownUnmeteredMedia();
+    removedAccountGetsNoEarlyConnection();
+    movieDetailsPrepareOnlyForThisScreen();
+    movieStartUsesPageCredits();
+    playbackAsksOnlyForMissingSegments();
+    leavingBeforeThePictureEndsTheConversion();
     itemChangesRefreshOpenDetails();
     pullingHomeDownReloadsIt();
     refreshOfflineKeepsTheListing();

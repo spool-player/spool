@@ -304,11 +304,18 @@ public:
     QCoro::Task<void> allowSetupOrigin(QString draftId, QUrl origin);
     // Resolves with what was granted: the exact origin, or with `domain` the
     // registrable domain's entry (`https://example.com/*`) when there is one.
+    // The question says so when a plain HTTP name leads into the home network.
     QCoro::Task<QUrl> requestAccountOrigin(QString accountId, QUrl origin, QString scope = {}, bool domain = false);
     // Playback resolved to an origin this account was not granted: the same
     // consent as a provider's own request, unless it could never be granted
     // or the provider's `*` origin covers it (public HTTPS).
     QCoro::Task<void> requestMediaOrigin(QString accountId, QUrl url);
+    // With an mpv configuration of the viewer's own, films may go through a
+    // proxy Spool does not know of: no name of theirs is looked up beside it.
+    void setOwnPlayerConfiguration(bool own)
+    {
+        m_ownPlayerConfiguration = own;
+    }
     QCoro::Task<void> allowLanDiscovery(QString draftId, QString scope);
     void cancelLanDiscovery(const QString& draftId, const QString& scope);
     QVariantMap networkConsent() const
@@ -452,6 +459,7 @@ private:
     std::function<QStringList()> m_inUse;
     void setConnection(Connection next);
     void updateOffline();
+    void shareApprovedServers();
     void resume();
     QCoro::Task<void> startEnabled();
     QCoro::Task<void> startRestored(QStringList ids);
@@ -483,7 +491,8 @@ private:
         QString sourceId, Call call, QString capability, QString scope, CallKind kind = CallKind::Read);
     bool sourceHasCapability(const QString& sourceId, const QString& capability) const;
     void updateCapabilities(const QString& sourceId, QVariantMap offers);
-    QCoro::Task<bool> requestNetworkConsent(QString sourceId, QString scope, QString kind, QUrl origin = {});
+    QCoro::Task<bool> requestNetworkConsent(
+        QString sourceId, QString scope, QString kind, QUrl origin = {}, bool leadsHome = false);
     void cancelNetworkConsent(const QString& sourceId, const QString& scope = {});
     void storeNetworkProfile(const QString& key, QVariantMap profile);
     void cancelRuntimeScope(const QString& sourceId, const QString& scope);
@@ -551,6 +560,7 @@ private:
     QSet<QString> m_unavailableConfigurations;
     bool m_restored = false;
     bool m_restoreFailed = false;
+    bool m_ownPlayerConfiguration = false;
     bool m_invalidAccountList = false;
     bool m_backupsReadable = false;
     BackupAccountOrigins m_backupAccounts;

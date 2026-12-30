@@ -2252,11 +2252,16 @@ KeyRouter {
                         return qsTr(
                                     "%1 wants permission to connect to %2 and every server under it, over HTTPS, for this account.\n\nAllow only if you trust this destination.").arg(
                                     owner).arg(String(consent.domain || ""))
-                    return consent.unencrypted ? qsTr(
-                                                     "%1 wants permission to connect to this exact origin:\n\n%2\n\nThis connection is unencrypted. Other people on the network may be able to read or change its traffic.\n\nAllow only if you trust this destination.").arg(
-                                                     owner).arg(String(consent.origin || "")) : qsTr(
-                                                     "%1 wants permission to connect to this exact origin:\n\n%2\n\nAllow only if you trust this destination.").arg(
-                                                     owner).arg(String(consent.origin || ""))
+                    const request = qsTr("%1 wants permission to connect to this address:\n\n%2").arg(owner).arg(String(
+                                                                                                                     consent.origin
+                                                                                                                     || ""))
+                    const warning = consent.unencrypted ? "\n\n" + qsTr(
+                                                              "This connection is unencrypted. Other people on the network may be able to read or change its traffic.") :
+                                                          ""
+                    const home = consent.leadsHome ? "\n\n" + qsTr(
+                                                         "This address points to a device on the same network as you.") :
+                                                     ""
+                    return request + warning + home + "\n\n" + qsTr("Allow only if you trust this destination.")
                 }
                 confirmText: root.networkConsent.kind === "lan" ? qsTr("Search") : qsTr("Allow")
                 onAccepted: root.resolveNetworkConsent(true)

@@ -998,6 +998,17 @@ struct PlayerControllerTestAccess {
         require(listed, "the waiting core lists its audio devices before a play adopts it");
         require(!player.m_unclaimedCoreTimer.isActive(),
             "a core that was waiting before the play was named is not given up with the play");
+
+        // The core that waits since launch can outlast several pages.
+        QTcpServer other;
+        require(other.listen(QHostAddress::LocalHost), "another account's media server listens");
+        emit source.mediaOriginWanted(
+            QUrl(QStringLiteral("http://127.0.0.1:%1").arg(other.serverPort())), QStringLiteral("Audio"));
+        SpoolTests::waitUntil(
+            [&] { return other.hasPendingConnections(); }, "a film from another server connects there");
+        request.clear();
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(connected(), "going back to the first server connects there again");
         player.destroyIdleMpv("test");
 
         // Later plays find no core waiting: the one they need is built when
@@ -1051,6 +1062,15 @@ struct PlayerControllerTestAccess {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
         require(!player.m_idleMpvHandle && !player.m_mpvPreparation,
             "a core built for a play that never starts is given up");
+
+        request.clear();
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(connected() && player.m_idleMpvHandle, "a core waits with its connection");
+        player.m_mediaConnectionFresh = {};
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(!player.m_mediaConnectionFresh.hasExpired(),
+            "a connection the server may have closed by now is made again");
+        player.destroyIdleMpv("test");
     }
 
     // mpv announces a loaded file before it seeks to the requested start, and
@@ -1061,7 +1081,6 @@ struct PlayerControllerTestAccess {
         using SpoolTests::require;
         PlayerController player(&window, nullptr, nullptr, {});
         player.m_sessionActive = true;
-        player.m_fileLoaded = true;
         player.m_session.itemId = QStringLiteral("unconfirmed-start");
         player.m_session.runtimeTicks = 200'000'000;
         player.m_positionTracker.reset(18.25);
@@ -1093,6 +1112,12 @@ struct PlayerControllerTestAccess {
             QThread::msleep(5);
         require(nativePosition == 0.0, "the loaded core's clock reads 0 before any start seek");
 
+        mpv_event loaded { MPV_EVENT_FILE_LOADED, 0, 0, nullptr };
+        player.handleMpvEvent(&loaded, generation, handle, {});
+        QCoreApplication::sendPostedEvents(&player);
+        require(player.fileLoaded() && !player.m_progressTimer.isActive(),
+            "opening the file cannot report a play before its first picture or sound");
+
         double zero = 0.0;
         mpv_event_property timePos { "time-pos", MPV_FORMAT_DOUBLE, &zero };
         mpv_event change { MPV_EVENT_PROPERTY_CHANGE, 0, 0, &timePos };
@@ -1113,6 +1138,11 @@ struct PlayerControllerTestAccess {
         player.stop();
         require(stops == 1 && stoppedTicks == 182'500'000 && !watched,
             "a stop before the start seek lands keeps the resume point and is not watched");
+    }
+
+    static size_t segmentCount(const PlayerController& player)
+    {
+        return player.m_session.segments.size();
     }
 
     static QByteArray mpvProperty(const PlayerController& player, const char *name)
@@ -1513,6 +1543,16 @@ void mediaSegmentsFollowSettledPlayback(const QString& directory, NativeAppWindo
     player.setPaused(false);
     waitUntil([&] { return autoSeekStarted && !player.seeking(); }, "unpause automatically seeks through credits");
     require(player.activeSegmentType().isEmpty(), "automatic skip consumes the active offer");
+
+    // A restart that comes without markers keeps them. Another version of the
+    // film has its own, or none.
+    media.segments.clear();
+    player.play(media, true, true);
+    require(PlayerControllerTestAccess::segmentCount(player) == 4, "a restart keeps the markers");
+    media.mediaSourceId = QStringLiteral("directors-cut");
+    player.play(media, true, true);
+    require(
+        PlayerControllerTestAccess::segmentCount(player) == 0, "another version does not get the first one's markers");
     player.stop();
     player.teardownMpv();
 }
