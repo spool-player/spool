@@ -3586,7 +3586,12 @@ export function createSource(config, sourceHost) {
             "write missing drive parts");
         list.close();
         DownloadManager lost(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
-        waitUntil([&] { return lost.jobs().first().toMap().value("missing") == "drive"; }, "the drive answers");
+        waitUntil(
+            [&] {
+                return lost.statusFor(id).value("missing") == "drive"
+                    && lost.statusFor(other).value("missing") == "drive";
+            },
+            "both parts answer");
         require(lost.jobs().size() == 2 && lost.jobs().first().toMap().value("missing") == "drive"
                 && lost.jobs().last().toMap().value("missing") == "drive",
             "failed and cancelled parts on a lost drive offer removal from the list");

@@ -1956,7 +1956,11 @@ void windowsTakeTurns(const QString& directory, const QDir& folder)
         DownloadManager second(&hub, directory, nullptr, nullptr, storage);
         const auto row
             = [](const DownloadManager& downloads, const QString& item) { return downloads.statusFor(item); };
-        SpoolTests::waitUntil([&] { return row(second, "failed").value("received").toLongLong() == 6; },
+        SpoolTests::waitUntil(
+            [&] {
+                return row(second, "paused").value("received").toLongLong() == 4
+                    && row(second, "failed").value("received").toLongLong() == 6;
+            },
             "the second window checks the parts");
         require(row(second, "paused").value("received").toLongLong() == 4
                 && row(second, "failed").value("received").toLongLong() == 6,
