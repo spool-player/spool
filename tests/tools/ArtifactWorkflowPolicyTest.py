@@ -472,13 +472,13 @@ class ReleaseFollowUp(unittest.TestCase):
             sleep() { echo waiting; }
             gh() {
                 echo query >> calls
-                if [[ $MODE == error ]]; then return 1; fi
-                if [[ $MODE == delayed && $(wc -l < calls) == 3 ]]; then
+                if [[ $MODE == error || ($MODE == flaky && $(wc -l < calls) == 1) ]]; then return 1; fi
+                if [[ $MODE == flaky || ($MODE == delayed && $(wc -l < calls) == 3) ]]; then
                     echo github-pages-5
                 fi
             }
         """
-        for mode, code, calls in (("delayed", 0, 3), ("missing", 1, 25), ("error", 1, 1)):
+        for mode, code, calls in (("delayed", 0, 3), ("flaky", 0, 2), ("missing", 1, 25), ("error", 1, 25)):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 result = subprocess.run(["bash", "-e", "-c", fake + script], cwd=directory,
                                         text=True, capture_output=True, timeout=10,
