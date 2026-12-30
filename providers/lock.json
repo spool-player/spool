@@ -4,30 +4,30 @@
     {
       "id": "spool.jellyfin",
       "appleAppStore": true,
-      "version": "0.2.22",
-      "archive": "bundled/spool.jellyfin-0.2.22.szo",
-      "sha256": "8f7ebd57947304767e01425ea177ff60cc21d671ec12a4e13820c7c9cd641da4"
+      "version": "0.2.27",
+      "archive": "bundled/spool.jellyfin-0.2.27.szo",
+      "sha256": "ee2739a4b1af92e8d8cd44d45981cb8fbaafbbb7e1d92dffa00d0b66055310d3"
     },
     {
       "id": "spool.emby",
       "appleAppStore": true,
-      "version": "0.1.14",
-      "archive": "bundled/spool.emby-0.1.14.szo",
-      "sha256": "95a3b8529cb20b503c3c9081c7685f5e61339ab3983d179c7804d076169727db"
+      "version": "0.1.18",
+      "archive": "bundled/spool.emby-0.1.18.szo",
+      "sha256": "52af0c3f0115b6dd8ebf4d5f9291889a918ef0424f5c9117834f18c7be11c0ed"
     },
     {
       "id": "spool.plex",
       "appleAppStore": true,
-      "version": "0.2.4",
-      "archive": "bundled/spool.plex-0.2.4.szo",
-      "sha256": "5136f255359bd526f0ed7ff26612c290f9163dc918e62b74a80d5b64dbe90621"
+      "version": "0.2.10",
+      "archive": "bundled/spool.plex-0.2.10.szo",
+      "sha256": "8f2d04b86e2c38e45a7b36007d30f628c980a294afe62753f61c16b9d2c31d30"
     },
     {
       "id": "spool.stremio",
       "appleAppStore": false,
-      "version": "0.2.6",
-      "archive": "bundled/spool.stremio-0.2.6.szo",
-      "sha256": "fb2c1cdbc8f00b058c568c8f0da67599777d8defa60da3d6a5448470a3a40632"
+      "version": "0.2.10",
+      "archive": "bundled/spool.stremio-0.2.10.szo",
+      "sha256": "6b68da26454b15f21f73f3a72f42fbcd8d762ec63986399d6279491c2381a959"
     },
     {
       "id": "example.open-movies",
