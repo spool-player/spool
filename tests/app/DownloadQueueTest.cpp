@@ -851,8 +851,8 @@ int lengthTest(int argc, char **argv)
     waitUntil([&] { return at.field(*downloads, "half-again", "received").toLongLong() == 4096; }, "it runs again");
     downloads->pause(at.row(*downloads, "half-again"));
     downloads->keep(at.row(*downloads, "half-again"));
-    require(at.field(*downloads, "half-again", "state") == "paused"
-            && !at.field(*downloads, "half-again", "keep").toBool(),
+    require(
+        at.field(*downloads, "half-again", "state") == "paused" && !at.field(*downloads, "half-again", "keep").toBool(),
         "a piece is nothing to keep");
     downloads->remove(at.row(*downloads, "half-again"));
     // A shorter version of a longer film.

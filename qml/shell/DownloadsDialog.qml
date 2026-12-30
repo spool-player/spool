@@ -483,8 +483,8 @@ OverlayDialog {
     })
     onSelectedStateChanged: {
         const current = root.Window.window ? root.Window.window.activeFocusItem : null
-        if (current === signInButton || current === cancelButton || current === retryButton || current === keepButton || current === playButton
-                || current === pauseButton || current === resumeButton)
+        if (current === signInButton || current === cancelButton || current === retryButton || current === keepButton
+                || current === playButton || current === pauseButton || current === resumeButton)
             Qt.callLater(focusJobAction)
     }
     Component.onCompleted: {

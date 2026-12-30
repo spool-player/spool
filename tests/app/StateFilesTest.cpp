@@ -442,6 +442,16 @@ void downloadSamples(SourceHub& hub, const QString& directory)
             "a download still waits for room, and knows how far its last try got");
     }
 
+    write(list, sample("downloads-2-whole.json"));
+    {
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
+        require(downloads.statusFor(u"0123abcd:episode-5"_s).value("keep").toBool(),
+            "a whole file that is only short can still be kept");
+        downloads.resetDestination();
+        const auto row = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
+        require(row.value("whole").toBool(), "and that survives another save");
+    }
+
     write(list, sample("downloads-2-library.json"));
     {
         const QDir folder(QDir(qEnvironmentVariable("SPOOL_DATA_HOME")).filePath(u"downloads"_s));
