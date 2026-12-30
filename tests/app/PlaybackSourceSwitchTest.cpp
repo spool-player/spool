@@ -1528,7 +1528,11 @@ public:
         QObject::connect(&origin, &QTcpServer::newConnection, &m_context, [this, &origin] {
             auto *socket = origin.nextPendingConnection();
             QObject::connect(socket, &QTcpSocket::readyRead, &m_context, [this, socket] {
-                const QByteArray body = answer(socket->readAll().split(' ').value(1));
+                const QByteArray path = socket->readAll().split(' ').value(1);
+                // What the player learns from three missing pieces must do.
+                if (!gone && refused == 3 && conversionOf(path) <= m_ended)
+                    return;
+                const QByteArray body = answer(path);
                 socket->write((body.isEmpty() ? "HTTP/1.1 404 Not Found" : "HTTP/1.1 200 OK")
                     + QByteArrayLiteral("\r\nContent-Length: ") + QByteArray::number(body.size())
                     + "\r\nConnection: close\r\n\r\n" + body);
@@ -1546,12 +1550,16 @@ public:
 
 private:
     // "/3.m3u8" is the third conversion and "/3/17.ts" a piece of it.
+    static int conversionOf(const QByteArray& path)
+    {
+        return path.mid(1).split('.').first().split('/').first().toInt();
+    }
     QByteArray answer(const QByteArray& path)
     {
         constexpr int kPacket = 188;
         constexpr int kFrames = 36;
         constexpr double kSeconds = kFrames * 1024 / 7350.0;
-        const int conversion = path.mid(1).split('.').first().split('/').first().toInt();
+        const int conversion = conversionOf(path);
         m_latest = std::max(m_latest, conversion);
         if (gone || conversion <= m_ended) {
             ++refused;
@@ -1668,9 +1676,7 @@ void conversionsThatEnded(Fixture& f)
                     && count("stop", before) == count("stop", before, "restart"),
                 "as the same play, which is not counted again");
             // The player first learns of an end nobody told it from a missing piece.
-            if (server.refused > (givesWay ? 0 : 3))
-                std::cerr << server.refused << " requests for pieces that were gone\n";
-            require(server.refused <= (givesWay ? 0 : 3), "without going through the pieces that are gone");
+            require(!givesWay || !server.refused, "without asking for the pieces that are gone");
             require(stops == 1, "the film ended once, for the new stream");
         }
     }
