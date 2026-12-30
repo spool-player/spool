@@ -520,6 +520,9 @@ AppController::AppController(
     connect(m_player, &PlayerController::segmentsChanged, this, &AppController::scheduleUpNextUpdate);
     connect(m_player, &PlayerController::effectivePlaybackSpeedChanged, this, &AppController::scheduleUpNextUpdate);
     connect(m_playQueue, &PlayQueueController::queueChanged, this, &AppController::scheduleUpNextUpdate);
+    connect(m_group, &GroupPlaybackController::groupChanged, this, &AppController::playbackSourcesChanged);
+    connect(provider, &SourceHub::sourceRanksChanged, this, &AppController::playbackSourcesChanged);
+    connect(provider, &SourceHub::serversUnavailableChanged, this, &AppController::playbackSourcesChanged);
     connect(m_group, &GroupPlaybackController::groupChanged, this, &AppController::scheduleUpNextUpdate);
     connect(this, &AppController::busyChanged, this, &AppController::scheduleUpNextUpdate);
     connect(this, &AppController::sleepTimerChanged, this, &AppController::scheduleUpNextUpdate);

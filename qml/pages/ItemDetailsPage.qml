@@ -366,6 +366,13 @@ FocusScope {
                                                             actionEntryId)
     }
     Connections {
+        target: App
+        function onPlaybackSourcesChanged() {
+            root.downloadSupportRevision += 1
+        }
+    }
+
+    Connections {
         target: Sources
         function onItemActionsReady(requestId, actions, problem) {
             if (!root.overflowOpen || requestId !== root.providerActionsRequest)
@@ -2538,8 +2545,11 @@ FocusScope {
                     Text {
                         objectName: "detailPlaysFromDevice"
                         Layout.fillWidth: true
-                        visible: root.showPrimaryAction && DownloadStatus.phase(root.downloadJob) === "done" && App.playsFromDevice(String(
-                                                                                                                                        root.item.movieId))
+                        visible: {
+                            void root.downloadSupportRevision
+                            return root.showPrimaryAction && DownloadStatus.phase(root.downloadJob) === "done" && App.playsFromDevice(
+                                        root.pageItemId)
+                        }
                         text: qsTr("Plays from this device")
                         color: Theme.textSecondary
                         font.pixelSize: Metrics.scaled(18)

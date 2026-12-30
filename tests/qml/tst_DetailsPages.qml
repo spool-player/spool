@@ -81,6 +81,7 @@ TestCase {
         function playFromModel(model, index, fromStart) {
             testCase.plays.push(["playFromModel", index, Boolean(fromStart)])
         }
+        signal playbackSourcesChanged
         function playsFromDevice(itemId) {
             return itemId === "01234567:detail-film"
         }
@@ -1403,7 +1404,6 @@ TestCase {
     function test_playsFromDevice(data) {
         const size = data.size
         const baseline = ThemeModule.Metrics.baselinePx
-        Screenshots.applySize(ThemeModule.Metrics, size, testCase)
         const film = Object.assign(downloadFilm(), {
                                        year: 2026,
                                        runtimeTicks: 54000000000,
@@ -1419,10 +1419,12 @@ TestCase {
                     }
                 ]
         openDetails(film, size.width, size.height)
+        Screenshots.applySize(ThemeModule.Metrics, size, testCase)
         const note = findChild(page, "detailPlaysFromDevice")
         tryVerify(() => note.visible && note.height > 0)
         compare(note.text, "Plays from this device")
         Screenshots.save(testCase, page, size.name)
+        Screenshots.resetMetrics(ThemeModule.Metrics, testCase)
         ThemeModule.Metrics.baselinePx = baseline
     }
 
