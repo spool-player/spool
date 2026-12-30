@@ -383,6 +383,8 @@ AppController::AppController(
     connect(m_itemState, &UserItemStateController::playUnsent, m_outbox,
         [this](const PastPlay& play, quint64 id) { m_outbox->add(play, id); });
     connect(m_itemState, &UserItemStateController::playSuperseded, m_outbox, &PlayOutbox::remove);
+    connect(m_outbox, &PlayOutbox::markDeferred, this, [this] { showToast(tr("This change will be sent later.")); });
+    connect(m_outbox, &PlayOutbox::markRefused, this, &AppController::setErrorText);
     connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);
     connect(m_player, &PlayerController::sessionActiveChanged, m_outbox,
         [this] { m_outbox->setHeld(m_shuttingDown || m_player->sessionActive()); });

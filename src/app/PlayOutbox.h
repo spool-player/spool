@@ -42,6 +42,12 @@ public:
     // A checkpoint belongs to a running stream until its stop replaces it.
     void add(PastPlay play, quint64 reportId = 0, bool checkpoint = false);
     void remove(const QString& itemId);
+    // Hearts and watched marks can both wait for the same title.
+    enum class Mark { None, Played, Favorite };
+    bool disconnected(const QString& account) const;
+    bool hasMark(const QString& itemId) const;
+    void keepMark(const QString& itemId, Mark mark, bool value, qint64 at);
+    void clearMark(const QString& itemId, Mark mark);
     // A live retry must give way to the same changes as a saved stop.
     QCoro::Task<std::optional<PastPlay::Known>> checkPlace(PastPlay play, bool newPause);
     // Tells every source that can be asked now.
@@ -54,6 +60,8 @@ public:
 
 signals:
     // The source has this play, or something newer, or will never take it.
+    void markDeferred();
+    void markRefused(const QString& error);
     void settled(const QString& itemId, quint64 reportId);
 
 private:
@@ -64,6 +72,8 @@ private:
         quint64 reportId = 0;
         bool checkpoint = false;
         qint64 futureSince = 0;
+        Mark mark = Mark::None;
+        bool value = false;
     };
 
     void load(const QVariantMap& values);
@@ -71,17 +81,18 @@ private:
     bool prune();
     QCoro::Task<void> sendAll();
     QCoro::Task<void> sendAccount(const QString& account, const std::vector<Entry>& entries, bool dated);
+    QCoro::Task<void> tellMark(const Entry& entry);
     QCoro::Task<void> tellDated(const QString& account, std::vector<PastPlay> plays);
     enum class Read { Skipped, Send, Settled, Missing, Forbidden };
     QCoro::Task<Read> check(const Entry& entry);
     QCoro::Task<void> tell(const QString& account, const PastPlay& play);
     QString lockPath(const QString& itemId) const;
     // It is still the latest of its item, and nothing here is in its way.
-    bool mayTell(const PastPlay& play) const;
+    bool mayTell(const PastPlay& play, Mark mark = Mark::None) const;
     // Its source holds what it held as the play began, or an older play.
     bool leadsOver(const Entry& entry, const MovieItem& held) const;
-    std::vector<Entry>::iterator entryOf(const QString& itemId);
-    void settle(const PastPlay& play);
+    std::vector<Entry>::iterator entryOf(const QString& itemId, Mark mark = Mark::None);
+    void settle(const PastPlay& play, Mark mark = Mark::None);
     // Its source took nothing: asks again after a pause, longer each time.
     void postpone(const QString& account);
 

@@ -8,6 +8,7 @@
 #include <QFuture>
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QPromise>
 #include <QQueue>
 #include <QSet>
@@ -25,6 +26,7 @@ namespace Spool {
 
 class Catalog;
 class PlaybackReporter;
+class PlayOutbox;
 
 // Decides whether the viewer's word or the source's counts for an item, and
 // publishes it to the ledger.
@@ -42,6 +44,7 @@ public:
 
     // It happened here, which outranks an answer asked for before it.
     void keep(const QString& itemId, const UserState& state);
+    void setOutbox(PlayOutbox *outbox);
     void recordPlaybackStopped(const MovieItem& item, const QString& itemId, qint64 positionTicks, bool watched,
         const MovieItem& successor, quint64 reportId);
     // The reporter invokes this after draining the ending session's reports.
@@ -169,6 +172,7 @@ private:
     void settle(const QStringList& ids);
     void refreshChanged();
 
+    QPointer<PlayOutbox> m_outbox;
     PlaybackReporter *m_reporter = nullptr;
     UserItemStateSink *m_api = nullptr;
     ItemStateLedger *m_ledger = nullptr;

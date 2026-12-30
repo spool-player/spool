@@ -81,6 +81,7 @@ public:
         qint64 position = 0;
         bool played = false;
         qint64 playedAtMs = 0;
+        bool favorite = false;
         bool dated = true; // Stremio says no date for an episode
     };
     QTcpServer listener;
@@ -141,7 +142,7 @@ private:
                     id == "song"       ? "Audio"
                         : id == "book" ? "AudioBook"
                                        : "Movie" },
-                { "runtimeTicks", QString::number(runtime) }, { "played", item.played },
+                { "runtimeTicks", QString::number(runtime) }, { "played", item.played }, { "favorite", item.favorite },
                 { "resumeTicks", QString::number(item.position) } };
             if (item.playedAtMs && item.dated)
                 row.insert("datePlayed", dateOf(item.playedAtMs));
@@ -151,7 +152,9 @@ private:
             if (what != "start" && what != "progress")
                 writes.append(what + ':' + id);
             dates[what + ':' + id].append(query.queryItemValue("at"));
-            if (status == 200 && what != "start") {
+            if (status == 200 && what == "favorite")
+                items[id].favorite = query.queryItemValue("value") == "true";
+            else if (status == 200 && what != "start") {
                 Item& item = items[id];
                 item.position = query.queryItemValue(QStringLiteral("ticks")).toLongLong();
                 // As Stremio does: a stop near the end clears the position and
@@ -198,6 +201,7 @@ public:
     std::unique_ptr<AppController> app;
     QString account;
     int errorToasts = 0;
+    int notices = 0;
 
     Run(const QTemporaryDir& directory, const Server& server, bool startOffline = false)
         : root(directory.path())
@@ -226,6 +230,7 @@ export function createSource(config) {
         report(args, host) {
             return ask(host, args.event, {id: args.itemId, ticks: args.positionTicks, at: args.deviceAt}).then(() => ({}));
         },
+        favorite(args, host) { return ask(host, 'favorite', {id: args.itemId, value: args.value}); },
         played(args, host) { return ask(host, 'played', {id: args.itemId, value: args.value,
             at: 'deviceAt' in args ? args.deviceAt : 'manual'}); },
         progress(args, host) { return ask(host, 'position', {id: args.itemId, ticks: args.positionTicks}); },
@@ -274,8 +279,10 @@ export function createSource(config) {
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, root });
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
         app->setDownloadOrigins([this](const QString& id) { return downloads->originItemIds(id); });
-        QObject::connect(
-            app.get(), &AppController::toastMessage, [this](const QString&, bool isError) { errorToasts += isError; });
+        QObject::connect(app.get(), &AppController::toastMessage, [this](const QString&, bool isError) {
+            errorToasts += isError;
+            notices += !isError;
+        });
         QObject::connect(app.get(), &AppController::errorTextChanged,
             [this] { errorToasts += !app->property("errorText").toString().isEmpty(); });
         // The saved plays are read by now.
@@ -330,7 +337,8 @@ export function createSource(config) {
         const auto accounts = QJsonDocument::fromJson(saved.toUtf8()).object();
         for (const auto& rows : accounts) {
             for (const auto& row : rows.toArray())
-                ids.append(row.toObject().value("itemId").toString());
+                ids.append(row.toObject().value("itemId").toString(
+                    row.toObject().value("playedId").toString(row.toObject().value("favoriteId").toString())));
         }
         return ids;
     }
@@ -1437,6 +1445,7 @@ void editAfterTheEnd()
     server.onRequest = [&](const QString& what) {
         if (what == "played:m1") {
             server.onRequest = {};
+            server.refuses["played"] = 403;
             run.app->itemState()->setPlayed(run.id("m1"), false);
         }
     };
@@ -1617,6 +1626,8 @@ void accountLeaves()
     Run run(directory, server);
     run.outbox().add(run.at("m1", 30, now()));
     require(run.waiting() == QStringList { "m1" }, "a play waits");
+    run.app->itemState()->setFavorite(run.id("m1"), true);
+    waitUntil([&] { return run.waiting() == QStringList { "m1", "m1" }; }, "a heart waits alongside the play");
     // The accounts and the plays are one commit: no reader sees one without the other.
     auto db = QSqlDatabase::addDatabase("QSQLITE", "witness");
     db.setDatabaseName(directory.filePath("state.sqlite"));
@@ -1632,8 +1643,8 @@ void accountLeaves()
     {
         QSqlQuery count(db);
         require(count.exec("SELECT COUNT(*) FROM witness") && count.next() && count.value(0).toInt() == 0
-                && run.registry->accountSaved(run.account) && run.waiting() == QStringList { "m1" },
-            "without its plays going, the account stays");
+                && run.registry->accountSaved(run.account) && run.waiting() == QStringList { "m1", "m1" },
+            "without its plays and marks going, the account stays");
     }
     require(QSqlQuery(db).exec("DROP TRIGGER refuse"), "they can be again");
     int removed = 0;
@@ -1768,11 +1779,12 @@ void marksByHand()
     QTemporaryDir directory;
     Server server;
     Run run(directory, server);
-    server.away = true;
+    server.refuses["played"] = 403;
     run.app->itemState()->setPlayed(run.id("m1"), true);
-    waitUntil([&] { return !run.app->itemState()->writesPending(); }, "the mark fails");
+    waitUntil([&] { return !run.app->itemState()->writesPending(); }, "the server refuses the mark");
+    server.refuses.clear();
+    server.writes.clear();
     require(run.waiting().isEmpty() && run.errorToasts == 1, "with a message, and is not kept");
-    server.away = false;
     run.outbox().setHeld(true);
     run.outbox().add(run.at("m1", 30, now()));
     run.app->itemState()->setPlayed(run.id("m1"), true);
@@ -2238,8 +2250,59 @@ void playOutboxReconnect(QGuiApplication&)
     plane();
 }
 
+void disconnectedMarks()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.items["a"].played = true;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        run.outbox().setHeld(true);
+        server.away = true;
+        auto *state = run.app->itemState();
+        const auto id = run.id("a");
+        state->setPlayed(id, true);
+        state->setFavorite(id, true);
+        state->setPlayed(id, false);
+        state->setPlayed(run.id("b"), true);
+        state->setPlayed(run.id("refused"), true);
+        waitUntil([&] { return !state->writesPending(); }, "the disconnected writes finish");
+        require(!run.errorToasts && run.notices && run.waiting().size() == 4,
+            "each kind of mark waits once with a quiet notice");
+        MovieItem copy;
+        copy.id = id;
+        copy.played = true;
+        run.hub->itemStates()->overlay(copy);
+        require(!copy.played && copy.favorite, "the last tick and heart stay as set");
+    }
+    Run next(directory, server, true);
+    next.outbox().setHeld(true);
+    auto *state = next.app->itemState();
+    state->setFavorite(next.id("b"), true);
+    state->setPlayed(next.id("c"), true);
+    require(next.waiting().size() == 6, "a stopped account also keeps new marks");
+    server.away = false;
+    server.items["b"].playedAtMs = now() + kMinuteMs;
+    server.refuses["played:refused"] = 404;
+    next.registry->networkChanged(true);
+    next.registry->useAccount(next.account);
+    waitUntil([&] { return next.hub->source(next.account); }, "the source returns");
+    const auto a = QCoro::waitFor(next.hub->fetchItemDetails(next.id("a")));
+    require(!a.played && a.favorite, "even a fresh page shows both pending marks after restart");
+    next.outbox().setHeld(false);
+    next.backUntil([&] { return next.waiting().isEmpty(); }, "all marks settle");
+    require(!server.items["a"].played && server.items["a"].favorite && server.writes.count("played:a") == 1
+            && server.writes.count("favorite:a") == 1 && server.items["c"].played,
+        "only the latest mark of each kind reaches the source");
+    require(!server.writes.contains("played:b") && server.items["b"].favorite,
+        "a newer dated play wins over the tick alone");
+    require(server.writes.count("played:refused") == 1 && next.errorToasts == 1, "the refusal is final and reported");
+}
+
 void playOutboxHistory(QGuiApplication&)
 {
+    disconnectedMarks();
     refusedReads(false);
     datedPlays();
     sharedPlay();
