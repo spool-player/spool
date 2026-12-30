@@ -33,18 +33,28 @@ class LiveTvController final : public QObject {
     Q_PROPERTY(bool favoritesOnly READ favoritesOnly WRITE setFavoritesOnly NOTIFY queryChanged)
     // The channel last asked for: the one being tuned, else the playing one.
     Q_PROPERTY(Spool::MovieItem targetChannel READ targetChannel NOTIFY targetChannelChanged)
-    Q_PROPERTY(bool hasPrevious READ hasPrevious NOTIFY hasPreviousChanged)
+    Q_PROPERTY(bool hasPrevious READ hasPrevious NOTIFY previousChannelChanged)
+    Q_PROPERTY(Spool::MovieItem previousChannel READ previousChannel NOTIFY previousChannelChanged)
     Q_PROPERTY(QString pendingNumber READ pendingNumber NOTIFY pendingNumberChanged)
+    // A channel key or number asked for a channel that is not in yet.
+    Q_PROPERTY(bool waitingForChannels READ waitingForChannels NOTIFY waitingForChannelsChanged)
     // Where the account's guide data ends; 0 until known.
     Q_PROPERTY(qint64 guideEndMs READ guideEndMs NOTIFY guideRangeChanged)
 
 public:
     static constexpr int kPageSize = 100;
     static constexpr int kMaximumChannels = 20000;
+    // Each row is a full MovieItem, which a television's memory feels.
+    static constexpr int kMaximumTelevisionChannels = 5000;
     static constexpr int kNumberEntryMs = 2000;
     // Channel up/down presses gather for this long, so only the channel the
     // viewer stops on is resolved.
     static constexpr int kZapSettleMs = 500;
+    // How far ahead the banner asks for programmes, and when it asks again
+    // after a failure or an answer without any.
+    static constexpr qint64 kAiringAheadMs = 6 * 3600 * 1000LL;
+    static constexpr qint64 kAiringRetryMs = 5 * 60 * 1000LL;
+    static constexpr qint64 kAiringEmptyMs = 30 * 60 * 1000LL;
 
     struct Hooks {
         // The accounts offering Live TV, {id, name, server}, in order.
@@ -56,6 +66,7 @@ public:
         std::function<void(const MovieItem&, bool pressed)> play;
         // A step away from this channel, which tunes a moment later.
         std::function<void(const QString& from)> stepped = {};
+        int maximumChannels = kMaximumChannels;
     };
 
     LiveTvController(LiveTvSource *source, ItemStateLedger *ledger, Hooks hooks, Catalog *catalog = nullptr,
@@ -107,6 +118,10 @@ public:
     {
         return m_pendingNumber;
     }
+    bool waitingForChannels() const
+    {
+        return m_waitingForChannels;
+    }
     qint64 guideEndMs() const
     {
         return m_guideEndMs;
@@ -131,6 +146,10 @@ public:
     {
         return !m_previous.id.isEmpty();
     }
+    MovieItem previousChannel() const
+    {
+        return m_previous;
+    }
     Q_INVOKABLE bool lastChannel();
     // Channel number entry: digits gather until a pause or a unique match.
     Q_INVOKABLE void enterDigit(int digit, bool focusOnly = false);
@@ -138,6 +157,8 @@ public:
     Q_INVOKABLE void cancelNumber();
     Q_INVOKABLE bool commitNumber();
     Q_INVOKABLE int rowOfChannel(const QString& channelId) const;
+    // In the lineup, but not among the favourites on show.
+    Q_INVOKABLE bool hiddenByFilter(const QString& channelId) const;
 
     // A programme sheet has its own request scope, independent of item pages.
     Q_INVOKABLE void requestProgramme(const QString& itemId);
@@ -162,28 +183,38 @@ signals:
     void loadingChanged();
     void loadErrorChanged();
     void loadErrorToast(const QString& message);
+    // The same for a channel key or number, which needs its answer over the player.
+    void keyFailed(const QString& message);
     void queryChanged();
     void targetChannelChanged();
-    void hasPreviousChanged();
+    void previousChannelChanged();
     void pendingNumberChanged();
+    void waitingForChannelsChanged();
     void numberNotFound(const QString& number);
     void guideRangeChanged();
     void programmeDetailsReady(const Spool::MovieItem& item, bool failed);
     void channelSelected(int row);
 
 private:
+    friend struct LiveTvModelsTestAccess;
+
     void loadAccount(const QString& accountId);
     void loadLineup();
     QCoro::Task<bool> readLineup(RequestGeneration::Token generation);
     void publishChannels(const std::vector<MovieItem>& page, bool first);
     void showChannels(const std::vector<MovieItem>& page, bool first);
+    void showFavorite(int row);
     void ensureLineup();
     bool uniqueNumber() const;
     void loadGuideRange();
     void refreshAiring();
-    void scheduleAiring();
+    void scheduleAiring(qint64 atMs);
     void stopAiring();
     bool zap(int step);
+    bool takePendingZap();
+    void takeWaitingKeys();
+    void updateWaiting();
+    void setPrevious(const MovieItem& channel);
     void tune(const MovieItem& channel, bool pressed = false);
     void setTarget(const MovieItem& channel);
     void setLoading(bool loading);
@@ -211,7 +242,9 @@ private:
     qint64 m_guideEndMs = 0;
     QString m_loadError;
     bool m_loading = false;
+    // The rows that are there are not the whole lineup.
     bool m_incomplete = false;
+    bool m_waitingForChannels = false;
     bool m_favoritesOnly = false;
     MovieItem m_current;
     MovieItem m_previous;

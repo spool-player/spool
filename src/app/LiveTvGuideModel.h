@@ -54,6 +54,9 @@ public:
     // One lineup at a time; a new one drops every block.
     void setChannels(QStringList channelIds);
     void appendChannels(QStringList channelIds);
+    // One channel in or out. The other rows keep their programmes.
+    void insertChannel(int row, const QString& channelId);
+    void removeChannel(int row);
     QStringList channels() const
     {
         return m_channels;
@@ -111,6 +114,7 @@ private:
 
     std::vector<const LiveProgramme *> rowProgrammes(int row, qint64 startMs, qint64 endMs) const;
     void request();
+    void readAgainFrom(int row);
     void fetch(BlockKey key);
     void cancel(const BlockKey& key);
     void touch(const BlockKey& key);

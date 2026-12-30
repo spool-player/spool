@@ -22,6 +22,16 @@
 #include <memory>
 #include <stdexcept>
 
+namespace Spool {
+// The pause after a failed guide request is minutes long.
+struct LiveTvModelsTestAccess {
+    static QTimer& airingTimer(LiveTvController& live)
+    {
+        return live.m_airingTimer;
+    }
+};
+} // namespace Spool
+
 using namespace Spool;
 using SpoolTests::require;
 
@@ -1049,6 +1059,225 @@ void lineupFailureStates()
         "failed refresh over existing channels keeps channels and emits an error toast");
 }
 
+LiveTvController::Hooks oneAccount(QStringList *tuned = nullptr)
+{
+    return { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
+        [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); },
+        [tuned](const MovieItem& item, bool) {
+            if (tuned)
+                tuned->append(item.channelNumber);
+        } };
+}
+
+void addChannels(FakeLiveTv& source, int count)
+{
+    source.seekable = true;
+    for (int i = 1; i <= count; ++i)
+        source.lineups["a"].push_back(channel(QStringLiteral("a:%1").arg(i), QString::number(i)));
+}
+
+// A television stops earlier, and says so.
+void televisionLineupLimit()
+{
+    FakeLiveTv source;
+    addChannels(source, 250);
+    ItemStateLedger ledger;
+    auto hooks = oneAccount();
+    hooks.maximumChannels = 150;
+    LiveTvController live(&source, &ledger, hooks);
+    QStringList notices;
+    QObject::connect(&live, &LiveTvController::loadErrorToast, [&](const QString& text) { notices.append(text); });
+    live.refresh();
+    settle([&] { return !live.loading(); }, 2000);
+    require(live.channels()->count() == 150 && notices.size() == 1 && notices.first().contains("150"),
+        "a lineup past the device's limit is cut there with a notice");
+}
+
+// The same account read again: what is on screen stays until all of it is in,
+// and for good when the reading fails.
+void lineupReadAgain()
+{
+    FakeLiveTv source;
+    addChannels(source, 250);
+    QStringList tuned;
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger, oneAccount(&tuned));
+    live.notePlaying(channel("a:180", {}));
+    settle([&] { return !live.loading(); }, 2000);
+    int resets = 0;
+    QObject::connect(live.guide(), &QAbstractItemModel::modelReset, [&] { ++resets; });
+    source.holdSecond = true;
+    source.channelOffsets.clear();
+    live.refresh();
+    settle([&] { return source.channelOffsets.size() >= 4; });
+    require(live.loading() && live.channels()->count() == 250 && live.rowOfChannel("a:180") == 179 && resets == 0,
+        "the first page of a new reading leaves the lineup and the guide alone");
+    ledger.publish("a:3", { .favorite = true }, false);
+    live.enterDigit(2);
+    live.enterDigit(4);
+    live.enterDigit(9);
+    require(tuned == QStringList { "249" }, "a number tunes from the old list while it is read again");
+    live.notePlaying(channel("a:250", {}));
+    require(live.channelUp() && live.targetChannel().id == "a:1", "and the last channel steps to the first");
+    live.cancelPending();
+    source.second.finish();
+    settle([&] { return !live.loading(); }, 2000);
+    require(live.channels()->count() == 250 && resets == 0 && live.channels()->get(2).favorite,
+        "a heart announced while the list was read again is on its channel");
+
+    source.pageAsked = [](int offset) {
+        if (offset == 100)
+            throw std::runtime_error("http_503");
+    };
+    live.refresh();
+    settle([&] { return !live.loading(); }, 2000);
+    require(live.channels()->count() == 250 && resets == 0, "a reading that fails half way keeps the old list");
+    live.notePlaying(channel("a:180", {}));
+    source.channelOffsets.clear();
+    require(live.channelUp() && live.targetChannel().id == "a:181" && source.channelOffsets.isEmpty(),
+        "and a channel key steps in it without asking again");
+}
+
+// Keys work with the channels that are there. Only one that is not waits.
+void keysWhileALineupLoads()
+{
+    FakeLiveTv source;
+    addChannels(source, 250);
+    QStringList tuned;
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger, oneAccount(&tuned));
+    const auto waits = [&] { return live.property("waitingForChannels").toBool(); };
+    source.holdSecond = true;
+    live.notePlaying(channel("a:20", {}));
+    settle([&] { return live.channels()->count() == 100; });
+    require(live.loading() && live.channelUp() && live.targetChannel().id == "a:21",
+        "a channel key steps between channels that are there");
+    live.cancelPending();
+    live.enterDigit(1);
+    live.enterDigit(2);
+    require(tuned.isEmpty() && !waits(), "a longer number may still arrive");
+    settle([&] { return !tuned.isEmpty(); }, LiveTvController::kNumberEntryMs + 1000);
+    require(tuned == QStringList { "12" }, "after the pause a number that is there tunes");
+    live.cancelPending();
+    for (int digit : { 1, 8, 0 })
+        live.enterDigit(digit);
+    require(live.commitNumber() && live.pendingNumber() == "180" && waits(),
+        "a number that is not there yet waits for the rest and says so");
+    live.cancelNumber();
+    require(!waits(), "until it is taken back");
+    live.notePlaying(channel("a:100", {}));
+    require(live.channelUp() && waits() && live.targetChannel().id == "a:100", "so does a step past the last channel");
+    source.second.finish();
+    settle([&] { return !live.loading(); }, 2000);
+    require(!waits() && live.targetChannel().id == "a:101", "which is taken once its channel is in");
+}
+
+// A first reading that breaks off leaves a list that keys can use.
+void keysInAnIncompleteLineup()
+{
+    FakeLiveTv source;
+    addChannels(source, 250);
+    source.pageAsked = [](int offset) {
+        if (offset == 100)
+            throw std::runtime_error("http_503");
+    };
+    QStringList tuned;
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger, oneAccount(&tuned));
+    live.notePlaying(channel("a:20", {}));
+    settle([&] { return !live.loading(); }, 2000);
+    require(live.channels()->count() == 100, "the pages before the failed one stay");
+    source.channelOffsets.clear();
+    require(live.channelUp() && live.channelUp() && live.targetChannel().id == "a:22",
+        "channel keys step in what is there");
+    settle([&] { return !tuned.isEmpty(); }, 2000);
+    require(tuned == QStringList { "22" } && source.channelOffsets.isEmpty(), "without reading the list again");
+    source.pageAsked = {};
+    live.cancelPending();
+    live.notePlaying(channel("a:1", {}));
+    require(live.channelDown(), "a step to a channel that is not there");
+    settle([&] { return live.targetChannel().id == "a:250"; }, 2000);
+    require(live.targetChannel().id == "a:250", "reads the list again and gets there");
+}
+
+// A gap in the guide or one failed request is not the end of the evening.
+void programmeAfterAGap()
+{
+    FakeLiveTv source;
+    source.lineups["a"] = { channel("a:1", "1") };
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger, oneAccount());
+    live.notePlaying(channel("a:1", {}));
+    settle([&] { return !live.loading() && !source.guideCalls.empty(); });
+    const auto asked = source.guideCalls.size();
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    require(source.guideCalls.back().endMs >= now + 3 * kHour, "the banner asks for the next few hours");
+    answer(source.guideCalls.back(), { programme("next", "a:1", now + 1500, now + kHour) });
+    settle([&] { return source.guideCalls.size() > asked; }, 6000);
+    require(source.guideCalls.size() == asked + 1, "after a gap the banner asks again as the next programme starts");
+    fail(source.guideCalls.back());
+    settle();
+    const int wait = LiveTvModelsTestAccess::airingTimer(live).remainingTime();
+    require(wait > 60 * 1000 && wait < 10 * 60 * 1000, "a failed request is tried again after some minutes");
+    LiveTvModelsTestAccess::airingTimer(live).start(0);
+    settle([&] { return source.guideCalls.size() > asked + 1; });
+    require(source.guideCalls.size() == asked + 2, "by asking again");
+}
+
+// With the filter on, a heart taken away takes its row and nothing else.
+void favouriteRowLeaves()
+{
+    FakeLiveTv source;
+    addChannels(source, 80);
+    for (int row = 0; row < 30; ++row)
+        source.lineups["a"][size_t(row)].favorite = true;
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger, oneAccount());
+    live.notePlaying(channel("a:8", {}));
+    settle([&] { return !live.loading(); });
+    live.setFavoritesOnly(true);
+    const qint64 start = 1000 * kHour;
+    live.guide()->show(0, 9, start, start + kHour);
+    settle([&] { return source.guideCalls.size() == 2; });
+    answer(source.guideCalls.back(), { programme("on 9", "a:9", start, start + kHour) });
+    settle([&] { return !live.guide()->loading(); });
+    int resets = 0;
+    QObject::connect(live.guide(), &QAbstractItemModel::modelReset, [&] { ++resets; });
+    QObject::connect(live.channels(), &QAbstractItemModel::modelReset, [&] { ++resets; });
+    ledger.publish("a:8", { .favorite = false }, true);
+    require(live.channels()->count() == 29 && live.guide()->rowCount() == 29 && resets == 0,
+        "a heart taken away removes one row");
+    require(live.rowOfChannel("a:9") == 7 && programmeIds(*live.guide(), 7) == QStringList { "on 9" }
+            && source.guideCalls.size() == 2,
+        "the rows below keep their programmes");
+    bool hidden = false;
+    QMetaObject::invokeMethod(&live, "hiddenByFilter", Q_RETURN_ARG(bool, hidden), Q_ARG(QString, QString("a:8")));
+    require(hidden, "the playing channel is known to be hidden by the filter");
+    ledger.publish("a:8", { .favorite = true }, true);
+    require(live.rowOfChannel("a:8") == 7 && live.guide()->channels().at(7) == "a:8" && live.guide()->rowCount() == 30
+            && resets == 0,
+        "a refused change puts the row back in its place");
+}
+
+// Past the first fifty rows, a row that leaves moves a channel into the
+// block above. That block is read again and shows what it has meanwhile.
+void guideRowsMoveBetweenBlocks()
+{
+    FakeLiveTv source;
+    LiveTvGuideModel guide(&source);
+    guide.setChannels(channelIds(60));
+    const qint64 start = 1000 * kHour;
+    guide.show(0, 9, start, start + kHour);
+    answer(source.guideCalls.back(), { programme("on 9", "acct:ch9", start, start + kHour) });
+    settle([&] { return !guide.loading(); });
+    guide.removeChannel(3);
+    require(guide.rowCount() == 59 && programmeIds(guide, 8) == QStringList { "on 9" },
+        "programmes stay on screen while their block is read again");
+    settle([&] { return source.guideCalls.size() == 2; });
+    require(source.guideCalls.size() == 2 && source.guideCalls.back().channelIds.contains("acct:ch50"),
+        "the block asks for the channel that moved into it");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("live-tv-models")
@@ -1073,5 +1302,12 @@ SPOOL_TEST_MAIN("live-tv-models")
     replayedChannelIsSteppedFrom();
     abandonedSessionsClose();
     lineupFailureStates();
+    televisionLineupLimit();
+    lineupReadAgain();
+    keysWhileALineupLoads();
+    keysInAnIncompleteLineup();
+    programmeAfterAGap();
+    favouriteRowLeaves();
+    guideRowsMoveBetweenBlocks();
     return 0;
 }

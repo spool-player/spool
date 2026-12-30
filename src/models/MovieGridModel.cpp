@@ -227,6 +227,26 @@ void MovieGridModel::replaceMovie(int index, MovieItem movie)
     emit dataChanged(this->index(index, 0), this->index(index, 0));
 }
 
+void MovieGridModel::insertMovie(int index, MovieItem movie)
+{
+    if (isSparse() || index < 0 || index > rowCount())
+        return;
+    beginInsertRows({}, index, index);
+    m_movies.insert(m_movies.begin() + index, std::move(movie));
+    endInsertRows();
+    emit countChanged();
+}
+
+void MovieGridModel::removeMovie(int index)
+{
+    if (isSparse() || index < 0 || index >= rowCount())
+        return;
+    beginRemoveRows({}, index, index);
+    m_movies.erase(m_movies.begin() + index);
+    endRemoveRows();
+    emit countChanged();
+}
+
 void MovieGridModel::beginSparse(int count)
 {
     const int oldCount = rowCount();
