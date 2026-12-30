@@ -1824,10 +1824,10 @@ QString DownloadManager::waitingFor(const Job& job) const
         return {};
     if (m_missingDrives.contains(job.destination))
         return QStringLiteral("drive");
-    if (job.checkFile || job.looking || m_checkingDrives.contains(job.destination))
-        return QStringLiteral("checking");
     if (waitsForWifi(job))
         return QStringLiteral("wifi");
+    if (job.checkFile || job.looking || (job.restoring && m_checkingDrives.contains(job.destination)))
+        return QStringLiteral("checking");
     // Until the saved accounts arrive, there is no known account to wait for.
     if (const QString account = accountFor(job) == Account::Starting ? m_sources->ownerOf(job.itemId) : QString();
         !account.isEmpty()) {
