@@ -559,6 +559,7 @@ private:
     bool upNextEligible() const;
     void scheduleUpNextUpdate();
     void updateUpNext();
+    bool readingUpNext();
     void chooseUpNext(UpNextPolicy::Choice choice);
     QString containerOf(const MovieGridModel *model) const;
     bool modelIsOrderedList(MovieGridModel *model) const;
@@ -722,6 +723,8 @@ private:
     QTimer m_playbackTransitionTimer;
     PlaybackStopPolicy m_playbackStopPolicy;
     UpNextPolicy m_upNextPolicy;
+    QSet<QString> m_checkedEpisodes;
+    bool m_readingUpNext = false;
     UpNextPolicy::Countdown m_upNextCountdown;
     MovieItem m_upNextItem;
     bool m_upNextUpdatePending = false;

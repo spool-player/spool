@@ -1075,6 +1075,28 @@ SPOOL_TEST_MAIN("play-queue-controller")
     MovieItem watched = successor;
     watched.id = QStringLiteral("0123abcd:watched");
     watched.played = true;
+    require(episodicQueue.playNow({ completed, watched, laterSeason }, 0) && episodicQueue.advanceAfterCompletion()
+            && episodicQueue.currentItem().id == laterSeason.id,
+        "automatic playback skips a watched episode");
+    {
+        QTemporaryDir directory;
+        DatabaseManager database;
+        require(database.initialize(directory.filePath("cache.sqlite")), "a queue database opens");
+        PlayQueueController manual(nullptr);
+        manual.setPersistenceDatabase(&database);
+        require(manual.playNow({ completed, laterSeason, watched }, 0) && manual.moveItem(2, 1)
+                && manual.itemAt(manual.advanceIndex()).id == watched.id,
+            "a hand-ordered queue still offers the watched episode");
+        manual.flushPersistence();
+        PlayQueueController restored(nullptr);
+        restored.setPersistenceDatabase(&database);
+        QCoro::waitFor(
+            restored.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+                co_return PlayQueueController::ResolvedItems { { completed, watched, laterSeason }, false };
+            }));
+        require(restored.advanceAfterCompletion() && restored.currentItem().id == watched.id,
+            "the viewer's order still counts after a restart");
+    }
     require(episodicQueue.playNow({ laterSeason, otherViewer, watched, successor, completed }, 4),
         "manual queue order can differ from chronological Next Up");
     require(episodicQueue.nextUnplayedEpisode(completed).id == successor.id,

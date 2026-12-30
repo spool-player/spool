@@ -148,6 +148,10 @@ public:
             && (m_orderIndex + 1 < static_cast<int>(m_order.size()) || m_repeatMode == QStringLiteral("RepeatAll"));
     }
     int nextIndex() const;
+    // Next by hand follows the queue exactly. Only an automatic series run
+    // passes over episodes already watched.
+    bool automaticEpisode(int index) const;
+    int advanceIndex() const;
     bool canGoPrevious() const
     {
         return m_orderIndex > 0
@@ -256,6 +260,7 @@ private:
     quint64 m_listId = 1;
     int m_orderIndex = -1;
     bool m_shuffled = false;
+    bool m_orderedByHand = false;
     QString m_repeatMode = QStringLiteral("RepeatNone");
     quint64 m_successorGeneration = 0;
     QString m_successorItemId;

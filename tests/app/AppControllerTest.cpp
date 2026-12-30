@@ -2578,7 +2578,10 @@ void watchedWriteSurvivesRestart(bool update)
         f.update();
     else
         f.registry->restartAccount(f.account, { { "address", "another" } });
-    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the replacement account acknowledges the mark");
+    // An interrupted mark can now be pending in the durable outbox.
+    waitUntil(
+        [&] { return !f.app->itemState()->writesPending() && !f.stats().value("played").toStringList().isEmpty(); },
+        "the replacement account acknowledges the mark");
     require(f.stats().value("played").toStringList() == QStringList { "m1" } && !f.errorToasts,
         "the new source received the mark once");
 }
@@ -4009,8 +4012,35 @@ void specialQueues()
     require(f.queue() == QStringList({ "m2", "m4" }), "a deliberately played special stays among specials");
 }
 
+void watchedDuringPlayback(bool manual)
+{
+    Fixture f;
+    const auto media = f.enableAudio();
+    for (int i = 0; i < 3; ++i)
+        f.set(QStringLiteral("m%1").arg(i),
+            { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", i + 1 },
+                { "runtimeTicks", "600000000" } });
+    f.setMedia(media, { "m0", "m1", "m2" }, false);
+    f.app->settings()->setValue("playback/autoAdvanceEpisodes", true);
+    auto *queue = f.app->playQueue();
+    require(queue->playNow(f.movies(3), 0, manual), "three episodes are queued");
+    f.app->playQueueItem(0);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the first episode starts");
+    f.set("m1", { { "played", true } });
+    f.player->seek(55);
+    waitUntil([&] { return !f.app->upNextItem().id.isEmpty(); }, "the next episode is offered");
+    const auto expected = f.scoped(manual ? "m1" : "m2");
+    require(f.app->upNextItem().id == expected && queue->itemAt(queue->advanceIndex()).id == expected,
+        "an episode watched elsewhere is skipped only in an automatic run");
+    f.app->playUpNext();
+    waitUntil([&] { return f.player->playbackItemId() == expected; }, "the offered episode plays next");
+    f.player->stop();
+}
+
 void appBrowseAndQueue(QGuiApplication&)
 {
+    watchedDuringPlayback(false);
+    watchedDuringPlayback(true);
     {
         Fixture f;
         auto db = QSqlDatabase::addDatabase("QSQLITE", "startup-read");
