@@ -960,7 +960,8 @@ int lengthTest(int argc, char **argv)
         ends(name, "failed");
         downloads->retry(at.row(*downloads, name));
         at.waitForState(*downloads, name, "failed");
-        require(at.fetched[name] == 2 && downloads->libraryFiles().isEmpty(),
+        // Counted by its questions: Qt may ask a server that closes the connection twice.
+        require(at.calls[QString("download/") + name].size() == 2 && downloads->libraryFiles().isEmpty(),
             "what is broken is never taken, however often it comes");
         downloads->remove(at.row(*downloads, name));
     }
