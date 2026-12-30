@@ -1027,14 +1027,18 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         const auto sourcePath = file.value(QStringLiteral("path")).toString();
         const QUrl url(sourcePath);
         const bool content = url.scheme() == QStringLiteral("content");
-        const auto media = content ? MediaPath { sourcePath, sourcePath } : mediaPath(QFileInfo(sourcePath));
+        // The manager checks each drive independently. Never put all downloads
+        // behind a second walk of a share that has not answered yet.
+        const bool listed = file.contains(QStringLiteral("modified"));
+        const auto media
+            = (content || listed) ? MediaPath { sourcePath, sourcePath } : mediaPath(QFileInfo(sourcePath));
         const auto& path = media.path;
         if (path.isEmpty() || seen.contains(media.key))
             continue;
         const QVariantMap meta = file.value(QStringLiteral("metadata")).toMap();
         Record record;
         record.path = path;
-        record.modified = QFileInfo(path).lastModified();
+        record.modified = listed ? file.value(QStringLiteral("modified")).toDateTime() : QFileInfo(path).lastModified();
         MovieItem& item = record.item;
         item.id = file.value(QStringLiteral("downloadId")).toString();
         if (item.id.isEmpty())

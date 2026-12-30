@@ -72,9 +72,17 @@ OverlayDialog {
                                                !root.downloads.mobile || destinationExpanded)
     readonly property bool editingDestination: destinationExpanded && folderControls
     readonly property bool folderBrowsing: editingDestination && Platform.isWebOS
-    readonly property var rows: folderBrowsing ? root.downloads.folderEntries(folderPath.text) : selecting ? options :
-                                                                                                             DownloadStatus.grouped(
-                                                                                                                 visibleJobs)
+    readonly property string browsingPath: folderBrowsing ? folderPath.text : ""
+    onBrowsingPathChanged: folderDelay.restart()
+    Timer {
+        id: folderDelay
+        interval: 150
+        onTriggered: if (root.folderBrowsing)
+                         root.downloads.listFolder(root.browsingPath)
+    }
+    readonly property var rows: folderBrowsing ? root.downloads.folderEntries : selecting ? options :
+                                                                                            DownloadStatus.grouped(
+                                                                                                visibleJobs)
 
     property bool reconcilingRows: false
 

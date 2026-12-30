@@ -190,6 +190,11 @@ struct Source {
     {
         return field(downloads, name, "id").toString();
     }
+    void removeAndWait(DownloadManager& downloads, const QString& name) const
+    {
+        downloads.remove(row(downloads, name));
+        waitUntil([&] { return row(downloads, name).isEmpty(); }, "the file is removed");
+    }
     void waitForState(const DownloadManager& downloads, const QString& name, const char *state) const
     {
         waitUntil([&] { return field(downloads, name, "state") == state; },
@@ -662,7 +667,7 @@ int answersTest(int argc, char **argv)
         };
         const auto clear = [&] {
             downloads->pause(at.row(*downloads, "plain-values"));
-            downloads->remove(at.row(*downloads, "plain-values"));
+            at.removeAndWait(*downloads, "plain-values");
         };
         const QVariantList secret { "https://media.example/film?key=abc", "https://media.example/film", "film?key=abc",
             "magnet:film", QString(513, 'a'), QVariantList { "a" }, QVariantMap { { "a", 1 } } };
@@ -879,7 +884,7 @@ int busyServerTest(int argc, char **argv)
             pause()->start(0);
             for (const auto name : { "sooner", "longer" }) {
                 at.waitForState(*downloads, name, "complete");
-                downloads->remove(at.row(*downloads, name));
+                at.removeAndWait(*downloads, name);
             }
         }
         at.instead = [] { return QJsonObject { { "status", 503 }, { "retryAfter", "600" } }; };
@@ -940,7 +945,7 @@ int lengthTest(int argc, char **argv)
         at.files[name].body = body;
         downloads->retry(at.row(*downloads, name));
         at.waitForState(*downloads, name, "complete");
-        downloads->remove(at.row(*downloads, name));
+        at.removeAndWait(*downloads, name);
     }
     // It cannot go on where it was, and the row knows.
     serve("paused", hour, 60);
@@ -950,7 +955,7 @@ int lengthTest(int argc, char **argv)
     require(at.field(*downloads, "paused", "restarts").toBool(), "a conversion has no way back");
     downloads->pause(at.row(*downloads, "paused"));
     require(at.field(*downloads, "paused", "restarts").toBool(), "also while it is paused");
-    downloads->remove(at.row(*downloads, "paused"));
+    at.removeAndWait(*downloads, "paused");
     // Broken off within a cluster, twice at the same place, and a film with nothing in it.
     const QByteArray minute = matroska(60), empty = matroska(0, 3600);
     for (const auto& [name, body, minutes] : { std::tuple { "torn", hour.first(hour.size() * 26 / 60), 60 },
@@ -963,12 +968,12 @@ int lengthTest(int argc, char **argv)
         // Counted by its questions: Qt may ask a server that closes the connection twice.
         require(at.calls[QString("download/") + name].size() == 2 && downloads->libraryFiles().isEmpty(),
             "what is broken is never taken, however often it comes");
-        downloads->remove(at.row(*downloads, name));
+        at.removeAndWait(*downloads, name);
     }
     // Whole as far as it goes, but neither its header nor the library ends there.
     serve("promise", matroska(1500, 3600), 60);
     ends("promise", "failed");
-    downloads->remove(at.row(*downloads, "promise"));
+    at.removeAndWait(*downloads, "promise");
     // Its header alone says too much, which is no reason to throw a whole file away.
     serve("overstated", matroska(3600, 7200), 60);
     ends("overstated", "complete");
@@ -1015,7 +1020,7 @@ int lengthTest(int argc, char **argv)
     require(
         at.field(*downloads, "half-again", "state") == "paused" && !at.field(*downloads, "half-again", "keep").toBool(),
         "a piece is nothing to keep");
-    downloads->remove(at.row(*downloads, "half-again"));
+    at.removeAndWait(*downloads, "half-again");
     // A shorter version of a longer film.
     serve("versions", hour, 90);
     at.versionTicks["versions"] = { { "long", ticks(90) }, { "short", ticks(60) } };
@@ -1050,7 +1055,7 @@ int lengthTest(int argc, char **argv)
     at.start(*downloads, "half", true);
     at.question(3)->complete({ { "variantId", "long" }, { "partId", "2" } });
     at.waitForState(*downloads, "half", "complete");
-    downloads->remove(at.row(*downloads, "half"));
+    at.removeAndWait(*downloads, "half");
     said = ticks(90);
     at.start(*downloads, "half", true);
     at.question(4)->complete({ { "variantId", "long" }, { "partId", "2" } });
@@ -1138,7 +1143,7 @@ int spaceTest(int argc, char **argv)
         // Room for one of them: it goes on by itself when something is deleted.
         roomLeft = 11 * size;
         at.files["big"].holdAt = 64;
-        downloads->remove(at.row(*downloads, "small"));
+        at.removeAndWait(*downloads, "small");
         waitUntil([&] { return at.fetched["big"] == 1; }, "a download goes on once there is room");
         SpoolTests::turn(200);
         require(at.field(*downloads, "bigger", "state") == "paused", "the room is given out once");

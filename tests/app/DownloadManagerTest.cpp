@@ -46,6 +46,7 @@
 #include <iostream>
 #include <memory>
 #include <mpv/client.h>
+#include <source_location>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -65,6 +66,17 @@ void waitUntil(const std::function<bool()>& condition, const char *message)
 {
     SpoolTests::waitForCondition(condition);
     require(condition(), message);
+}
+void removeAndWait(
+    Spool::DownloadManager& downloads, const QString& id, std::source_location where = std::source_location::current())
+{
+    downloads.remove(id);
+    waitUntil(
+        [&] {
+            return std::ranges::none_of(
+                downloads.jobs(), [&](const QVariant& row) { return row.toMap().value("id") == id; });
+        },
+        qPrintable(QString("the drive confirms removal at line %1").arg(where.line())));
 }
 // Exercise a minute of list retries without waiting a minute.
 void retryListSaves(Spool::DownloadManager& manager)
@@ -264,6 +276,7 @@ static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie, Spo
                 && part.value("destination") == folder && part.value("path") == partial
                 && part.value("temporary") == partial + ".part",
             "version 2 keeps the absolute folder, film and part paths");
+        waitUntil([&] { return !downloads.offlineItemId(id).isEmpty(); }, "the film has been checked");
         offline = downloads.offlineItemId(id);
         require(!offline.isEmpty(), "the finished film has an identity");
         LocalProvider local("spool-downloads", {}, nullptr, downloads.libraryFiles(), first + "/offline-state");
@@ -290,7 +303,8 @@ static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie, Spo
         }
         require(downloads.destination() == second + "/downloads" && downloads.offlineItemId(id) == offline,
             "a container move keeps the film and its identity under the new default");
-        require(downloads.jobs().last().toMap().value("received").toLongLong() == 4, "a moved part keeps its bytes");
+        waitUntil([&] { return downloads.jobs().last().toMap().value("received").toLongLong() == 4; },
+            "a moved part keeps its bytes");
         LocalProvider local("spool-downloads", {}, nullptr, downloads.libraryFiles(), second + "/offline-state");
         local.scan();
         require(QCoro::waitFor(local.fetchItemDetails(SourceHub::rawId(offline))).resumeTicks == 34567,
@@ -325,7 +339,7 @@ static void reclaimedDownloads(Spool::SourceHub& hub, const QString& movie)
     {
         DownloadManager downloads(&hub, root.path(), nullptr, nullptr, storage);
         downloads.setMetered(true);
-        require(downloads.statusFor(movie).value("missing") == "file",
+        waitUntil([&] { return downloads.statusFor(movie).value("missing") == "file"; },
             "a reclaimed folder offers Retry instead of waiting for a drive");
         downloads.retry(id);
         require(downloads.statusFor(movie).value("waiting") == "wifi", "Retry queues the missing film");
@@ -398,7 +412,7 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
     };
     QCoro::waitFor(local.setItemPlaybackPosition(SourceHub::rawId(downloads->offlineItemId(id(film))), 1000));
     require(position() == 1000, "the download keeps its own position");
-    downloads->remove(id(film));
+    removeAndWait(*downloads, id(film));
     fetch("resume-titled");
     completes(film);
     local.setDownloadedFiles(downloads->libraryFiles());
@@ -410,11 +424,12 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
     require(QDir(movies + "/Offline resume-titled").removeRecursively(), "the viewer deletes the film's folder");
     downloads.reset();
     downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
-    require(downloads->statusFor(film).value("missing") == "file", "a deleted folder is no unplugged drive");
+    waitUntil([&] { return downloads->statusFor(film).value("missing") == "file"; },
+        "a deleted folder is no unplugged drive");
     downloads->retry(id(film));
     completes(film);
-    downloads->remove(id(film));
-    downloads->remove(id(other));
+    removeAndWait(*downloads, id(film));
+    removeAndWait(*downloads, id(other));
     require(!QFileInfo::exists(movies), "the last film takes its folders along");
 
 #if !defined(Q_OS_WIN)
@@ -432,12 +447,13 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
     require(QDir().rename(elsewhere, elsewhere + "-out"), "the other disk goes away");
     downloads.reset();
     downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
-    require(downloads->statusFor(linked).value("missing") == "drive", "a link that leads nowhere is a disk away");
+    waitUntil([&] { return downloads->statusFor(linked).value("missing") == "drive"; },
+        "a link that leads nowhere is a disk away");
     require(QDir().rename(elsewhere + "-out", elsewhere), "the other disk returns");
     downloads->open();
     waitUntil(
         [&] { return downloads->statusFor(linked).value("missing").toString().isEmpty(); }, "linked disk returns");
-    downloads->remove(id(linked));
+    removeAndWait(*downloads, id(linked));
     require(QFileInfo(movies).isSymLink() && downloadFiles(elsewhere).isEmpty() && QFile::remove(movies),
         "the link stays the viewer's");
 #endif
@@ -446,7 +462,7 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
     const QString wrong = fetch("queue-wrong-format", true);
     waitUntil([&] { return downloads->statusFor(wrong).value("state") == "failed"; },
         "a wrong format ends at its first bytes, not after the whole film");
-    downloads->remove(id(wrong));
+    removeAndWait(*downloads, id(wrong));
 }
 
 SPOOL_TEST_MAIN("download-manager")
@@ -852,6 +868,49 @@ export function createSource(config, sourceHost) {
         { { "module", "fixture.test" }, { "account", "download-account" }, { "label", "Downloads fixture" },
             { "configuration", QVariantMap { { "origin", origin } } } });
     waitUntil([&] { return registry.sourceRunning(account); }, "download account activates");
+    if (!DownloadManager::mobile()) {
+        QTemporaryDir ledger;
+        const auto slow = ledger.filePath("slow");
+        const auto fast = ledger.filePath("fast");
+        require(QDir().mkpath(slow) && QDir().mkpath(fast), "two independent drives");
+        const auto row = [](const QString& folder) {
+            return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", folder },
+                { "destination", folder }, { "path", folder + "/film.mp4" }, { "state", "complete" },
+                { "received", "5" } };
+        };
+        const auto first = row(slow);
+        const auto second = row(fast);
+        QFile list(ledger.filePath("downloads.json"));
+        require(list.open(QIODevice::WriteOnly)
+                && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { first, second } },
+                                                { "mounts", QJsonObject { { slow, slow }, { fast, fast } } } })
+                           .toJson())
+                    > 0,
+            "write two remembered downloads");
+        list.close();
+        static QSemaphore blocked, releaseDrive;
+        static QString waiting;
+        waiting = slow;
+        const auto volume = [](const QString& folder) {
+            if (folder == waiting && !blocked.available()) {
+                blocked.release();
+                releaseDrive.acquire();
+            }
+            DownloadVolume result { true, "nfs" };
+            result.mountPoint = folder;
+            return result;
+        };
+        DownloadManager manager(
+            &hub, ledger.path(), nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
+        waitUntil([&] { return blocked.available() && manager.statusFor(fast).value("missing") == "file"; },
+            "a drive that answers settles independently");
+        const auto offline = manager.offlineItemId(first.value("id").toString());
+        require(manager.libraryFiles().size() == 1 && !offline.isEmpty() && !manager.fileAvailable(offline).has_value(),
+            "the waiting drive still shows its remembered movie");
+        releaseDrive.release();
+        waitUntil([&] { return manager.libraryFiles().isEmpty() && manager.fileAvailable(offline) == false; },
+            "the second answer settles its own row");
+    }
     int releases = 0;
     int retiredReleases = 0;
     QObject::connect(
@@ -971,12 +1030,12 @@ export function createSource(config, sourceHost) {
                 require(SpoolTests::waitForCondition(
                             [&] { return manager.statusFor(id).value("state") == "complete"; }, 8000),
                     "a silent marker server cannot hold the file");
-                manager.remove(job);
+                removeAndWait(manager, job);
             } else if (QString::fromLatin1(action) == "cancel") {
                 manager.cancel(job);
                 require(manager.statusFor(id).value("state") == "cancelled", "cancel works during marker lookup");
             } else {
-                manager.remove(job);
+                removeAndWait(manager, job);
                 require(manager.statusFor(id).isEmpty(), "removal works during marker lookup");
             }
             waitUntil([&] { return !markerRequest; }, "the unused marker request is closed");
@@ -1002,7 +1061,7 @@ export function createSource(config, sourceHost) {
         }
         require(year == 2008, "the next episode tries the series lookup again");
         for (const auto& row : episodes.jobs())
-            episodes.remove(row.toMap().value("id").toString());
+            removeAndWait(episodes, row.toMap().value("id").toString());
     }
     titledDownloads(hub, account, root);
 
@@ -1385,7 +1444,7 @@ export function createSource(config, sourceHost) {
             connected = true;
             waitUntil([&] { return manager.statusFor(film).value("state") == "complete"; },
                 "a reconnected drive lets the queue continue");
-            manager.remove(manager.statusFor(film).value("id").toString());
+            removeAndWait(manager, manager.statusFor(film).value("id").toString());
             require(requests["/resume-usb.mp4"].size() == 1, "a drive returning starts one transfer");
 
             const auto next = hub.scoped(account, "resume-usb-timeout");
@@ -1418,7 +1477,7 @@ export function createSource(config, sourceHost) {
             require(requests["/resume-usb-timeout.mp4"].last().value("range").toByteArray()
                     == "bytes=" + QByteArray::number(bytes) + '-',
                 "reconnecting resumes at the saved prefix");
-            manager.remove(id);
+            removeAndWait(manager, id);
         }
     }
     {
@@ -1477,7 +1536,7 @@ export function createSource(config, sourceHost) {
             waitUntil([&] { return downloads->statusFor(item).value("state").toString() == "complete"; },
                 "resumed transfer completes");
             const QByteArray body = readFile(manifestRow(idFor(item)).value("path").toString());
-            downloads->remove(idFor(item));
+            removeAndWait(*downloads, idFor(item));
             return body;
         };
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
@@ -1505,7 +1564,7 @@ export function createSource(config, sourceHost) {
                     && mode(destination) == 0750 && mode(destination + "/Movies") == 0750
                     && mode(QDir(ledger).filePath("downloads.json")) == 0600,
                 "publish only the movie and new folders with the chosen folder's sharing permissions");
-            downloads->remove(idFor(film));
+            removeAndWait(*downloads, idFor(film));
         }
 #endif
         {
@@ -1648,7 +1707,7 @@ export function createSource(config, sourceHost) {
         const auto externalUri = QUrl(manifestRow(externalId).value("path").toString());
         require(stateOf(external) == "complete" && AndroidDownloadStorage::removeFile(externalUri),
             "another app deletes the document");
-        downloads->remove(externalId);
+        removeAndWait(*downloads, externalId);
         require(idFor(external).isEmpty(), "a listed Android folder confirms the deleted document is gone");
 
         folder("fixed");
@@ -1657,7 +1716,7 @@ export function createSource(config, sourceHost) {
         require(stateOf(fixed) == "failed" && requests["/resume-fixed.mp4"].isEmpty()
                 && downloads->statusFor(fixed).value("error").toString().contains("rename"),
             "a folder that cannot rename refuses a download before any media request");
-        downloads->remove(idFor(fixed));
+        removeAndWait(*downloads, idFor(fixed));
 
         folder("locked");
         const QString locked = beginDocument("resume-locked");
@@ -1779,6 +1838,7 @@ export function createSource(config, sourceHost) {
             const auto status = [&] { return denied.statusFor(film); };
             waitUntil([&] { return status().value("state") == "complete"; }, "download to a read-only provider");
             denied.remove(status().value("id").toString());
+            waitUntil([&] { return !denied.problem().isEmpty(); }, "the drive answers");
             require(status().value("state") == "complete" && denied.problem().contains("Could not remove"),
                 "a provider that refuses to delete a film leaves its row and an explanation");
 
@@ -1939,10 +1999,14 @@ export function createSource(config, sourceHost) {
         });
         require(manifestRow(closingId).value("state") == "paused", "a pause just before closing is saved");
         downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
-        waitUntil([&] { return downloads->statusFor(item).value("missing").toString().isEmpty(); },
+        waitUntil(
+            [&] {
+                return downloads->fileAvailable(closingId).has_value()
+                    && downloads->statusFor(item).value("missing").toString().isEmpty();
+            },
             "check the paused part before removing it");
         downloads->cancel(closingId);
-        downloads->remove(closingId);
+        removeAndWait(*downloads, closingId);
 
         item = start("resume-ignored");
         downloads->pause(idFor(item));
@@ -1969,7 +2033,7 @@ export function createSource(config, sourceHost) {
                     .startsWith("Not enough space: needs 8185.5 TB, ")
                 && requests["/resume-no-space.mp4"].isEmpty(),
             "storage preflight explains the problem before making a media request");
-        downloads->remove(idFor(noSpaceItem));
+        removeAndWait(*downloads, idFor(noSpaceItem));
 
         item = start("resume-unsatisfied");
         downloads->pause(idFor(item));
@@ -1990,7 +2054,7 @@ export function createSource(config, sourceHost) {
                 && readFile(manifestRow(idFor(item)).value("temporary").toString()) == media.left(validPrefix),
             "invalid range never appends bytes to the valid prefix");
         downloads->cancel(idFor(item));
-        downloads->remove(idFor(item));
+        removeAndWait(*downloads, idFor(item));
 
         dropTransfers.insert("/resume-disconnect.mp4");
         item = start("resume-disconnect");
@@ -2043,7 +2107,7 @@ export function createSource(config, sourceHost) {
             "explicit cancel deletes even a paused partial");
         downloads->cancelAll();
         for (const auto& queueItem : queueItems)
-            downloads->remove(idFor(queueItem));
+            removeAndWait(*downloads, idFor(queueItem));
         require(downloadFiles(destination).isEmpty(), "cancel and remove clean every test partial");
 
         // The list cannot be saved when a download finishes: a newer Spool
@@ -2084,7 +2148,7 @@ export function createSource(config, sourceHost) {
                 waitUntil([&] { return status().value("state") == "complete"; }, "retry publishes the part");
                 require(downloadFiles(destination, { "*.mp4" }).size() == 1, "one song is published");
             }
-            unsaved.remove(id);
+            removeAndWait(unsaved, id);
             require(downloadFiles(destination).isEmpty(), "a kept part or finished song can be removed");
             if (newer)
                 require(readFile(listPath) == newerList, "even removal leaves a newer list alone");
@@ -2122,6 +2186,9 @@ export function createSource(config, sourceHost) {
             require(row.value("state") == "queued" && row.value("waiting") == "account",
                 "an interrupted transfer waits for the offline account to open");
         }
+        waitUntil(
+            [&] { return downloads.fileAvailable(downloads.statusFor(cancel).value("id").toString()).has_value(); },
+            "the drive holding the part answers");
         downloads.cancel(downloads.statusFor(cancel).value("id").toString());
         require(downloads.statusFor(cancel).value("state") == "cancelled", "a waiting transfer can be cancelled");
         released.insert("/queue-reopen.mp4");
@@ -2132,7 +2199,7 @@ export function createSource(config, sourceHost) {
             "the remaining transfer resumes from its saved offset");
         require(requests["/queue-cancel.mp4"].size() == 1 && downloads.statusFor(cancel).value("state") == "cancelled",
             "the cancelled transfer stays cancelled after the account opens");
-        downloads.remove(downloads.statusFor(resume).value("id").toString());
+        removeAndWait(downloads, downloads.statusFor(resume).value("id").toString());
     }
     // A server that goes away holds the queue, and everything finishes once it
     // is back. A full disk stops what has not started.
@@ -2187,7 +2254,7 @@ export function createSource(config, sourceHost) {
                 "what had arrived is not fetched again");
         }
         for (const QString& item : items)
-            downloads.remove(field(item, "id").toString());
+            removeAndWait(downloads, field(item, "id").toString());
 
         toasts.clear();
         const QString unreachable = begin("refused-network_error");
@@ -2196,8 +2263,8 @@ export function createSource(config, sourceHost) {
             "one title that cannot be reached does not hold the others for ever");
         waitUntil([&] { return field(unreachable, "state") == "failed"; }, "and fails in the end");
         require(field(unreachable, "error") == "Connection lost. Try again to carry on.", "with its reason");
-        downloads.remove(field(reachable, "id").toString());
-        downloads.remove(field(unreachable, "id").toString());
+        removeAndWait(downloads, field(reachable, "id").toString());
+        removeAndWait(downloads, field(unreachable, "id").toString());
 
         // On mobile data only what the viewer asks for goes ahead.
         QStringList news;
@@ -2362,6 +2429,7 @@ export function createSource(config, sourceHost) {
                 "Cancel all ends what was unfinished and leaves failures as they are");
         changes = 0;
         downloads.clearFinished();
+        waitUntil([&] { return downloads.jobs().isEmpty(); }, "the drive removes the whole batch");
         require(changes == 1 && saves.count() == 1 && downloads.jobs().isEmpty(),
             "removing every failed download saves and redraws once");
     }
@@ -2456,7 +2524,7 @@ export function createSource(config, sourceHost) {
             "one refused episode does not stop the others");
         require(downloads.markFor(item("refused-download_forbidden")).isEmpty(), "a failed title has no mark");
         for (const auto& job : downloads.jobs())
-            downloads.remove(job.toMap().value("id").toString());
+            removeAndWait(downloads, job.toMap().value("id").toString());
         require(downloads.markFor(pilot).isEmpty(), "deleting a title takes its mark");
     }
     // Give each list its own internal storage, an offered destination on phones.
@@ -2520,8 +2588,8 @@ export function createSource(config, sourceHost) {
         // One of two songs ends just before Spool goes to the background.
         const auto again = downloads.jobs().first().toMap();
         const auto stays = downloads.jobs().last().toMap();
-        downloads.remove(again.value("id").toString());
-        downloads.remove(stays.value("id").toString());
+        removeAndWait(downloads, again.value("id").toString());
+        removeAndWait(downloads, stays.value("id").toString());
         const QByteArray slow = "/" + SourceHub::rawId(stays.value("itemId").toString()).toUtf8() + ".mp4";
         released.remove(slow);
         downloads.open(hub.scoped(account, "many"), { { "type", "Playlist" }, { "title", "Many" } });
@@ -2662,7 +2730,7 @@ export function createSource(config, sourceHost) {
             // The other way round: the list is saved, the folder takes no new name.
             const auto id = status(3).value("id").toString();
             released.remove(held(3));
-            first->remove(id);
+            removeAndWait(*first, id);
             first->start(song(3), hub.downloadOptions(song(3)).front().toMap());
             waitUntil([&] { return status(3).value("received") == 64; }, "a song alone is on its way");
             const auto own = QFileInfo(files(true).value(0)).absolutePath();
@@ -2729,7 +2797,7 @@ export function createSource(config, sourceHost) {
         waitUntil([&] { return downloads.statusFor(pickerOtherItem).value("state").toString() == "complete"; },
             "independent picker still starts and completes its transfer");
         require(createdSessions == 1, "only the submitted live download creates a server session");
-        downloads.remove(downloads.statusFor(pickerOtherItem).value("id").toString());
+        removeAndWait(downloads, downloads.statusFor(pickerOtherItem).value("id").toString());
         const QString pickerUserCancelledItem = hub.scoped(account, "picker-user-cancelled");
         const qsizetype beforeUserCancel = pickers.size();
         downloads.start(pickerUserCancelledItem, hub.downloadOptions(pickerUserCancelledItem).front().toMap());
@@ -2752,7 +2820,7 @@ export function createSource(config, sourceHost) {
             "conversion finishes");
         require(downloads.statusFor(wrong).value("state") == "failed" && downloads.libraryFiles().isEmpty(),
             "a converted MP4 advertised as Matroska is rejected");
-        downloads.remove(downloads.statusFor(wrong).value("id").toString());
+        removeAndWait(downloads, downloads.statusFor(wrong).value("id").toString());
         toastErrors.clear();
         downloads.start(movie, quality);
         waitUntil([&] { return downloads.statusFor(movie).value("received").toLongLong() > 0; },
@@ -2816,7 +2884,7 @@ export function createSource(config, sourceHost) {
             if (failure == QStringLiteral("truncated")) {
                 require(downloadFiles(destination, { "*.part" }).size() == 1,
                     "interrupted transfer retains its partial for retry");
-                downloads.remove(downloads.statusFor(item).value("id").toString());
+                removeAndWait(downloads, downloads.statusFor(item).value("id").toString());
             }
         }
         require(foreignRequests == 0, "redirect never leaks download authentication to a foreign origin");
@@ -2917,12 +2985,12 @@ export function createSource(config, sourceHost) {
             downloads.start(third, multiOption);
             waitUntil(
                 [&] { return downloads.statusFor(third).value("state") == "complete"; }, "another episode completes");
-            downloads.remove(multiJobId);
+            removeAndWait(downloads, multiJobId);
             require(pictures().value("poster") == cover.toLocalFile()
                     && pictures().value("backdrop") == wide.toLocalFile() && QFileInfo::exists(cover.toLocalFile())
                     && QFileInfo::exists(wide.toLocalFile()),
                 "another episode keeps the same series artwork after the first is removed");
-            downloads.remove(downloads.statusFor(third).value("id").toString());
+            removeAndWait(downloads, downloads.statusFor(third).value("id").toString());
             require(!QFileInfo::exists(cover.toLocalFile()) && !QFileInfo::exists(wide.toLocalFile()),
                 "removing the download deletes both pictures");
 
@@ -2945,7 +3013,7 @@ export function createSource(config, sourceHost) {
             downloads.close();
             require(jobsSeen == jobsBefore + 1 && downloads.statusFor(multiEp2).value("id").toString() == joinedJobId,
                 "a download of the other item of a file in progress joins that job at once");
-            downloads.remove(joinedJobId);
+            removeAndWait(downloads, joinedJobId);
 
             // A download made before file IDs existed names only its item.
             const QString legacyLedger = root.filePath("legacy-ledger");
@@ -3032,6 +3100,12 @@ export function createSource(config, sourceHost) {
                 DownloadManager card(
                     &hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable,
                     [](const QUrl&, const QStringList&) { return QHash<QString, QUrl>(); }, nullptr, deadline);
+                waitUntil(
+                    [&] {
+                        return std::ranges::any_of(
+                            card.findChildren<QTimer *>(), [](QTimer *timer) { return timer->interval() == deadline; });
+                    },
+                    "the drive answers");
                 const auto timers = card.findChildren<QTimer *>();
                 require(std::ranges::count_if(timers, [](QTimer *timer) { return timer->interval() == deadline; }) == 1,
                     "only one missing folder has a lookup in flight");
@@ -3281,7 +3355,7 @@ export function createSource(config, sourceHost) {
         }
 #endif
 
-        restarted.remove(completedId);
+        removeAndWait(restarted, completedId);
         require(!QFileInfo::exists(completedPath) && restarted.libraryFiles().isEmpty(),
             "remove deletes downloaded media and offline inventory");
     }
@@ -3313,6 +3387,7 @@ export function createSource(config, sourceHost) {
         DownloadManager unmounted(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
         require(unmounted.jobs().size() == 1, "the unmounted download is listed");
         const auto id = job.value("id").toString();
+        waitUntil([&] { return unmounted.libraryFiles().isEmpty(); }, "the drive answers");
         const auto before = unmounted.jobs().first().toMap();
         require(before.value("state") == "complete" && before.value("error").toString().contains("Drive not connected")
                 && unmounted.offlineItemId(id).isEmpty(),
@@ -3323,12 +3398,14 @@ export function createSource(config, sourceHost) {
         require(unmounted.jobs().size() == 1 && unmounted.jobs().first().toMap() == before,
             "retry and clear leave an unavailable download alone");
         unmounted.remove(id);
+        waitUntil([&] { return !unmounted.problem().isEmpty(); }, "the drive answers");
         require(unmounted.jobs().size() == 1 && unmounted.problem().contains("Could not remove"),
             "Delete keeps a film on an absent drive in the list");
         require(QDir().rename(detached, folder), "reconnect the download drive");
         int refreshes = 0;
         QObject::connect(&unmounted, &DownloadManager::libraryChanged, [&] { ++refreshes; });
         unmounted.open();
+        waitUntil([&] { return refreshes > 0; }, "the drive answers");
         require(refreshes == 1 && !unmounted.offlineItemId(id).isEmpty()
                 && unmounted.jobs().first().toMap().value("error").toString().isEmpty(),
             "opening downloads makes a reconnected file playable without restarting");
@@ -3342,7 +3419,7 @@ export function createSource(config, sourceHost) {
         require(QDir().rename(folder, detached), "disconnect before opening Downloads");
         DownloadManager openList(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
         openList.open();
-        require(openList.libraryFiles().isEmpty(), "the drive is missing when Downloads opens");
+        waitUntil([&] { return openList.libraryFiles().isEmpty(); }, "the drive is missing when Downloads opens");
         require(QDir().rename(detached, folder), "reconnect while Downloads stays open");
         // A second list tests the answer to an already open question.
         const auto separate = root.filePath("missing-entry");
@@ -3353,7 +3430,8 @@ export function createSource(config, sourceHost) {
         require(QDir().rename(folder, detached), "disconnect before asking to remove from the list");
         {
             DownloadManager entry(&hub, separate, nullptr, nullptr, DownloadManager::Storage::Selectable);
-            require(entry.jobs().first().toMap().value("missing") == "drive", "confirm only removal from the list");
+            waitUntil([&] { return entry.jobs().first().toMap().value("missing") == "drive"; },
+                "confirm only removal from the list");
             require(QDir().rename(detached, folder), "the drive returns before the answer");
             entry.remove(id, true);
             require(entry.jobs().isEmpty() && readFile(file) == media && sidecar.exists(),
@@ -3365,11 +3443,13 @@ export function createSource(config, sourceHost) {
         QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
         if (!QFileInfo(folder).isWritable()) {
             openList.remove(id);
+            waitUntil([&] { return !openList.problem().isEmpty(); }, "the drive answers");
             require(openList.jobs().size() == 1 && QFileInfo::exists(file) && !openList.problem().isEmpty(),
                 "Remove keeps and reports a file that a read-only drive would not delete");
         }
         QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
         openList.remove(id);
+        waitUntil([&] { return openList.jobs().isEmpty(); }, "the drive answers");
         require(openList.jobs().isEmpty() && !QFileInfo::exists(file) && !sidecar.exists(),
             "Remove deletes the file and metadata from a drive reconnected while Downloads was open");
     }
@@ -3393,6 +3473,7 @@ export function createSource(config, sourceHost) {
             "write missing drive parts");
         list.close();
         DownloadManager lost(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
+        waitUntil([&] { return lost.jobs().first().toMap().value("missing") == "drive"; }, "the drive answers");
         require(lost.jobs().size() == 2 && lost.jobs().first().toMap().value("missing") == "drive"
                 && lost.jobs().last().toMap().value("missing") == "drive",
             "failed and cancelled parts on a lost drive offer removal from the list");
@@ -3423,6 +3504,7 @@ export function createSource(config, sourceHost) {
         DownloadManager missing(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
         require(missing.jobs().size() == 1, "the missing document can be managed");
         missing.remove(id);
+        waitUntil([&] { return !missing.problem().isEmpty(); }, "the drive answers");
         require(missing.jobs().size() == 1 && missing.statusFor("missing").value("state") == "complete"
                 && missing.problem().contains("Could not remove"),
             "an inaccessible Android document stays listed when deletion fails");

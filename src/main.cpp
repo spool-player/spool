@@ -1451,6 +1451,8 @@ int main(int argc, char **argv)
     // A phone in a pocket sleeps through its retries.
     QObject::connect(&app, &QGuiApplication::applicationStateChanged, &downloads,
         [&downloads, &providers](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive)
+                downloads.refreshFiles();
             if (state == Qt::ApplicationActive && !providers.offline())
                 downloads.retryWaiting();
             else if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
