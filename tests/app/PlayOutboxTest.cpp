@@ -2911,8 +2911,37 @@ void closeRefused(bool heartbeat)
         "a failed close retries only the close at the other place");
 }
 
+void markInAnotherWindow()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run first(directory, server);
+    first.waitForSavedSignIn();
+    first.waitForStartup();
+    server.holds = "played";
+    auto *state = first.app->itemState();
+    state->setPlayed(first.id("film"), true);
+    waitUntil([&] { return server.held.size() == 1; }, "the first window is marking the film");
+    first.database.flush();
+    Run second(directory, server);
+    second.outbox().send();
+    waitUntil([&] { return server.held.size() > 1 || !PlayOutboxTestAccess::sending(second.outbox()); },
+        "the second window checks the saved mark");
+    require(server.held.size() == 1, "the other window cannot repeat an unfinished mark");
+    server.release();
+    waitUntil([&] { return !state->writesPending(); }, "the first mark is accepted");
+    state->setPlayed(first.id("film"), false);
+    waitUntil([&] { return !state->writesPending(); }, "the later mark is accepted");
+    first.database.flush();
+    second.outbox().send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(second.outbox()); }, "the other window checks again");
+    require(!server.items["film"].played && server.writes.count("played:film") == 2,
+        "only the two requested marks reach the server");
+}
+
 void playOutboxShutdown(QGuiApplication& application)
 {
+    markInAnotherWindow();
     closeRefused(true);
     closeRefused(false);
     {

@@ -675,9 +675,11 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
         return;
     if (publish)
         m_lostStops.remove(itemId);
+    std::shared_ptr<FileLock> markLock;
     if (publish && kind != WriteKind::Position && m_outbox && !account.isEmpty()) {
         deviceAtMs = QDateTime::currentMSecsSinceEpoch();
-        if (m_outbox->disconnected(account) || m_awayAccounts.contains(account)) {
+        if (m_outbox->disconnected(account) || m_awayAccounts.contains(account)
+            || !(markLock = m_outbox->lockMark(itemId))) {
             if (kind == WriteKind::Played)
                 m_unacceptedStops.remove(itemId);
             m_outbox->keepMark(itemId, markOf(kind == WriteKind::Favorite), value != 0, deviceAtMs);
@@ -698,8 +700,8 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
         pending = {};
         pending.account = account;
     }
-    pending.requests.enqueue(
-        { kind, value, publish, rescued, pending.playbackRevision.current(), reportId, deviceAtMs, std::move(told) });
+    pending.requests.enqueue({ kind, value, publish, rescued, pending.playbackRevision.current(), reportId, deviceAtMs,
+        std::move(told), std::move(markLock) });
     const bool first = pending.requests.size() == 1;
     if (kind == WriteKind::Favorite && menuItem().id == itemId && menuItem().itemType == QStringLiteral("TvChannel")) {
         if (!pending.confirmedChannelFavorite)

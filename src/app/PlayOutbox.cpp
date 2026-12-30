@@ -153,6 +153,19 @@ bool PlayOutbox::hasMark(const QString& itemId) const
         m_entries, [&](const Entry& entry) { return entry.mark != Mark::None && entry.play.itemId == itemId; });
 }
 
+std::shared_ptr<FileLock> PlayOutbox::lockMark(const QString& itemId)
+{
+    // Multiple presses in this window already go in order.
+    if (auto held = m_markLocks.value(itemId).lock())
+        return held;
+    auto lock = std::make_shared<FileLock>(lockPath(itemId, true));
+    if (lock->take() == FileLock::State::Busy)
+        return {};
+    m_markLocks.removeIf([](const auto& entry) { return entry.value().expired(); });
+    m_markLocks.insert(itemId, lock);
+    return lock;
+}
+
 void PlayOutbox::saveMark(const QString& itemId, Mark mark, bool value, qint64 at)
 {
     const QString account = m_sources->ownerOf(itemId);
@@ -185,13 +198,17 @@ void PlayOutbox::clearMark(const QString& itemId, Mark mark)
     if (const auto old = entryOf(itemId, mark); old != m_entries.end()) {
         m_entries.erase(old);
         save();
+        // The next window must read the acknowledgement before taking its turn.
+        if (m_lastSave.isValid())
+            m_lastSave.then(this, [lock = m_markLocks.value(itemId).lock()](bool) { });
     }
 }
 
-QString PlayOutbox::lockPath(const QString& itemId) const
+QString PlayOutbox::lockPath(const QString& itemId, bool mark) const
 {
     const auto name = QCryptographicHash::hash(itemId.toUtf8(), QCryptographicHash::Sha256).toHex();
-    return m_database->stateDirectory() + QStringLiteral("/playing-") + QString::fromLatin1(name);
+    return m_database->stateDirectory() + (mark ? QStringLiteral("/marking-") : QStringLiteral("/playing-"))
+        + QString::fromLatin1(name);
 }
 
 void PlayOutbox::add(PastPlay play, quint64 reportId, bool checkpoint)
@@ -391,6 +408,9 @@ void PlayOutbox::save()
                     // The newer play of an item stays, whichever window saved it.
                     const auto at = (*held).toObject().value(QStringLiteral("deviceAt")).toInteger();
                     if (action == Change::Add ? at > play.deviceAtMs : at != play.deviceAtMs)
+                        return;
+                    if (action == Change::Remove && entry.mark != Mark::None
+                        && (*held).toObject().value(QStringLiteral("value")).toBool() != entry.value)
                         return;
                     rows.erase(held);
                 }
@@ -752,6 +772,26 @@ QCoro::Task<bool> PlayOutbox::tellMark(const Entry& entry)
         = [&] { return guard && source && source == m_sources->source(entry.account) && mayTell(play, entry.mark); };
     if (!current())
         co_return true;
+    // Another window can finish a live edit between the batch read and
+    // this mark. Check again under the title lock before sending it.
+    const auto lock = lockMark(play.itemId);
+    if (!lock)
+        co_return true;
+    const auto prior = m_lastSave;
+    const QStringList keys { PlayOutboxKey };
+    const auto values = co_await m_database->loadValuesAsync(keys);
+    if (!current() || values.empty())
+        co_return true;
+    const auto saved = QJsonDocument::fromJson(values.value(PlayOutboxKey).toString().toUtf8()).object();
+    if ((!prior.resultCount() || prior.result())
+        && !std::ranges::any_of(saved.value(entry.account).toArray(), [&](const QJsonValue& row) {
+               return row[idField(entry.mark)].toString() == SourceHub::rawId(play.itemId)
+                   && row[QStringLiteral("deviceAt")].toInteger() == play.deviceAtMs
+                   && row[QStringLiteral("value")].toBool() == entry.value;
+           })) {
+        settle(play, entry.mark);
+        co_return true;
+    }
     try {
         // A mark made before the clock was set has no date to compare.
         if (entry.mark == Mark::Played && play.deviceAtMs >= kEarliestMs) {

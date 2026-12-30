@@ -48,6 +48,7 @@ public:
     bool disconnected(const QString& account) const;
     bool hasMark(const QString& itemId) const;
     // Only for the next start, while the mark is on its way to its source.
+    std::shared_ptr<FileLock> lockMark(const QString& itemId);
     void saveMark(const QString& itemId, Mark mark, bool value, qint64 at);
     void keepMark(const QString& itemId, Mark mark, bool value, qint64 at);
     void clearMark(const QString& itemId, Mark mark);
@@ -90,7 +91,7 @@ private:
     enum class Read { Skipped, Send, Settled, Missing, Forbidden };
     QCoro::Task<Read> check(const Entry& entry);
     QCoro::Task<void> tell(const QString& account, const PastPlay& play);
-    QString lockPath(const QString& itemId) const;
+    QString lockPath(const QString& itemId, bool mark = false) const;
     // It is still the latest of its item, and nothing here is in its way.
     bool mayTell(const PastPlay& play, Mark mark = Mark::None) const;
     // Its source holds what it held as the play began, or an older play.
@@ -114,6 +115,7 @@ private:
     std::optional<QDeadlineTimer> m_lastSaveLimit;
     QString m_playing;
     std::shared_ptr<FileLock> m_playLock;
+    QHash<QString, std::weak_ptr<FileLock>> m_markLocks;
     QTimer m_retry;
     std::function<qint64()> m_wallNow;
     std::function<qint64()> m_now = [] { return QDeadlineTimer::current().deadline(); };

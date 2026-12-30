@@ -25,6 +25,7 @@
 namespace Spool {
 
 class Catalog;
+class FileLock;
 class PlaybackReporter;
 class PlayOutbox;
 
@@ -144,6 +145,7 @@ private:
         qint64 deviceAtMs = 0;
         // For a play its source missed.
         std::shared_ptr<QPromise<void>> told {};
+        std::shared_ptr<FileLock> markLock {};
     };
     struct ItemWrites {
         QString account;
