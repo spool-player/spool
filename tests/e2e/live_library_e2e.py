@@ -20,6 +20,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import random
 import re
 import select
 import socket
@@ -49,6 +50,8 @@ class Proxy:
         self.upstream = port
         self.rate = 0
         self.is_cut = False
+        self.drops = False
+        self.spared = False
         self.pairs = set()
         self.lock = threading.Lock()
         self.listener = socket.create_server(('127.0.0.1', 0))
@@ -74,6 +77,16 @@ class Proxy:
                 self.pairs.add((client, server))
             threading.Thread(target=self.pump, args=(client, server), daemon=True).start()
 
+    def drop(self, request):
+        """Another player asks for the same film and is gone before it comes. Not again right after a server fault."""
+        if self.spared:
+            self.spared = False
+            return
+        with socket.create_connection(('127.0.0.1', self.upstream), 5) as other:
+            other.sendall(re.sub(rb'bytes=0-\d*', b'bytes=0-99', request) * 12)
+            time.sleep(random.random() * 0.003)
+        time.sleep(0.03)
+
     def pump(self, client, server):
         try:
             while True:
@@ -81,6 +94,10 @@ class Proxy:
                     data = source.recv(65536)
                     if not data:
                         return
+                    if self.drops and source is client and re.match(rb'GET \S*/stream\?', data) and b'bytes=0-' in data:
+                        self.drop(data)
+                    if source is server and data.startswith(b'HTTP/1.1 500'):
+                        self.spared = True
                     if source is server and self.rate:
                         time.sleep(len(data) / self.rate)
                     (client if source is server else server).sendall(data)
@@ -353,6 +370,8 @@ def control(servers, proxies):
                         proxies[name].cut(what == 'cut')
                     elif what == 'rate':
                         proxies[name].rate = int(rest[0])
+                    elif what == 'drop':
+                        proxies[name].drops = rest[0] == '1'
                     elif what == 'stop':
                         proxies[name].cut(True)
                         servers[name].halt()

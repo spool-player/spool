@@ -158,6 +158,16 @@ public:
             call(played ? "POST" : "DELETE", "/Users/" + m_user + "/PlayedItems/" + id);
     }
 
+    // The account's right to download, as an administrator sets it.
+    void letDownload(bool allowed)
+    {
+        QJsonObject policy
+            = QJsonDocument::fromJson(call("GET", "/Users/" + m_user)).object().value("Policy").toObject();
+        check(!policy.isEmpty(), "the server tells of the account's rights");
+        policy.insert("EnableContentDownloading", allowed);
+        call("POST", "/Users/" + m_user + "/Policy", QJsonDocument(policy).toJson(QJsonDocument::Compact));
+    }
+
 private:
     QString m_api;
     QString m_token;
@@ -430,12 +440,20 @@ public:
             step("version-places", [this] { versionPlaces(); });
             if (server.contains("marks"))
                 step("version-marks", [this] { versionMarks(); });
+            if (truth->emby())
+                step("dropped-streams", [this] { droppedStreams(); });
             step("specials", [this] { specials(); });
             step("cut", [this] { cut(); });
             step("offline-play", [this] { offlinePlay(); });
             step("download-version", [this] { downloadVersion(); });
-            step("download-song", [this] { downloadSong(); });
-            step("download-restart", [this] { downloadRestart(); });
+            step("download-song", [this] { downloadSong(QStringLiteral("Yarrow"), "Audio", 240); });
+            step("download-audiobook",
+                [this] { downloadSong(QStringLiteral("The Long Shore - Part 1"), bookType(), 1320); });
+            step("download-song-converted", [this] { downloadSongConverted(); });
+            step("download-lists", [this] { downloadLists(); });
+            step("download-denied", [this] { downloadDenied(); });
+            step("download-restart", [this] { downloadRestart(QStringLiteral("Long Harbor"), "Movie", 420, 5); });
+            step("download-song-restart", [this] { downloadRestart(QStringLiteral("Night Set"), "Audio", 1500, 3); });
             step("download-converted", [this] { downloadConverted(); });
         }
         if (servers.size() > 1) {
@@ -694,10 +712,13 @@ private:
         check(std::abs(begins - left) < 8 || jellyfinSong, "it goes on where it was left");
     }
 
+    const char *bookType() const
+    {
+        return server.value("provider") == QLatin1String("spool.jellyfin") ? "AudioBook" : "Audio";
+    }
     void audiobook()
     {
-        const bool ownType = server.value("provider") == QLatin1String("spool.jellyfin");
-        keepsPlace(QStringLiteral("The Long Shore - Part 1"), ownType ? "AudioBook" : "Audio", 600);
+        keepsPlace(QStringLiteral("The Long Shore - Part 1"), bookType(), 600);
     }
 
     void shortSong()
@@ -940,6 +961,24 @@ private:
         f.stop();
     }
 
+    // Emby sometimes answers 500 to whoever asks next when a stream is dropped.
+    void droppedStreams()
+    {
+        const MovieItem film = find(QStringLiteral("Long Harbor"), "Movie");
+        int again = 0;
+        const auto watch = QObject::connect(f.app.get(), &AppController::playbackRetryingChanged, f.app.get(),
+            [&] { again += f.app->playbackRetrying(); });
+        const QScopeGuard disconnects([&] { QObject::disconnect(watch); });
+        int starts = 0;
+        const QScopeGuard tells([&] { note(QStringLiteral("%1 starts, %2 opened again").arg(starts).arg(again)); });
+        control(QStringLiteral("drop/1"));
+        const QScopeGuard calm([&] { control(QStringLiteral("drop/0")); });
+        for (; starts < 100; ++starts) {
+            f.play([&] { f.app->playItemId(film.id, true); }, film.id);
+            f.stop();
+        }
+    }
+
     void specials()
     {
         const MovieItem show = find(QStringLiteral("Harbour Lights"), "Series");
@@ -1112,12 +1151,81 @@ private:
         check(questions == 1, "which version to save is asked once");
     }
 
-    void downloadSong()
+    void downloadSong(const QString& title, const char *type, double whole)
     {
-        const MovieItem song = find(QStringLiteral("Yarrow"), "Audio");
+        const MovieItem song = find(title, type);
         f.downloads->start(song.id, option(song.id, false));
-        const double length = seconds(fileOf(finished(song.id)));
-        check(std::abs(length - 240) < 1, QStringLiteral("a song is saved whole; %1 s").arg(length));
+        const QVariantMap done = finished(song.id);
+        const double length = seconds(fileOf(done));
+        check(std::abs(length - whole) < 1, QStringLiteral("it is saved whole; %1 s").arg(length));
+        eventually([&] { return !f.downloads->offlineItemId(done.value(QStringLiteral("id")).toString()).isEmpty(); },
+            "the download is in the library");
+    }
+
+    void downloadSongConverted()
+    {
+        const MovieItem song = find(QStringLiteral("Static Wall"), "Audio");
+        f.downloads->start(song.id, option(song.id, true));
+        eventually(
+            [&] {
+                const QString state = job(song.id).value(QStringLiteral("state")).toString();
+                return state == u"complete" || state == u"failed";
+            },
+            "it ends", 120000);
+        // Emby converts films only.
+        if (!truth->emby())
+            check(std::abs(seconds(fileOf(finished(song.id))) - 270) < 1, "the converted song has its whole length");
+        note(job(song.id).value(QStringLiteral("error")).toString());
+    }
+
+    void downloadLists()
+    {
+        const auto save = [&](const MovieItem& list, const char *type, int count) {
+            f.downloads->open(
+                list.id, { { QStringLiteral("type"), QLatin1String(type) }, { QStringLiteral("title"), list.title } });
+            eventually([&] { return f.downloads->selectionEpisodes().contains(QStringLiteral("total")); },
+                "the list is counted");
+            const int total = f.downloads->selectionEpisodes().value(QStringLiteral("total")).toInt();
+            check(total == count, QStringLiteral("%1 has %2 songs, not %3").arg(list.title).arg(count).arg(total));
+            const qsizetype before = f.downloads->libraryFiles().size();
+            const int present = f.downloads->selectionEpisodes().value(QStringLiteral("present")).toInt();
+            f.downloads->startEpisodes(option(list.id, false));
+            SpoolTests::waitForCondition(
+                [&] { return f.downloads->libraryFiles().size() == before + count - present; }, 180000);
+            QSet<QString> reasons;
+            for (const QVariant& value : f.downloads->jobs())
+                reasons.insert(value.toMap().value(QStringLiteral("state")).toString() + ' '
+                    + value.toMap().value(QStringLiteral("error")).toString());
+            note(QStringLiteral("%1: %2 of %3")
+                    .arg(list.title)
+                    .arg(f.downloads->libraryFiles().size() - before)
+                    .arg(count));
+            check(f.downloads->libraryFiles().size() == before + count - present,
+                "every song of the list is saved; " + joined(reasons.values()));
+        };
+        save(find(QStringLiteral("Hundred and Twenty"), "MusicAlbum"), "MusicAlbum", 120);
+        MovieItem playlist;
+        playlist.id = SourceHub::scoped(account, server.value("playlistId").toString());
+        playlist.title = QStringLiteral("Against the Alphabet");
+        save(playlist, "Playlist", 8);
+    }
+
+    void downloadDenied()
+    {
+        const MovieItem song = find(QStringLiteral("Willow"), "Audio");
+        truth->letDownload(false);
+        const QScopeGuard allows([&] { truth->letDownload(true); });
+        f.downloads->start(song.id, option(song.id, false));
+        eventually([&] { return job(song.id).value(QStringLiteral("state")) == QStringLiteral("failed"); },
+            "an account without the right gets nothing");
+        const QString said = job(song.id).value(QStringLiteral("error")).toString();
+        note(said);
+        check(said == u"This server does not let this account download.", "and is told why");
+        truth->letDownload(true);
+        f.downloads->retry(job(song.id).value(QStringLiteral("id")).toString());
+        eventually(
+            [&] { return job(song.id).value(QStringLiteral("state")) != QStringLiteral("failed"); }, "it tries again");
+        check(std::abs(seconds(fileOf(finished(song.id))) - 45) < 1, "with the right it is saved");
     }
 
     void downloadConverted()
@@ -1129,15 +1237,15 @@ private:
         check(std::abs(length - 420) < 3, "the converted film has its whole length");
     }
 
-    void downloadRestart()
+    void downloadRestart(const QString& title, const char *type, double whole, int megabytes)
     {
-        const MovieItem film = find(QStringLiteral("Long Harbor"), "Movie");
+        const MovieItem film = find(title, type);
         control(QStringLiteral("rate/2000000"));
         f.downloads->start(film.id, option(film.id, false));
         SpoolTests::waitForCondition(
-            [&] { return job(film.id).value(QStringLiteral("received")).toLongLong() > 5'000'000; }, 30000);
+            [&] { return job(film.id).value(QStringLiteral("received")).toLongLong() > megabytes * 1'000'000; }, 30000);
         const QVariantMap before = job(film.id);
-        check(before.value(QStringLiteral("received")).toLongLong() > 5'000'000,
+        check(before.value(QStringLiteral("received")).toLongLong() > megabytes * 1'000'000,
             "the download runs; it is " + before.value(QStringLiteral("state")).toString() + ' '
                 + before.value(QStringLiteral("error")).toString() + ' '
                 + before.value(QStringLiteral("waiting")).toString());
@@ -1150,7 +1258,7 @@ private:
         control(QStringLiteral("start"));
         control(QStringLiteral("rate/0"));
         const double length = seconds(fileOf(finished(film.id, 200000)));
-        check(std::abs(length - 420) < 1, QStringLiteral("the file is whole after the restart; %1 s").arg(length));
+        check(std::abs(length - whole) < 1, QStringLiteral("the file is whole after the restart; %1 s").arg(length));
     }
 
     void person()
