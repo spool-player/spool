@@ -210,7 +210,7 @@ export function createSource(configuration, host) {
             return detailsWait ? new Promise(done => waitingDetails.push(() => done({item: item}))) : {item: item};
         },
         items(args) {
-            return {items: args.ids.map(id => mode.movieRow
+            return {items: args.ids.map(id => mode.movieRow && id === configuration.copy
                 ? Object.assign(film(), {variants: [], versionCount: mode.count}) : episode(id, true)), exhausted: true};
         },
         holdDetails(args) {
@@ -1200,6 +1200,7 @@ void startRequests(Fixture& f)
             c.stop();
         }
     }
+    c.answer();
     play("Movie", true, true, 0);
     play("Episode", true, false, 0);
     play("Audio", false, false, 0);
