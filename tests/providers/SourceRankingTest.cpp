@@ -30,6 +30,39 @@ QStringList ids(const std::vector<RankedSource>& ranked)
     return out;
 }
 
+Spool::MediaSourceInfo file(const char *name, int width, int height, const char *codec, int mbit,
+    const QStringList& audio = { "eng" }, const char *range = "SDR")
+{
+    Spool::MediaSourceInfo source;
+    source.name = QString::fromUtf8(name);
+    source.bitRate = mbit * 1'000'000;
+    Spool::MediaStreamInfo stream;
+    stream.type = "Video";
+    stream.codec = codec;
+    stream.width = width;
+    stream.height = height;
+    stream.videoRangeType = range;
+    source.streams.append(stream);
+    for (const QString& language : audio) {
+        stream = {};
+        stream.type = "Audio";
+        stream.language = language;
+        stream.index = int(source.streams.size());
+        source.streams.append(stream);
+    }
+    return source;
+}
+
+QList<int> order(const QList<Spool::MediaSourceInfo>& files, const SourceRanking::Limits& limits,
+    const QString& title = {}, int picked = -1)
+{
+    Spool::MovieItem item;
+    item.title = title;
+    item.runtimeTicks = 3600LL * 10'000'000;
+    item.mediaSources = files;
+    return SourceRanking::versions(item, limits, picked);
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("source-ranking")
@@ -146,7 +179,7 @@ SPOOL_TEST_MAIN("source-ranking")
     require(SourceRanking::mapPosition(100 * minute, 100 * minute, 100 * minute) == 100 * minute - 30LL * 10'000'000,
         "a position at the end is pulled back before it");
 
-    // Details: the first variant is what plays; bitrate falls back to size over runtime.
+    // Bitrate falls back to size over runtime.
     Spool::MovieItem item;
     item.runtimeTicks = 3600LL * 10'000'000;
     Spool::MediaSourceInfo source;
@@ -165,5 +198,117 @@ SPOOL_TEST_MAIN("source-ranking")
             && facts.hdr == QStringLiteral("Dolby Vision") && facts.bitrate == 10'000'000
             && facts.runtimeTicks == item.runtimeTicks,
         "details give height from scope width, codec family, HDR and an estimated bitrate");
+
+    // Which file of one title plays. Without a choice the server's first one stays.
+    const auto uhd = [](const char *name = "4K", QStringList audio = { "eng" }) {
+        return file(name, 3840, 2160, "hevc", 50, audio, "HDR10");
+    };
+    const auto hd = [](const char *name = "1080p", QStringList audio = { "eng" }) {
+        return file(name, 1920, 1080, "h264", 10, audio);
+    };
+    const SourceRanking::Limits none;
+    const SourceRanking::Limits noHevc { .codecs = { "h264" }, .restrictCodecs = true };
+    const auto limit = [](qint64 mbit) { return SourceRanking::Limits { .bitrate = mbit * 1'000'000 }; };
+    using Order = QList<int>;
+
+    require(order({ uhd(), hd() }, none) == Order({ 0, 1 }), "HDR and a big picture are no reasons to leave a file");
+    require(order({ hd(), uhd() }, none) == Order({ 0, 1 }), "nothing better replaces a first file that plays");
+    require(order({ hd("untagged", { "und" }), uhd("German", { "ger" }) }, none).first() == 0
+            && order({ hd("English", {}), uhd("German", {}) }, none).first() == 0,
+        "a bigger picture never brings another or an unknown language");
+
+    require(order({ uhd(), hd() }, noHevc) == Order({ 1, 0 }), "a missing decoder is a reason");
+    require(order({ uhd(), hd() }, limit(20)) == Order({ 1, 0 }), "so is the bitrate limit");
+    require(order({ uhd(), hd() }, { .maxHeight = 1080 }) == Order({ 1, 0 }), "and the viewer's own picture limit");
+    require(order({ uhd(), hd() }, limit(5)) == Order({ 0, 1 }), "one that needs converting too is no gain");
+    auto vague = uhd();
+    vague.bitRate = 0;
+    require(order({ vague, hd() }, limit(20)).first() == 0, "an unknown bitrate is no reason");
+    vague = uhd();
+    vague.streams[0].codec.clear();
+    require(order({ vague, hd() }, noHevc).first() == 0, "nor is an unknown codec");
+    require(order({ file("ultrawide", 2560, 1080, "h264", 10), hd() }, { .maxHeight = 1080 }).first() == 0,
+        "the server counts lines, not the width");
+    vague = hd();
+    vague.bitRate = 0;
+    require(order({ uhd(), vague }, limit(20)).first() == 0, "unknown is no promise of fitting");
+    vague = hd();
+    vague.streams[0].codec.clear();
+    require(order({ uhd(), vague }, noHevc).first() == 0, "nor of a decoder");
+    require(
+        order({ file("remux", 1920, 1080, "h264", 35), file("small 4K", 3840, 2160, "hevc", 12) }, limit(25)).first()
+            == 0,
+        "whether a bigger picture plays here is not known");
+    require(order({ uhd(), file("DVD", 720, 480, "h264", 2) }, noHevc) == Order({ 0, 1 }),
+        "converting the first beats a much smaller picture");
+    require(order({ uhd(), file("cropped", 1872, 1036, "h264", 20), file("scope", 1920, 800, "h264", 5) }, noHevc)
+            == Order({ 1, 2, 0 }),
+        "a cropped picture is the same size, and equal ones keep the server's order");
+
+    require(
+        order({ uhd("4K", { "ger" }), hd("1080p", { "deu" }) }, noHevc).first() == 1, "ger and deu are one language");
+    require(order({ uhd("4K", { "eng", "fre" }), hd() }, noHevc) == Order({ 0 }), "no language goes missing");
+    // Both files speak the same languages, but the default track decides which one is heard.
+    const auto starting = [](Spool::MediaSourceInfo source, int track) {
+        source.streams[track].isDefault = true;
+        return source;
+    };
+    const QStringList two { "eng", "ger" };
+    require(order({ starting(uhd("4K", two), 1), starting(hd("1080p", two), 2) }, noHevc) == Order({ 0, 1 }),
+        "the file that would play another language waits for a refusal");
+    require(order({ uhd("4K", two), starting(hd("1080p", two), 2) }, noHevc).first() == 0
+            && order({ uhd("4K", two), hd("1080p", { "ger", "eng" }) }, noHevc).first() == 0,
+        "without a mark the first track is the one that is heard");
+    require(order({ starting(uhd("4K", two), 2), starting(hd("1080p", { "ger", "eng" }), 1) }, noHevc).first() == 1,
+        "the order of the tracks changes nothing");
+    require(order({ starting(uhd("4K", two), 1), starting(hd("1080p", { "eng", "ger", "" }), 3) }, noHevc).first() == 0,
+        "a default track without a language is no promise");
+    auto unindexed = starting(uhd("4K", two), 1);
+    auto other = starting(hd("1080p", two), 2);
+    for (auto *file : { &unindexed, &other })
+        for (auto& stream : file->streams)
+            stream.index = -1;
+    require(order({ unindexed, other }, noHevc).first() == 0,
+        "two unknown starting tracks are no assurance of the same language");
+    auto german = noHevc;
+    german.tracks = { .audioLanguage = "ger", .audioMode = "Smart" };
+    require(order({ starting(uhd("4K", two), 1), starting(hd("1080p", two), 2) }, german).first() == 1,
+        "the viewer's language is heard from either file");
+    require(order({ uhd(), hd("1080p", two) }, german).first() == 0, "but not where only the other file has it");
+    auto series = noHevc;
+    series.audio = Spool::SeriesTrackPreference { .key = "lang:de", .occurrence = 1 };
+    require(order({ starting(uhd("4K", two), 1), starting(hd("1080p", two), 2) }, series).first() == 1
+            && order({ uhd(), hd("1080p", two) }, series).first() == 0,
+        "nor does what is remembered for a series change it");
+    require(order({ uhd(), hd("1080p", { "eng", "" }) }, noHevc).first() == 1, "an extra unnamed track does no harm");
+    for (const QStringList& audio : { QStringList {}, QStringList { "und" }, QStringList { "eng", "" } })
+        require(order({ uhd("4K", audio), hd() }, noHevc) == Order({ 0, 1 }), "unknown languages only after a refusal");
+    require(order({ hd(), hd("untagged", { "und" }), file("720p", 1280, 720, "h264", 5) }, none) == Order({ 0, 2, 1 }),
+        "after a refusal a known language goes first");
+
+    // The same edition, a word in the film's own title and a word inside another are no marks.
+    for (const auto& [first, second] : std::initializer_list<std::pair<const char *, const char *>> {
+             { "Theatrical 4K", "Theatrical 1080p" }, { "Extended 4K", "1080p extended cut" },
+             { "Director's Cut 4K", "Directors.Cut.1080p" }, { "Vivre ou mourir 4K", "1080p" },
+             { "Show 2160p", "Show.SBS.WEB-DL.1080p" }, { "4K", "Uncutter 1080p" }, { "4K", "Remastered" } })
+        require(order({ uhd(first), hd(second) }, noHevc) == Order({ 1, 0 }), "both are the same edition");
+    for (const char *title : { "Uncut Gems", "Step Up 3D" })
+        require(order({ uhd(title), hd() }, noHevc, title) == Order({ 1, 0 }), "the title marks nothing");
+    for (const char *mark : { "3D", "HSBS", "H-OU", "Commentary", "Director's Cut", "Extended", "Unrated", "Theatrical",
+             "Black and Chrome" }) {
+        require(
+            order({ uhd(), hd(mark) }, noHevc) == Order({ 0 }) && order({ uhd(mark), hd() }, noHevc) == Order({ 0 }),
+            "another presentation never plays by itself");
+        require(order({ uhd(), hd(mark) }, noHevc, {}, 1).first() == 1, "the viewer can choose it");
+    }
+    auto marked = hd();
+    marked.path = "Film.3D.mkv";
+    require(order({ uhd(), marked }, noHevc) == Order({ 0 }), "the file name counts too");
+    auto longer = hd();
+    longer.runtimeTicks = item.runtimeTicks * 2;
+    require(order({ uhd(), longer, hd() }, noHevc) == Order({ 2, 0 })
+            && order({ uhd(), longer }, none, {}, 1) == Order({ 1 }),
+        "another length never plays by itself");
+    require(order({ uhd(), hd() }, noHevc, {}, 0) == Order({ 0, 1 }), "a choice stays even if it is converted");
     return 0;
 }

@@ -110,6 +110,17 @@ TestCase {
         id: tv
         property var targetChannel: ({})
         property int tuned: -1
+        property var keys: []
+        property bool waitingForChannels: false
+        function enterDigit(digit, focusOnly) {
+            keys.push((focusOnly ? "find " : "tune ") + digit)
+        }
+        function channelUp() {
+            keys.push("up")
+        }
+        function hiddenByFilter() {
+            return false
+        }
         function offers() {
             return true
         }
@@ -128,6 +139,8 @@ TestCase {
         property bool favoritesOnly: false
         property string pendingNumber: ""
         function refresh() {
+        }
+        function refreshGuideRangeIfStale() {
         }
         function refreshOnNow() {
         }
@@ -196,6 +209,10 @@ TestCase {
         content.personItemRows = []
         content.detailItemBusy = content.detailRowsBusy = content.personItemsBusy = true
         tv.pendingNumber = ""
+        tv.keys = []
+        tv.targetChannel = {}
+        tv.waitingForChannels = false
+        App.reconnectingLive = App.changingChannel = false
         browse.loadingMore = tv.loading = true
         Integration.beginLibraries()
         Integration.finishLibraries(false)
@@ -558,6 +575,70 @@ TestCase {
         readonly property bool groupPlayback: false
     }
 
+    // A channel on its way back takes the channel keys, one press after the
+    // other, but only while the player has the screen.
+    function test_channelKeysWhileReconnecting() {
+        const previous = ProviderCapabilities
+        SurfaceFixture.install("ProviderCapabilities", liveCapabilities)
+        try {
+            const shell = openHome()
+            rows.append({
+                            item: {
+                                title: "Channel 1"
+                            },
+                            loaded: true
+                        })
+            emptyRows.append({
+                                 loaded: true,
+                                 failed: false,
+                                 programmes: []
+                             })
+            tv.loading = false
+            tv.targetChannel = {
+                channelNumber: "7",
+                title: "Horizon"
+            }
+            const bar = findChild(shell, "shellMiniPlayer")
+            Player.mediaKind = "video"
+            Player.live = Player.backAllowed = Player.fileLoaded = Player.sessionActive = Player.visible = true
+            tryVerify(() => shell.playerExpanded)
+            App.playbackTransition = App.playbackStarting = App.reconnectingLive = true
+            Player.visible = Player.sessionActive = false
+            keyClick(Qt.Key_PageUp)
+            compare(tv.keys, ["up"])
+            App.playbackStarting = App.reconnectingLive = false
+            App.changingChannel = true
+            keyClick(Qt.Key_PageUp)
+            compare(tv.keys, ["up", "up"], "the next press counts while the first one gathers")
+            const overlay = findChild(shell, "shellBusyOverlay")
+            tryVerify(() => overlay.item)
+            compare(overlay.item.text, "7 · Horizon")
+            verify(overlay.item.cancellable)
+            tv.waitingForChannels = true
+            compare(overlay.item.text, "Loading channels…")
+
+            App.changingChannel = App.playbackTransition = false
+            Player.visible = Player.sessionActive = true
+            tryVerify(() => shell.playerExpanded)
+            keyClick(Qt.Key_Guide)
+            tryVerify(() => bar.visible && shell.chromeRoute === "liveTv")
+            App.playbackTransition = App.playbackStarting = App.reconnectingLive = true
+            Player.visible = Player.sessionActive = false
+            shell.activePage.focusEntry()
+            tv.keys = []
+            keyClick(Qt.Key_1)
+            compare(tv.keys, ["find 1"], "in the bar, a number finds a channel in the guide")
+            keyClick(Qt.Key_PageUp)
+            compare(tv.keys, ["find 1"], "and the page keys belong to the page")
+        } finally {
+            App.playbackTransition = App.playbackStarting = App.reconnectingLive = App.changingChannel = false
+            host.active = false
+            Player.live = false
+            emptyRows.clear()
+            SurfaceFixture.install("ProviderCapabilities", previous)
+        }
+    }
+
     function test_liveGuide_data() {
         const cases = []
         for (const device of ["desktop", "phone", "tablet", "tv"])
@@ -651,6 +732,8 @@ TestCase {
             keyClick(Qt.Key_Return)
             tryCompare(tv, "tuned", 1)
             verify(!Player.paused && bar.visible)
+            findChild(shell.activePage, "liveTvChannelsTab").clicked()
+            compare(shell.activePage.tab, "channels")
             keyClick(Qt.Key_Back)
             tryVerify(() => shell.playerExpanded && !bar.visible)
             verify(!overlay.canMinimize)
@@ -659,6 +742,10 @@ TestCase {
                 verify(!Player.visible && !bar.visible, "Back in the full player stops live video")
                 return
             }
+            keyClick(Qt.Key_Guide)
+            tryVerify(() => shell.activePage.tab === "guide" && grid.activeFocus && bar.visible)
+            keyClick(Qt.Key_Back)
+            tryVerify(() => shell.playerExpanded && !bar.visible)
             keyClick(Qt.Key_Guide)
             tryVerify(() => grid.activeFocus && bar.visible)
             keyClick(Qt.Key_MediaStop)

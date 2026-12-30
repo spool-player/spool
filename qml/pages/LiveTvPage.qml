@@ -17,7 +17,58 @@ FocusScope {
     readonly property bool showingLoadError: LiveTv.channels.count === 0 && !LiveTv.loading && Boolean(
                                                  LiveTv.loadFailed)
     readonly property string loadErrorText: showingLoadError ? String(LiveTv.loadError || "") : ""
-    property string tab: shell && shell.routeArgs && shell.routeArgs.tab === "channels" ? "channels" : "guide"
+    readonly property string routeTab: shell?.routeArgs?.tab === "channels" ? "channels" : "guide"
+    property string tab: routeTab
+    property string locatedChannel: ""
+    property string pendingChannel: ""
+
+    function showRoute() {
+        // A manual tab choice lasts only for this visit.
+        tab = Qt.binding(() => root.routeTab)
+        if (tab === "guide")
+            locateChannel(false)
+    }
+
+    function showGuide() {
+        tab = "guide"
+        locateChannel(true)
+        focusEntry()
+    }
+
+    function locateChannel(force) {
+        const id = String(LiveTv.targetChannel?.movieId || "")
+        if (!id || (!force && id === locatedChannel))
+            return
+        if (accountChoices.length > 1) {
+            const account = Sources.accountOf(id)
+            if (account !== LiveTv.accountId) {
+                if (!force || !accountChoices.some(choice => choice.id === account))
+                    return
+                LiveTv.accountId = account
+            }
+        }
+        pendingChannel = id
+        Qt.callLater(positionChannel)
+    }
+
+    function positionChannel() {
+        if (!pendingChannel || !visible || tab !== "guide")
+            return
+        const row = LiveTv.rowOfChannel(pendingChannel)
+        if (row < 0) {
+            // A number can tune outside favourites. Wait for the last page
+            // before deciding whether the filter hides the playing channel.
+            if (!LiveTv.loading && !LiveTv.loadFailed && LiveTv.hiddenByFilter(pendingChannel)) {
+                LiveTv.favoritesOnly = false
+                Qt.callLater(positionChannel)
+            }
+            return
+        }
+        locatedChannel = pendingChannel
+        pendingChannel = ""
+        guide.showNow(row)
+    }
+
     readonly property var accountChoices: LiveTv.accounts || []
     readonly property int accountIndex: accountChoices.findIndex(account => account.id === LiveTv.accountId)
     readonly property var headerButtons: [guideTab, channelsTab, favoritesButton].concat(accountChoices.length > 1
@@ -70,8 +121,33 @@ FocusScope {
         LiveTv.accountId = next.id
     }
 
+    // The channel whose menu is open keeps its focus look meanwhile.
+    property string menuTarget: ""
+    readonly property string menuChannel: shell && shell.itemMenuOpen ? menuTarget : ""
+
+    function openChannelMenu(index, anchor) {
+        if (!shell || sheet.visible || index < 0 || index >= LiveTv.channels.count)
+            return false
+        LiveTv.cancelNumber()
+        menuTarget = String(LiveTv.channels.get(index).movieId || "")
+        return shell.openItemMenu(LiveTv.channels.get(index), anchor, {
+                                      source: "liveChannels",
+                                      model: LiveTv.channels,
+                                      index: index,
+                                      deferBackdropDismissal: true
+                                  })
+    }
+
+    function channelMenu() {
+        if (tab === "channels" && channelList.activeFocus)
+            return openChannelMenu(channelList.currentIndex, channelList.currentItem?.names)
+        return guide.gridFocused && openChannelMenu(guide.focusRow, guide.channelAnchor)
+    }
+
     function longPress() {
-        return !sheet.visible && tab === "guide" && guide.gridFocused && guide.showProgramme(guide.focusedProgramme)
+        if (tab === "guide" && !guide.channelFocused)
+            return !sheet.visible && guide.gridFocused && guide.showProgramme(guide.focusedProgramme)
+        return channelMenu()
     }
 
     function activate() {
@@ -119,12 +195,12 @@ FocusScope {
             return sheet.routeKey(key, phase)
         if (guide.choosingDay)
             return guide.routeKey(key, phase, repeat)
-        if (modifiers === Qt.NoModifier && key === Qt.Key_Period && LiveTv.pendingNumber) {
+        if (modifiers === Qt.NoModifier && (key === Qt.Key_Period || key === Qt.Key_Minus) && LiveTv.pendingNumber) {
             if (phase === "press" && !repeat)
                 LiveTv.enterSeparator()
             return true
         }
-        if (modifiers === Qt.NoModifier && key >= Qt.Key_0 && key <= Qt.Key_9 && LiveTv.channels.count) {
+        if (modifiers === Qt.NoModifier && key >= Qt.Key_0 && key <= Qt.Key_9) {
             if (phase === "press" && !repeat) {
                 missing.stop()
                 LiveTv.enterDigit(key - Qt.Key_0, true)
@@ -178,6 +254,13 @@ FocusScope {
         if (accountId.length > 0)
             LiveTv.accountId = accountId
         LiveTv.refresh()
+        showRoute()
+    }
+    onVisibleChanged: {
+        if (visible) {
+            showRoute()
+            LiveTv.refreshGuideRangeIfStale()
+        }
     }
     onActiveFocusChanged: {
         if (activeFocus && !sheet.visible && !guide.choosingDay)
@@ -189,7 +272,12 @@ FocusScope {
     Connections {
         target: LiveTv
         enabled: root.visible && !sheet.visible
+        function onLoadingChanged() {
+            if (!LiveTv.loading && root.pendingChannel)
+                Qt.callLater(root.positionChannel)
+        }
         function onChannelSelected(row) {
+            root.pendingChannel = ""
             if (root.tab === "guide")
                 guide.focusChannel(row)
             else {
@@ -269,7 +357,10 @@ FocusScope {
                 text: qsTr("Guide")
                 Accessible.checkable: true
                 Accessible.checked: root.tab === "guide"
-                onClicked: root.tab = "guide"
+                onClicked: {
+                    root.tab = "guide"
+                    root.locateChannel(false)
+                }
             }
             ActionButton {
                 id: channelsTab
@@ -383,6 +474,8 @@ FocusScope {
                 visible: root.tab === "guide" && LiveTv.channels.count > 0
                 channels: LiveTv.channels
                 guideModel: LiveTv.guide
+                menuChannel: root.menuChannel
+                onChannelMenuRequested: (index, anchor) => root.openChannelMenu(index, anchor)
                 onEscapeUp: InputKeys.focus(guideTab)
                 onProgrammeRequested: (programme, channel) => {
                     LiveTv.cancelNumber()
@@ -433,7 +526,11 @@ FocusScope {
                 onHeightChanged: Qt.callLater(requestAirings)
                 onCellHeightChanged: Qt.callLater(requestAirings)
                 onColumnsChanged: Qt.callLater(requestAirings)
-                onCountChanged: Qt.callLater(requestAirings)
+                onCountChanged: {
+                    Qt.callLater(requestAirings)
+                    if (root.pendingChannel)
+                        Qt.callLater(root.positionChannel)
+                }
                 Timer {
                     objectName: "channelClock"
                     running: channelList.visible
@@ -451,6 +548,7 @@ FocusScope {
                     id: channelRow
                     required property int index
                     required property var item
+                    readonly property alias names: names
                     Accessible.role: Accessible.ListItem
                     Accessible.name: !reader.active ? "" : [item.channelNumber, item.title, airingTitle, item.favorite ? qsTr(
                                                                                                                              "Favorite") :
@@ -483,16 +581,24 @@ FocusScope {
                     height: channelList.cellHeight - Metrics.scaled(6)
 
                     Surface {
+                        objectName: "channelRowSurface"
                         anchors.fill: parent
                         baseColor: Theme.bgPanel
-                        focused: channelRow.chosen
+                        focused: channelRow.chosen || root.menuChannel === channelRow.item.movieId
                         hovered: rowHover.hovered && Metrics.pointerActive
                     }
                     HoverHandler {
                         id: rowHover
                     }
                     TapHandler {
-                        onTapped: channelRow.play()
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        longPressThreshold: Metrics.longPressSeconds
+                        onLongPressed: channelRow.menu()
+                        onTapped: (point, button) => button === Qt.RightButton ? channelRow.menu() : channelRow.play()
+                    }
+                    function menu() {
+                        channelList.currentIndex = index
+                        root.openChannelMenu(index, names)
                     }
 
                     RowLayout {
@@ -520,6 +626,7 @@ FocusScope {
                             bordered: false
                         }
                         ColumnLayout {
+                            id: names
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             spacing: Metrics.scaled(2)
@@ -592,7 +699,10 @@ FocusScope {
             id: numberLabel
             objectName: "guideNumber"
             anchors.centerIn: parent
-            text: LiveTv.pendingNumber ? LiveTv.pendingNumber + "–" : missing.message
+            horizontalAlignment: Text.AlignHCenter
+            text: LiveTv.pendingNumber ? LiveTv.pendingNumber + "–" + (LiveTv.waitingForChannels ? "\n" + qsTr(
+                                                                                                       "Loading channels…") :
+                                                                                                   "") : missing.message
             font.pixelSize: Metrics.scaled(22)
             font.weight: Font.DemiBold
             color: LiveTv.pendingNumber ? Theme.accent : Theme.textPrimary

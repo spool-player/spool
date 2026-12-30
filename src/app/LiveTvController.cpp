@@ -7,39 +7,20 @@
 #include "../provider/LiveTvSource.h"
 
 #include <QPointer>
+#include <QRandomGenerator>
 
 namespace Spool {
 namespace {
 
+    const QString AiringScope = QStringLiteral("live-tv-airing");
     const QString ProgrammeScope = QStringLiteral("live-tv-programme");
     constexpr auto kLineupScope = "live-tv-lineup";
 
-    QCoro::Task<std::vector<MovieItem>> lineup(QPointer<QObject> guard, LiveTvSource *source, ItemStateLedger *ledger,
-        QString accountId, LiveTvChannelQuery query)
+    int rowOf(const MovieGridModel& model, const QString& id)
     {
-        // A channel can change once its page has arrived.
-        const ItemStateRead read(ledger);
-        std::vector<MovieItem> channels;
-        // Paged until the source says it is done: a total is optional, and
-        // one made up from the rows so far would end the lineup early.
-        for (int offset = 0; offset < LiveTvController::kMaximumChannels;) {
-            PagedMovieItems page = co_await source->fetchChannels(
-                accountId, offset, LiveTvController::kPageSize, query, QString::fromLatin1(kLineupScope));
-            if (!guard)
-                co_return {};
-            const int received = static_cast<int>(page.items.size());
-            for (MovieItem& item : page.items) {
-                if (!item.id.isEmpty() && item.itemType == QStringLiteral("TvChannel"))
-                    channels.push_back(std::move(item));
-            }
-            offset += received;
-            if (page.exhausted || received == 0)
-                break;
-            query.cursor = page.nextCursor;
-        }
-        for (MovieItem& channel : channels)
-            ledger->overlay(channel, &read);
-        co_return channels;
+        const auto& rows = model.movies();
+        const auto it = std::find_if(rows.begin(), rows.end(), [&](const MovieItem& row) { return row.id == id; });
+        return it == rows.end() ? -1 : static_cast<int>(it - rows.begin());
     }
 
 } // namespace
@@ -55,6 +36,15 @@ LiveTvController::LiveTvController(
     , m_onNow(ledger)
     , m_guide(source)
 {
+    // Only a change to one row names its roles; a new lineup is shown whole.
+    connect(&m_channels, &MovieGridModel::dataChanged, this,
+        [this](const QModelIndex& row, const QModelIndex&, const QList<int>& roles) {
+            if (m_favoritesOnly && !roles.isEmpty())
+                showFavorite(row.row());
+        });
+    m_airingTimer.setSingleShot(true);
+    m_airingTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_airingTimer, &QTimer::timeout, this, &LiveTvController::refreshAiring);
     m_numberTimer.setSingleShot(true);
     m_numberTimer.setInterval(kNumberEntryMs);
     connect(&m_numberTimer, &QTimer::timeout, this, [this] { commitNumber(); });
@@ -75,7 +65,13 @@ void LiveTvController::loadAccount(const QString& accountId)
         // The last account's channels are not this one's while it loads, nor
         // when it cannot.
         m_accountId = accountId;
+        m_rangeAge.invalidate();
+        if (m_guideEndMs != 0) {
+            m_guideEndMs = 0;
+            emit guideRangeChanged();
+        }
         m_channels.setMovies({});
+        m_favorites.setMovies({});
         m_guide.setChannels({});
         emit accountChanged();
     }
@@ -98,7 +94,7 @@ void LiveTvController::dropAccount(const QString& accountId)
     if (owned(targetChannel()))
         cancelPending();
     if (owned(m_previous))
-        m_previous = {};
+        setPrevious({});
     if (owned(m_current)) {
         m_current = {};
         emit targetChannelChanged();
@@ -112,8 +108,8 @@ void LiveTvController::setFavoritesOnly(bool favoritesOnly)
     if (favoritesOnly == m_favoritesOnly)
         return;
     m_favoritesOnly = favoritesOnly;
+    showChannels(m_channels.movies(), true);
     emit queryChanged();
-    loadLineup();
 }
 
 void LiveTvController::refresh()
@@ -142,15 +138,18 @@ bool LiveTvController::offers(const QString& scopedId) const
     return false;
 }
 
+void LiveTvController::refreshGuideRangeIfStale()
+{
+    if (!m_rangeAge.isValid() || m_rangeAge.hasExpired(5 * 60 * 1000))
+        loadGuideRange();
+}
+
 void LiveTvController::loadGuideRange()
 {
-    const RequestGeneration::Token generation = m_rangeGeneration.next();
-    if (m_guideEndMs != 0) {
-        m_guideEndMs = 0;
-        emit guideRangeChanged();
-    }
+    const auto generation = m_rangeGeneration.next();
     if (m_accountId.isEmpty())
         return;
+    m_rangeAge.start();
     Async::runLatest(
         this, m_source->fetchGuideRange(m_accountId), m_rangeGeneration, generation,
         [this](LiveGuideRange range) {
@@ -163,6 +162,161 @@ void LiveTvController::loadGuideRange()
         [](const std::exception_ptr&) {}, "live tv guide range");
 }
 
+QCoro::Task<bool> LiveTvController::readLineup(RequestGeneration::Token generation)
+{
+    const QPointer<LiveTvController> guard(this);
+    const ItemStateRead read(m_ledger);
+    const QString account = m_accountId;
+    const int maximum = m_hooks.maximumChannels;
+    // The pages of a first reading show as they come. Read again, the lineup
+    // on screen stays until the new one is complete.
+    const bool fresh = m_channels.count() == 0;
+    std::vector<MovieItem> lineup;
+    LiveTvChannelQuery query;
+    int offset = 0;
+    int batch = 1;
+    int empty = 0;
+    bool first = true;
+    bool more = true;
+    bool truncated = false;
+    while (more) {
+        // Cursors are opaque. Only a seekable source can be asked for a
+        // few consecutive offsets together. Publish them in lineup order.
+        std::vector<QCoro::Task<PagedMovieItems>> pages;
+        for (int i = 0; i < batch; ++i) {
+            const int start = offset + i * kPageSize;
+            pages.push_back(m_source->fetchChannels(
+                account, start, std::min(kPageSize, maximum - start), query, QString::fromLatin1(kLineupScope)));
+        }
+        for (auto& request : pages) {
+            auto page = co_await request;
+            if (!guard || !m_lineupGeneration.isCurrent(generation))
+                co_return false;
+            const int received = static_cast<int>(page.items.size());
+            if (received > maximum - offset)
+                page.items.resize(static_cast<size_t>(maximum - offset));
+            offset += received;
+            std::erase_if(page.items, [](const MovieItem& item) {
+                return item.id.isEmpty() || item.itemType != QStringLiteral("TvChannel");
+            });
+            if (fresh) {
+                for (auto& item : page.items)
+                    m_ledger->overlay(item, &read);
+                publishChannels(page.items, first);
+                first = false;
+                takeWaitingKeys();
+                if (!guard || !m_lineupGeneration.isCurrent(generation))
+                    co_return false;
+            } else {
+                lineup.insert(lineup.end(), std::make_move_iterator(page.items.begin()),
+                    std::make_move_iterator(page.items.end()));
+            }
+            truncated = offset > maximum || (offset == maximum && !page.exhausted);
+            more = !truncated && !page.exhausted;
+            if (!more)
+                break;
+            empty = received ? 0 : empty + 1;
+            if (empty > 8 || (!received && (!page.nextCursor || page.nextCursor == query.cursor)))
+                throw std::runtime_error("invalid_pagination");
+            const int remaining = std::min(maximum, page.totalRecordCount) - offset;
+            if (!page.seekable || received != kPageSize || remaining <= 0) {
+                query.cursor = page.nextCursor;
+                batch = 1;
+                break;
+            }
+            query.cursor.reset();
+            batch = std::min(3, (remaining + kPageSize - 1) / kPageSize);
+        }
+    }
+    if (!fresh) {
+        for (auto& item : lineup)
+            m_ledger->overlay(item, &read);
+        publishChannels(lineup, true);
+    }
+    co_return truncated;
+}
+
+void LiveTvController::publishChannels(const std::vector<MovieItem>& page, bool first)
+{
+    if (first)
+        m_channels.setMovies(page);
+    else
+        m_channels.appendMovies(page);
+    for (const auto& channel : page) {
+        if (channel.id == m_previous.id)
+            setPrevious(channel);
+        if (channel.id != m_current.id && channel.id != m_target.id)
+            continue;
+        MovieItem complete = channel;
+        // A guide answer can beat the channel's page back.
+        if (channel.id == m_target.id && m_target.airingEndMs > QDateTime::currentMSecsSinceEpoch()
+            && channel.airingEndMs <= QDateTime::currentMSecsSinceEpoch()) {
+            complete.airingId = m_target.airingId;
+            complete.airingTitle = m_target.airingTitle;
+            complete.airingStartMs = m_target.airingStartMs;
+            complete.airingEndMs = m_target.airingEndMs;
+        }
+        if (channel.id == m_current.id)
+            m_current = complete;
+        if (channel.id == m_target.id) {
+            setTarget(complete);
+            if (complete.airingEndMs > QDateTime::currentMSecsSinceEpoch())
+                scheduleAiring(complete.airingEndMs);
+        } else if (m_target.id.isEmpty())
+            emit targetChannelChanged();
+    }
+    showChannels(page, first);
+}
+
+void LiveTvController::showChannels(const std::vector<MovieItem>& page, bool first)
+{
+    QStringList ids;
+    std::vector<MovieItem> favorites;
+    for (const auto& channel : page) {
+        if (m_favoritesOnly) {
+            if (!channel.favorite)
+                continue;
+            favorites.push_back(channel);
+        }
+        ids.append(channel.id);
+    }
+    if (first) {
+        m_favorites.setMovies(std::move(favorites));
+        m_guide.setChannels(std::move(ids));
+    } else {
+        m_favorites.appendMovies(favorites);
+        m_guide.appendChannels(std::move(ids));
+    }
+}
+
+void LiveTvController::showFavorite(int row)
+{
+    const MovieItem channel = m_channels.movieAt(row);
+    const int shown = rowOf(m_favorites, channel.id);
+    if (shown >= 0 && channel.favorite) {
+        m_favorites.replaceMovie(shown, channel);
+    } else if (shown >= 0) {
+        m_favorites.removeMovie(shown);
+        m_guide.removeChannel(shown);
+    } else if (channel.favorite) {
+        const auto& rows = m_channels.movies();
+        const auto at = static_cast<int>(
+            std::count_if(rows.begin(), rows.begin() + row, [](const MovieItem& above) { return above.favorite; }));
+        m_favorites.insertMovie(at, channel);
+        m_guide.insertChannel(at, channel.id);
+    }
+}
+
+void LiveTvController::ensureLineup()
+{
+    if (m_loading)
+        return;
+    if (m_accountId.isEmpty())
+        refresh();
+    else if (!m_channels.count() || m_incomplete)
+        loadLineup();
+}
+
 void LiveTvController::loadLineup()
 {
     const RequestGeneration::Token generation = m_lineupGeneration.next();
@@ -170,29 +324,32 @@ void LiveTvController::loadLineup()
     clearLoadError();
     if (m_accountId.isEmpty()) {
         m_channels.setMovies({});
+        m_favorites.setMovies({});
         m_guide.setChannels({});
+        m_incomplete = false;
         setLoading(false);
         return;
     }
+    if (!m_channels.count())
+        m_incomplete = true;
     setLoading(true);
-    LiveTvChannelQuery query;
-    query.favoritesOnly = m_favoritesOnly;
     Async::runLatest(
-        this, lineup(QPointer<QObject>(this), m_source, m_ledger, m_accountId, query), m_lineupGeneration, generation,
-        [this](std::vector<MovieItem> channels) {
-            QStringList ids;
-            ids.reserve(static_cast<qsizetype>(channels.size()));
-            for (const MovieItem& channel : channels)
-                ids.append(channel.id);
-            clearLoadError();
-            m_channels.setMovies(std::move(channels));
-            m_guide.setChannels(std::move(ids));
+        this, readLineup(generation), m_lineupGeneration, generation,
+        [this](bool truncated) {
+            m_incomplete = false;
             setLoading(false);
-            if (const int step = std::exchange(m_pendingZap, 0))
-                zap(step);
+            if (truncated)
+                emit loadErrorToast(tr("Only the first %1 channels are shown.").arg(m_hooks.maximumChannels));
+            if (m_pendingZap)
+                takePendingZap();
+            dropPendingZap();
+            updateWaiting();
+            if (!m_pendingNumber.isEmpty() && (!m_numberTimer.isActive() || uniqueNumber()))
+                commitNumber();
         },
         [this](const std::exception_ptr& error) {
-            m_pendingZap = 0;
+            const bool asked = m_waitingForChannels;
+            const bool overPlayer = asked && (m_pendingZap || !m_focusOnly);
             setLoading(false);
             QString detail;
             try {
@@ -206,10 +363,17 @@ void LiveTvController::loadLineup()
             const QString formatted = UserErrorFormatter::format(detail);
             const QString message
                 = formatted.isEmpty() ? tr("Spool could not complete this action. Try again.") : formatted;
-            if (m_channels.count() == 0)
+            if (channels()->count() == 0)
                 setLoadError(message);
-            else
+            else if (!overPlayer)
                 emit loadErrorToast(message);
+            if (overPlayer)
+                emit keyFailed(message);
+            // Digits still being typed can meet a channel that is there.
+            if (asked) {
+                dropPendingZap();
+                cancelNumber();
+            }
         },
         "live tv lineup");
 }
@@ -239,6 +403,16 @@ void LiveTvController::cancelProgramme()
         m_catalog->cancelRequests(ProgrammeScope);
 }
 
+MovieItem LiveTvController::channelForProgramme(const MovieItem& programme) const
+{
+    const int row = rowOf(m_channels, programme.channelId);
+    if (row >= 0)
+        return m_channels.movieAt(row);
+    MovieItem channel = liveChannelItem(programme);
+    m_ledger->overlay(channel);
+    return channel;
+}
+
 void LiveTvController::refreshOnNow(int limit)
 {
     const RequestGeneration::Token generation = m_onNowGeneration.next();
@@ -250,19 +424,19 @@ void LiveTvController::refreshOnNow(int limit)
 
 int LiveTvController::rowOfChannel(const QString& channelId) const
 {
-    const std::vector<MovieItem>& channels = m_channels.movies();
-    for (size_t row = 0; row < channels.size(); ++row) {
-        if (channels[row].id == channelId)
-            return static_cast<int>(row);
-    }
-    return -1;
+    return rowOf(m_favoritesOnly ? m_favorites : m_channels, channelId);
+}
+
+bool LiveTvController::hiddenByFilter(const QString& channelId) const
+{
+    return m_favoritesOnly && rowOf(m_favorites, channelId) < 0 && rowOf(m_channels, channelId) >= 0;
 }
 
 void LiveTvController::playChannel(int row)
 {
-    if (row < 0 || row >= m_channels.count())
+    if (row < 0 || row >= channels()->count())
         return;
-    tune(m_channels.movieAt(row), true);
+    tune(channels()->movieAt(row), true);
 }
 
 void LiveTvController::playChannelId(const QString& channelId)
@@ -275,34 +449,103 @@ void LiveTvController::playChannelId(const QString& channelId)
 void LiveTvController::tune(const MovieItem& channel, bool pressed)
 {
     m_zapTimer.stop();
+    m_stepHeld = false;
     if (channel.id.isEmpty() || !m_hooks.play)
         return;
     setTarget(channel);
+    refreshAiring();
     m_hooks.play(channel, pressed);
 }
 
 void LiveTvController::setTarget(const MovieItem& channel)
 {
-    if (channel.id == m_target.id)
+    if (channel == m_target)
         return;
+    if (channel.id != m_target.id)
+        stopAiring();
     m_target = channel;
     emit targetChannelChanged();
 }
 
+void LiveTvController::stopAiring()
+{
+    m_airingTimer.stop();
+    m_airingGeneration.invalidate();
+    if (!m_airingChannel.isEmpty()) {
+        m_airingChannel.clear();
+        m_source->cancelLiveTvRequests(AiringScope);
+    }
+}
+
+void LiveTvController::refreshAiring()
+{
+    const QString id = m_target.id;
+    if (id.isEmpty())
+        return;
+    m_airingChannel = id;
+    const auto generation = m_airingGeneration.next();
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    Async::runLatest(
+        this, m_source->fetchGuide({ id }, now, now + kAiringAheadMs, AiringScope), m_airingGeneration, generation,
+        [this, id](const std::vector<LiveProgramme>& programmes) {
+            const auto now = QDateTime::currentMSecsSinceEpoch();
+            qint64 next = 0;
+            for (const auto& programme : programmes) {
+                if (programme.channelId != id || programme.endMs <= now)
+                    continue;
+                if (programme.startMs > now) {
+                    next = next ? std::min(next, programme.startMs) : programme.startMs;
+                    continue;
+                }
+                MovieItem channel = m_target;
+                channel.airingId = programme.id;
+                channel.airingTitle = programme.title;
+                channel.airingStartMs = programme.startMs;
+                channel.airingEndMs = programme.endMs;
+                if (m_current.id == id)
+                    m_current = channel;
+                setTarget(channel);
+                next = programme.endMs;
+                break;
+            }
+            scheduleAiring(next ? next : now + kAiringEmptyMs);
+        },
+        [this](const std::exception_ptr&) {
+            const auto now = QDateTime::currentMSecsSinceEpoch();
+            const auto end = m_target.airingEndMs;
+            scheduleAiring(end > now ? std::min(end, now + kAiringRetryMs) : now + kAiringRetryMs);
+        },
+        "live tv channel programme");
+}
+
+void LiveTvController::scheduleAiring(qint64 atMs)
+{
+    // Spread requests just beyond the boundary.
+    const qint64 remaining = std::max<qint64>(0, atMs - QDateTime::currentMSecsSinceEpoch());
+    if (!m_airingChannel.isEmpty() && remaining < INT_MAX - 2000)
+        m_airingTimer.start(static_cast<int>(remaining) + QRandomGenerator::global()->bounded(250, 1750));
+}
+
 void LiveTvController::notePlaying(const MovieItem& item)
 {
-    if (item.itemType != QStringLiteral("TvChannel"))
+    if (item.itemType != QStringLiteral("TvChannel")) {
+        stopAiring();
         return;
-    // Presses still gathering name a newer channel than this one. Otherwise
-    // the channel playing is the one to step from, even when it is the same
-    // channel again after a zap that never got there.
-    if (!m_zapTimer.isActive())
-        setTarget(item);
-    if (item.id == m_current.id)
-        return;
-    if (!m_current.id.isEmpty())
-        m_previous = m_current;
-    m_current = item;
+    }
+    if (!m_current.id.isEmpty() && m_current.id != item.id)
+        setPrevious(m_current);
+    const int row = rowOf(m_channels, item.id);
+    m_current = row >= 0 ? m_channels.movieAt(row) : item;
+    // A newer step takes precedence. A tune may already have a fresher
+    // guide answer than either the queue item or the lineup.
+    if (!stepping()) {
+        if (m_airingChannel == item.id)
+            m_current = m_target;
+        else {
+            setTarget(m_current);
+            refreshAiring();
+        }
+    }
     // Zapping walks the playing channel's own lineup.
     const QString account = m_hooks.accountOf ? m_hooks.accountOf(item.id) : QString();
     if (!account.isEmpty() && account != m_accountId) {
@@ -314,9 +557,11 @@ void LiveTvController::notePlaying(const MovieItem& item)
 
 void LiveTvController::cancelPending()
 {
+    stopAiring();
     m_zapTimer.stop();
-    cancelNumber();
+    m_stepHeld = false;
     m_pendingZap = 0;
+    cancelNumber();
     if (!m_target.id.isEmpty()) {
         m_target = {};
         emit targetChannelChanged();
@@ -325,7 +570,7 @@ void LiveTvController::cancelPending()
 
 void LiveTvController::dropPending()
 {
-    if (stepping() || m_numberTimer.isActive() || m_pendingZap != 0)
+    if (stepping() || !m_pendingNumber.isEmpty() || m_pendingZap != 0)
         cancelPending();
 }
 
@@ -336,19 +581,86 @@ bool LiveTvController::zap(int step)
     const QString from = targetChannel().id;
     if (from.isEmpty())
         return false;
-    const int count = m_channels.count();
-    const int row = rowOfChannel(from);
-    if (row < 0 || count == 0) {
-        if (!m_loading)
-            return false;
-        m_pendingZap += step;
-        return true;
+    cancelNumber();
+    m_pendingZap += step;
+    const bool moved = takePendingZap();
+    if (!moved && !m_loading && !m_incomplete && m_channels.count()) {
+        dropPendingZap();
+        return false;
     }
-    setTarget(m_channels.movieAt(((row + step) % count + count) % count));
-    m_zapTimer.start();
     if (m_hooks.stepped)
         m_hooks.stepped(from);
+    if (!moved) {
+        // The channel in between is only where this press counts from.
+        if (m_zapTimer.isActive()) {
+            m_zapTimer.stop();
+            m_stepHeld = true;
+        }
+        updateWaiting();
+        ensureLineup();
+        if (!m_loading)
+            dropPendingZap();
+        updateWaiting();
+    }
     return true;
+}
+
+// Steps as far as the presses so far go, if the channels that are there say
+// where that is. The rest of the lineup is only needed past their ends.
+bool LiveTvController::takePendingZap()
+{
+    const QString from = targetChannel().id;
+    const bool favorites = m_favoritesOnly && rowOf(m_favorites, m_current.id) >= 0 && rowOf(m_favorites, from) >= 0;
+    const auto& lineup = favorites ? m_favorites : m_channels;
+    const int count = lineup.count();
+    const int row = rowOf(lineup, from);
+    const int to = row + m_pendingZap;
+    MovieItem channel = targetChannel();
+    if (m_pendingZap) {
+        if (row < 0 || (m_incomplete && (to < 0 || to >= count)))
+            return false;
+        channel = lineup.movieAt((to % count + count) % count);
+    }
+    m_pendingZap = 0;
+    m_stepHeld = false;
+    updateWaiting();
+    setTarget(channel);
+    m_zapTimer.start();
+    return true;
+}
+
+// The rest of the lineup does not come. The step before still counts.
+void LiveTvController::dropPendingZap()
+{
+    m_pendingZap = 0;
+    if (std::exchange(m_stepHeld, false))
+        m_zapTimer.start();
+}
+
+// More of the lineup is in, perhaps with the channel a key waits for.
+void LiveTvController::takeWaitingKeys()
+{
+    if (m_pendingZap)
+        takePendingZap();
+    else if (m_waitingForChannels)
+        commitNumber();
+}
+
+void LiveTvController::updateWaiting()
+{
+    const bool waiting = m_pendingZap || (!m_pendingNumber.isEmpty() && !m_numberTimer.isActive());
+    if (waiting == m_waitingForChannels)
+        return;
+    m_waitingForChannels = waiting;
+    emit waitingForChannelsChanged();
+}
+
+void LiveTvController::setPrevious(const MovieItem& channel)
+{
+    if (channel == m_previous)
+        return;
+    m_previous = channel;
+    emit previousChannelChanged();
 }
 
 bool LiveTvController::channelUp()
@@ -376,6 +688,7 @@ void LiveTvController::cancelNumber()
         m_pendingNumber.clear();
         emit pendingNumberChanged();
     }
+    updateWaiting();
 }
 
 void LiveTvController::enterDigit(int digit, bool focusOnly)
@@ -385,21 +698,27 @@ void LiveTvController::enterDigit(int digit, bool focusOnly)
     m_focusOnly = focusOnly;
     if (digit < 0 || digit > 9 || m_pendingNumber.size() - m_pendingNumber.count(u'.') >= 5)
         return;
+    if (stepping())
+        cancelPending();
     m_pendingNumber.append(QChar(u'0' + digit));
     emit pendingNumberChanged();
-    // Commit at once when no longer number starts with these digits.
-    int matches = 0;
-    bool exact = false;
-    for (const MovieItem& channel : m_channels.movies()) {
-        if (channel.channelNumber.startsWith(m_pendingNumber)) {
-            ++matches;
-            exact = exact || channel.channelNumber == m_pendingNumber;
-        }
-    }
-    if (matches == 1 && exact)
+    m_numberTimer.start();
+    updateWaiting();
+    ensureLineup();
+    if (!m_incomplete && !m_pendingNumber.isEmpty() && uniqueNumber())
         commitNumber();
-    else
-        m_numberTimer.start();
+}
+
+bool LiveTvController::uniqueNumber() const
+{
+    bool exact = false;
+    for (const auto& channel : m_channels.movies()) {
+        if (channel.channelNumber == m_pendingNumber)
+            exact = true;
+        else if (channel.channelNumber.startsWith(m_pendingNumber))
+            return false;
+    }
+    return exact;
 }
 
 void LiveTvController::enterSeparator()
@@ -409,24 +728,49 @@ void LiveTvController::enterSeparator()
     m_pendingNumber.append(u'.');
     emit pendingNumberChanged();
     m_numberTimer.start();
+    updateWaiting();
 }
 
 bool LiveTvController::commitNumber()
 {
     m_numberTimer.stop();
-    const QString number = std::exchange(m_pendingNumber, QString());
-    if (number.isEmpty())
+    if (m_pendingNumber.isEmpty())
         return false;
-    emit pendingNumberChanged();
-    for (int row = 0; row < m_channels.count(); ++row) {
-        const MovieItem& channel = m_channels.movies()[row];
+    const QString number = m_pendingNumber;
+    std::optional<MovieItem> match;
+    const QString prefix = number + u'.';
+    for (const auto& channel : m_channels.movies()) {
         if (channel.channelNumber == number) {
-            if (m_focusOnly)
-                emit channelSelected(row);
-            else
-                tune(channel);
-            return true;
+            match = channel;
+            break;
         }
+        if (!match && channel.channelNumber.startsWith(prefix))
+            match = channel;
+    }
+    const bool exact = match && match->channelNumber == number;
+    const bool recall = !exact && !m_focusOnly && number == QStringLiteral("0") && hasPrevious() && m_channels.count();
+    if (!exact && !recall && (m_loading || m_incomplete)) {
+        // It may be in the part that is still to come.
+        updateWaiting();
+        ensureLineup();
+        if (m_loading || m_pendingNumber.isEmpty())
+            return true;
+    }
+    m_pendingNumber.clear();
+    emit pendingNumberChanged();
+    updateWaiting();
+    if (recall)
+        return lastChannel();
+    if (match) {
+        const MovieItem& channel = *match;
+        if (m_focusOnly) {
+            if (m_favoritesOnly && !channel.favorite)
+                setFavoritesOnly(false);
+            emit channelSelected(rowOfChannel(channel.id));
+        } else {
+            tune(channel);
+        }
+        return true;
     }
     emit numberNotFound(number);
     return false;

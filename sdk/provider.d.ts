@@ -226,6 +226,9 @@ export interface Item {
     externalIds?: Record<string, string>;
     links?: { name: string; url: string }[];
     people?: { id: string; name: string; type?: string; role?: string; imageTag?: string }[];
+    /** Number of playable files when a list omits variants. Omit if unknown.
+     *  A count above one lets the host request the versions before playback. */
+    versionCount?: number;
     variants?: Variant[];
     /** False when this source only describes the title and has nothing to play for it, such as a
      *  catalogue entry with no stream source behind it. Absent or true: playable. Search shows a
@@ -346,6 +349,8 @@ export interface Resolved {
     /** The source's tracks, also when a converted stream carries only some of them: Spool offers the others and
      *  resolves again when one is chosen. A subtitle the server would draw into the picture is not `external`. */
     streams?: Stream[]; segments?: Segment[];
+    /** Set only for markers obtained for this exact variant's timeline. */
+    segmentsVariantId?: string;
     /** What the server says it put in a converted stream: its audio track, and the subtitle it carries or draws into
      *  the picture (-1: none). Absent: the server does not say, so Spool claims nothing. */
     audioStreamIndex?: number; subtitleStreamIndex?: number;
@@ -534,7 +539,8 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
          *  get no Latest row (playlists, livetv, boxsets, channels, folders) are not shown. Default 'library';
          *  any other value means 'library'. */
         placement?: 'library' | 'home' }[] }>;
-    browse?: Operation<PageArgs & { parentId?: string; collectionType?: string; recursive?: boolean; genre?: string;
+    browse?: Operation<PageArgs & { parentId?: string; parentType?: 'Playlist' | 'MusicArtist';
+        collectionType?: string; recursive?: boolean; genre?: string;
         studio?: string; sortBy?: SortBy; sortOrder?: 'Ascending' | 'Descending'; filters?: BrowseFilters }, Page>;
     items?: Operation<PageArgs & { ids: string[] }, Page>;
     /** With searchItemTypes, restrict to includeItemTypes then omit excludeItemTypes.
@@ -613,7 +619,8 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
 
     favorite?: Operation<{ itemId: string; value: boolean }, {}>;
     /** Marking unplayed also clears the resume position on the server.
-     *  Since Spool 0.13 an automatic mark carries the stop's deviceAt in UTC epoch milliseconds.
+     *  Since Spool 0.13 an automatic mark carries the stop's deviceAt in UTC epoch milliseconds
+     *  only if the source did not acknowledge the start.
      *  Manual marks and unmarks omit it. */
     played?: Operation<{ itemId: string; value: boolean; deviceAt?: number }, {}>;
     /**

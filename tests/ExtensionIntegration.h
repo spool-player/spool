@@ -268,6 +268,8 @@ public:
         placeholders->insert("busyText", QString());
         placeholders->insert("initialized", false);
         placeholders->insert("playbackTransition", false);
+        placeholders->insert("reconnectingLive", false);
+        placeholders->insert("changingChannel", false);
         placeholders->insert("playbackStarting", false);
         placeholders->insert("playProblem", QVariantMap {});
         placeholders->insert("pagesLeft", 0);

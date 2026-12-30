@@ -694,8 +694,8 @@ TestCase {
     }
 
     function test_nonMediaCardsNeverShowState() {
-        const excludedTypes = ["Audio", "MusicAlbum", "MusicArtist", "Playlist", "Folder", "Photo", "Book", "TvChannel",
-                               "TvProgram", "Person", "CollectionFolder"]
+        const excludedTypes = ["MusicAlbum", "MusicArtist", "Playlist", "Folder", "Photo", "Book", "TvChannel", "TvProgram",
+                               "Person", "CollectionFolder"]
         for (let i = 0; i < excludedTypes.length; ++i) {
             const card = createTemporaryObject(cardComponent, testCase, {
                                                    "kind": "poster",
@@ -711,6 +711,35 @@ TestCase {
                     + " never shows tick")
             compare(isShown(findByObjectName(card, "mediaCardProgressBar")), false, excludedTypes[i]
                     + " never shows bar")
+        }
+
+        // A long recording keeps its place, a song does not, whatever its row says.
+        const recordings = [
+                  {
+                      "runtimeTicks": hourTicks,
+                      "resumeTicks": hourTicks / 2,
+                      "bar": true
+                  },
+                  {
+                      "runtimeTicks": 240 * ticksPerSecond,
+                      "resumeTicks": 120 * ticksPerSecond,
+                      "bar": false
+                  }
+              ]
+        for (let i = 0; i < recordings.length; ++i) {
+            const recording = createTemporaryObject(cardComponent, testCase, {
+                                                        "kind": "square",
+                                                        "item": {
+                                                            "itemType": "Audio",
+                                                            "title": "Recording",
+                                                            "played": true,
+                                                            "resumeTicks": recordings[i].resumeTicks,
+                                                            "runtimeTicks": recordings[i].runtimeTicks
+                                                        }
+                                                    })
+            compare(isShown(findByObjectName(recording, "mediaCardStateBadge")), false, "Audio never shows tick")
+            compare(isShown(findByObjectName(recording, "mediaCardProgressBar")), recordings[i].bar,
+                    "the length decides about the bar")
         }
 
         const audiobook = createTemporaryObject(cardComponent, testCase, {

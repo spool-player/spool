@@ -6,6 +6,7 @@ import "../theme"
 import "../primitives"
 import "DownloadStatus.js" as DownloadStatus
 import "RoutePolicy.js" as RoutePolicy
+import "LiveTvKeys.js" as LiveTvKeys
 
 KeyRouter {
     id: root
@@ -378,6 +379,15 @@ KeyRouter {
             lastLostFocus = null
             restoreInputFocus()
         }
+        // Between live streams the busy overlay owns input. A channel
+        // change still supersedes the pending rejoin, even in its grace period.
+        // Minimised, the player leaves these keys to the page.
+        if ((App.reconnectingLive || App.changingChannel) && playerHoldsScreen && (activeTarget
+                                                                                   === busyOverlayLoader.item
+                                                                                   || activeTarget
+                                                                                   === navigationTarget)
+                && LiveTvKeys.route(LiveTv, key, phase, repeat, modifiers))
+            return true
         return root.globalShortcut(key, phase, repeat, modifiers)
     }
     readonly property var player: Player
@@ -873,6 +883,13 @@ KeyRouter {
     // The next item covers the screen while it loads, and so does what a group
     // starts here. Back is about that one, not about the page nobody sees, and
     // closes the player as it always does: music goes on in the mini player.
+    // Where the channel keys have got to while the player has no picture.
+    function channelStepText() {
+        const channel = LiveTv.targetChannel
+        return LiveTv.waitingForChannels ? qsTr("Loading channels…") : [channel.channelNumber, channel.title].filter(
+                                               Boolean).join(" · ")
+    }
+
     function callOffNextItem() {
         const betweenItems = App.playbackTransition
         if (playerExpanded || miniPlayer.localMinimized || !(betweenItems || App.playbackStarting && busyValue))
@@ -1124,11 +1141,11 @@ KeyRouter {
             return
         }
         if (action === "guide" && ProviderCapabilities.liveTv) {
-            if (minimizePlayback(true)) {
-                if (chromeRoute === "liveTv" && activePage?.tab === "guide")
-                    return
-            } else {
+            if (!minimizePlayback(true))
                 exitPlaybackForRemoteNavigation("remote-guide")
+            if (chromeRoute === "liveTv" && activePage?.showGuide) {
+                activePage.showGuide()
+                return
             }
             pushRoute("liveTv", {
                           "tab": "guide"
@@ -1317,8 +1334,7 @@ KeyRouter {
             }
             return true
         }
-        if (miniPlayer.localMinimized && miniPlayer.liveVideo && chromeRoute === "liveTv" && activePage?.tab
-                === "guide") {
+        if (miniPlayer.localMinimized && miniPlayer.liveVideo && chromeRoute === "liveTv") {
             if (!pageAsked && routeStack.back())
                 return true
             miniPlayer.expand()
@@ -1346,6 +1362,8 @@ KeyRouter {
     function openContextMenu() {
         if (navigationTarget !== routeStack)
             return false
+        if (activePage?.channelMenu)
+            return activePage.channelMenu()
         return routeStack.longPress()
     }
 
@@ -1934,9 +1952,11 @@ KeyRouter {
 
             asynchronous: true
             sourceComponent: BusyOverlay {
-                text: App.playbackTransition ? qsTr("Loading next item…") : root.busyTextValue
+                text: App.changingChannel ? root.channelStepText() : App.playbackTransition && !App.reconnectingLive
+                                            ? qsTr("Loading next item…") : root.busyTextValue
                 // Between songs Back minimizes playback, leaving the queue running.
-                cancellable: App.playbackStarting && !(App.playbackTransition && miniPlayer.canMinimize)
+                cancellable: (App.playbackStarting || App.changingChannel) && !(App.playbackTransition
+                                                                                && miniPlayer.canMinimize)
                 onCancelled: {
                     if (!root.callOffNextItem())
                         App.cancelPendingPlayback()

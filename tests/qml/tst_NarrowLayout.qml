@@ -372,6 +372,8 @@ TestCase {
         signal numberNotFound
         function refresh() {
         }
+        function refreshGuideRangeIfStale() {
+        }
         function playChannel(idx) {
             testCase.activatedCalls.push("playChannel:" + idx)
         }

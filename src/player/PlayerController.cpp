@@ -825,6 +825,10 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     // Queued, so a stop that settles at once still reaches a waiter.
     connect(&m_reporter, &PlaybackReporter::stopSettled, this, &PlayerController::playbackStopSettled,
         Qt::QueuedConnection);
+    connect(this, &PlayerController::playbackStopSettled, this, [this](quint64 reportId) {
+        if (m_liveStopReport == reportId)
+            m_liveStopReport = 0;
+    });
     connect(&m_reporter, &PlaybackReporter::stopAccepted, this, &PlayerController::playbackStopAccepted,
         Qt::QueuedConnection);
     connect(&m_reporter, &PlaybackReporter::endedBySource, this, [this](const QVariantMap& issue) {
@@ -2277,6 +2281,20 @@ void PlayerController::playSession(
     // Another version of the film has markers of its own, or none.
     auto previousSegments = sameItem && m_session.mediaSourceId == session.mediaSourceId ? std::move(m_session.segments)
                                                                                          : std::vector<MediaSegment>();
+    // A speed chosen during an album lasts for that list, including additions.
+    const bool music = session.itemType == u"Audio" || (!localFiles.isEmpty() && audio);
+    const bool wasMusic = m_session.itemType == u"Audio" || (m_localPlaylist && m_mediaKind == u"audio");
+    const bool changingBook = (session.itemType == u"AudioBook") != (m_session.itemType == u"AudioBook");
+    // One that keeps its place also keeps its speed when it is opened again.
+    const bool reopened = !session.itemId.isEmpty() && session.itemId == m_session.itemId
+        && keepsPlace(
+            session.itemType, std::max(session.runtimeTicks, m_session.report.runtimeTicks), session.startTimeTicks);
+    const bool newMusicList = music && !reopened && (!session.listId || session.listId != m_session.listId);
+    if (session.live || (!continuing && (music != wasMusic || newMusicList || changingBook))) {
+        setPlaybackSpeed(1.0);
+        if (generation != m_playGeneration)
+            return;
+    }
     m_session = session;
     m_session.report.transition = restartingSession ? QStringLiteral("restart") : QString();
     if (m_session.segments.empty())
@@ -3807,7 +3825,11 @@ bool PlayerController::readLanding()
 
 quint64 PlayerController::releaseLiveStream()
 {
-    if (!m_sessionActive || !m_session.live || m_localPlaylist || m_liveStreamReleased)
+    // A dropped stream already sent its stop before the app heard about
+    // the interruption. The next open still needs to wait for that tuner.
+    if (!m_sessionActive || m_liveStreamReleased)
+        return m_liveStopReport;
+    if (!m_session.live || m_localPlaylist)
         return 0;
     qInfo() << "player: releasing the live stream before the next channel";
     ++m_playGeneration;
@@ -3817,7 +3839,7 @@ quint64 PlayerController::releaseLiveStream()
     m_uiPositionTimer.stop();
     m_seekWatchdogTimer.stop();
     m_networkTimer.stop();
-    const quint64 reportId = m_reporter.stop(
+    m_liveStopReport = m_reporter.stop(
         playbackPositionTicks(m_positionTracker.confirmedPosition()), false, effectivePlaybackSpeed());
     // It may still wait for its core.
     m_mpvPreparationContinuation = {};
@@ -3825,7 +3847,7 @@ quint64 PlayerController::releaseLiveStream()
     // as the channel dropping.
     if (m_mpvLifecycle.handle())
         teardownMpv(MpvCore::Retirement::Replace);
-    return reportId;
+    return m_liveStopReport;
 }
 
 bool PlayerController::watchedOnStop(bool explicitStop, bool failed) const
@@ -4340,7 +4362,9 @@ void PlayerController::changePlaybackSpeed(double speed, bool syncOverride, bool
         m_syncPlaybackSpeedActive = true;
         m_syncPlaybackSpeed = clampedSpeed;
     } else {
-        const double clampedSpeed = qBound(0.25, std::round(speed * 1000.0) / 1000.0, 4.0);
+        // A channel cannot be played faster than it is broadcast.
+        const double clampedSpeed
+            = m_sessionActive && m_session.live ? 1.0 : qBound(0.25, std::round(speed * 1000.0) / 1000.0, 4.0);
         if (qFuzzyCompare(m_playbackSpeed, clampedSpeed))
             return;
         m_playbackSpeed = clampedSpeed;
@@ -4362,6 +4386,11 @@ void PlayerController::changePlaybackSpeed(double speed, bool syncOverride, bool
     }
     if (!qFuzzyCompare(oldUserSpeed, m_playbackSpeed))
         emit playbackSpeedChanged();
+}
+
+SubtitlePreferences PlayerController::trackPreferences() const
+{
+    return personalConfig(m_mpvConfigPolicy) ? SubtitlePreferences {} : m_subtitlePreferences;
 }
 
 void PlayerController::setSubtitlePreferences(const SubtitlePreferences& preferences)
@@ -4826,7 +4855,7 @@ void PlayerController::emitPlaybackCheckpoint(qint64 positionTicks, bool watched
     emit playbackCheckpoint(m_session.itemId, positionTicks, knownRuntimeTicks(), watched);
 }
 
-void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool explicitStop)
+void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool explicitStop, bool fileMissing)
 {
     m_pendingTransportLoads.clear();
     Diagnostics::Phase phase(QStringLiteral("player"), QStringLiteral("stop_progress_reporting"),
@@ -4875,6 +4904,8 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     else if (m_localEntryId >= 0)
         emit localEntryEnded(QString::number(m_localEntryId), positionTicks, reachedEnd);
 
+    if (session.live && reportId)
+        m_liveStopReport = reportId;
     resetPlaybackUiState();
     restoreSessionMute();
     m_window->clearOverlay();
@@ -4902,7 +4933,8 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
         if (m_picture == Picture::Failed)
             emit pictureFailed(m_errorText, retryTicks);
         else
-            emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, retryMute, paused);
+            emit playbackLoadFailed(
+                session.itemId, retryTicks, m_errorText, codecFailure, retryMute, paused, fileMissing);
     }
 }
 
@@ -5128,6 +5160,7 @@ void PlayerController::handleMpvEvent(
     case MPV_EVENT_START_FILE: {
         m_filterFailureLogged = false;
         m_certificateFailureLogged = false;
+        m_missingFileLogged = false;
         const auto *start = static_cast<mpv_event_start_file *>(event->data);
         const qint64 entryId = start ? start->playlist_entry_id : -1;
         postMpvEvent(generation, [this, entryId] {
@@ -5944,8 +5977,9 @@ void PlayerController::handleMpvEvent(
         // The hook may have been drained above or may arrive on a later wait.
         // Only a possible filter retry needs to run behind the queued END_FILE.
         m_deferPlaylistHook = endFileError == MPV_ERROR_NOTHING_TO_PLAY && m_filterFailureLogged;
-        const bool certificateFailed = m_certificateFailureLogged && endFileError == MPV_ERROR_LOADING_FAILED;
-        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId, certificateFailed]() {
+        const bool missing = m_missingFileLogged && endFileError == MPV_ERROR_LOADING_FAILED;
+        const bool badCert = m_certificateFailureLogged && endFileError == MPV_ERROR_LOADING_FAILED;
+        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId, badCert, missing]() {
             const bool rejectedAtStartup = std::exchange(m_restoreAudioTrackAfterFilterFailure, false);
             if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && rejectedAtStartup && m_audioFilterRetryEntry != entryId) {
                 // Reuse the entry and core, including the original start,
@@ -5998,7 +6032,7 @@ void PlayerController::handleMpvEvent(
                 emit playbackStateChanged();
                 return;
             }
-            if (certificateFailed && !m_fileLoaded)
+            if (badCert && !m_fileLoaded)
                 return failLoad(tr("The media server’s certificate could not be verified."));
             m_mpvLifecycle.cancelFileLoad();
             const double positionSeconds = m_positionTracker.position();
@@ -6036,7 +6070,8 @@ void PlayerController::handleMpvEvent(
             // against the ending core before emitting it, never its replacement.
             const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
             scheduleMpvTeardown();
-            stopProgressReporting(failed, completed);
+            stopProgressReporting(
+                failed, completed, false, missing && !m_fileLoaded && !live && isHttpUrl(m_session.url));
             if (generation != m_mpvEventGeneration)
                 return;
             if (interrupted) {
@@ -6066,6 +6101,8 @@ void PlayerController::handleMpvEvent(
             break;
         if (text.startsWith("TLS certificate verification failed.") && qstrcmp(message->prefix, "curl") == 0)
             m_certificateFailureLogged = true;
+        if (qstrcmp(message->prefix, "curl") == 0 && text.startsWith("HTTP error "))
+            m_missingFileLogged = text == "HTTP error 404" || text == "HTTP error 410";
         text = withoutHeaders(std::move(text), headers);
         if (static_cast<int>(message->log_level) <= m_mpvLogLevelRank.load(std::memory_order_relaxed))
             qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();

@@ -60,6 +60,8 @@ struct BrowseDescriptor {
     QString collectionType;
     QString seriesId;
     QString seasonId;
+    // The song this album was opened from.
+    QString openedFrom;
 
     static BrowseDescriptor library(QString libraryId, QString collectionType, QString name = {});
     static BrowseDescriptor folderChildren(QString folderId, QString name = {});
@@ -259,6 +261,7 @@ struct MovieItem {
     Q_PROPERTY(QString endDate MEMBER endDate)
     Q_PROPERTY(QString status MEMBER status)
     Q_PROPERTY(QList<Spool::PersonItem> people MEMBER people)
+    Q_PROPERTY(int versionCount MEMBER versionCount)
     Q_PROPERTY(QList<Spool::MediaSourceInfo> mediaSources MEMBER mediaSources)
     Q_PROPERTY(QList<Spool::ExternalUrlInfo> externalUrls MEMBER externalUrls)
     Q_PROPERTY(QString channelNumber MEMBER channelNumber)
@@ -332,6 +335,7 @@ public:
     QString endDate;
     QString status;
     QList<PersonItem> people;
+    int versionCount = -1; // A listing can give the number of files without listing them.
     QList<MediaSourceInfo> mediaSources;
     QList<ExternalUrlInfo> externalUrls;
     // Live TV. A TvChannel carries its number and what is airing on it; a
@@ -483,6 +487,8 @@ struct PagedMovieItems {
     // Any row can be fetched by number and totalRecordCount is exact, so a
     // browse can load only what is on screen instead of walking from the top.
     bool seekable = false;
+    // An exact count from a folder already indexed on this device.
+    bool localTotal = false;
 };
 
 // How a name-sorted listing divides by leading character, in listing order:
@@ -574,7 +580,9 @@ struct PlaybackSession {
     QList<MediaStreamInfo> mediaStreams;
     std::vector<MediaSegment> segments;
     bool segmentsProvided = false;
+    QString segmentsVariantId;
     TrickplayInfo trickplay;
+    quint64 listId = 0;
     std::vector<PlaybackQueueItem> nowPlayingQueue;
     int audioStreamIndex = -1;
     int subtitleStreamIndex = -1;
@@ -628,7 +636,14 @@ constexpr bool isSamePosition(qint64 a, qint64 b)
     return qAbs(a - b) <= 20'000'000;
 }
 bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks);
+// Songs start at the beginning. Podcasts, books and mixes that a source also
+// calls Audio are told by their length or, while that is unknown, by the position.
+bool keepsPlace(QStringView itemType, qint64 runtimeTicks, qint64 positionTicks);
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks);
+// The place a title is kept at, or 0. The viewer may have watched a longer file
+// than the one the row gives the length of. Whether the file that plays has this
+// place is for SourceHub::startIn to say, once that file is known.
+qint64 placeOf(const MovieItem& item);
 qint64 playbackPositionTicks(double seconds);
 QString runtimeLabel(qint64 ticks);
 QVariantMap formatMediaInfo(const MovieItem& item, const QString& preferredAudioLanguage);

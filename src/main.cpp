@@ -1492,6 +1492,8 @@ int main(int argc, char **argv)
         [&downloads, &providers](Qt::ApplicationState state) {
             if (state == Qt::ApplicationActive && !providers.offline())
                 downloads.retryWaiting();
+            else if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
+                downloads.flush();
         });
 #ifdef Q_OS_MACOS
     constexpr bool monitorsDataCost = true;

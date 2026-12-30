@@ -35,6 +35,9 @@ inline constexpr QLatin1StringView ProviderAccountsKey("providers/accounts/2");
 // The plays a source has yet to hear of, by account ID.
 inline constexpr QLatin1StringView PlayOutboxKey("playback/outbox/1");
 
+// Explicit file and edition choices by local account, then scoped item or series.
+inline constexpr QLatin1StringView VersionChoicesKey("playback/versionChoices/1");
+
 // The playback settings that differ for one account, by account ID.
 inline constexpr QLatin1StringView ServerOverridesKey("playback/serverOverrides-v2");
 

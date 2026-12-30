@@ -857,6 +857,7 @@ qt_add_qml_module(spool
         qml/shell/MiniPlayerBar.qml
         qml/shell/HdrUiLayer.qml
         qml/shell/KeyRouter.qml
+        qml/shell/LiveTvKeys.js
         qml/shell/BusyOverlay.qml
         qml/shell/DiagnosticsOverlay.qml
         qml/shell/DiagnosticsExportDialog.qml

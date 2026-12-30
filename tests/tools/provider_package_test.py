@@ -110,6 +110,10 @@ class ValidateTest(unittest.TestCase):
                 with self.subTest(name=name, path=path):
                     source = f"/* a\nnote */ const url = `one\ntwo`;\nconst seen = new {name}();\n"
                     self.rejects(files(**{path: source.encode()}), f"{path}:4: {name}")
+        for start in ("function* steps", "export function *steps", "const steps = function*"):
+            with self.subTest(start=start):
+                self.rejects(files(**{"logic/provider.mjs": f"// steps\n{start}() {{ yield 1; }}\n".encode()}),
+                             "logic/provider.mjs:2: function")
         self.rejects(files(**{"ui/Login.qml": b"import QtQuick\nItem {\n    WorkerScript { source: 'w.mjs' }\n}\n"}),
                      "ui/Login.qml:3: WorkerScript")
 
@@ -119,7 +123,8 @@ class ValidateTest(unittest.TestCase):
                        'const title = "WeakMap";', "const help = 'call new WeakMap()';", "log('it\\'s new WeakSet()');",
                        "const help = `\n\\`new WeakMap()\n`;", "const glob = '/*'; const quote = /`/;",
                        "const seen = new MyWeakSet(), WeakSets = new Set();", "const kind = typeof WeakRef;",
-                       '// WorkerScript { source: "old.js" }'):
+                       '// WorkerScript { source: "old.js" }', "// a function* crashes Qt", "const help = 'function* () {}';",
+                       "/** @type {function(*): void} */"):
             for path in ("logic/helper.js", "ui/Login.qml"):
                 with self.subTest(source=source, path=path):
                     tool.validate(files(**{path: source.encode()}))

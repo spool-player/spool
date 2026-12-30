@@ -467,7 +467,7 @@ void testLockedRemoval(const QString& path)
             "a viewer whose ID starts alike is not shown the removed viewer's titles");
         session.home.refresh(QCoro::waitFor(session.hub.fetchLibraries()));
         // Earlier builds saved Home under the short IDs, which cannot say whose it is.
-        database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), 18,
+        database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), HomeModelController::kHomePayloadSchemaVersion,
             payload(library(SourceHub::scoped(stays, "lib")), movie(SourceHub::scoped(stays, "unknown"))));
         database.flush();
         require(saved().size() == 3, "all three wait for the next start");
@@ -514,9 +514,11 @@ void testCacheAndFailures()
     LibraryListModel libraries;
     HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
     const auto shelf = library(QStringLiteral("lib"));
-    const auto warm = movie(QStringLiteral("warm"));
+    auto warm = movie(QStringLiteral("warm"));
+    warm.versionCount = 2;
     require(!home.applyCachedPayload({}), "empty cache is ignored");
     require(home.applyCachedPayload(payload(shelf, warm)), "cached playback and latest shelves hydrate");
+    require(home.resumeItems()->get(0).versionCount == 2, "a cached Home row still advertises multiple files");
     auto *retained = rowModel(home.latestLibraryRows().front());
     catalog.failResume = catalog.failLatest = true;
     catalog.next = { movie(QStringLiteral("fresh-next")) };
@@ -672,6 +674,17 @@ void testPlaybackReconciliation()
     for (const auto type : { "Audio", "Trailer", "MusicVideo" })
         home.upsertResumeItem(movie("skip", type), 90 * 10'000'000LL);
     require(home.resumeItems()->count() == 0, "songs and promotional clips never create local Continue Watching rows");
+    auto song = movie("song", "Audio");
+    song.resumeTicks = 90 * 10'000'000LL;
+    home.applyCachedPayload({ { "resumeItems", QJsonArray { metaToJson(song) } } });
+    require(!home.resumeItems()->count(), "an old saved song position stays out of Continue Watching");
+    auto podcast = song;
+    podcast.id = "podcast";
+    podcast.runtimeTicks = 3 * 3600 * 10'000'000LL;
+    home.applyCachedPayload({ { "resumeItems", QJsonArray { metaToJson(song), metaToJson(podcast) } } });
+    require(home.resumeItems()->count() == 1 && home.resumeItems()->get(0).id == "podcast",
+        "a long podcast stays in Continue Watching");
+    home.reset();
     auto completed = movie("episode-1", "Episode");
     completed.seriesId = QStringLiteral("series");
     auto successor = completed;

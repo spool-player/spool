@@ -76,6 +76,9 @@ class AppController final : public QObject {
     Q_PROPERTY(bool playbackTransition MEMBER m_playbackTransition NOTIFY playbackTransitionChanged)
     Q_PROPERTY(QString playbackRetryMessage READ playbackRetryMessage NOTIFY playbackRetryMessageChanged)
     Q_PROPERTY(bool playbackRetrying READ playbackRetrying NOTIFY playbackRetryingChanged)
+    Q_PROPERTY(bool reconnectingLive READ reconnectingLive NOTIFY playbackRetryingChanged)
+    // The player keeps the screen for a channel stepped to while reconnecting.
+    Q_PROPERTY(bool changingChannel READ changingChannel NOTIFY changingChannelChanged)
     Q_PROPERTY(bool hasOneShotFiles READ hasOneShotFiles NOTIFY localFilesChanged)
     Q_PROPERTY(QString busyText MEMBER m_busyText NOTIFY busyChanged)
     Q_PROPERTY(QString errorText MEMBER m_errorText NOTIFY errorTextChanged)
@@ -239,6 +242,14 @@ public:
     {
         return m_playbackRetrying;
     }
+    bool reconnectingLive() const
+    {
+        return m_activePlaybackLive && m_playbackRetrying;
+    }
+    bool changingChannel() const
+    {
+        return m_changingChannel;
+    }
     Q_INVOKABLE void stepLocalPlaybackQueue(int direction);
     Q_INVOKABLE void playQueueNext();
     Q_INVOKABLE void playQueuePrevious();
@@ -339,6 +350,9 @@ public:
         return m_activePlaybackItem.id;
     }
     QStringList playbackAlternates() const;
+    Q_INVOKABLE QVariantList versionRows(const QString& itemId, bool playing) const;
+    Q_INVOKABLE void selectVersion(const QString& itemId, const QString& file, bool playing, bool fromStart);
+    Q_INVOKABLE QVariantMap versionInfo(const QString& language) const;
     QVariantMap bufferingPrompt() const
     {
         return m_bufferingPrompt;
@@ -370,6 +384,7 @@ signals:
     void busyChanged();
     void expandPlayerRequested();
     void playbackTransitionChanged();
+    void changingChannelChanged();
     void playbackStartingChanged();
     void playbackRetryMessageChanged();
     void playbackRetryingChanged();
@@ -430,6 +445,9 @@ private:
     void beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
     void refreshBrowse();
     // Lets the playing live channel go and waits for its stream to close.
+    // `error` is why the open before this one failed.
+    void reconnectPlayback(
+        MovieItem item, bool paused, std::optional<bool> mute, bool immediate, const std::exception_ptr& error = {});
     QCoro::Task<void> releaseLiveStream();
     enum class PlayStart {
         Fresh, // a title, with the tracks its series remembers
@@ -441,7 +459,8 @@ private:
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         PlayStart start = PlayStart::Fresh, std::optional<bool> initialMute = {},
         std::optional<SeriesTrackPreferences> carriedTracks = {}, bool resumeQueueItem = false,
-        bool autoAdvance = false, std::optional<qint64> switchingFromRuntime = {});
+        bool autoAdvance = false, std::optional<qint64> switchingFromRuntime = {}, QList<int> remainingVersions = {});
+    void noteDetails(const QString& itemId, const MovieItem& details);
     QCoro::Task<SeriesTrackPreferences> rememberedTracks(SeriesTrackScope scope);
     void restartForTracks();
     void playsOn();
@@ -500,15 +519,17 @@ private:
         QString track;
     };
     ListPages listPages(MovieGridModel *model) const;
-    void playList(const std::vector<MovieItem>& items, int start, bool shuffled, ListPages pages);
-    QCoro::Task<void> loadListPages(
-        ListPages pages, RequestGeneration::Token generation, std::vector<MovieItem> batch, int start, bool shuffled);
+    // Without `shuffled` the list that plays stays as it is, and another starts in order.
+    void playList(const std::vector<MovieItem>& items, int start, std::optional<bool> shuffled, ListPages pages);
+    QCoro::Task<void> loadListPages(ListPages pages, RequestGeneration::Token generation, std::vector<MovieItem> batch,
+        int start, std::optional<bool> shuffled);
     void cancelListPages();
     void takeListStep();
     void appendShuffledPages();
     void playEpisodeWithContext(const MovieItem& episode, int direction);
     void playQueuedItem(const MovieItem& item);
-    bool playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool shuffled = false);
+    bool playQueuedItems(
+        const std::vector<MovieItem>& items, int startIndex, std::optional<bool> shuffled = false, bool more = false);
     void startQueuedPlayback();
     void playQueueCurrent();
     // The queue's current item, resuming where it was asked to.
@@ -541,6 +562,7 @@ private:
     bool inGroup() const;
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
+    void keepScreenForChannel();
     bool restorePreviousQuality();
     void advanceBeyondQueue();
     // Whether the end of the playing item may move the queue on, and whether
@@ -550,7 +572,13 @@ private:
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
     // Into the group's queue while in a group, otherwise the local one.
-    bool enqueueItems(const std::vector<MovieItem>& items, bool next);
+    // `load` gets how many rows it need not go beyond.
+    void queueList(const QString& id, const QString& title, bool next,
+        const std::function<QCoro::Task<std::vector<MovieItem>>(int)>& load);
+    void queueContainer(const MovieItem& item, bool next);
+    int queueRoom() const;
+    // How many rows were taken, from the front.
+    int enqueueItems(std::vector<MovieItem> items, bool next);
     // A uniformly random playable row, or -1 when there is none.
     static int randomPlayableIndex(const std::vector<MovieItem>& items);
     void playAdjacentEpisode(int direction, bool local, PlayAttempt::Asker asker);
@@ -630,7 +658,10 @@ private:
     // before playing for long enough to count as recovered.
     bool m_activePlaybackLive = false;
     int m_liveReconnects = 0;
+    // A step replaces what was on its way without giving the screen back.
+    bool m_channelTakesOver = false;
     QString m_activeMediaSourceId;
+    QList<int> m_remainingVersions;
     qint64 m_activeSourceBitrate = 0;
     int m_activeSourceHeight = 0;
     int m_activeSourceWidth = 0;
@@ -673,6 +704,8 @@ private:
     QString m_playProblemItem; // the one the dialog shows
     bool m_busy = false;
     bool m_playbackTransition = false;
+    // Part of the transition, and over with it.
+    bool m_changingChannel = false;
     bool m_playerMinimized = false;
     QString m_playbackRetryMessage;
     bool m_playbackRetrying = false;
@@ -719,6 +752,8 @@ private:
     };
     std::optional<PendingListStep> m_listStep;
     std::vector<MovieItem> m_shuffledPages;
+    // Lists still loading for the queue, by ID and place.
+    QSet<QString> m_queueingLists;
     RequestGeneration m_playbackLoadGeneration;
     RequestGeneration::Token m_seekGeneration = 0;
     // Accounts with a request out whose failure gets, or no longer needs, an

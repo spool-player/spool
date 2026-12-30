@@ -19,6 +19,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace Spool {
 
@@ -44,7 +45,8 @@ public:
     void recordPlaybackStopped(const MovieItem& item, const QString& itemId, qint64 positionTicks, bool watched,
         const MovieItem& successor, quint64 reportId);
     // The reporter invokes this after draining the ending session's reports.
-    void persistPlaybackWatched(const QString& itemId, quint64 reportId, qint64 deviceAtMs = 0);
+    void persistPlaybackWatched(
+        const QString& itemId, quint64 reportId, qint64 deviceAtMs = 0, bool startReported = false);
 
     // What becomes of an account's writes and of what is kept for its items.
     //
@@ -143,6 +145,7 @@ private:
     struct ItemWrites {
         QString account;
         QQueue<PendingWrite> requests;
+        std::optional<bool> confirmedChannelFavorite;
         RequestGeneration playbackRevision;
         quint64 attempt = 0;
     };
@@ -179,6 +182,7 @@ private:
         // write waits for them.
         bool resolving = false;
         bool persistRequested = false;
+        bool startReported = false;
         qint64 deviceAtMs = 0;
     };
     // Pending operations only, not an item-state cache. An explicit mutation

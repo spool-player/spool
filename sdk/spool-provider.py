@@ -46,9 +46,11 @@ NATIVE_MAGIC = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\
 ID = re.compile(r"[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+")
 CAPABILITY = re.compile(r"[a-z][A-Za-z0-9]{0,47}")
 VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
-# Providers run without weak collections (they crash Qt's engine), and a page's WorkerScript would bring them back.
+# Providers run without weak collections and generators (they crash Qt's engine), and a page's WorkerScript would bring
+# them back.
 # This only helps their authors: it names plain uses and rather misses one than objects to a comment or a string.
 UNAVAILABLE = re.compile(r"""^[^'"`/*\n]*\bnew\s+(WeakSet|WeakMap|WeakRef|FinalizationRegistry)\s*[(;]"""
+                         r"""|^[^'"`/*\n]*\b(function\s*\*)"""
                          r"|^[ \t]*(WorkerScript)\s*\{", re.MULTILINE)
 COMMENT_OR_TEMPLATE = re.compile(r"/\*.*?(?:\*/|\Z)|`(?:[^`\\]|\\.?)*(?:`|\Z)", re.DOTALL)
 

@@ -3,7 +3,9 @@
 #include "TestWait.h"
 #include "app/AppController.h"
 #include "app/LiveTvController.h"
+#include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
+#include "common/UserErrorFormatter.h"
 #include "platform/NativeAppWindow.h"
 #include "player/PlayerController.h"
 #include "provider/ProviderRegistry.h"
@@ -29,6 +31,15 @@ struct LiveTvAppTestAccess {
         player.m_sessionActive = true;
         player.m_session.itemId = channel.id;
         player.m_session.live = true;
+    }
+    static void ended(
+        AppController& app, PlayerController& player, const MovieItem& channel, const PlaybackSession& session)
+    {
+        playing(app, player, channel);
+        player.m_session = session;
+        player.m_reporter.hold(session);
+        player.stopProgressReporting(false, false);
+        emit player.playbackInterrupted(channel.id, 0, true, std::nullopt, false);
     }
     static void dropped(AppController& app, PlayerController& player, const MovieItem& channel)
     {
@@ -72,6 +83,7 @@ public:
         QJsonObject manifest = QJsonDocument::fromJson(package.files.value(QStringLiteral("manifest.json"))).object();
         QJsonArray capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
         capabilities.append(QStringLiteral("liveTv"));
+        capabilities.append(QStringLiteral("userState"));
         manifest.insert(QStringLiteral("capabilities"), capabilities);
         package.files.insert(QStringLiteral("manifest.json"), QJsonDocument(manifest).toJson());
         package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
@@ -79,6 +91,9 @@ public:
 export function createSource(configuration, host) {
     const now = Date.now();
     let resolves = 0;
+    let timeout = false;
+    let refusal = 'tuner_unavailable';
+    let channelsFail = false;
     let sessions = 0;
     const log = [];
     const streams = new Map();
@@ -87,7 +102,7 @@ export function createSource(configuration, host) {
     const nextSheet = new Promise(function(resolve) { nextAsked = resolve; });
     const items = {
         one: {id: 'one', title: 'One', type: 'TvChannel', channelNumber: '1'},
-        two: {id: 'two', title: 'Two', type: 'TvChannel', channelNumber: '12'},
+        two: {id: 'two', title: 'Two', type: 'TvChannel', channelNumber: '12', favorite: true},
         three: {id: 'three', title: 'Three', type: 'TvChannel', channelNumber: '3'},
         slow: {id: 'slow', title: 'Slow', type: 'TvChannel', channelNumber: '4'},
         movie: {id: 'movie', title: 'Movie', type: 'Movie', runtimeTicks: '600000000'},
@@ -97,7 +112,7 @@ export function createSource(configuration, host) {
             startMs: now + 3600000, endMs: now + 7200000}
     };
     return {
-        describe() { return {capabilities: {liveTv: configuration.live === true, reporting: true}}; },
+        describe() { return {capabilities: {liveTv: configuration.live === true, userState: configuration.live === true, reporting: true}}; },
         details(args) {
             const answer = {item: items[args.itemId]};
             // The closed sheet's answer comes only once the next sheet is asked for.
@@ -107,26 +122,45 @@ export function createSource(configuration, host) {
                 nextAsked();
             return answer;
         },
-        channels() { return {items: [items.one, items.two], exhausted: true, total: 2}; },
+        favorite() { return host.delay(100).then(() => { throw new Error('refused'); }); },
+        channels() {
+            if (channelsFail)
+                throw new Error('http_503');
+            return {items: [items.one, items.two], exhausted: true, total: 2};
+        },
         guideRange() { return {startMs: now - 3600000, endMs: now + 86400000}; },
         resolve(args, host) {
             ++resolves;
             log.push('open ' + args.itemId + (streams.size ? ' while a stream is open' : ''));
             if (items[args.itemId].type !== 'TvChannel')
                 throw new Error('playback_unavailable');
+            if (timeout) {
+                timeout = false;
+                throw new Error('operation_timeout');
+            }
+            if (refusal === 'one_stream_only')
+                return {unavailable: {code: refusal, severity: 'error', summary: 'One stream at a time.'}};
             if (!(args.itemId in opening))
-                throw new Error('tuner_unavailable');
+                throw new Error(refusal);
             return host.delay(opening[args.itemId]).then(function() {
                 const playSessionId = 'live-' + (++sessions);
                 streams.set(playSessionId, args.itemId);
                 return {url: 'https://live.invalid/' + args.itemId, live: true, playSessionId: playSessionId};
             });
         },
-        report(args) {
-            if (args.event === 'stop' && streams.delete(args.playSessionId))
-                log.push('close ' + args.itemId);
-            return {};
+        report(args, host) {
+            if (args.event !== 'stop')
+                return {};
+            return host.delay(700).then(function() {
+                if (streams.delete(args.playSessionId))
+                    log.push('close ' + args.itemId);
+                return {};
+            });
         },
+        refuse(args) { refusal = args.code; return {}; },
+        failChannels(args) { channelsFail = args.fail; return {}; },
+        timeoutOnce() { timeout = true; return {}; },
+        hold() { streams.set("held", "one"); return {}; },
         stats() { return {resolves: resolves, log: log, streams: streams.size}; }
     };
 }
@@ -242,21 +276,157 @@ void slowOpensAreNotCutOff(Fixture& f)
     waitUntil([&] { return !f.app->property("busy").toBool(); }, "the next channel's own failure ends");
 }
 
+void rejoinWaitsForStop(Fixture& f)
+{
+    const MovieItem one = f.item(f.live, "one");
+    QCoro::waitFor(f.hub->call(f.live, QStringLiteral("hold")));
+    PlaybackSession session;
+    session.itemId = one.id;
+    session.itemType = one.itemType;
+    session.live = true;
+    session.playSessionId = QStringLiteral("held");
+    const qsizetype from = f.log().size();
+    Access::ended(*f.app, *f.player, one, session);
+    waitUntil([&] { return f.log(from).size() >= 2; }, "the stop and the rejoin both arrive");
+    require(f.log(from) == QStringList { "close one", "open one" }, "rejoin waits for the old tuner");
+    f.app->stopPlayback();
+}
+
 // A dropped channel is rejoined after a pause, unless Stop or Back came in
 // the meantime: then nothing tunes, and no tuner is taken, after the user left.
 void reconnectHonoursStop(Fixture& f)
 {
     const MovieItem channel = f.item(f.live, "one");
     const int before = f.resolves();
+    QCoro::waitFor(f.hub->call(f.live, QStringLiteral("timeoutOnce")));
     Access::dropped(*f.app, *f.player, channel);
-    require(f.app->property("busy").toBool(), "the dropped channel says it is reconnecting");
+    require(f.app->property("busy").toBool() && f.app->reconnectingLive()
+            && f.app->property("busyText").toString() == AppController::tr("Reconnecting…"),
+        "the dropped channel says it is reconnecting");
     waitUntil([&] { return f.resolves() == before + 1; }, "a dropped channel is tuned again after a pause");
     waitUntil([&] { return !f.app->property("busy").toBool(); }, "the failed reconnect ends");
 
+    require(f.resolves() == before + 2, "an open nobody answered may hold a tuner, so only one more follows it");
     Access::dropped(*f.app, *f.player, channel);
     f.player->stopWithReason(QStringLiteral("user"));
     turn(3000);
-    require(f.resolves() == before + 1, "after Stop, the pending reconnect gives up");
+    require(f.resolves() == before + 2, "after Stop, the pending reconnect gives up");
+
+    f.app->liveTv()->notePlaying(channel);
+    Access::dropped(*f.app, *f.player, channel);
+    f.remote("channelUp");
+    require(!f.app->reconnectingLive(), "a step cancels the rejoin immediately");
+    waitUntil([&] { return f.resolves() == before + 3; }, "the next channel is tried");
+    require(f.log().last() == "open two", "only the new channel opens after the step");
+    waitUntil([&] { return !f.app->property("busy").toBool(); }, "a manual tune still fails at once");
+}
+
+// A refusal that says why is not asked for again. One that does not is, and
+// the last answer is what the viewer reads.
+void refusedRejoinsSayWhy(Fixture& f)
+{
+    const MovieItem channel = f.item(f.live, "one");
+    f.app->liveTv()->cancelPending();
+    const auto rejoin = [&](const char *code) {
+        QCoro::waitFor(
+            f.hub->call(f.live, QStringLiteral("refuse"), { { QStringLiteral("code"), QLatin1String(code) } }));
+        const int before = f.resolves();
+        Access::dropped(*f.app, *f.player, channel);
+        waitUntil([&] { return !f.app->property("busy").toBool(); }, "the reconnect ends");
+        return std::pair(f.resolves() - before, f.app->playbackRetryMessage());
+    };
+    for (const char *code : { "http_403", "http_401", "item_not_found", "one_stream_only" }) {
+        const auto [opens, message] = rejoin(code);
+        require(opens == 1, "a clear refusal after a drop is not asked for again");
+        const QString reason = code == QLatin1String("one_stream_only")
+            ? QStringLiteral("One stream at a time.")
+            : UserErrorFormatter::format(QLatin1String(code), UserErrorFormatter::Context::Playback);
+        require(message == reason, "and is explained as it is after a press");
+    }
+    const auto [opens, message] = rejoin("tuner_unavailable");
+    require(opens == 3 && message.contains(QStringLiteral("tuners")), "a busy tuner is tried three times and named");
+}
+
+// Presses while a channel reconnects all count, and the player keeps the
+// screen until the channel they lead to plays or fails.
+void stepsWhileReconnecting(Fixture& f)
+{
+    LiveTvController *live = f.app->liveTv();
+    live->refresh();
+    waitUntil([&] { return !live->loading() && live->channels()->count() == 2; }, "the lineup loads");
+    const MovieItem one = live->channels()->movieAt(0);
+    const QString two = live->channels()->movieAt(1).id;
+    const auto held
+        = [&] { return f.app->property("playbackTransition").toBool() && f.app->property("changingChannel").toBool(); };
+    const auto drop = [&] {
+        live->cancelPending();
+        live->notePlaying(one);
+        Access::dropped(*f.app, *f.player, one);
+    };
+    drop();
+    int released = 0;
+    const auto listening
+        = QObject::connect(f.app.get(), &AppController::playbackTransitionChanged, [&] { ++released; });
+    f.remote("channelUp");
+    require(held() && !f.app->reconnectingLive() && live->targetChannel().id == two,
+        "a press while reconnecting steps on and keeps the player on screen");
+    f.remote("channelUp");
+    require(held() && live->targetChannel().id == one.id, "and so does the next one");
+    f.remote("channelUp");
+    const qsizetype from = f.log().size();
+    waitUntil([&] { return !f.log(from).isEmpty(); }, "the channel stepped to opens");
+    require(f.log(from) == QStringList { "open two" }, "only the channel settled on opens");
+    waitUntil([&] { return !f.app->property("busy").toBool(); }, "its refusal ends");
+    require(!held() && released == 1, "the player keeps the screen until then, without a gap");
+    QObject::disconnect(listening);
+
+    drop();
+    f.remote("channelUp");
+    const int before = f.resolves();
+    require(f.app->cancelPendingPlayback() && !held() && !live->stepping(), "Back ends a step that is still gathering");
+    turn(LiveTvController::kZapSettleMs + 300);
+    require(f.resolves() == before, "which then opens nothing");
+
+    drop();
+    f.remote("channelUp");
+    f.app->playItemId(f.hub->scoped(f.live, QStringLiteral("movie")));
+    require(!held(), "a film chosen instead is no channel change");
+    waitUntil([&] { return !f.app->property("busy").toBool(); }, "the film's own failure ends");
+}
+
+// A channel key whose list cannot be loaded says so over the player.
+void channelKeysExplainAMissingLineup(Fixture& f)
+{
+    LiveTvController *live = f.app->liveTv();
+    const MovieItem one = f.item(f.live, "one");
+    const auto fail = [&](bool fails) {
+        QCoro::waitFor(f.hub->call(f.live, QStringLiteral("failChannels"), { { QStringLiteral("fail"), fails } }));
+    };
+    fail(true);
+    QStringList toasts;
+    const auto listening = QObject::connect(
+        f.app.get(), &AppController::toastMessage, [&](const QString& message, bool) { toasts.append(message); });
+    const auto settled = [&] { return !live->loading(); };
+    live->setAccountId({});
+    live->notePlaying(one);
+    waitUntil(settled, "the first reading fails");
+    require(toasts.isEmpty() && live->loadFailed(), "a list nobody asked for fails quietly");
+    Access::playing(*f.app, *f.player, one);
+    f.remote("channelUp");
+    waitUntil(settled, "the list fails for the key");
+    require(toasts.size() == 1, "a channel key says that the list could not be loaded");
+    live->enterDigit(1);
+    waitUntil([&] { return settled() && live->pendingNumber().isEmpty(); }, "the list fails for the number");
+    require(toasts.size() == 2, "and so does a number");
+    Access::dropped(*f.app, *f.player, one);
+    f.remote("channelUp");
+    waitUntil(settled, "the list fails while reconnecting");
+    waitUntil([&] { return !f.app->property("playbackTransition").toBool(); }, "the player gives the screen back");
+    QObject::disconnect(listening);
+    fail(false);
+    live->refresh();
+    waitUntil([&] { return settled() && live->channels()->count() == 2; }, "the lineup comes back");
+    f.app->stopPlayback();
 }
 
 // A server's channel up or down changes a channel that is playing and
@@ -331,12 +501,49 @@ void pressedChannelsExplainThemselves(Fixture& f)
     };
     require(problemOf([&] { live->playChannel(0); }) == one.id && toasts.isEmpty(),
         "a channel pressed in the lineup explains itself");
+    const auto summary = [&] {
+        return f.app->playProblem().value(QStringLiteral("issue")).toMap().value(QStringLiteral("summary")).toString();
+    };
+    require(summary().contains(QStringLiteral("tuners")), "a refused channel explains a busy tuner");
+    QCoro::waitFor(f.hub->call(f.live, QStringLiteral("timeoutOnce")));
     require(problemOf([&] { f.app->playFromModel(&row, 0); }) == row.movieAt(0).id && toasts.isEmpty(),
         "a programme on now explains itself, not its channel");
+    require(summary().contains(QStringLiteral("tuners")), "an unanswered On now start explains a busy tuner");
     Access::playing(*f.app, *f.player, one);
     require(problemOf([&] { live->channelUp(); }).isEmpty() && toasts.size() == 1, "zapping toasts once");
+    require(toasts.last().contains(QStringLiteral("tuners")), "a refused zap explains a busy tuner");
     QObject::disconnect(listening);
     QObject::disconnect(retries);
+}
+
+void channelMenuBeforeLineup(Fixture& f)
+{
+    auto *state = f.app->itemState();
+    MovieItem programme;
+    programme.channelId = f.hub->scoped(f.live, QStringLiteral("two"));
+    programme.tunable = true;
+    const auto channel = f.app->liveTv()->channelForProgramme(programme);
+    require(channel.id == programme.channelId && f.hub->userItemStateAvailable(channel.id)
+            && !f.hub->userItemStateAvailable(f.hub->scoped(f.library, QStringLiteral("movie"))),
+        "a channel menu checks its own source");
+    state->setMenuItem(QVariant::fromValue(channel));
+    waitUntil([&] { return state->menuItem().favorite; }, "On now finds a channel already marked on the server");
+    state->setMenuItem({});
+}
+
+void refusedChannelFavorite(Fixture& f)
+{
+    auto *live = f.app->liveTv();
+    live->refresh();
+    waitUntil([&] { return !live->loading() && live->channels()->count() == 2; }, "channels for favourites");
+    auto *state = f.app->itemState();
+    const auto channel = live->channels()->movieAt(0);
+    state->setMenuItem(QVariant::fromValue(channel));
+    state->setFavorite(channel.id, true);
+    require(live->channels()->movieAt(0).favorite, "the channel heart changes before the server answers");
+    waitUntil([&] { return !state->writesPending(); }, "the source refuses the channel heart");
+    require(!live->channels()->movieAt(0).favorite, "a refused channel heart goes back");
+    state->setMenuItem({});
 }
 
 void programmeDetails(Fixture& f)
@@ -366,12 +573,18 @@ SPOOL_TEST_MAIN("live-tv-app")
 #endif
     QGuiApplication application(argc, argv);
     Fixture fixture;
+    channelMenuBeforeLineup(fixture);
+    refusedChannelFavorite(fixture);
     programmeDetails(fixture);
     tuningFollowsTheItemsOwnAccount(fixture);
     movieMidOpenClosesTheChannel(fixture);
     slowOpensAreNotCutOff(fixture);
     stopDropsGatheringPresses(fixture);
+    rejoinWaitsForStop(fixture);
     reconnectHonoursStop(fixture);
+    refusedRejoinsSayWhy(fixture);
+    stepsWhileReconnecting(fixture);
+    channelKeysExplainAMissingLineup(fixture);
     remoteZapsOnlyLivePlayback(fixture);
     pressedChannelsExplainThemselves(fixture);
     std::cout << "live-tv-app: tuning by account, superseded opens, reconnect, remote zapping and Stop passed\n";

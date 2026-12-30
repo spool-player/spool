@@ -107,6 +107,68 @@ void LiveTvGuideModel::setChannels(QStringList channelIds)
     request();
 }
 
+void LiveTvGuideModel::appendChannels(QStringList channelIds)
+{
+    if (channelIds.isEmpty())
+        return;
+    const int first = rowCount();
+    beginInsertRows({}, first, first + static_cast<int>(channelIds.size()) - 1);
+    m_channels.append(std::move(channelIds));
+    endInsertRows();
+    emit countChanged();
+    // Only the old last block can now cover different channels.
+    if (first % kBlockChannels) {
+        for (const auto& key : m_blocks.keys()) {
+            if (key.block == first / kBlockChannels) {
+                cancel(key);
+                m_blocks.remove(key);
+                m_recent.remove(key);
+            }
+        }
+        request();
+    }
+}
+
+void LiveTvGuideModel::insertChannel(int row, const QString& channelId)
+{
+    if (row < 0 || row > rowCount())
+        return;
+    beginInsertRows({}, row, row);
+    m_channels.insert(row, channelId);
+    endInsertRows();
+    emit countChanged();
+    readAgainFrom(row);
+}
+
+void LiveTvGuideModel::removeChannel(int row)
+{
+    const int count = rowCount();
+    if (row < 0 || row >= count)
+        return;
+    beginRemoveRows({}, row, row);
+    m_channels.removeAt(row);
+    endRemoveRows();
+    emit countChanged();
+    m_lastRow = std::min(m_lastRow, count - 2);
+    // Within the last block no channel moves to another.
+    if (row / kBlockChannels < (count - 1) / kBlockChannels)
+        readAgainFrom(row);
+}
+
+// From this row on, a block may be asked about other channels than before.
+// What it has stays on screen until the new answer is there.
+void LiveTvGuideModel::readAgainFrom(int row)
+{
+    for (const auto& key : m_blocks.keys()) {
+        if (key.block < row / kBlockChannels)
+            continue;
+        cancel(key);
+        if (const auto kept = m_blocks.find(key); kept != m_blocks.end())
+            kept->age.invalidate();
+    }
+    request();
+}
+
 void LiveTvGuideModel::show(int firstRow, int lastRow, qint64 startMs, qint64 endMs)
 {
     firstRow = std::max(0, firstRow);
@@ -227,7 +289,8 @@ void LiveTvGuideModel::request()
                 const auto found = m_blocks.constFind(key);
                 if (found != m_blocks.cend()) {
                     touch(key);
-                    if (found->loading || (found->loaded && found->age.elapsed() < kBlockLifetimeMs))
+                    if (found->loading
+                        || (found->loaded && found->age.isValid() && found->age.elapsed() < kBlockLifetimeMs))
                         continue;
                     if (found->retryMs > 0 && found->failedAt.elapsed() < found->retryMs) {
                         const qint64 wait = found->retryMs - found->failedAt.elapsed();

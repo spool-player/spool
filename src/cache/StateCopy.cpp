@@ -207,7 +207,8 @@ bool StateCopy::save(const QSqlDatabase& database, Save mode)
     if (!live.contains(rows[SyncAccount].toString()))
         rows.remove(SyncAccount);
     // A play queued before removal can reach SQLite after the removal commits but before cleanup runs.
-    for (const QString& key : { QString(PlayOutboxKey), QString(ServerOverridesKey), u"settingsSync/overrides"_s }) {
+    for (const QString& key : { QString(PlayOutboxKey), QString(ServerOverridesKey), QString(VersionChoicesKey),
+             u"settingsSync/overrides"_s }) {
         if (!rows.contains(key))
             continue;
         auto grouped = object(rows[key].toString());

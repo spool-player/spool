@@ -518,7 +518,8 @@ bool MpvOptionProfile::needsVideoSurface(const PlaybackSession& session)
 {
     // An audio item's embedded cover may be reported as a video stream.
     // Artwork belongs to the now-playing UI, not a native video output.
-    if (session.itemType.compare(QStringLiteral("Audio"), Qt::CaseInsensitive) == 0)
+    if (session.itemType.compare(QStringLiteral("Audio"), Qt::CaseInsensitive) == 0
+        || session.itemType.compare(QStringLiteral("AudioBook"), Qt::CaseInsensitive) == 0)
         return false;
     bool hasAudio = false;
     for (const MediaStreamInfo& stream : session.mediaStreams) {
