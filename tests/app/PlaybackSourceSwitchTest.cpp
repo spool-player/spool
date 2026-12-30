@@ -1541,6 +1541,7 @@ public:
         m_ended = m_latest;
         refused = 0;
     }
+    bool gone = false;
     int refused = 0;
 
 private:
@@ -1552,7 +1553,7 @@ private:
         constexpr double kSeconds = kFrames * 1024 / 7350.0;
         const int conversion = path.mid(1).split('.').first().split('/').first().toInt();
         m_latest = std::max(m_latest, conversion);
-        if (conversion <= m_ended) {
+        if (gone || conversion <= m_ended) {
             ++refused;
             return {};
         }
@@ -1612,7 +1613,10 @@ void conversionsThatEnded(Fixture& f)
     const auto listener
         = QObject::connect(f.player.get(), &PlayerController::playbackStopped, f.player.get(), [&stops] { ++stops; });
     for (const bool givesWay : { true, false }) {
-        for (const double target : { 30.0, 80.0 }) {
+        for (const QString action : { "play", "seek", "seek-play", "play-seek", "twice" }) {
+            if (!givesWay && action != "play" && action != "seek")
+                continue;
+            const double target = action == "play" ? 30 : 80;
             Converted c(f);
             c.answer(streams);
             f.app->playItemIdFrom(c.episode, 300'000'000, 1'000'000'000);
@@ -1634,18 +1638,32 @@ void conversionsThatEnded(Fixture& f)
             server.end();
             stops = 0;
             c.catchUp();
-            if (target > 30)
-                f.player->seek(target);
-            else
-                f.player->setPaused(false);
-            c.asked(1, "the film goes on in a new conversion");
+            if (action == "play" || action == "seek") {
+                if (action == "play")
+                    f.player->setPaused(false);
+                else
+                    f.player->seek(target);
+                c.asked(1, "the film goes on in a new conversion");
+            } else {
+                c.hold(true);
+                if (action == "play-seek")
+                    f.player->setPaused(false);
+                else
+                    f.player->keepInStep(action == "twice" ? 60 : target);
+                c.asked(1, "the replacement is being prepared");
+                if (action == "seek-play")
+                    f.player->setPaused(false);
+                else
+                    f.player->keepInStep(target);
+                c.hold(false);
+            }
             c.settles("which opens");
             waitUntil([&] { return count("start", before) > 0; }, "and is reported");
             const auto place = f.resolves(f.first).constLast().toMap().value("positionTicks").toLongLong() / 1e7;
             if (std::abs(place - target) > 12 || place < target - 1)
                 std::cerr << "asked for " << place << " instead of " << target << "\n";
             require(place >= target - 1 && place < target + 12, "from the place the viewer wants");
-            require(f.player->paused() == (target > 30), "playing or paused, as before");
+            require(f.player->paused() == (action == "seek" || action == "twice"), "playing or paused, as before");
             require(count("start", before) == 1 && count("start", before, "restart") == 1
                     && count("stop", before) == count("stop", before, "restart"),
                 "as the same play, which is not counted again");
@@ -1655,6 +1673,25 @@ void conversionsThatEnded(Fixture& f)
             require(server.refused <= (givesWay ? 0 : 3), "without going through the pieces that are gone");
             require(stops == 1, "the film ended once, for the new stream");
         }
+    }
+    {
+        Converted c(f);
+        c.answer(streams);
+        f.app->playItemIdFrom(c.episode, 300'000'000, 1'000'000'000);
+        c.settles("the last working conversion opens");
+        const auto before = reports().size();
+        f.player->setPaused(true);
+        waitUntil([&] { return f.player->paused() && count("progress", before) && !f.hub->inFlightRequests(); },
+            "the conversion pauses");
+        server.gone = true;
+        c.catchUp();
+        f.player->seek(80);
+        c.asked(1, "a missing piece prompts a new conversion");
+        waitUntil([&] { return !f.player->sessionActive() && !f.app->property("busy").toBool(); },
+            "a missing replacement ends the play");
+        require(!f.player->errorText().isEmpty() || !c.said.isEmpty(), "the viewer hears why playback ended");
+        c.noMoreRequests("a missing replacement is not negotiated again");
+        server.gone = false;
     }
     // Nothing is left to go back to when the server has no new one.
     Converted c(f);

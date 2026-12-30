@@ -633,6 +633,7 @@ private:
     bool m_liveStreamReleased = false;
     // The server ended the conversion this stream came from.
     bool m_conversionEnded = false;
+    bool m_replacingConversion = false;
     bool m_pausedSinceOpen = false;
     quint64 m_liveStopReport = 0;
     bool m_localEntryStarted = false;

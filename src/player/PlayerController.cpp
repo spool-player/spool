@@ -2153,7 +2153,7 @@ void PlayerController::playSession(
     const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, bool restart, bool parkedSeek)
 {
     const quint64 generation = ++m_playGeneration;
-    m_liveStreamReleased = m_conversionEnded = false;
+    m_liveStreamReleased = m_conversionEnded = m_replacingConversion = false;
     m_usingSystemProxy = false;
     // Run any PAC script alongside core and surface preparation.
     if (isHttpUrl(session.url) && !usesUserMpvConfig())
@@ -3125,8 +3125,10 @@ void PlayerController::setPaused(bool paused)
     if (m_conversionEnded) {
         // The old stream stays still. The new one takes this over.
         m_pauseCommandState = QStringLiteral("queued");
-        if (wasPaused && !paused)
+        if (wasPaused && !paused && !m_replacingConversion) {
+            m_replacingConversion = true;
             emit playbackSeekOutsideStream(m_session.itemId, resumeTicks());
+        }
         return;
     }
     if (m_mpvLifecycle.handle()) {
@@ -3158,6 +3160,7 @@ void PlayerController::noteConversionEnded()
     qInfo() << "player: the server ended the conversion";
     if (pauseRequested() && !m_seeking)
         return;
+    m_replacingConversion = true;
     const qint64 positionTicks = resumeTicks();
     mpvCommand({ QByteArrayLiteral("stop") });
     emit playbackSeekOutsideStream(m_session.itemId, positionTicks);
@@ -4900,7 +4903,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     m_networkTimer.stop();
     m_streamingMemoryTimer.stop();
     m_streamStall.reset();
-    m_liveStreamReleased = m_conversionEnded = false;
+    m_liveStreamReleased = m_conversionEnded = m_replacingConversion = false;
 
     const auto session = m_session;
     const auto generation = m_playGeneration;
@@ -5077,6 +5080,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     if (m_conversionEnded || !m_timeline.containsPosition(clampedTarget)) {
         m_segmentTracker.noteSeek(seekFrom, clampedTarget);
         m_segmentSeekFrom.reset();
+        m_replacingConversion = m_conversionEnded;
         emit playbackSeekOutsideStream(m_session.itemId, playbackPositionTicks(clampedTarget));
         return true;
     }
