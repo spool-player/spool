@@ -393,15 +393,23 @@ namespace {
             || QHostAddress(host).isLoopback();
     }
 
-    QUrl grantOrigin(const QUrl& url)
+    QUrl checkedOrigin(const QUrl& url)
     {
         if (!url.isValid() || url.isRelative() || url.host().isEmpty() || !url.userInfo().isEmpty()
             || url.authority().contains(QLatin1Char('@')) || url.host().contains(QLatin1Char('*')) || url.port() == 0
             || (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https")))
-            throw std::runtime_error("origin_denied");
+            return {};
         QUrl origin = originOf(url);
         if (origin.port() == (origin.scheme() == QStringLiteral("https") ? 443 : 80))
             origin.setPort(-1);
+        return origin;
+    }
+
+    QUrl grantOrigin(const QUrl& url)
+    {
+        const auto origin = checkedOrigin(url);
+        if (origin.isEmpty())
+            throw std::runtime_error("origin_denied");
         return origin;
     }
 
@@ -2934,12 +2942,9 @@ bool ProviderRegistry::accountOriginAllowed(const QString& accountId, const QUrl
     const auto running = m_running.constFind(accountId);
     if (running == m_running.cend() || running->draft || !running->provider)
         return false;
-    QUrl candidate;
-    try {
-        candidate = grantOrigin(url);
-    } catch (const std::exception&) {
+    const auto candidate = checkedOrigin(url);
+    if (candidate.isEmpty())
         return false;
-    }
     for (const QUrl& approved : running->origins) {
         if (approved.toString() == QStringLiteral("*"))
             continue;
@@ -2948,12 +2953,8 @@ bool ProviderRegistry::accountOriginAllowed(const QString& accountId, const QUrl
                 return true;
             continue;
         }
-        try {
-            if (candidate == grantOrigin(approved))
-                return true;
-        } catch (const std::exception&) {
-            // Wildcard/malformed legacy grants never authorize a remote preview.
-        }
+        if (candidate == checkedOrigin(approved))
+            return true;
     }
     return false;
 }
@@ -3735,6 +3736,20 @@ QString ProviderRegistry::admit(const Running& draft, const QVariantMap& result,
     candidate.origins = draft.origins;
     for (const QString& origin : m_modules[moduleId].manifest.origins)
         candidate.origins.removeAll(QUrl(origin));
+    // Only the selected server survives probing. A configuration cannot grant
+    // an address the draft was never allowed to reach.
+    const auto selected
+        = checkedOrigin(QUrl(candidate.configuration.value(QStringLiteral("server")).toString(), QUrl::StrictMode));
+    if (!selected.isEmpty() && candidate.origins.contains(selected)) {
+        candidate.origins = { selected };
+        if (context.value(QStringLiteral("purpose")).toString() == QStringLiteral("reconnect")) {
+            const QUrl previous(context.value(QStringLiteral("serverOrigin")).toString());
+            for (const auto& origin : existing->origins) {
+                if (origin != previous && origin != selected)
+                    candidate.origins.append(origin);
+            }
+        }
+    }
     const QString id = candidate.id;
     if (removingAccount(id))
         return {};

@@ -1034,8 +1034,12 @@ void savedAccountDetailFollowsDescribe()
             QString added;
             const auto connection = QObject::connect(
                 &registry, &ProviderRegistry::accountAdded, [&added](const QString& id) { added = id; });
-            complete(qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("fixture.test"))), key,
-                detail, configuration);
+            auto *login = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("fixture.test")));
+            if (key == "alex") {
+                QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), QUrl("http://127.0.0.1:9")));
+                QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), QUrl("https://extra.test")));
+            }
+            complete(login, key, detail, configuration);
             waitUntil(
                 [&] { return !added.isEmpty() && registry.sourceRunning(added); }, "the signed-in account starts");
             QObject::disconnect(connection);
@@ -1055,13 +1059,22 @@ void savedAccountDetailFollowsDescribe()
         bool reconnected = false;
         const auto connection = QObject::connect(&registry, &ProviderRegistry::accountSelectionFinished,
             [&](const QString& id, bool selected) { reconnected = id == alex && selected; });
-        complete(qobject_cast<ProviderUiContext *>(
-                     registry.beginSetup(QStringLiteral("fixture.test"), alex, QStringLiteral("reconnect"))),
-            QStringLiteral("alex"), QStringLiteral("Reconnected line"),
-            { { QStringLiteral("token"), QStringLiteral("alex-renewed") },
+        auto *again = qobject_cast<ProviderUiContext *>(
+            registry.beginSetup(QStringLiteral("fixture.test"), alex, QStringLiteral("reconnect")));
+        const QUrl replacement("https://new.test");
+        QCoro::waitFor(registry.allowSetupOrigin(again->sourceId(), QUrl("https://wrong.test")));
+        QCoro::waitFor(registry.allowSetupOrigin(again->sourceId(), replacement));
+        complete(again, QStringLiteral("alex"), QStringLiteral("Reconnected line"),
+            { { QStringLiteral("server"), replacement.toString() + "/base" },
+                { QStringLiteral("token"), QStringLiteral("alex-renewed") },
                 { QStringLiteral("describeDetail"), email } });
         waitUntil([&] { return reconnected; }, "the reconnected account starts again");
         QObject::disconnect(connection);
+        require(registry.accountOriginAllowed(alex, replacement)
+                && registry.accountOriginAllowed(alex, QUrl("https://extra.test"))
+                && !registry.accountOriginAllowed(alex, QUrl("https://wrong.test"))
+                && !registry.accountOriginAllowed(alex, QUrl("http://127.0.0.1:9")),
+            "a reconnect discards the previous address and unsuccessful attempts");
         require(detailOf(registry, alex) == QStringLiteral("Reconnected line"),
             "a reconnect keeps the line its own result gave, whatever its account describes");
     }
