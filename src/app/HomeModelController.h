@@ -125,7 +125,9 @@ public:
     // Refuses to turn off the last provider that can fill Home.
     Q_INVOKABLE bool setProviderShown(const QString& moduleId, bool shown);
     Q_INVOKABLE void showAllProviders();
-    bool applyCachedPayload(const QJsonObject& payload, const ItemStateRead *read = nullptr);
+    // Leaves the rows of the `held` accounts as they are.
+    bool applyCachedPayload(
+        const QJsonObject& payload, const ItemStateRead *read = nullptr, const QSet<QString>& held = {});
     void loadCachedPayload();
     void refresh(const std::vector<LibraryItem>& libraries);
     void setLibrariesLoading(bool loading);
@@ -172,25 +174,34 @@ private:
     // Adds the rows of accounts that have not listed their libraries.
     void keepUnansweredRows(std::vector<PendingLatestLibrarySection>& sections) const;
     bool answeredSince(const QSet<QString>& unansweredAccounts) const;
-    bool knownLate() const
-    {
-        return m_unansweredLibraryAccounts && !m_unansweredLibraryAccounts->isEmpty();
-    }
     int lateMs() const
     {
-        return knownLate() ? Async::kKnownLateMs : Async::kLateMs;
+        return m_unansweredAccounts.isEmpty() ? Async::kLateMs : Async::kKnownLateMs;
     }
+    std::vector<MovieItem> shownLatestItems(const QString& libraryId) const;
+    // Nothing takes a library's row away while its account cannot be believed.
+    std::vector<MovieItem> latestRowAfter(const LibraryItem& library, const std::vector<MovieItem>& answer) const;
     QJsonObject shownPayload() const;
     friend struct HomeModelControllerTestAccess;
     QCoro::Task<void> loadCachedPayloadAsync();
     QString payloadCacheKey() const;
-    // False when an empty Home was not saved because something did not answer.
-    bool saveCachedPayload(bool feedsComplete);
+    QSet<QString> homeAccounts() const;
+    QString accountOf(const QString& id) const;
+    bool holdsSaved() const
+    {
+        return m_savedAccounts.contains(homeAccounts());
+    }
+    // The rows of an account that has not answered stay as they were, here and
+    // so in the saved Home, until it answers or is gone.
+    void saveHome();
     QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token generation);
     // Shows the row that has an answer, null for one that has none.
-    void showPlaybackRows(std::vector<MovieItem> *resume, std::vector<MovieItem> *nextUp, const ItemStateRead *read);
-    void reconcilePlaybackRows(
-        std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp, const ItemStateRead *read);
+    void showPlaybackRows(
+        const SourceHub::HomeRow *resume, const SourceHub::HomeRow *nextUp, const ItemStateRead *read);
+    // `unanswered` names the accounts whose part of `nextUp` is not an answer;
+    // null when none of it is.
+    void reconcilePlaybackRows(std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp,
+        const ItemStateRead *read, const QSet<QString> *unanswered = nullptr);
 
     void updateProviderScope();
     void setHiddenProviderIds(QStringList moduleIds);
@@ -198,10 +209,8 @@ private:
     // Continue Watching and Next Up, each shown while the other or an account
     // is late, for as long as `current` holds.
     struct PlaybackFeeds {
-        std::optional<std::vector<MovieItem>> resume;
-        std::optional<std::vector<MovieItem>> nextUp;
-        QSet<QString> resumeFailed;
-        QSet<QString> nextUpFailed;
+        SourceHub::HomeRow resume;
+        SourceHub::HomeRow nextUp;
     };
     QCoro::Task<PlaybackFeeds> fetchPlaybackFeeds(
         std::function<bool()> current, std::shared_ptr<const ItemStateRead> read);
@@ -226,24 +235,20 @@ private:
     std::vector<LatestLibrarySection> m_latestLibrarySections;
     RequestGeneration m_generation;
     RequestGeneration m_playbackRowsGeneration;
-    RequestGeneration m_cacheGeneration;
     QHash<QString, MovieItem> m_optimisticNextUp;
     bool m_refreshInFlight = false;
     bool m_librariesLoading = false;
-    // Accounts missing from the last library listing; unset while one runs.
-    std::optional<QSet<QString>> m_unansweredLibraryAccounts = QSet<QString> {};
+    // Accounts the last library listing went without.
+    QSet<QString> m_unansweredAccounts;
     QVariantMap m_failedRows;
-    bool m_latestComplete = false;
     bool m_loaded = false;
     bool m_settled = false;
     // Home is saved once nothing it shows is still on its way.
     bool m_saveOwed = false;
-    // Every row of the saved Home is in this one: it was read, or everyone has
-    // answered since.
-    bool m_holdsSaved = false;
+    // The accounts whose rows in the saved Home have been read into this one.
+    QSet<QString> m_savedAccounts;
     // Whose rows the last reading went without.
     QSet<QString> m_failedAccounts;
-    bool m_networkResultsPublished = false;
     QStringList m_recentLibraryIds;
 };
 

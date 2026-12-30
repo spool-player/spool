@@ -1609,9 +1609,9 @@ SPOOL_TEST_MAIN("source-hub")
         };
         const QVariantMap beforeFeeds = excludedFeeds();
         const SourceHub::HomeQuery selected { QStringList { QStringLiteral("fixture.other") } };
-        for (const auto& items : { QCoro::waitFor(homeHub.fetchHomeResumeItems(selected, 1)),
+        for (const auto& row : { QCoro::waitFor(homeHub.fetchHomeResumeItems(selected, 1)),
                  QCoro::waitFor(homeHub.fetchHomeNextUpEpisodes(selected, 1)) }) {
-            require(items.size() == 1 && homeHub.accountOf(items.front().id) != otherAccount,
+            require(row.items.size() == 1 && homeHub.accountOf(row.items.front().id) != otherAccount,
                 "selected-provider feeds fill their limit from selected accounts, before aggregation");
         }
         require(excludedFeeds() == beforeFeeds && homeHub.sources().size() == 3
@@ -1705,7 +1705,7 @@ SPOOL_TEST_MAIN("source-hub")
                     == otherAccount,
             "the Home library projection follows the authorized fallback scope");
         require(!homeHub.containsHomeItem(selected, homeHub.scoped(retainedAccount, QStringLiteral("0")))
-                && QCoro::waitFor(homeHub.fetchHomeResumeItems(selected, 1)).empty()
+                && QCoro::waitFor(homeHub.fetchHomeResumeItems(selected, 1)).items.empty()
                 && !hasAccount(home.resumeItems(), retainedAccount) && !home.providerScopeMessage().isEmpty(),
             "auth-withdrawn accounts are excluded before Home query limits and visible cards");
         homeRegistry.setAccountEnabled(retainedAccount, false);

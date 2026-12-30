@@ -1304,14 +1304,18 @@ bool SourceHub::containsHomeItem(const HomeQuery& query, const QString& scopedId
         && !query.hiddenModuleIds.contains(m_homeAccountModules.value(entry->accountId));
 }
 
-bool SourceHub::homeAccountsReady(const HomeQuery& query, const QSet<QString>& unanswered) const
+bool SourceHub::homeAccountReady(const QString& accountId, const QSet<QString>& unlisted) const
+{
+    const Provider *provider = source(accountId);
+    return provider && provider->ready() && !unlisted.contains(accountId)
+        && (onDevice(accountId) || m_accountConnectionStates.value(accountId) == QStringLiteral("active"));
+}
+
+bool SourceHub::homeAccountsReady(const HomeQuery& query) const
 {
     const auto asked = homeSources(query);
-    return std::all_of(asked.cbegin(), asked.cend(), [&](const Provider *provider) {
-        return provider->ready() && !unanswered.contains(provider->id())
-            && (onDevice(provider->id())
-                || m_accountConnectionStates.value(provider->id()) == QStringLiteral("active"));
-    });
+    return std::all_of(asked.cbegin(), asked.cend(),
+        [&](const Provider *provider) { return homeAccountReady(provider->id(), query.unlisted); });
 }
 
 QString SourceHub::homeScopeKey(const HomeQuery& query) const
@@ -1322,8 +1326,7 @@ QString SourceHub::homeScopeKey(const HomeQuery& query) const
     return keys.join(QLatin1Char('+'));
 }
 
-template <typename Fetch>
-QCoro::Task<std::vector<MovieItem>> SourceHub::gatherHome(HomeQuery query, Fetch fetch, int limit)
+template <typename Fetch> QCoro::Task<SourceHub::HomeRow> SourceHub::gatherHome(HomeQuery query, Fetch fetch, int limit)
 {
     using Rows = Async::Gathering<std::vector<MovieItem>>;
     const QPointer<SourceHub> guard(this);
@@ -1334,32 +1337,34 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::gatherHome(HomeQuery query, Fetch
         accounts.emplace_back(provider->id(), provider);
     const auto rows = std::make_shared<Rows>(asked.size());
     const auto merged = [&] {
+        HomeRow row;
         std::vector<std::vector<MovieItem>> lists;
         for (size_t index = 0; index < accounts.size(); ++index) {
             const auto& [accountId, provider] = accounts[index];
             const auto& answer = rows->answers()[index];
             auto& list = lists.emplace_back();
-            if (answer.arrived && !answer.error) {
-                // A viewer can be withdrawn while its request is in flight.
-                if (provider && source(accountId) == provider
-                    && containsHomeItem(query, scoped(accountId, QStringLiteral("home"))))
-                    list = scopedRows(answer.value, accountId, read);
-                continue;
-            }
             for (const auto& item : query.previous) {
                 if (accountOf(item.id) == accountId)
                     list.push_back(item);
             }
+            // Its source can be replaced while the request is in flight.
+            if (answer.arrived && !answer.error && provider && source(accountId) == provider
+                && (list.empty() || !answer.value.empty() || homeAccountReady(accountId, query.unlisted)))
+                list = scopedRows(answer.value, accountId, read);
+            else
+                row.unanswered.insert(accountId);
         }
+        // A viewer can be withdrawn in that time too.
         for (auto& items : lists)
             std::erase_if(items, [this, &query](const MovieItem& item) { return !containsHomeItem(query, item.id); });
-        return interleave(std::move(lists), limit);
+        row.items = interleave(std::move(lists), limit);
+        return row;
     };
     std::vector<QCoro::Task<void>> pending;
     for (size_t index = 0; index < asked.size(); ++index)
         pending.push_back(Rows::receive(rows, index, fetch(asked[index])));
     if (query.partial && !rows->complete()) {
-        Rows::tellLate(rows, this, query.knownLate ? Async::kKnownLateMs : Async::kLateMs, [&] {
+        Rows::tellLate(rows, this, query.unlisted.isEmpty() ? Async::kLateMs : Async::kKnownLateMs, [&] {
             const auto& answers = rows->answers();
             for (size_t index = 0; guard && index < answers.size() && !rows->complete(); ++index) {
                 if (answers[index].arrived && !answers[index].error && accounts[index].first != kDownloadsAccount) {
@@ -1381,20 +1386,18 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::gatherHome(HomeQuery query, Fetch
         } catch (const std::exception& error) {
             qWarning().noquote() << "hub: Home feed unavailable from"
                                  << failureSource(guard, accounts[index].first, error);
-            if (query.failedAccounts)
-                query.failedAccounts->insert(accounts[index].first);
         }
     }
     co_return merged();
 }
 
-QCoro::Task<std::vector<MovieItem>> SourceHub::fetchHomeResumeItems(HomeQuery query, int limit)
+QCoro::Task<SourceHub::HomeRow> SourceHub::fetchHomeResumeItems(HomeQuery query, int limit)
 {
     return gatherHome(
         std::move(query), [limit](Provider *provider) { return provider->catalog()->fetchResumeItems(limit); }, limit);
 }
 
-QCoro::Task<std::vector<MovieItem>> SourceHub::fetchHomeNextUpEpisodes(HomeQuery query, int limit)
+QCoro::Task<SourceHub::HomeRow> SourceHub::fetchHomeNextUpEpisodes(HomeQuery query, int limit)
 {
     return gatherHome(
         std::move(query), [limit](Provider *provider) { return provider->catalog()->fetchNextUpEpisodes(limit); },
