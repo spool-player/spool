@@ -972,6 +972,18 @@ KeyRouter {
         InputKeys.focus(routeStack)
     }
 
+    // `open` can put a folder in place of the list on screen, which is then a
+    // place of its own for Back.
+    function openFromGrid(open) {
+        rememberPlace()
+        const visit = Browse.visit
+        open()
+        if (Browse.visit === visit)
+            return
+        Router.push("libraryGrid", argsFor("libraryGrid"))
+        InputKeys.focus(routeStack)
+    }
+
     function commitDetailsRoute(args, source, focusIndex) {
         if (!args) {
             console.warn("details route ignored: missing item id", source || "", Math.max(0, Number(focusIndex || 0)))

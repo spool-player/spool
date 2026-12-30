@@ -30,9 +30,10 @@ QtObject {
             return true
         }
         if (route === "libraryGrid") {
-            // A genre, studio or search kind opened from another page goes back to it.
+            // A genre, studio or search kind opened from another page goes back
+            // to it, and a folder to the list it is in.
             const below = Router.stack[Router.stack.length - 1]
-            if (below && (below.route === "itemDetails" || below.route === "search"))
+            if (below && ["itemDetails", "search", "libraryGrid"].includes(below.route))
                 popRequested("home")
             else
                 homeRequested()

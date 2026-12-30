@@ -1171,12 +1171,16 @@ FocusScope {
         savedIndex = index
         const item = Browse.items ? (Browse.items.get(index) || ({})) : ({})
         // browseRoute is empty because this page already is the browse route:
-        // playing a container here should not push another one on top.
-        ItemActivation.open(item, {
-                                "source": "movies",
-                                "returnRoute": "libraryGrid",
-                                "browseRoute": ""
-                            }, App, hasShell() ? shell : null, Browse.items, index)
+        // openFromGrid() says whether a container is another list.
+        const open = () => ItemActivation.open(item, {
+                                                   "source": "movies",
+                                                   "returnRoute": "libraryGrid",
+                                                   "browseRoute": ""
+                                               }, App, hasShell() ? shell : null, Browse.items, index)
+        if (hasShell() && ItemActivation.isContainer(item))
+            shell.openFromGrid(open)
+        else
+            open()
     }
 
     function currentCard() {
