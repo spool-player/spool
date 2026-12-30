@@ -387,11 +387,11 @@ void AppController::endAttempt()
 
 bool AppController::cancelPendingPlayback()
 {
-    if (!playbackStarting())
+    if (!playbackStarting() && !m_changingChannel)
         return false;
     // A lookup has not touched what plays behind it. Once it has replaced the
     // queue there is nothing to go back to, and the whole request stops.
-    if (m_attempt->lookingUp() && m_player->sessionActive())
+    if (replacing() && m_player->sessionActive())
         cancelPendingPlaybackRequests(true);
     else
         m_player->stopWithReason(QStringLiteral("pending-playback-cancelled"), true);

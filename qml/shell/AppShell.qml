@@ -357,7 +357,11 @@ KeyRouter {
         }
         // Between live streams the busy overlay owns input. A channel
         // change still supersedes the pending rejoin, even in its grace period.
-        if (App.reconnectingLive && (activeTarget === busyOverlayLoader.item || activeTarget === navigationTarget)
+        // Minimised, the player leaves these keys to the page.
+        if ((App.reconnectingLive || App.changingChannel) && playerHoldsScreen && (activeTarget
+                                                                                   === busyOverlayLoader.item
+                                                                                   || activeTarget
+                                                                                   === navigationTarget)
                 && LiveTvKeys.route(LiveTv, key, phase, repeat, modifiers))
             return true
         return root.globalShortcut(key, phase, repeat, modifiers)
@@ -855,6 +859,13 @@ KeyRouter {
     // The next item covers the screen while it loads, and so does what a group
     // starts here. Back is about that one, not about the page nobody sees, and
     // closes the player as it always does: music goes on in the mini player.
+    // Where the channel keys have got to while the player has no picture.
+    function channelStepText() {
+        const channel = LiveTv.targetChannel
+        return LiveTv.waitingForChannels ? qsTr("Loading channels…") : [channel.channelNumber, channel.title].filter(
+                                               Boolean).join(" · ")
+    }
+
     function callOffNextItem() {
         const betweenItems = App.playbackTransition
         if (playerExpanded || miniPlayer.localMinimized || !(betweenItems || App.playbackStarting && busyValue))
@@ -1917,9 +1928,11 @@ KeyRouter {
 
             asynchronous: true
             sourceComponent: BusyOverlay {
-                text: App.playbackTransition && !App.reconnectingLive ? qsTr("Loading next item…") : root.busyTextValue
+                text: App.changingChannel ? root.channelStepText() : App.playbackTransition && !App.reconnectingLive
+                                            ? qsTr("Loading next item…") : root.busyTextValue
                 // Between songs Back minimizes playback, leaving the queue running.
-                cancellable: App.playbackStarting && !(App.playbackTransition && miniPlayer.canMinimize)
+                cancellable: (App.playbackStarting || App.changingChannel) && !(App.playbackTransition
+                                                                                && miniPlayer.canMinimize)
                 onCancelled: {
                     if (!root.callOffNextItem())
                         App.cancelPendingPlayback()

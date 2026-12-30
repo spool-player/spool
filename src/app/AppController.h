@@ -77,6 +77,8 @@ class AppController final : public QObject {
     Q_PROPERTY(QString playbackRetryMessage READ playbackRetryMessage NOTIFY playbackRetryMessageChanged)
     Q_PROPERTY(bool playbackRetrying READ playbackRetrying NOTIFY playbackRetryingChanged)
     Q_PROPERTY(bool reconnectingLive READ reconnectingLive NOTIFY playbackRetryingChanged)
+    // The player keeps the screen for a channel stepped to while reconnecting.
+    Q_PROPERTY(bool changingChannel READ changingChannel NOTIFY changingChannelChanged)
     Q_PROPERTY(bool hasOneShotFiles READ hasOneShotFiles NOTIFY localFilesChanged)
     Q_PROPERTY(QString busyText MEMBER m_busyText NOTIFY busyChanged)
     Q_PROPERTY(QString errorText MEMBER m_errorText NOTIFY errorTextChanged)
@@ -244,6 +246,10 @@ public:
     {
         return m_activePlaybackLive && m_playbackRetrying;
     }
+    bool changingChannel() const
+    {
+        return m_changingChannel;
+    }
     Q_INVOKABLE void stepLocalPlaybackQueue(int direction);
     Q_INVOKABLE void playQueueNext();
     Q_INVOKABLE void playQueuePrevious();
@@ -375,6 +381,7 @@ signals:
     void busyChanged();
     void expandPlayerRequested();
     void playbackTransitionChanged();
+    void changingChannelChanged();
     void playbackStartingChanged();
     void playbackRetryMessageChanged();
     void playbackRetryingChanged();
@@ -435,7 +442,9 @@ private:
     void beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
     void refreshBrowse();
     // Lets the playing live channel go and waits for its stream to close.
-    void reconnectPlayback(MovieItem item, bool paused, std::optional<bool> mute, bool immediate);
+    // `error` is why the open before this one failed.
+    void reconnectPlayback(
+        MovieItem item, bool paused, std::optional<bool> mute, bool immediate, const std::exception_ptr& error = {});
     QCoro::Task<void> releaseLiveStream();
     enum class PlayStart {
         Fresh, // a title, with the tracks its series remembers
@@ -547,6 +556,7 @@ private:
     bool inGroup() const;
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
+    void keepScreenForChannel();
     bool restorePreviousQuality();
     void advanceBeyondQueue();
     // Whether the end of the playing item may move the queue on, and whether
@@ -636,6 +646,8 @@ private:
     // before playing for long enough to count as recovered.
     bool m_activePlaybackLive = false;
     int m_liveReconnects = 0;
+    // A step replaces what was on its way without giving the screen back.
+    bool m_channelTakesOver = false;
     QString m_activeMediaSourceId;
     qint64 m_activeSourceBitrate = 0;
     int m_activeSourceHeight = 0;
@@ -679,6 +691,8 @@ private:
     QString m_playProblemItem; // the one the dialog shows
     bool m_busy = false;
     bool m_playbackTransition = false;
+    // Part of the transition, and over with it.
+    bool m_changingChannel = false;
     bool m_playerMinimized = false;
     QString m_playbackRetryMessage;
     bool m_playbackRetrying = false;

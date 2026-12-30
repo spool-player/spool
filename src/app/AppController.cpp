@@ -7,6 +7,7 @@
 #include "../common/StorageSpace.h"
 #include "../common/TrimHeap.h"
 #include "../diagnostics/Diagnostics.h"
+#include "../platform/PlatformCapabilities.h"
 #include "../platform/PlatformPaths.h"
 #include "../player/PlayQueueController.h"
 #include "../player/PlaybackFailurePolicy.h"
@@ -15,6 +16,7 @@
 #include "../provider/GroupPlayback.h"
 #include "../provider/ItemStateLedger.h"
 #include "../provider/PlaybackSource.h"
+#include "../provider/ProviderIssue.h"
 #include "../provider/SourceHub.h"
 #include "../provider/StreamQualityControl.h"
 #include "BrowseSessionController.h"
@@ -102,6 +104,23 @@ namespace {
             = UserErrorFormatter::classify(exceptionMessage(error), UserErrorFormatter::Context::Playback);
         return family != Family::Timeout && family != Family::Unreachable && family != Family::RateLimited
             && family != Family::Certificate && family != Family::SignIn && family != Family::OriginDenied;
+    }
+
+    // Whether a channel refused after a drop may open a moment later: the
+    // connection or a tuner was away, and the source gave no reason of its own.
+    bool mayOpenLater(const std::exception_ptr& error)
+    {
+        try {
+            std::rethrow_exception(error);
+        } catch (const ProviderIssue::PlaybackUnavailable&) {
+            return false;
+        } catch (...) {
+        }
+        using Family = UserErrorFormatter::Family;
+        const QString code = exceptionMessage(error);
+        const Family family = UserErrorFormatter::classify(code);
+        return family == Family::Timeout || family == Family::Unreachable || family == Family::Conflict
+            || (family == Family::Other && !UserErrorFormatter::readable(code));
     }
 
     // Fills in what the viewer has not chosen from what the series remembers,
@@ -285,11 +304,23 @@ AppController::AppController(
             [this](const QString& from) {
                 if (!playbackStarting() || (m_attempt->itemId == from && !reconnectingLive()))
                     return;
+                keepScreenForChannel();
                 cancelPendingPlaybackRequests();
                 m_group->press();
-            } },
+            },
+            platformCapabilities().isTV ? LiveTvController::kMaximumTelevisionChannels
+                                        : LiveTvController::kMaximumChannels },
         m_catalog, this);
     connect(m_liveTv, &LiveTvController::loadErrorToast, this, &AppController::showPageErrorToast);
+    connect(m_liveTv, &LiveTvController::keyFailed, this, &AppController::showErrorToast);
+    // The step that kept the screen came to nothing.
+    connect(
+        m_liveTv, &LiveTvController::waitingForChannelsChanged, this,
+        [this] {
+            if (m_changingChannel && !playbackStarting() && !m_liveTv->stepping() && !m_liveTv->waitingForChannels())
+                setPlaybackTransition(false);
+        },
+        Qt::QueuedConnection);
     m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
@@ -775,7 +806,8 @@ AppController::AppController(
     // The mini bar leaves the page and Stop usable until the attempt ends.
     m_playbackTransitionTimer.setSingleShot(true);
     connect(&m_playbackTransitionTimer, &QTimer::timeout, this, [this] {
-        if ((m_playerMinimized || reconnectingLive()) && playbackStarting())
+        const bool stepping = m_changingChannel && (m_liveTv->stepping() || m_liveTv->waitingForChannels());
+        if (stepping || ((m_playerMinimized || reconnectingLive() || m_changingChannel) && playbackStarting()))
             m_playbackTransitionTimer.start(); // looks again
         else
             setPlaybackTransition(false);
@@ -1105,10 +1137,25 @@ bool AppController::openLibraryById(const QString& libraryId)
 
 void AppController::playChannel(const MovieItem& channel, bool pressed)
 {
+    if (!pressed)
+        keepScreenForChannel();
     startAttempt({ .asker = pressed ? PlayAttempt::Asker::Viewer : PlayAttempt::Asker::Channel,
         .itemId = channel.id,
         .fromStart = true,
         .run = [this, channel] { playQueuedItem(channel); } });
+    m_channelTakesOver = false;
+}
+
+// A step to another channel while one is on its way back: the player stays on
+// screen, and the next press counts as well.
+void AppController::keepScreenForChannel()
+{
+    if (!m_changingChannel && !(reconnectingLive() && m_playbackTransition))
+        return;
+    m_channelTakesOver = true;
+    if (std::exchange(m_changingChannel, true))
+        return;
+    emit changingChannelChanged();
 }
 
 void AppController::playItemId(const QString& itemId, bool fromStart)
@@ -1503,7 +1550,8 @@ RequestGeneration::Token AppController::cancelPendingPlaybackRequests(bool cance
     }
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return generation;
-    setPlaybackTransition(false);
+    if (!std::exchange(m_channelTakesOver, false))
+        setPlaybackTransition(false);
     clearPlaybackRetry();
     setPlaybackRetrying(false);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
@@ -2416,7 +2464,8 @@ void AppController::playQueueCurrent()
         []() {}, [this](const std::exception_ptr& error) { startFailed(error); }, "playback startup");
 }
 
-void AppController::reconnectPlayback(MovieItem item, bool paused, std::optional<bool> mute, bool immediate)
+void AppController::reconnectPlayback(
+    MovieItem item, bool paused, std::optional<bool> mute, bool immediate, const std::exception_ptr& error)
 {
     // A stable stream earns an immediate rejoin. A refusal, timeout or
     // another quick drop spends one of the same three delayed tries.
@@ -2424,11 +2473,19 @@ void AppController::reconnectPlayback(MovieItem item, bool paused, std::optional
     if (live) {
         if (m_liveTv->stepping())
             return;
+        if (error && !mayOpenLater(error))
+            return startFailed(error);
         m_liveReconnects = immediate ? 0 : m_liveReconnects + 1;
         if (m_liveReconnects > kLiveReconnectAttempts) {
+            if (error)
+                return startFailed(error);
             streamFailed(tr("The channel stopped broadcasting. Try again in a moment."));
             return;
         }
+        // The server may still open what nobody waited for, and nothing can
+        // close that. So one more open is the last.
+        if (error && UserErrorFormatter::classify(exceptionMessage(error)) == UserErrorFormatter::Family::Timeout)
+            m_liveReconnects = kLiveReconnectAttempts;
     }
     setPlaybackTransition(true);
     setPlaybackRetrying(true);
@@ -2438,7 +2495,7 @@ void AppController::reconnectPlayback(MovieItem item, bool paused, std::optional
             this, startPlayback(item, paused, false, PlayStart::Rejoin, mute), []() {},
             [this, item, paused, mute, live](const std::exception_ptr& error) {
                 if (live && !inGroup())
-                    reconnectPlayback(item, paused, mute, false);
+                    reconnectPlayback(item, paused, mute, false, error);
                 else
                     startFailed(error);
             },
@@ -3049,7 +3106,9 @@ void AppController::clearPlaybackWait()
     // Nothing plays here, so the group must not wait for this member.
     if (!m_player->sessionActive())
         m_group->stopFollowing();
-    setPlaybackTransition(false);
+    // Another channel press is gathering, and has the screen.
+    if (!m_changingChannel || !m_liveTv->stepping())
+        setPlaybackTransition(false);
     setPlaybackRetrying(false);
     setBusy(false);
 }
@@ -3652,6 +3711,8 @@ void AppController::setPlaybackTransition(bool transition)
     if (m_playbackTransition == transition)
         return;
     m_playbackTransition = transition;
+    if (!transition && std::exchange(m_changingChannel, false))
+        emit changingChannelChanged();
     if (transition)
         m_playbackTransitionTimer.start(kPlaybackTransitionTimeoutMs);
     else
