@@ -22,6 +22,7 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSslConfiguration>
 #include <QUdpSocket>
 #include <QWebSocket>
 
@@ -665,7 +666,8 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
             // allowlist transport codes, so changing the JS rejection loses it.
             if (Http::timedOut(reply))
                 m_networkCause = "operation_timeout";
-            else if (reply->error() == QNetworkReply::SslHandshakeFailedError)
+            else if (reply->error() == QNetworkReply::SslHandshakeFailedError
+                && !reply->sslConfiguration().peerCertificate().isNull())
                 m_networkCause = "tls_error";
             else if (reply->error() == QNetworkReply::HostNotFoundError)
                 m_networkCause = "host_not_found";
