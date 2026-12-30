@@ -621,6 +621,7 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     m_saveTimer->setSingleShot(true);
     connect(m_saveTimer, &QTimer::timeout, this, &DownloadManager::flush);
     m_roomTimer = new QTimer(this);
+    m_roomTimer->setObjectName(QStringLiteral("room"));
     m_roomTimer->setSingleShot(true);
     connect(m_roomTimer, &QTimer::timeout, this, &DownloadManager::lookForRoom);
     m_tryAgain = new QTimer(this);
@@ -1708,6 +1709,15 @@ void DownloadManager::retryWaiting()
     for (auto& hold : m_holds)
         hold.resting = hold.resting && hold.named;
     startQueued();
+}
+void DownloadManager::setBackground(bool background)
+{
+    if (std::exchange(m_background, background) == background)
+        return;
+    if (background)
+        m_roomTimer->stop();
+    else
+        lookForRoom();
 }
 void DownloadManager::downloadNow(const QString& id)
 {
@@ -2803,6 +2813,8 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
             return;
         }
         job->checkpoint = job->received;
+        if (!checkSpace(job, true))
+            return;
     }
     reportProgress();
 }
@@ -2891,19 +2903,22 @@ void DownloadManager::updateMarks()
     ++m_marksRevision;
     emit marksChanged();
 }
-bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
+DownloadVolume DownloadManager::volumeOf(const QString& folder) const
+{
+    if (m_volume)
+        return m_volume(folder);
+    const QStorageInfo drive(folder);
+    DownloadVolume volume { true, drive.fileSystemType() };
+    volume.mountPoint = drive.rootPath();
+    volume.available = drive.isValid() && drive.isReady() ? drive.bytesAvailable() : -1;
+    return volume;
+}
+bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job, bool underWay)
 {
     if (job->temporary.startsWith(QStringLiteral("content://")))
         return true;
     const auto folder = QFileInfo(job->temporary).absolutePath();
-    if (m_volume) {
-        job->volume = m_volume(folder);
-    } else {
-        const QStorageInfo drive(folder);
-        job->volume = { true, drive.fileSystemType() };
-        job->volume.mountPoint = drive.rootPath();
-        job->volume.available = drive.isValid() && drive.isReady() ? drive.bytesAvailable() : -1;
-    }
+    job->volume = volumeOf(folder);
     if (job->total > 0 && job->volume.tooLarge(job->total)) {
         finish(job, tr("FAT32 can only store files smaller than 4 GB. Choose another drive."),
             !job->file.isOpen() || job->received > 0);
@@ -2922,6 +2937,18 @@ bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
     // Without a size only a drive that is full already is known not to do.
     if (job->total > 0 ? left >= needed : available - promised >= StorageSpace::LowThresholdBytes)
         return true;
+    // What has no size grew into the room that this one was given.
+    if (underWay && job->total > 0) {
+        for (const auto& id : std::as_const(m_running)) {
+            const auto other = m_jobs.value(id);
+            if (!other || other->total > 0 || other->received <= 0 || other->drive != job->drive)
+                continue;
+            const QPointer<DownloadManager> guard(this);
+            const int generation = job->generation;
+            stopForSpace(other, tr("Not enough space in the download folder."));
+            return guard && !job->stopped && job->generation == generation && checkSpace(job, true);
+        }
+    }
     stopForSpace(job,
         job->total <= 0    ? tr("Not enough space in the download folder.")
             : promised > 0 ? tr("Not enough space: needs %1, %2 left beside the other downloads.")
@@ -3035,7 +3062,7 @@ void DownloadManager::lookForRoom()
             }
         }
         // Room can also be made outside Spool.
-        if (waiting)
+        if (waiting && !guard->m_background)
             guard->m_roomTimer->start(roomIntervalMs);
         if (!fitting.isEmpty())
             guard->resumeJobs(fitting);
@@ -3043,14 +3070,19 @@ void DownloadManager::lookForRoom()
 }
 void DownloadManager::writeFailed(const std::shared_ptr<Job>& job)
 {
-    const qint64 available = job->temporary.startsWith(QStringLiteral("content://"))
-        ? -1
-        : StorageSpace::availableBytes(QFileInfo(job->temporary).absolutePath());
+    const auto folder = QFileInfo(job->temporary).absolutePath();
+    const bool document = job->temporary.startsWith(QStringLiteral("content://"));
+    const auto volume = document ? DownloadVolume {} : volumeOf(folder);
+    const qint64 available = document ? -1 : freeOn(folder, volume);
+    // It goes on by itself only if the drive says when there is room again.
+    const bool sized = job->total > 0 && available >= 0
+        && available - StorageSpace::LowThresholdBytes - promisedOn(driveOf(folder, volume), *job)
+            < job->total - job->received;
     // Qt reports ENOSPC on the open descriptor even if the document
     // provider does not publish a free space estimate.
-    if (job->file.error() == QFileDevice::ResourceError
+    if (job->file.error() == QFileDevice::ResourceError || sized
         || (available >= 0 && available < StorageSpace::LowThresholdBytes))
-        stopForSpace(job, tr("Not enough space in the download folder."));
+        stopForSpace(job, tr("Not enough space in the download folder."), sized);
     else
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
 }

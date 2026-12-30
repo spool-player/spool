@@ -95,6 +95,8 @@ public:
     void flush();
     // The network may be back: waiting downloads try at once.
     void retryWaiting();
+    // Nothing looks for room again while a phone has Spool in the background.
+    void setBackground(bool background);
     static bool mobile();
     bool canChooseFolder() const
     {
@@ -283,7 +285,8 @@ private:
     // Saves and announces what the calls above changed, then starts what may.
     void settle();
     bool discardPartial(const std::shared_ptr<Job>& job);
-    bool checkSpace(const std::shared_ptr<Job>& job);
+    DownloadVolume volumeOf(const QString& folder) const;
+    bool checkSpace(const std::shared_ptr<Job>& job, bool underWay = false);
     // Releasing an acquired plan must not depend on the manager's lifetime:
     // the provider hub owns the acquisition and its normal release path.
     static QCoro::Task<void> release(SourceHub *sources, DownloadPlan plan);
@@ -360,6 +363,7 @@ private:
     // was told are full.
     QSet<QString> m_noSpace;
     QSet<QString> m_fullFolders;
+    bool m_background = false;
     QList<std::shared_ptr<Job>> m_arrived;
     // Complete parts that get their name after the next save that succeeds.
     struct FinishedPart {

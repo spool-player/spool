@@ -1444,6 +1444,8 @@ int main(int argc, char **argv)
                 downloads.retryWaiting();
             else if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
                 downloads.flush();
+            downloads.setBackground(Spool::DownloadManager::mobile()
+                && (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended));
         });
 #ifdef Q_OS_MACOS
     constexpr bool monitorsDataCost = true;

@@ -20,9 +20,14 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <atomic>
+#include <csignal>
 #include <functional>
 #include <memory>
+#ifdef Q_OS_UNIX
+#include <sys/resource.h>
+#endif
 
 // A queue left alone for a night: questions, a server that is away for a
 // while, a full drive. The provider only passes each question on to the server
@@ -931,6 +936,90 @@ int spaceTest(int argc, char **argv)
         at.waitForState(*downloads, "first", "complete");
         at.waitForState(*downloads, "second", "complete");
     }
+    // The room goes while a film is on its way: another program took it.
+    const auto large = [&](const QString& name) {
+        at.files[name] = { at.film + QByteArray(9 * 1024 * 1024, 'x') };
+        at.files[name].holdAt = 64;
+        return at.files[name].body.size();
+    };
+    const auto runs = [&](const DownloadManager& downloads, const QString& name) {
+        waitUntil([&] { return at.field(downloads, name, "received").toLongLong() == 64; }, "a part arrives");
+    };
+    const auto deleteSomething = [&](DownloadManager& downloads) {
+        at.start(downloads, "something");
+        downloads.cancel(at.row(downloads, "something"));
+        downloads.remove(at.row(downloads, "something"));
+    };
+    {
+        const qint64 bytes = large("taken");
+        roomLeft = 2 * bytes;
+        auto downloads = at.manager("taken", smallDrive);
+        at.start(*downloads, "taken");
+        runs(*downloads, "taken");
+        roomLeft = bytes / 4;
+        at.release("taken");
+        at.waitForState(*downloads, "taken", "paused");
+        const qint64 kept = at.field(*downloads, "taken", "received").toLongLong();
+        require(errorOf(*downloads, "taken").startsWith("Not enough space: needs ") && kept < bytes,
+            "it stops before the drive is full");
+        // Nothing looks while a phone has Spool in the background.
+        auto *look = downloads->findChild<QTimer *>("room");
+        waitUntil([&] { return look && look->isActive(); }, "room is looked for while something waits for it");
+        downloads->setBackground(true);
+        deleteSomething(*downloads);
+        SpoolTests::turn(200);
+        require(!look->isActive(), "but not in the background");
+        roomLeft = 2 * bytes;
+        downloads->setBackground(false);
+        at.waitForState(*downloads, "taken", "complete");
+        require(!look->isActive(), "nor when nothing waits");
+    }
+    // A conversion without a size grows into the room of a film beside it.
+    for (const bool filmFirst : { false, true }) {
+        const QString film = QString("reserved-%1").arg(filmFirst), growing = QString("growing-%1").arg(filmFirst);
+        const qint64 bytes = large(film);
+        large(growing);
+        at.files[growing].length = at.files[growing].validator = false;
+        roomLeft = 2 * bytes;
+        auto downloads = at.manager(film, smallDrive);
+        at.start(*downloads, film);
+        runs(*downloads, film);
+        at.start(*downloads, growing, true);
+        runs(*downloads, growing);
+        roomLeft = bytes / 4;
+        // Its part goes with it, and so the room is there again.
+        QObject::connect(
+            downloads.get(), &DownloadManager::toastRequested, downloads.get(), [bytes] { roomLeft = 2 * bytes; });
+        at.release(filmFirst ? film : growing);
+        at.waitForState(*downloads, growing, "paused");
+        at.release(film);
+        at.waitForState(*downloads, film, "complete");
+        require(at.fetched[film] == 1, "the film keeps its room");
+    }
+#ifdef Q_OS_UNIX
+    // The drive refuses a write before Spool looked again.
+    {
+        const qint64 bytes = large("refused-write");
+        roomLeft = 2 * bytes;
+        auto downloads = at.manager("refused-write", smallDrive);
+        at.start(*downloads, "refused-write");
+        runs(*downloads, "refused-write");
+        roomLeft = 0;
+        const auto ignored = std::signal(SIGXFSZ, SIG_IGN);
+        rlimit usual {};
+        require(getrlimit(RLIMIT_FSIZE, &usual) == 0, "the usual limit");
+        rlimit small = usual;
+        small.rlim_cur = 1024 * 1024;
+        require(setrlimit(RLIMIT_FSIZE, &small) == 0, "a small limit");
+        at.release("refused-write");
+        at.waitForState(*downloads, "refused-write", "paused");
+        require(setrlimit(RLIMIT_FSIZE, &usual) == 0, "the usual limit again");
+        std::signal(SIGXFSZ, ignored);
+        roomLeft = 2 * bytes;
+        deleteSomething(*downloads);
+        at.waitForState(*downloads, "refused-write", "complete");
+    }
+#endif
     // Room that was made while Spool was closed.
     {
         roomLeft = 0;
