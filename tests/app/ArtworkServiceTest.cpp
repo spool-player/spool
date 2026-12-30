@@ -707,6 +707,11 @@ void recoveryNotice()
     service.setOffline(false);
     require(SpoolTests::waitForEvent([&] { return !retries.isEmpty(); }), "a failed picture hears of recovery");
     require(retries == QStringList { url }, "only the connection failure is offered again");
+    // Its server is back only now, and says so within the pause.
+    retries.clear();
+    service.retryFailed();
+    require(SpoolTests::waitForEvent([&] { return !retries.isEmpty(); }) && retries == QStringList { url },
+        "a recovery during the pause offers the picture once the pause ends");
     require(finish(request(service, { url })).first().isEmpty(), "the original picture can now load");
 }
 

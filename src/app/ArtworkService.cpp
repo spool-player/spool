@@ -1059,13 +1059,19 @@ ArtworkService::ArtworkService(QString cacheRoot, qint64 networkCacheBytes, int 
     // requests (including a new viewport) take the first slots.
     m_retryTimer.setInterval(60);
     connect(&m_retryTimer, &QTimer::timeout, this, [this] {
-        while (!m_retryQueue.isEmpty() && m_responses.size() < 3) {
+        for (auto left = m_retryQueue.size(); left > 0 && m_responses.size() < 3; --left) {
             const auto url = m_retryQueue.takeFirst();
             auto *failure = m_failed.object(url);
-            if (!failure || failure->next > monotonicNs())
+            if (!failure)
                 continue;
+            if (failure->next > monotonicNs()) {
+                m_retryQueue.append(url);
+                continue;
+            }
             failure->next = monotonicNs() + failure->pause * 1000000LL;
             failure->pause = std::min(60000, failure->pause * 2);
+            if (m_retryQueue.isEmpty())
+                m_retryTimer.stop();
             emit retryPicture(url.toString());
             return;
         }
