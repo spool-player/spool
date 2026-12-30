@@ -46,9 +46,12 @@ PlaybackReporter::PlaybackReporter(PlaybackSource *api, QObject *parent)
     m_startRetryTimer.setInterval(kReportRetryDelayMs);
     m_progressRetryTimer.setSingleShot(true);
     m_progressRetryTimer.setInterval(kReportRetryDelayMs);
+    m_lookTimer.setSingleShot(true);
+    m_lookTimer.setInterval(kLookElsewhereMs);
 
     connect(&m_startRetryTimer, &QTimer::timeout, this, &PlaybackReporter::sendStart);
     connect(&m_progressRetryTimer, &QTimer::timeout, this, &PlaybackReporter::sendProgress);
+    connect(&m_lookTimer, &QTimer::timeout, this, &PlaybackReporter::findNothing);
 }
 
 void PlaybackReporter::hold(const PlaybackSession& session)
@@ -70,7 +73,7 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
         hold(session);
     else
         m_report->session = session;
-    if (m_held && (m_goesOn || m_held->session.itemId != session.itemId))
+    if (m_held && (m_jumps || m_held->session.itemId != session.itemId))
         m_held.reset();
     if (m_held) {
         // The pause goes on in a new stream, still to be compared from there.
@@ -145,11 +148,11 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     if (!m_report || !m_report->active || !m_api)
         return;
     if (m_held) {
-        if (!m_goesOn || (paused && reason != QStringLiteral("seek")))
+        if (reason != QStringLiteral("seek") && (paused || m_looking))
             return;
-        if (!m_report->startReported)
-            m_report->session.startTimeTicks = positionTicks;
-        release();
+        const auto held = std::exchange(m_held, {});
+        if (held->elsewhere)
+            setKnown(m_report, *held->elsewhere);
     }
 
     if (m_report->gaveWay && paused && reason != QStringLiteral("seek") && !m_report->newPause)
@@ -176,6 +179,13 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     if (!paused || m_report->newPause) {
         m_report->checked.invalidate();
         m_report->elsewhere.reset();
+        m_report->takenAtMs = -1;
+        m_report->newJump = paused && (m_report->newJump || reason == QStringLiteral("seek"));
+        // A stream that opened during a hold has yet to be announced.
+        if (m_report->begun && !m_report->startReported && !m_report->startInFlight && !m_startRetryTimer.isActive()) {
+            m_report->session.startTimeTicks = positionTicks;
+            sendStart();
+        }
     }
     if (!paused)
         m_report->pausedAtMs = 0;
@@ -483,8 +493,9 @@ void PlaybackReporter::noteReached(const ReportPtr& report, qint64 positionTicks
     if (exact ? positionTicks != report->movedToTicks : !isSamePosition(positionTicks, report->movedToTicks)) {
         report->movedToTicks = positionTicks;
         // A seek can land just as playback pauses. Its position may only
-        // count once the viewer leaves, long after they stopped watching.
-        report->movedAtMs = !report->active && report->pausedAtMs ? report->pausedAtMs : now;
+        // count once the viewer leaves, long after they stopped watching. Nor
+        // is a Play that was taken back newer than what was watched meanwhile.
+        report->movedAtMs = report->pausedAtMs ? report->pausedAtMs : now;
     }
     // The first tick can arrive just short of the minimum resume position.
     // It must not cost the next tick its turn.
@@ -587,58 +598,52 @@ void PlaybackReporter::takeReply(const ReportPtr& report, const PlaybackReply& r
     }
 }
 
-std::optional<qint64> PlaybackReporter::placeToAskAbout(const Report& paused, const PastPlay::Known& held)
+std::optional<qint64> PlaybackReporter::placeToAskAbout(qint64 hereTicks, const PastPlay::Known& held)
 {
     if (const qint64 ticks = held.resumeTicks.value_or(0); ticks > 0)
-        return qAbs(ticks - paused.movedToTicks) >= kWorthAskingTicks ? std::optional(ticks) : std::nullopt;
+        return qAbs(ticks - hereTicks) >= kWorthAskingTicks ? std::optional(ticks) : std::nullopt;
     return held.played.value_or(false) ? std::optional<qint64>(0) : std::nullopt;
 }
 
-void PlaybackReporter::lookElsewhere()
+std::optional<qint64> PlaybackReporter::lookElsewhere(qint64 hereTicks)
 {
-    if (m_held) {
-        // The question was put away. Play answers it.
-        if (!m_looking)
-            goesOn();
-        return;
-    }
     const auto paused = m_report;
-    if (!paused || !paused->active || !paused->pausedAtMs || paused->session.live || !m_lookElsewhere
-        || !hasPlace(paused->session, paused->movedToTicks) || paused->recentlyChecked())
-        return;
-    m_goesOn = m_looking = false;
+    if (m_held || !paused || !paused->active || !paused->pausedAtMs || paused->newJump || paused->session.live
+        || !m_lookElsewhere || !hasPlace(paused->session, paused->movedToTicks))
+        return std::nullopt;
+    // The pause may still wait for its turn. By now it is not the newest play.
+    ++m_looks;
+    paused->newPause = m_progressPending = false;
+    m_progressRetryTimer.stop();
+    m_jumps = false;
     if (paused->elsewhere && paused->foundElsewhere.elapsed() <= kRecentMs) {
-        if (const auto ticks = placeToAskAbout(*paused, *paused->elsewhere)) {
-            m_held = paused;
-            emit watchedElsewhere(*ticks);
-        }
-        return;
+        const auto ticks = placeToAskAbout(hereTicks, *paused->elsewhere);
+        m_held = paused;
+        m_looking = false;
+        return ticks;
     }
     m_held = paused;
     m_looking = true;
-    const auto nothing = [this, paused] {
-        if (m_held != paused || !m_looking)
-            return;
-        release();
-        emit nothingElsewhere();
-    };
-    QTimer::singleShot(kLookElsewhereMs, this, nothing);
+    m_lookTimer.start();
+    const auto waiting = [this, look = m_looks] { return m_held && m_looking && look == m_looks; };
     Async::runScoped(
         this, m_lookElsewhere(pastPlay(*paused)),
-        [this, paused, nothing](const PlaybackPlace& place) {
-            if (m_held != paused || !m_looking)
+        [this, paused, waiting, hereTicks](const PlaybackPlace& place) {
+            if (!waiting())
                 return;
             // After giving way the last known place is already the other one.
             const bool taken = !place.current || paused->takenAtMs == paused->pausedAtMs;
-            const auto ticks = taken ? placeToAskAbout(*paused, place.held) : std::nullopt;
+            paused->elsewhere = taken ? std::optional(place.held) : std::nullopt;
+            paused->foundElsewhere.start();
+            const auto ticks = taken ? placeToAskAbout(hereTicks, place.held) : std::nullopt;
             if (!ticks)
-                return nothing();
+                return findNothing();
             m_looking = false;
             const QPointer<PlaybackReporter> guard(this);
             emit watchedElsewhere(*ticks);
             // As a paused heartbeat would, let go of the session. One that has
             // not begun is only marked, and closed if the viewer leaves.
-            const auto open = guard && m_held == paused ? m_report : nullptr;
+            const auto open = guard && m_held == paused && !m_jumps ? m_report : nullptr;
             if (!open || !open->kept)
                 return;
             open->takenAtMs = open->pausedAtMs;
@@ -654,19 +659,31 @@ void PlaybackReporter::lookElsewhere()
                 this, giveWay(open, place, open->pausedAtMs), done, [done](const std::exception_ptr&) { done(); },
                 "giving way to another device");
         },
-        [nothing](const std::exception_ptr&) { nothing(); }, "place on another device");
+        [this, waiting](const std::exception_ptr&) {
+            if (waiting())
+                findNothing();
+        },
+        "place on another device");
+    return std::nullopt;
 }
 
-void PlaybackReporter::goesOn()
+void PlaybackReporter::findNothing()
+{
+    if (!looking())
+        return;
+    m_looking = false;
+    emit nothingElsewhere();
+}
+
+void PlaybackReporter::jumps()
 {
     m_looking = false;
-    m_goesOn = true;
+    m_jumps = true;
 }
 
-void PlaybackReporter::release()
+void PlaybackReporter::takeBack()
 {
     m_held.reset();
-    sendStart();
 }
 
 void PlaybackReporter::sendStart()
@@ -707,10 +724,12 @@ QCoro::Task<PlaybackReply> PlaybackReporter::tryProgress(ReportPtr report, Playb
     // A retry can be older than another play, even when the first read failed.
     const bool newPause = std::exchange(report->newPause, false);
     const qint64 pausedAtMs = report->pausedAtMs;
+    const quint64 looks = m_looks;
     if (paused && m_checkPlace && report->kept && !session.live && hasPlace(session, positionTicks)) {
         const QPointer<PlaybackReporter> guard(this);
         const auto place = co_await checkPlace(report, newPause);
-        if (!guard || report->stopFinished || !contextCurrent(report))
+        // Play has been pressed since, and has a look of its own.
+        if (!guard || report->stopFinished || !contextCurrent(report) || looks != m_looks)
             co_return PlaybackReply {};
         if (!place.current || report->takenAtMs == pausedAtMs) {
             co_await giveWay(report, place, pausedAtMs);
@@ -772,6 +791,7 @@ void PlaybackReporter::sendProgress()
         this, tryProgress(report, session, positionTicks, paused, playbackRate, volume, muted),
         [this, report, positionTicks, paused](const PlaybackReply& reply) {
             report->progressInFlight = false;
+            report->newJump &= m_progressPending && report->newPause;
             if (const auto told = normalizedResumeTicks(positionTicks, report->session.runtimeTicks);
                 told && report->kept && !(paused && m_checkPlace))
                 report->known = { .resumeTicks = told };
@@ -786,6 +806,7 @@ void PlaybackReporter::sendProgress()
         },
         [this, report, reason = session.report.reason](const std::exception_ptr& error) {
             report->progressInFlight = false;
+            report->newJump &= m_progressPending && report->newPause;
             if (report == m_report && report->active) {
                 if (m_progressPending) {
                     if (m_pendingDetails.reason == kTick)

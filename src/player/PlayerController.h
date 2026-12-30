@@ -610,6 +610,7 @@ private:
     friend struct GroupPlaybackControllerTestAccess;
     friend struct LiveTvAppTestAccess;
     friend struct PlaybackSourceSwitchTestAccess;
+    friend struct PlayOutboxTestAccess;
     QHash<int, QByteArray> m_mpvKeys;
     struct LocalFile {
         QUrl url;
@@ -754,6 +755,10 @@ private:
     void requestPause(bool paused);
     bool placeAsked(bool attended);
     void askAboutPlace(qint64 ticks);
+    void playOnAfterLook();
+    void leavePlace();
+    bool jumping() const;
+    void replaceEndedConversion();
     void noteConversionEnded();
     void applyMpvPauseState(bool paused);
     template <typename Callback> void postMpvEvent(quint64 generation, Callback callback)

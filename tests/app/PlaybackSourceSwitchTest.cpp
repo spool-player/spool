@@ -1646,8 +1646,6 @@ void conversionWatchedElsewhere(Fixture& f)
             Access::remote(*f.app, f.first, { { "command", "unpause" } });
             waitUntil([&] { return !f.player->placeQuestion().isEmpty(); }, "Play asks where to go on");
             require(f.player->pauseRequested(), "and waits");
-            if (late)
-                c.settles("the conversion for this place opens behind the question");
             require(reports().size() == closed, "nothing is reported before the answer");
             if (goThere) {
                 f.player->answerPlaceQuestion(true);

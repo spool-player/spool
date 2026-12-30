@@ -1171,6 +1171,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         play-outbox-history tests/app/PlayOutboxTest.cpp
         play-outbox-shutdown tests/app/PlayOutboxTest.cpp
         play-outbox-place-question tests/app/PlayOutboxTest.cpp
+        play-outbox-place-orders tests/app/PlayOutboxTest.cpp
         playback-source-switch tests/app/PlaybackSourceSwitchTest.cpp
         play-problem-start tests/app/PlayProblemTest.cpp
         play-problem-recovery tests/app/PlayProblemTest.cpp
