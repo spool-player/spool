@@ -966,7 +966,7 @@ AccountPhase ProviderRegistry::sourcePhase(const ProviderAccount& account) const
     const ProviderModule *owner = module(account.module);
     if (m_preparing.contains(account.id))
         return AccountPhase::Starting;
-    if (m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id))
+    if (m_expired.contains(account.id) || (owner && owner->native && m_unavailableConfigurations.contains(account.id)))
         return AccountPhase::NeedsSignIn;
     if (m_failedAccounts.contains(account.id) || (owner && owner->failed))
         return AccountPhase::Failed;
@@ -3135,7 +3135,8 @@ QVariantList ProviderRegistry::accounts() const
                     : connectionStateName(sourcePhase(account)) },
             { QStringLiteral("capabilities"), capabilities(account.id) },
             { QStringLiteral("needsSignIn"),
-                m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id) },
+                m_expired.contains(account.id)
+                    || (owner && owner->native && m_unavailableConfigurations.contains(account.id)) },
             { QStringLiteral("errorText"), m_accountErrors.value(account.id) },
             { QStringLiteral("hasSettings"), owner && owner->manifest.ui.contains(QStringLiteral("settings")) },
             { QStringLiteral("kind"), address.isEmpty() ? QStringLiteral("account") : QStringLiteral("server") },
@@ -3168,6 +3169,10 @@ QVariantList ProviderRegistry::accountIssues(const ProviderAccount& account) con
         if (owner && owner->native)
             issues.append(ProviderIssue::make(QStringLiteral("folders_unavailable"), QStringLiteral("error"),
                 folderReadError(), {}, QStringLiteral("settings")));
+        else if (m_unavailableConfigurations.contains(account.id))
+            issues.append(ProviderIssue::make(QStringLiteral("credentials_unavailable"), QStringLiteral("error"),
+                tr("Spool couldn’t read your sign-in. Unlock your credential store and try again or restart Spool."),
+                {}, QStringLiteral("retry")));
         else
             issues.append(ProviderIssue::make(QStringLiteral("sign_in_required"), QStringLiteral("error"),
                 tr("Sign in again to keep watching."), {}, QStringLiteral("signIn")));
@@ -3282,6 +3287,20 @@ void ProviderRegistry::retryAccount(const QString& accountId)
     if (m_operationFailures.remove(accountId))
         emit accountsChanged();
     const ProviderModule *owner = module(entry->module);
+    if (owner && !owner->native && m_unavailableConfigurations.contains(accountId)) {
+        Async::runScoped(
+            this, withConfigurations({ *entry }),
+            [this, accountId](std::vector<ProviderAccount> loaded) {
+                auto *current = account(accountId);
+                if (!current || loaded.empty() || removingAccount(accountId)
+                    || m_unavailableConfigurations.contains(accountId))
+                    return;
+                current->configuration = std::move(loaded.front().configuration);
+                retryAccount(accountId);
+            },
+            [](const std::exception_ptr&) {}, "retry saved sign-in");
+        return;
+    }
     if (owner && owner->failed) {
         restartModule(entry->module, true);
         return;

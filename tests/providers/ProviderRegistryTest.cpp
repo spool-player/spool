@@ -158,15 +158,17 @@ void credentialRecordRestore()
     }
     const auto verifyUnavailable = [&](const ProviderRegistry& registry) {
         for (const auto& record : unavailable) {
-            bool needsSignIn = false;
+            bool retry = false;
             for (const QVariant& value : registry.accounts()) {
                 const auto row = value.toMap();
                 if (row.value(QStringLiteral("id")) == record.id)
-                    needsSignIn = row.value(QStringLiteral("enabled")).toBool()
-                        && row.value(QStringLiteral("needsSignIn")).toBool();
+                    retry = row.value(QStringLiteral("enabled")).toBool()
+                        && !row.value(QStringLiteral("needsSignIn")).toBool()
+                        && row.value(QStringLiteral("issues")).toList().value(0).toMap().value(QStringLiteral("action"))
+                            == QStringLiteral("retry");
             }
-            require(needsSignIn && !registry.sourceRunning(record.id),
-                "missing, malformed and non-object credentials keep enabled accounts stopped and ask for sign-in");
+            require(retry && !registry.sourceRunning(record.id),
+                "missing, malformed and non-object credentials keep enabled accounts stopped and offer retry");
         }
     };
     const auto verifyStoredFaults = [&] {
@@ -214,6 +216,9 @@ void credentialRecordRestore()
         // The credential becomes readable again, but this registry still lacks it.
         require(CredentialStore::save(unavailable.front().id, unavailable.front().original),
             "an unavailable credential is recovered in the actual store");
+        registry.retryAccount(unavailable.front().id);
+        waitUntil([&] { return registry.sourceRunning(unavailable.front().id); },
+            "retry reads a recovered credential without restarting Spool");
         registry.removeAccount(healthy);
         waitUntil([&] { return !find(registry, QStringLiteral("Healthy")); }, "another account is actually removed");
     }
