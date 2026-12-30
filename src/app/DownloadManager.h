@@ -193,9 +193,12 @@ private:
         bool connected = true;
         bool writable = true;
         QHash<QString, qint64> partSizes;
+        bool undecided = false;
     };
     enum class Probe { Refresh, Choose, Restore };
-    QFuture<Mount> inspectMount(const QString& folder, Probe probe = Probe::Refresh) const;
+    // Without the files it may end undecided.
+    QFuture<Mount> inspectMount(const QString& folder, Probe probe = Probe::Refresh, bool withFiles = true) const;
+    QCoro::Task<Mount> lookAtDrive(QString folder);
     QCoro::Task<void> selectFolder(QString path, Probe probe = Probe::Choose);
     bool saveDestination(const QString& path);
     QCoro::Task<void> refreshDrive(QString folder);
@@ -209,8 +212,12 @@ private:
     std::shared_ptr<Job> addJob(const QString& itemId, const QVariantMap& option, const QVariantMap& about);
     // Announces bytes received, a few times a second.
     void notifyChanged();
+    // The same when only these downloads changed their state or their items.
+    void notifyChanged(const QList<std::shared_ptr<Job>>& jobs);
+    void announceChange();
     void reportProgress();
     void updateMarks();
+    void updateMarks(const QList<std::shared_ptr<Job>>& jobs);
     // Whether a title's account can hand over files: now, once its source has
     // started, or not at all.
     enum class Account { Ready, Starting, Gone };
@@ -329,7 +336,13 @@ private:
         bool hold(const MovieItem& item) const;
     };
     LiveFiles liveFiles() const;
-    static void mergeFile(Job& job, const QStringList& itemIds, const QString& mediaFileId);
+    // What downloads are looked up by, so that a song does not walk through all the others.
+    enum class Key { Item, File, Path, Folder, Group, Year };
+    // To be called when one of these has changed. An old entry may stay: the download itself is asked too.
+    void index(const Job& job);
+    template <typename Matches>
+    std::shared_ptr<Job> indexed(Key kind, const QString& value, const QString& except, Matches matches) const;
+    void mergeFile(Job& job, const QStringList& itemIds, const QString& mediaFileId);
     QString defaultDestination() const;
     QPointer<SourceHub> m_sources;
     QString m_dataRoot;
@@ -341,13 +354,14 @@ private:
     QTimer *m_saveTimer;
     QTimer *m_roomTimer;
     bool m_lookingForRoom = false;
+    bool m_lookForRoomAgain = false;
     // Paused downloads that go on when there is room, and the folders the viewer
     // was told are full.
     QSet<QString> m_noSpace;
     QSet<QString> m_fullFolders;
     // Complete parts that get their name after the next save.
     QList<std::shared_ptr<Job>> m_finishedParts;
-    bool m_arriving = false;
+    QList<std::shared_ptr<Job>> m_arrived;
     QJsonObject m_saved;
     QJsonObject m_mounts;
     QSet<QString> m_checkingDrives;
@@ -376,6 +390,9 @@ private:
     QSet<QString> m_fetchingPictures;
     QHash<QString, MovieItem> m_shows;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
+    mutable QMultiHash<std::pair<Key, QString>, QString> m_index;
+    // Made anew at the next look-up when it is not.
+    mutable bool m_indexed = false;
     QStringList m_order;
     QStringList m_queue;
     // Downloads with a transfer or an account at work, and those among them
