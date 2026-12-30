@@ -1810,11 +1810,12 @@ void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseco
     const QPointer<DownloadManager> guard(this);
     const QString account = accountKey(job->itemId);
     Hold& hold = m_holds[account];
+    // Two titles can fail together. Both go to the back, but only one starts the pause.
+    hold.tries(job->id);
     if (!hold.resting) {
         ++hold.misses;
         hold.resting = true;
         hold.answered = answered;
-        hold.tries(job->id);
         hold.round = ++m_holdRound;
         QTimer::singleShot(milliseconds, this, [this, account, round = hold.round] {
             const auto held = m_holds.find(account);
