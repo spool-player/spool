@@ -640,6 +640,7 @@ private:
     QTimer m_libraryRetry;
     int m_libraryRetries = 0;
     QSet<QString> m_unconfirmedEmptyAccounts;
+    QSet<QString> m_unansweredAccounts;
     WatchHistoryModel m_watchHistory;
     // A new lookup may replace m_activePlaybackItem before the old player
     // session emits its final checkpoint, including when the IDs are equal.

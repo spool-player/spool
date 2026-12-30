@@ -1019,6 +1019,7 @@ void AppController::resetVisibleModels()
     m_libraryRetry.stop();
     m_libraryRetries = 0;
     m_unconfirmedEmptyAccounts.clear();
+    m_unansweredAccounts.clear();
     m_browse->clear();
     m_home->reset();
     m_content->reset();
@@ -3303,16 +3304,27 @@ void AppController::loadLibraries(bool retry)
         m_home->setLibrariesLoading(true);
     }
     const RequestGeneration::Token generation = m_libraryListGeneration.next();
+    std::function<void(const SourceHub::LibraryListing&)> partial;
+    if (!retry) {
+        partial = [this, guard = QPointer(this), generation](const SourceHub::LibraryListing& listing) {
+            if (!guard || !m_libraryListGeneration.isCurrent(generation))
+                return;
+            m_libraries.setLibraries(listing.libraries);
+            m_home->publishLibraries(m_libraries.libraries(), listing.unansweredAccounts(), false);
+        };
+    }
     Async::runLatest(
-        this, m_provider->fetchLibraryListing(m_libraries.libraries(), m_unconfirmedEmptyAccounts),
+        this, m_provider->fetchLibraryListing(m_libraries.libraries(), m_unconfirmedEmptyAccounts, std::move(partial)),
         m_libraryListGeneration, generation,
         [this, retry](const SourceHub::LibraryListing& listing) {
+            const bool answersChanged
+                = std::exchange(m_unansweredAccounts, listing.unansweredAccounts()) != listing.unansweredAccounts();
             m_unconfirmedEmptyAccounts = listing.unconfirmedEmptyAccounts;
             const std::vector<LibraryItem> previous = m_libraries.libraries();
             m_libraries.setLibraries(listing.libraries);
             if (!retry)
                 m_librariesLoading = false;
-            if (!retry || listing.complete() || m_libraries.libraries() != previous)
+            if (!retry || answersChanged || m_libraries.libraries() != previous)
                 m_home->publishLibraries(m_libraries.libraries(), listing.unansweredAccounts());
             if (listing.complete()) {
                 m_libraryRetries = 0;

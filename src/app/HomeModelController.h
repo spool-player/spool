@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../common/Gathering.h"
 #include "../common/RequestGeneration.h"
 #include "../media/MediaTypes.h"
 #include "../models/LibraryListModel.h"
@@ -63,6 +64,9 @@ class HomeModelController final : public QObject {
     Q_PROPERTY(QVariantList latestLibraryRows READ latestLibraryRows NOTIFY latestLibraryRowsChanged)
     Q_PROPERTY(QVariantMap failedRows READ failedRows NOTIFY latestLibraryRowsChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
+    // Every row has been read once: from then on an empty one stays away while
+    // Home is read again.
+    Q_PROPERTY(bool settled READ settled NOTIFY loadingChanged)
     // The providers someone turned off for Home, and whether Home is honouring
     // that right now: it shows everything when nothing that is left on can.
     Q_PROPERTY(QStringList hiddenProviderIds READ hiddenProviderIds NOTIFY providerScopeChanged)
@@ -98,6 +102,10 @@ public:
     {
         return m_refreshInFlight || m_librariesLoading;
     }
+    bool settled() const
+    {
+        return m_settled;
+    }
 
     QStringList hiddenProviderIds() const
     {
@@ -121,7 +129,9 @@ public:
     void loadCachedPayload();
     void refresh(const std::vector<LibraryItem>& libraries);
     void setLibrariesLoading(bool loading);
-    void publishLibraries(const std::vector<LibraryItem>& libraries, const QSet<QString>& unansweredAccounts);
+    // `complete` is false while accounts are late: more is to come.
+    void publishLibraries(
+        const std::vector<LibraryItem>& libraries, const QSet<QString>& unansweredAccounts, bool complete = true);
     void recordLibraryUse(const LibraryItem& library);
     void upsertResumeItem(MovieItem item, qint64 positionTicks);
     // Whether a state the source announced leaves Continue Watching and Next Up
@@ -156,6 +166,17 @@ private:
     QCoro::Task<std::vector<MovieItem>> fetchLatestLibraryItems(LibraryItem library);
     bool updateLatestLibraryRows(
         std::vector<PendingLatestLibrarySection> sections, const ItemStateRead *read = nullptr);
+    using LatestItems = Async::Gathering<std::vector<MovieItem>>;
+    // The rows as they stand while some have yet to answer.
+    void showLatestSoFar(
+        const std::vector<LibraryItem>& libraries, const LatestItems& latest, const ItemStateRead *read);
+    // Adds the rows of accounts that have not listed their libraries.
+    void keepUnansweredRows(std::vector<PendingLatestLibrarySection>& sections) const;
+    bool answeredSince(const QSet<QString>& unansweredAccounts) const;
+    bool knownLate() const
+    {
+        return m_unansweredLibraryAccounts && !m_unansweredLibraryAccounts->isEmpty();
+    }
     QJsonObject shownPayload() const;
     friend struct HomeModelControllerTestAccess;
     QCoro::Task<void> loadCachedPayloadAsync();
@@ -163,14 +184,18 @@ private:
     // False when an empty Home was not saved because something did not answer.
     bool saveCachedPayload(bool feedsComplete);
     QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token generation);
+    // Shows the row that has an answer, null for one that has none.
+    void showPlaybackRows(std::vector<MovieItem> *resume, std::vector<MovieItem> *nextUp, const ItemStateRead *read);
     void reconcilePlaybackRows(
         std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp, const ItemStateRead *read);
 
     void updateProviderScope();
     void setHiddenProviderIds(QStringList moduleIds);
     void storeHiddenProviderIds(const QStringList& moduleIds);
-    QCoro::Task<std::vector<MovieItem>> fetchResumeItems(std::shared_ptr<QSet<QString>> failed);
-    QCoro::Task<std::vector<MovieItem>> fetchNextUpEpisodes(std::shared_ptr<QSet<QString>> failed);
+    QCoro::Task<std::vector<MovieItem>> fetchResumeItems(
+        std::shared_ptr<QSet<QString>> failed, std::function<void(std::vector<MovieItem>)> partial);
+    QCoro::Task<std::vector<MovieItem>> fetchNextUpEpisodes(
+        std::shared_ptr<QSet<QString>> failed, std::function<void(std::vector<MovieItem>)> partial);
     DatabaseManager *m_database = nullptr;
     Catalog *m_api = nullptr;
     ItemStateLedger *m_ledger = nullptr;
@@ -201,6 +226,11 @@ private:
     QVariantMap m_failedRows;
     bool m_latestComplete = false;
     bool m_loaded = false;
+    bool m_settled = false;
+    // Home is saved once nothing it shows is still on its way.
+    bool m_saveOwed = false;
+    // Whose rows the last reading went without.
+    QSet<QString> m_failedAccounts;
     bool m_networkResultsPublished = false;
     QStringList m_recentLibraryIds;
 };

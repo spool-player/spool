@@ -135,6 +135,11 @@ public:
         m_home.setLibrariesLoading(loading);
     }
 
+    Q_INVOKABLE void setSettled(bool settled)
+    {
+        Spool::HomeModelControllerTestAccess::setSettled(m_home, settled);
+    }
+
     Q_INVOKABLE void setFailedRows(const QVariantMap& rows)
     {
         Spool::HomeModelControllerTestAccess::setFailedRows(m_home, rows);

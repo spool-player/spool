@@ -19,6 +19,7 @@ TestCase {
         HomeSearchFixture.restored = false
         HomeSearchFixture.accounts = []
         HomeSearchFixture.setLoading(false)
+        HomeSearchFixture.setSettled(false)
         HomeSearchFixture.setFailedRows({})
     }
 
@@ -241,6 +242,31 @@ TestCase {
         compare(row.mapToItem(page, 0, 0).y, top)
         verify(page.hasRetry)
         compare(page.connectionWarning, "")
+    }
+
+    // An empty row holds its space for the first answer only: Home on screen
+    // is read again now and then, and must not jump for it.
+    function test_readingHomeAgainMovesNothing() {
+        HomeSearchFixture.prepare(true)
+        HomeSearchFixture.showDownloads()
+        Providers.restored = true
+        const page = openPage("Home")
+        page.height = 1600
+        // Every row has its delegate.
+        tryCompare(page, "contentReady", true)
+        HomeSearchFixture.setLoading(true)
+        verify(waitForPolish(page.Window.window))
+        const title = findItem(page, item => item.text === "Recently added in Downloads")
+        verify(title)
+        const reserved = title.mapToItem(page, 0, 0).y
+        HomeSearchFixture.setLoading(false)
+        HomeSearchFixture.setSettled(true)
+        verify(waitForPolish(page.Window.window))
+        const top = title.mapToItem(page, 0, 0).y
+        verify(top < reserved, "the empty rows above it have gone")
+        HomeSearchFixture.setLoading(true)
+        verify(waitForPolish(page.Window.window))
+        compare(title.mapToItem(page, 0, 0).y, top)
     }
 
     function test_retryReplacesWarningUntilSignIn() {

@@ -29,6 +29,8 @@ FocusScope {
     // Loading changes row reservation without replacing the section model,
     // which would discard every row's delegates and horizontal position.
     property bool loading: false
+    // Whether rows still to come hold their space.
+    property bool reserveRows: loading
     // Whether pulling the rows down asks for them again.
     property bool refreshable: false
     // Back finishes a move before it leaves anything.
@@ -463,7 +465,7 @@ FocusScope {
             readonly property var sectionDescriptor: sectionObject && sectionObject.descriptor || ({})
             readonly property bool enabledRow: sectionDescriptor.enabled === undefined || Boolean(
                                                    sectionDescriptor.enabled)
-            readonly property bool reserveWhenEmpty: Boolean(sectionDescriptor.reserveWhenEmpty) || (root.loading
+            readonly property bool reserveWhenEmpty: Boolean(sectionDescriptor.reserveWhenEmpty) || (root.reserveRows
                                                                                                      && Boolean(
                                                                                                          sectionDescriptor.reserveWhileLoading))
             // Loading a row for the first time costs a list view and all its

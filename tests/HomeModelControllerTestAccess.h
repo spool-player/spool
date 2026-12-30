@@ -22,6 +22,12 @@ struct HomeModelControllerTestAccess {
         emit home.latestLibraryRowsChanged();
     }
 
+    static void setSettled(HomeModelController& home, bool settled)
+    {
+        home.m_settled = settled;
+        emit home.loadingChanged();
+    }
+
     static void setFailedRows(HomeModelController& home, const QVariantMap& rows)
     {
         home.m_failedRows = rows;
