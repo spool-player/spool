@@ -4060,7 +4060,7 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
     struct Removal {
         QString id, path, part;
         QStringList created;
-        bool document, complete;
+        bool document, complete, unavailable;
     };
     QJsonArray savedRows;
     if (!persist(0, &savedRows) || m_busy) {
@@ -4099,7 +4099,7 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
             if (m_jobs.value(job->id) != job || owners.contains(job->path) || owners.contains(job->temporary))
                 continue;
             files.append({ job->id, job->path, job->temporary, job->createdFolders, !job->tree.isEmpty(),
-                job->state == QStringLiteral("complete") });
+                job->state == QStringLiteral("complete"), job->restoredRemoval && job->unavailable });
         }
         const auto finish = [this, guard, rows = it.value()](const QSet<QString>& failed) {
             if (!guard)
@@ -4109,7 +4109,7 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
             for (const auto& job : rows) {
                 if (m_jobs.value(job->id) != job)
                     continue;
-                job->removing = false;
+                job->removing = job->restoredRemoval = false;
                 if (failed.contains(job->id)) {
                     if (!job->unavailable && !m_away.contains(job->destination))
                         checks[job->destination].append(job);
@@ -4137,26 +4137,27 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
                 return;
             continue;
         }
-        auto deletion = Async::driveTask([folder = it.key(), away = m_away.contains(it.key()), storage = m_storage,
-                                             files] {
-            QSet<QString> failed;
-            for (const auto& file : files) {
-                if (Async::driveStopping() || away || (file.complete && !removeDownloadFile(file.path, folder, storage))
-                    || (!file.part.isEmpty() && !removeDownloadFile(file.part, folder, storage))) {
-                    failed.insert(file.id);
-                    continue;
-                }
-                if (QFileInfo(file.path).isAbsolute() && !file.path.startsWith(QStringLiteral("content://")))
-                    QFile::remove(file.path + QStringLiteral(".spool.json"));
-                for (auto dir = file.created.crbegin(); dir != file.created.crend(); ++dir) {
-                    if (file.document)
-                        AndroidDownloadStorage::removeEmptyFolder(QUrl(*dir));
-                    else if (dir->startsWith(folder + QLatin1Char('/')) && QDir::cleanPath(*dir) == *dir)
-                        QDir().rmdir(*dir);
-                }
-            }
-            return failed;
-        });
+        auto deletion
+            = Async::driveTask([folder = it.key(), away = m_away.contains(it.key()), storage = m_storage, files] {
+                  QSet<QString> failed;
+                  for (const auto& file : files) {
+                      if (Async::driveStopping() || away || file.unavailable
+                          || (file.complete && !removeDownloadFile(file.path, folder, storage))
+                          || (!file.part.isEmpty() && !removeDownloadFile(file.part, folder, storage))) {
+                          failed.insert(file.id);
+                          continue;
+                      }
+                      if (QFileInfo(file.path).isAbsolute() && !file.path.startsWith(QStringLiteral("content://")))
+                          QFile::remove(file.path + QStringLiteral(".spool.json"));
+                      for (auto dir = file.created.crbegin(); dir != file.created.crend(); ++dir) {
+                          if (file.document)
+                              AndroidDownloadStorage::removeEmptyFolder(QUrl(*dir));
+                          else if (dir->startsWith(folder + QLatin1Char('/')) && QDir::cleanPath(*dir) == *dir)
+                              QDir().rmdir(*dir);
+                      }
+                  }
+                  return failed;
+              });
         Async::deferred(std::move(deletion)).then(finish);
     }
 }
@@ -4790,10 +4791,11 @@ void DownloadManager::restore()
         job->restoring = !job->temporary.isEmpty() || job->state == QStringLiteral("complete")
             || (job->state == QStringLiteral("failed") && job->path.contains(job->id));
 #ifdef SPOOL_WEBOS
-        if (!job->locate(mounted) && job->state == QStringLiteral("complete")) {
-            job->removing = false;
+        if (!job->locate(mounted) && (job->removing || job->state == QStringLiteral("complete"))) {
             job->unavailable = true;
-            continue;
+            // Fail a saved removal normally so the list drops its mark.
+            if (!job->removing)
+                continue;
         }
 #endif
         if (job->removing) {
