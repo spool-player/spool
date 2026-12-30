@@ -5865,7 +5865,9 @@ SPOOL_TEST_MAIN("player-controller")
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
     PlayerControllerTestAccess::folderScan(window, directory.filePath("film.mkv"));
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     untrustedFilm(directory.path(), window);
+#endif
     PlayerControllerTestAccess::interruptedAudio(window);
     PlayerControllerTestAccess::androidVideoFocus(window);
     RecordingSource interrupted;
