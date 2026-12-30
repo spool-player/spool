@@ -270,7 +270,8 @@ FocusScope {
                                                                                                                    qsTr("Download…"),
                                  checked: false
                              })
-            if (queueable && ["Movie", "Episode", "Audio"].includes(itemType) && Sources.canDownloadInBrowser(itemId))
+            if (queueable && ["Movie", "Episode", "Audio", "AudioBook"].includes(itemType) && Sources.canDownloadInBrowser(
+                        itemId))
                 options.push({
                                  action: "browserDownload",
                                  icon: "open_in_new",

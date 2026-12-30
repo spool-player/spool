@@ -825,7 +825,7 @@ void HomeModelController::upsertResumeItem(MovieItem item, qint64 positionTicks)
     if (item.id.isEmpty() || !includesItem(item.id))
         return;
     if (item.itemType != QStringLiteral("Movie") && item.itemType != QStringLiteral("Episode")
-        && item.itemType != QStringLiteral("Video"))
+        && item.itemType != QStringLiteral("Video") && item.itemType != QStringLiteral("AudioBook"))
         return;
 
     item.resumeTicks = positionTicks;

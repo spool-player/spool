@@ -471,6 +471,15 @@ SPOOL_TEST_MAIN("download-manager")
         episode.title = "Rain";
         require(DownloadName::parts(episode, {}, 0) == QStringList { "Shows", "Show", "Show E05 Rain" },
             "an unknown season adds neither a folder nor a season code");
+        MovieItem chapter;
+        chapter.itemType = "AudioBook";
+        chapter.albumArtist = "Ada Penn";
+        chapter.album = "The Long Tide";
+        chapter.episodeNumber = 3;
+        chapter.title = "Harbour";
+        require(
+            DownloadName::parts(chapter, {}, 0) == QStringList { "Music", "Ada Penn", "The Long Tide", "03 Harbour" },
+            "a book's chapters are kept together, in their order");
         MovieItem movie;
         movie.title = QString(68, QLatin1Char('t'));
         movie.year = 2026;
@@ -749,6 +758,8 @@ export function createSource(config, sourceHost) {
                 return {item:{id:args.itemId,title:'Fallen Garden',type:'Movie',year:2003}};
             if (args.itemId === 'queue-track')
                 return {item:{id:args.itemId,title:'Prelude for Rain',type:'Audio',albumArtist:'Klara Lin'}};
+            if (args.itemId === 'queue-book')
+                return {item:{id:args.itemId,title:'The Long Tide',type:'AudioBook',albumArtist:'Ada Penn'}};
             const episode = args.itemId.indexOf('queue-show-') === 0;
             return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:episode ? 'Episode' : 'Movie',seriesName:episode ? 'Orbital Watch' : '',runtimeTicks:'10000000'}};
         },
@@ -2235,6 +2246,7 @@ export function createSource(config, sourceHost) {
             { "queue-episode", QString::fromUtf8("Orbital Watch · S01E02 · Station Keeping") },
             { "queue-film", "Fallen Garden (2003)" },
             { "queue-track", QString::fromUtf8("Klara Lin · Prelude for Rain") },
+            { "queue-book", QString::fromUtf8("Ada Penn · The Long Tide") },
         };
         for (const auto& [name, label] : labels) {
             const QString item = begin(name);

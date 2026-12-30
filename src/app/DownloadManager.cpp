@@ -648,7 +648,7 @@ namespace {
         QStringList parts;
         if (item.itemType == QStringLiteral("Episode"))
             parts = { alone ? text("seriesName") : QString(), itemEpisodeCode(item), title };
-        else if (item.itemType == QStringLiteral("Audio"))
+        else if (item.itemType == QStringLiteral("Audio") || item.itemType == QStringLiteral("AudioBook"))
             parts = { text("artist"), title };
         else if (item.itemType == QStringLiteral("Movie") && number("year") > 0)
             parts = { QStringLiteral("%1 (%2)").arg(title).arg(number("year")) };

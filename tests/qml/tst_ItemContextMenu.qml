@@ -747,6 +747,12 @@ TestCase {
                         shown: true
                     },
                     {
+                        tag: "audiobook",
+                        type: "AudioBook",
+                        offered: true,
+                        shown: true
+                    },
+                    {
                         tag: "unsupported film",
                         type: "Movie",
                         offered: false,
