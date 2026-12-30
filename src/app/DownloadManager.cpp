@@ -790,6 +790,11 @@ namespace {
         if (versions.isEmpty())
             return answer.isEmpty() ? milliseconds(item.runtimeTicks) : -1;
         const QString chosen = answer.value(QStringLiteral("variantId")).toString();
+        // What else was chosen may be one part of that version.
+        for (auto it = answer.cbegin(); it != answer.cend(); ++it) {
+            if (it.key() != QStringLiteral("variantId") && !it.value().isNull())
+                return -1;
+        }
         if (!answer.isEmpty()) {
             const auto version = std::ranges::find(versions, chosen, &MediaSourceInfo::id);
             if (chosen.isEmpty() || version == versions.cend())
@@ -2230,7 +2235,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     // Only one version was left, so there was nothing to ask.
     if (std::exchange(job->answerGone, false))
         job->answer.clear();
-    job->wantedMs = lengthOf(item, job->chosen);
+    job->wantedMs = plan.runtimeTicks > 0 ? plan.runtimeTicks / 10'000 : lengthOf(item, job->chosen);
     const QString choice = choiceMark(job->chosen);
     const bool otherChoice = !job->partOf.isEmpty() && job->partOf != choice;
     if (!job->temporary.isEmpty()) {

@@ -690,7 +690,8 @@ QCoro::Task<DownloadPlan> PortableProvider::negotiateDownload(DownloadRequest re
         request.answered(found, true);
     co_return DownloadPlan { QUrl(result.value(QStringLiteral("url")).toString()),
         result.value(QStringLiteral("container")).toString().toLower(), result.value(QStringLiteral("headers")).toMap(),
-        result.value(QStringLiteral("size"), -1).toLongLong(), result.value(QStringLiteral("cleanup")).toMap() };
+        result.value(QStringLiteral("size"), -1).toLongLong(), result.value(QStringLiteral("cleanup")).toMap(), false,
+        result.value(QStringLiteral("runtimeTicks"), -1).toLongLong() };
 }
 
 QCoro::Task<void> PortableProvider::releaseDownload(QVariantMap cleanup)

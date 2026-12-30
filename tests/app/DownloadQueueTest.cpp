@@ -849,6 +849,26 @@ int lengthTest(int argc, char **argv)
     at.start(*downloads, "part", true);
     at.question(2)->complete({ { "part", "1" } });
     at.waitForState(*downloads, "part", "complete");
+    // Nor one that also names the version it is of. Only its source can say how long it is.
+    serve("half", hour, 120);
+    at.versionTicks["half"] = { { "long", ticks(120) }, { "short", ticks(60) } };
+    QString said;
+    at.answers["half"] = [&](const QJsonObject& args) -> QJsonObject {
+        if (!args.contains("partId"))
+            return { { "pick", QJsonObject { { "kind", "download" }, { "lasting", true } } } };
+        auto plan = at.plan("half", "mkv");
+        if (!said.isEmpty())
+            plan.insert("runtimeTicks", said);
+        return plan;
+    };
+    at.start(*downloads, "half", true);
+    at.question(3)->complete({ { "variantId", "long" }, { "partId", "2" } });
+    at.waitForState(*downloads, "half", "complete");
+    downloads->remove(at.row(*downloads, "half"));
+    said = ticks(90);
+    at.start(*downloads, "half", true);
+    at.question(4)->complete({ { "variantId", "long" }, { "partId", "2" } });
+    at.waitForState(*downloads, "half", "failed");
     return 0;
 }
 

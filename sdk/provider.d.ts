@@ -380,6 +380,8 @@ export interface DownloadPlan {
     container: string;
     headers?: Record<string, string>;
     size?: number;
+    /** How long this file is, when the answer to your question chose less than a whole version, such as one part. */
+    runtimeTicks?: number | string;
     /** Opaque server session cleanup; kept in memory, never persisted. */
     cleanup?: Record<string, Value>;
     /** What a lasting answer to your question would have been, when you found the file through `follow`. */

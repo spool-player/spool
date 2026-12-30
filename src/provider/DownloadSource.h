@@ -37,6 +37,8 @@ struct DownloadPlan {
     qint64 size = -1;
     QVariantMap cleanup;
     bool signedIn = false;
+    // How long this file is, if it is less than what the item or the version says.
+    qint64 runtimeTicks = -1;
 };
 
 class DownloadSource {
