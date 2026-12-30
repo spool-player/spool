@@ -183,6 +183,10 @@ FocusScope {
                                                                          || []) : ({})
     }
     property int downloadSupportRevision: 0
+    readonly property bool playsFromDevice: {
+        void downloadSupportRevision
+        return showPrimaryAction && DownloadStatus.phase(downloadJob) === "done" && App.playsFromDevice(pageItemId)
+    }
     readonly property bool downloadsList: ["Season", "Series", "MusicAlbum", "Playlist"].includes(item.itemType)
     readonly property var downloadOptions: {
         void downloadSupportRevision
@@ -2542,20 +2546,6 @@ FocusScope {
                         }
                     }
 
-                    Text {
-                        objectName: "detailPlaysFromDevice"
-                        Layout.fillWidth: true
-                        visible: {
-                            void root.downloadSupportRevision
-                            return root.showPrimaryAction && DownloadStatus.phase(root.downloadJob) === "done" && App.playsFromDevice(
-                                        root.pageItemId)
-                        }
-                        text: qsTr("Plays from this device")
-                        color: Theme.textSecondary
-                        font.pixelSize: Metrics.scaled(18)
-                        wrapMode: Text.Wrap
-                    }
-
                     Flow {
                         id: actionRow
                         Layout.fillWidth: true
@@ -2701,9 +2691,19 @@ FocusScope {
                     }
 
                     SecondaryText {
+                        objectName: "detailPlaysFromDevice"
                         Layout.fillWidth: true
-                        visible: !stillPanel.visible && root.hasProgress && root.remainingText().length > 0
-                        text: root.progressText() + " / " + root.remainingText()
+                        visible: text.length > 0
+                        text: {
+                            const parts = []
+                            if ((!stillPanel.visible || root.playsFromDevice) && root.hasProgress && root.remainingText(
+                                        ))
+                                parts.push(root.progressText(), root.remainingText())
+                            if (root.playsFromDevice)
+                                parts.push(qsTr("Plays from this device"))
+                            return parts.join(" / ")
+                        }
+                        wrapMode: Text.WordWrap
                         color: Theme.textMuted
                         font.pixelSize: Metrics.metaSizePx
                     }
@@ -2830,7 +2830,7 @@ FocusScope {
                         anchors.right: parent.right
                         anchors.top: stillCard.bottom
                         anchors.topMargin: 12
-                        visible: root.hasProgress
+                        visible: root.hasProgress && !root.playsFromDevice
 
                         SecondaryText {
                             Layout.fillWidth: true

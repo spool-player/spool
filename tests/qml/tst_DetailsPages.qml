@@ -1422,7 +1422,7 @@ TestCase {
         Screenshots.applySize(ThemeModule.Metrics, size, testCase)
         const note = findChild(page, "detailPlaysFromDevice")
         tryVerify(() => note.visible && note.height > 0)
-        compare(note.text, "Plays from this device")
+        compare(note.text, "20m of 1h 30m / 1h 10m left / Plays from this device")
         Screenshots.save(testCase, page, size.name)
         Screenshots.resetMetrics(ThemeModule.Metrics, testCase)
         ThemeModule.Metrics.baselinePx = baseline
@@ -1499,6 +1499,8 @@ TestCase {
         if (data.color)
             compare(button.iconColor, data.color)
         compare(findChild(page, "detailPlaysFromDevice").visible, data.tag === "complete")
+        if (data.tag === "complete")
+            compare(findChild(page, "detailPlaysFromDevice").text, "Plays from this device")
         page.activateDownload()
         compare(plays, [["openDownloads", "01234567:detail-film"]])
     }
