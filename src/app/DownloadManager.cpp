@@ -1524,7 +1524,7 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::liveJobFor(
     const QStringList& itemIds, const QString& mediaFileId, const QString& except) const
 {
     const auto holds = [&](const Job& job) {
-        return (isLiveState(job.state) || job.readyToPublish)
+        return !job.removing && (isLiveState(job.state) || job.readyToPublish)
             && jobHolds(job.itemId, job.metadata, itemIds, mediaFileId);
     };
     if (!mediaFileId.isEmpty()) {
@@ -1559,7 +1559,7 @@ DownloadManager::LiveFiles DownloadManager::liveFiles() const
 {
     LiveFiles live;
     for (const auto& job : m_jobs) {
-        if (isLiveState(job->state) || job->readyToPublish)
+        if (!job->removing && (isLiveState(job->state) || job->readyToPublish))
             live.add(withItem(job->itemId, job->metadata.value(QStringLiteral("coveredItemIds")).toStringList()),
                 job->metadata.value(QStringLiteral("mediaFileId")).toString());
     }
@@ -3293,7 +3293,7 @@ void DownloadManager::updateMarks(const QList<std::shared_ptr<Job>>& jobs)
     bool changed = false;
     for (const auto& job : jobs) {
         const auto ids = withItem(job->itemId, job->metadata.value(QStringLiteral("coveredItemIds")).toStringList());
-        if (job->unavailable || !isLiveState(job->state)) {
+        if (job->removing || job->unavailable || !isLiveState(job->state)) {
             // Another download may still hold one of its items.
             if (std::ranges::any_of(ids, [&](const auto& id) { return m_marks.contains(id); }))
                 return updateMarks();
@@ -3318,7 +3318,7 @@ void DownloadManager::updateMarks()
     QHash<QString, bool> marks;
     for (const auto& job : std::as_const(m_jobs)) {
         const bool done = job->state == QStringLiteral("complete");
-        if (job->unavailable || !isLiveState(job->state))
+        if (job->removing || job->unavailable || !isLiveState(job->state))
             continue;
         marks.insert(job->itemId, done);
         for (const QString& id : job->metadata.value(QStringLiteral("coveredItemIds")).toStringList())
@@ -4155,7 +4155,8 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
         QList<Removal> files;
         for (const auto& job : it.value()) {
             // A new download can have taken the same name since a crash.
-            if (m_jobs.value(job->id) != job || owners.contains(job->path) || owners.contains(job->temporary))
+            if (m_jobs.value(job->id) != job
+                || owners.contains(job->state == QStringLiteral("complete") ? job->path : job->temporary))
                 continue;
             files.append({ job->id, job->path, job->temporary, job->createdFolders, !job->tree.isEmpty(),
                 job->state == QStringLiteral("complete"), job->restoredRemoval && job->unavailable });

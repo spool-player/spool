@@ -20,6 +20,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QSemaphore>
 #include <QSslConfiguration>
 #include <QSslKey>
 #include <QSslServer>
@@ -27,6 +28,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QUuid>
 #include <QtEndian>
 #include <atomic>
 #include <csignal>
@@ -696,10 +698,92 @@ int answersTest(int argc, char **argv)
     return 0;
 }
 
+QJsonObject listed(const QString& id, const QString& item, const QString& dest, const QString& path,
+    const QString& part, const char *state)
+{
+    return { { "id", id }, { "itemId", item }, { "title", item }, { "destination", dest }, { "path", path },
+        { "temporary", part }, { "state", state }, { "received", "5" }, { "total", part.isEmpty() ? "5" : "50" },
+        { "metadata", QJsonObject { { "container", "mp4" }, { "title", item } } } };
+}
+void writeList(const QString& folder, const QJsonArray& jobs, const QJsonObject& mounts = {})
+{
+    require(QDir().mkpath(folder), "create the download list folder");
+    QFile list(QDir(folder).filePath("downloads.json"));
+    require(list.open(QIODevice::WriteOnly)
+            && list.write(
+                   QJsonDocument(QJsonObject { { "version", 2 }, { "mounts", mounts }, { "jobs", jobs } }).toJson())
+                > 0,
+        "write the saved downloads");
+}
+QString uuid()
+{
+    return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+void sameName(Source& at)
+{
+    const auto a = uuid();
+    const QString ta = "content://fixture/tree/usb/document/albumA", tb = "content://fixture/tree/usb/document/albumB";
+    const auto dir = at.root.filePath("same");
+    auto removing = listed(a, at.id("a"), ta, "01 Intro.mp3", ta + "/part1", "paused");
+    removing["removing"] = true;
+    writeList(dir, { removing, listed(uuid(), at.id("b"), tb, "01 Intro.mp3", tb + "/part2", "paused") });
+    DownloadManager downloads(at.hub.get(), dir, nullptr, nullptr, DownloadManager::Storage::Selectable,
+        [](const QUrl&, const QStringList& names) {
+            QHash<QString, QUrl> files;
+            for (const auto& name : names)
+                files.insert(name, name.startsWith("content") ? QUrl(name) : QUrl());
+            return files;
+        });
+
+    waitUntil([&] { return !downloads.problem().isEmpty() || at.row(downloads, "a").isEmpty(); },
+        "the document removal answers");
+    require(at.row(downloads, "a") == a && downloads.problem().contains("Could not remove"),
+        "an unreachable part keeps its row even when another folder has a song of that name");
+}
+void downloadAgain(Source& at)
+{
+    static QSemaphore drive;
+    const auto dir = at.root.filePath("again");
+    const auto films = at.root.filePath("downloads");
+    const auto folder = QDir(films).filePath("Movies/Title replace");
+    require(QDir().mkpath(folder), "the original movie folder");
+    QFile film(QDir(folder).filePath("Title replace.mp4"));
+    require(film.open(QIODevice::WriteOnly) && film.write("12345") == 5, "the original movie");
+    film.close();
+    writeList(
+        dir, { listed(uuid(), at.id("replace"), films, film.fileName(), {}, "complete") }, { { films, "/media" } });
+    DownloadManager downloads(
+        at.hub.get(), dir, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, [](const QString&) {
+            if (!QThread::isMainThread()) {
+                drive.acquire();
+                drive.release();
+            }
+            return DownloadVolume { .connected = true, .mountPoint = "/media" };
+        });
+
+    downloads.remove(at.row(downloads, "replace"));
+    require(downloads.markFor(at.id("replace")).isEmpty(), "the done mark goes away on Remove");
+    at.start(downloads, "replace");
+    waitUntil([&] { return downloads.jobs().size() == 2; }, "a new request does not join the row being removed");
+    drive.release();
+    waitUntil([&] { return downloads.jobs().size() == 1 && at.field(downloads, "replace", "state") == "complete"; },
+        "the replacement finishes");
+    require(at.fetched["replace"] == 1, "the replacement was fetched once");
+    require(downloads.libraryFiles().size() == 1, "only the replacement is in the library");
+    const auto file = downloads.libraryFiles().first().toMap();
+    const auto path = file.value("path").toString();
+    require(read(path) == at.film, "the old removal leaves the replacement intact");
+}
 int seasonsTest(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     Source at;
+    if (!DownloadManager::mobile()) {
+        sameName(at);
+        downloadAgain(at);
+        at.toasts.clear();
+    }
     // The notification pauses the queue in one step. No waiting episode starts in the gap.
     {
         const QStringList names { "first", "second", "third" };
