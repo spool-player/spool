@@ -463,9 +463,12 @@ int answersTest(int argc, char **argv)
         at.questions.clear();
         const auto there = std::make_shared<QStringList>(QStringList { "a", "b" });
         auto downloads = at.manager("places");
+        int open = 0;
         for (const auto name : { "ask-1", "ask-2", "ask-3" }) {
             at.answers[name] = versions(at, name, there);
             at.start(*downloads, name);
+            if (open < 2)
+                at.question(++open);
         }
         at.start(*downloads, "plain");
         at.waitForState(*downloads, "plain", "complete");
@@ -706,9 +709,28 @@ int lengthTest(int argc, char **argv)
     downloads->pause(at.row(*downloads, "paused"));
     require(at.field(*downloads, "paused", "restarts").toBool(), "also while it is paused");
     downloads->remove(at.row(*downloads, "paused"));
-    // The header of the file knows better than the library, both ways.
-    serve("promise", matroska(1500, 3600), -1);
+    // Broken off within a cluster, twice at the same place, and a film with nothing in it.
+    const QByteArray minute = matroska(60), empty = matroska(0, 3600);
+    for (const auto& [name, body, minutes] : { std::tuple { "torn", hour.first(hour.size() * 26 / 60), 60 },
+             std::tuple { "short-torn", minute.first(minute.size() * 4 / 10), 1 }, std::tuple { "empty", empty, 60 },
+             std::tuple { "index-only", indexed(3600).first(indexed(3600).indexOf("mdat") - 4), 60 } }) {
+        serve(name, body, minutes);
+        ends(name, "failed");
+        downloads->retry(at.row(*downloads, name));
+        at.waitForState(*downloads, name, "failed");
+        require(at.fetched[name] == 2 && downloads->libraryFiles().isEmpty(),
+            "what is broken is never taken, however often it comes");
+        downloads->remove(at.row(*downloads, name));
+    }
+    // Whole as far as it goes, but neither its header nor the library ends there.
+    serve("promise", matroska(1500, 3600), 60);
     ends("promise", "failed");
+    // Its header alone says too much, which is no reason to throw a whole file away.
+    serve("overstated", matroska(3600, 7200), 60);
+    ends("overstated", "complete");
+    serve("overstated-alone", matroska(3600, 7200), -1);
+    ends("overstated-alone", "complete");
+    // The header knows better than the library that the film is shorter.
     serve("wrong-title", matroska(3600, 3600), 90);
     ends("wrong-title", "complete");
     serve("credits", matroska(3600 - 110), 60);

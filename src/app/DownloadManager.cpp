@@ -2599,21 +2599,27 @@ void DownloadManager::checkLength(const std::shared_ptr<Job>& job)
     Async::deferred(std::move(measured)).then([guard, job, generation = job->generation](const MediaLength& length) {
         if (!guard || job->stopped || job->generation != generation)
             return;
-        // The converter wrote its own length from the file it reads, so that
-        // counts before what the library says of the title.
-        const qint64 wanted = length.promisedMs > 0 ? length.promisedMs : job->wantedMs;
-        // Twice the same end is the end: then the library is wrong, or there is no more to be had.
+        // A file that ends where either its own header or the library says is
+        // whole. A header alone may promise too much.
+        qint64 wanted = job->wantedMs;
+        if (length.promisedMs > 0 && (wanted > 0 || length.broken))
+            wanted = wanted > 0 ? std::min(wanted, length.promisedMs) : length.promisedMs;
+        const bool isShort = clearlyShorter(length.reachedMs, wanted);
+        // Twice the same end is the end: then the library is wrong, or there is
+        // no more to be had. A file with a piece missing stays broken.
         const bool again = job->shortMs >= 0 && std::abs(job->shortMs - length.reachedMs) <= 2000;
-        if (again || !clearlyShorter(length.reachedMs, wanted)) {
+        if (!length.broken && (again || !isShort)) {
             job->shortMs = -1;
             guard->finish(job);
             return;
         }
-        job->shortMs = length.reachedMs;
+        if (!length.broken)
+            job->shortMs = length.reachedMs;
         guard->finish(job,
-            tr("Incomplete: the server sent only %1 of %2 minutes. Try again.")
-                .arg(length.reachedMs / 60'000)
-                .arg((wanted + 30'000) / 60'000));
+            isShort && length.reachedMs >= 60'000 ? tr("Incomplete: the server sent only %1 of %2 minutes. Try again.")
+                                                        .arg(length.reachedMs / 60'000)
+                                                        .arg((wanted + 30'000) / 60'000)
+                                                  : tr("The server did not return a complete media file."));
     });
 }
 void DownloadManager::startOver(const std::shared_ptr<Job>& job)

@@ -2,6 +2,8 @@
 
 #include <QtGlobal>
 
+#include <algorithm>
+
 class QIODevice;
 
 namespace Spool {
@@ -14,17 +16,22 @@ struct MediaLength {
     qint64 reachedMs = -1;
     // The length its header promises, or -1.
     qint64 promisedMs = -1;
+    // A part of it is missing for sure: something in it reaches past its end, or
+    // it holds no media at all. A read error never says so.
+    bool broken = false;
 };
 
 // Knows Matroska and MP4, the containers of converted downloads. Reads little,
 // but from a drive: not for the GUI thread.
-MediaLength mediaLength(QIODevice& file);
+MediaLength mediaLength(QIODevice& device);
 
 // Whether a file that ends there clearly lacks the end of something this long.
+// The last block or fragment can begin up to 15 seconds before the end.
 constexpr bool clearlyShorter(qint64 reachedMs, qint64 wantedMs)
 {
     const qint64 missing = wantedMs - reachedMs;
-    return reachedMs >= 0 && missing > 2 * 60 * 1000 && missing > wantedMs * 3 / 100;
+    const qint64 allowed = std::max(std::min<qint64>(2 * 60'000, 15'000 + wantedMs / 10), wantedMs * 3 / 100);
+    return reachedMs >= 0 && missing > allowed;
 }
 
 } // namespace Spool
