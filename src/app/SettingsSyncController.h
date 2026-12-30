@@ -134,7 +134,7 @@ public:
     }
 
     // No I/O: SettingsController includes these serialized rows in its commit.
-    QVariantMap prepareLocalCommit(const QVariantMap& normalizedValues);
+    QVariantMap prepareLocalCommit(const QVariantMap& normalizedValues, const QVariantMap& previous);
     QCoro::Task<void> saveWithLedger(QVariantMap values, SettingChanges changes = {});
     bool remoteApplicationAllowed(const QString& key, const QString& account) const;
     bool remoteApplicationReady() const

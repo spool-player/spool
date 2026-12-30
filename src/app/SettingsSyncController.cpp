@@ -1224,16 +1224,30 @@ void SettingsSyncController::setIntent(const QString& key, const QVariant& value
     m_confirmed.remove(key);
 }
 
-QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values)
+QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values, const QVariantMap& previous)
 {
     ++m_pendingLocalCommits;
     if (m_loadFailed)
+        return {};
+    // A network outage leaves the viewer selected. A profile switch does not.
+    const auto& accounts = m_registry->accountList();
+    const auto viewer = std::ranges::find(accounts, m_accountId, &ProviderAccount::id);
+    if (viewer == accounts.end())
         return {};
     for (auto it = values.cbegin(); it != values.cend(); ++it) {
         const auto *spec = findSettingSpec(it.key());
         if (!spec || spec->syncPolicy == SettingSyncPolicy::Never)
             continue;
         auto row = m_keys.value(it.key()).toMap();
+        if (!viewer->enabled) {
+            // Bootstrap and the audio library also read the device value directly.
+            // Keep the owner's copy across edits and restarts until they return.
+            if (!row.contains(QStringLiteral("ownerValue")))
+                row.insert(QStringLiteral("ownerValue"), previous.value(it.key()));
+            m_keys.insert(it.key(), row);
+            continue;
+        }
+        row.remove(QStringLiteral("ownerValue"));
         row.insert(QStringLiteral("generation"), QString::number(keyGeneration(it.key()) + 1));
         m_keys.insert(it.key(), row);
         m_deferred.remove(it.key());
@@ -1243,8 +1257,6 @@ QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values
             m_libraryConfirmed = false;
             continue;
         }
-        if (m_accountId.isEmpty())
-            continue;
         const bool enabled = keyEnabled(it.key(), it.value());
         // A device-only font is an automatic policy change. Returning to a
         // portable font still takes the remote baseline unless explicitly excluded.
@@ -1360,6 +1372,20 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
     co_await m_settings->recoverUnfinishedApplications();
     if (!guard || !current(token))
         co_return;
+    QVariantMap restore;
+    for (auto it = m_keys.begin(); it != m_keys.end(); ++it) {
+        auto row = it.value().toMap();
+        const auto value = row.take(QStringLiteral("ownerValue"));
+        if (!value.isValid() || !keyEnabled(it.key(), value) || !valueSupported(it.key(), value))
+            continue;
+        restore.insert(it.key(), value);
+        it.value() = row;
+    }
+    if (!restore.isEmpty()) {
+        co_await m_settings->applyValues(restore, ChangeOrigin::RemoteSync, serializedLedger());
+        if (!guard || !current(token))
+            co_return;
+    }
     if (m_registry->hasCapability(m_accountId, Preferences)) {
         try {
             co_await nativeCycle(token);

@@ -81,10 +81,11 @@ struct Server {
         registry->loadModules();
         QCoro::waitFor(registry->restore());
     }
-    QString add(const QString& name, QVariantMap config = {}, bool wait = true)
+    QString add(const QString& name, QVariantMap config = {}, bool wait = true, const QString& group = {})
     {
         const auto id = registry->finishSetup({},
-            { { "module", "fixture.settings" }, { "account", name }, { "label", name }, { "configuration", config } });
+            { { "module", "fixture.settings" }, { "account", name }, { "group", group }, { "label", name },
+                { "configuration", config } });
         registry->useAccount(id);
         if (wait)
             waitUntil([&] { return registry->sourceRunning(id); }, "source becomes active", 30000);
@@ -296,6 +297,29 @@ void provisionalAndReadbackRaces()
     replica.cycle();
     require(!remoteValue(server.stats(account), "theme/reducedMotion").toBool(),
         "document readback cannot erase a newer generation");
+}
+
+void inactiveViewerEdits()
+{
+    Server server;
+    const auto account = server.add("primary", {}, true, "same");
+    Replica first(server, "first");
+    first.start();
+    first.sync->setForeground(false);
+    first.edit("theme/accent", "1");
+    server.add("other", {}, true, "same");
+    first.edit("theme/accent", "0");
+    first.edit("theme/accent", "2");
+    first.edit("theme/reducedMotion", true);
+    server.registry->useAccount(account);
+    waitUntil([&] { return server.registry->sourceRunning(account); }, "sync viewer returns");
+    first.sync->setForeground(true);
+    first.cycle();
+    Replica peer(server, "peer");
+    peer.start();
+    require(peer.settings->value("theme/accent") == "1" && remoteValue(server.stats(account), "theme/accent") == "1"
+            && !remoteValue(server.stats(account), "theme/reducedMotion").toBool(),
+        "only the selected viewer's offline edits reach the account");
 }
 
 void weakConvergenceAndCas()
@@ -1953,6 +1977,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     outputStaysLocal();
     bootstrapAndChannels();
     provisionalAndReadbackRaces();
+    inactiveViewerEdits();
     weakConvergenceAndCas();
     unsentEditSurvivesSyncPause();
     pausedEditSurvivesAnotherWindow();
