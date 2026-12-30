@@ -851,12 +851,10 @@ const QVector<SettingSpec>& settingSpecs()
                 .withColourKeys(),
 
             // Only platforms with an in-app installer expose this preference.
-            toggleSpec("updates/automatic", "Updates", "Automatic updates", "", true, SettingTarget::AutomaticUpdates)
-#if defined(SPOOL_WEBOS)
-                .onWebOS(),
-#else
-                .onAndroid(),
-#endif
+            toggleSpec("updates/automatic", "Updates", "Tell me about updates",
+                "Spool checks when it opens and asks before installing an update.", true,
+                SettingTarget::AutomaticUpdates),
+            pageSpec("action/checkUpdates", "Updates", "Check now", "", SettingType::Action),
 
             toggleSpec("downloads/enabled", "Downloads", "Allow downloads",
                 "For a USB drive plugged into this TV. Off by default because the TV’s own storage is small", false,
@@ -938,6 +936,13 @@ const QVector<SettingSpec>& settingSpecs()
             else
                 spec.categoryId = "diagnostics";
             spec.destinationKey = spec.key;
+            if (group == QLatin1String("Updates")) {
+#if defined(SPOOL_WEBOS)
+                spec = spec.onWebOS();
+#else
+                spec = spec.onAndroid();
+#endif
+            }
             if (key == QLatin1String("action/subtitleAppearancePreset"))
                 spec.persisted = false;
             if (group == QLatin1String("Subtitle Appearance"))

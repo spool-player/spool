@@ -3,6 +3,7 @@
 #include "app/UpdateManifest.h"
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
@@ -23,6 +24,7 @@ class WebOSUpdateInstaller;
 
 class UpdateController final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QString checkResult READ checkResult NOTIFY changed)
     Q_PROPERTY(QString stage READ stage NOTIFY changed)
     Q_PROPERTY(QString version READ version NOTIFY changed)
     Q_PROPERTY(QString notes READ notes NOTIFY changed)
@@ -55,6 +57,10 @@ public:
     // controller back to idle, so a dialog the user just opted out of does
     // not stay on screen.
     void setAutomaticUpdatesEnabled(bool enabled);
+    void setChecksBlocked(bool blocked);
+    void checkOnReturn(QDateTime now = QDateTime::currentDateTimeUtc());
+    QString checkResult() const;
+    Q_INVOKABLE void checkNow();
     Q_INVOKABLE void decline();
     Q_INVOKABLE void download();
     Q_INVOKABLE void cancelDownload();
@@ -80,7 +86,7 @@ private:
         Error,
     };
 
-    void checkForUpdate();
+    void checkForUpdate(QDateTime now = QDateTime::currentDateTimeUtc());
     void finishManifestRequest();
     void requestMetadata(const QUrl& url);
     void consumeMetadata();
@@ -97,6 +103,9 @@ private:
     Stage m_stage = Stage::Idle;
     bool m_allowPrerelease = false;
     bool m_automaticUpdates = false;
+    bool m_checksBlocked = false;
+    QDateTime m_nextCheck;
+    QString m_checkResult;
     bool m_waitingForPermission = false;
     UpdateRelease m_release;
     QString m_errorText;

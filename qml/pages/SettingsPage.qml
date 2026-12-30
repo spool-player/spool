@@ -164,6 +164,12 @@ FocusScope {
     function availabilityReason(row) {
         if (!SettingsNavigation.platformSupported(row, Platform))
             return qsTr("Unavailable on this device (%1 only)").arg(row.platform)
+        if (row.key === "action/checkUpdates") {
+            if (Providers.offline)
+                return qsTr("Go online to check for updates.")
+            if (Player.sessionActive)
+                return qsTr("Stop playback to check for updates.")
+        }
         if (row.requiresHdrPlayback && !Player.hdrPlayback)
             return qsTr("Available during HDR playback")
         if (row.destination === "player" && !Player.sessionActive)
@@ -608,6 +614,8 @@ FocusScope {
                                          "Open in Subtitle appearance")
         if (row.destination === "player")
             return qsTr("Open in the playback audio sync panel")
+        if (row.key === "action/checkUpdates" && Platform.updateController)
+            return Platform.updateController.checkResult
         if (row.key === "action/settingsSync")
             return SettingsSync.summary
         if (row.key === "action/connectionSpeed")
@@ -849,6 +857,8 @@ FocusScope {
         if (row.type === "action") {
             if (row.resetKey)
                 Settings.resetServerValue(row.resetKey, sourceId)
+            else if (row.key === "action/checkUpdates" && Platform.updateController)
+                Platform.updateController.checkNow()
             else if (row.key === "action/settingsSync" && shell)
                 shell.pushRoute("settingsSync")
             else if (row.key === "settings/audioFilters" && shell)
