@@ -1439,8 +1439,7 @@ void ProviderRegistry::applyStartupChoices(const QString& moduleId)
             ++it;
             continue;
         }
-        if (!members
-            || (mode != QStringLiteral("ask") && mode != QStringLiteral("always") && mode != QStringLiteral("last"))
+        if (!members || (mode != QStringLiteral("ask") && mode != QStringLiteral("always"))
             || (mode == QStringLiteral("always") && (!pinned || profileSet(*pinned) != it.key()))) {
             it = m_startupChoices.erase(it);
             continue;
@@ -4076,7 +4075,7 @@ bool ProviderRegistry::setStartupChoice(const QString& accountId, const QString&
 {
     const ProviderAccount *entry = account(accountId);
     // Only the authorized, active viewer can become the one opened unasked.
-    if (!entry || (mode != QStringLiteral("ask") && mode != QStringLiteral("always"))
+    if (!entry || (mode != QStringLiteral("ask") && mode != QStringLiteral("always") && mode != QStringLiteral("last"))
         || (mode == QStringLiteral("always")
             && (!entry->enabled || !m_running.value(accountId).provider || m_expired.contains(accountId)
                 || m_removingAccounts.contains(accountId))))
