@@ -1637,6 +1637,7 @@ struct StreamOrigin {
         qint64 end;
     };
     QList<Reply> replies;
+    QByteArray refusal; // the status line's end, while the server refuses the file
 
     explicit StreamOrigin(const QString& path)
     {
@@ -1660,6 +1661,11 @@ struct StreamOrigin {
     void answer(QTcpSocket *socket)
     {
         const QByteArray request = socket->readAll();
+        if (!refusal.isEmpty()) {
+            socket->write("HTTP/1.1 " + refusal + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket->disconnectFromHost();
+            return;
+        }
         const qsizetype range = request.toLower().indexOf("range: bytes=");
         const QList<QByteArray> bounds
             = range < 0 ? QList<QByteArray> { "0", "" } : request.mid(range + 13).split('\r').first().split('-');
@@ -2071,6 +2077,61 @@ void aStreamThatNeverOpensIsNoBadFile()
     require(saysTheStreamBroke(f, a), "in the words for a stream, not for a file");
 }
 
+// Emby answers 500 now and then when another stream has just been dropped. The
+// file is asked for once more; what the server refuses for good is not.
+void aServerFaultAtTheStartIsAskedAgainOnce()
+{
+    StreamOrigin origin(silentWav());
+    origin.send(origin.body.size());
+    Fixture f(false, false, false, { origin.origin() });
+    f.configure(f.loft, "setUrl", { { QStringLiteral("url"), origin.url() } });
+    const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+    int times = 0;
+    // Decided when the server has been asked for the stream, before it is opened.
+    QObject::connect(f.player.get(), &PlayerController::playbackStateChanged, &origin.server, [&] {
+        if (!f.player->sessionActive() && !origin.refusal.isEmpty() && --times <= 0)
+            origin.refusal.clear();
+    });
+    const auto refuse = [&](const char *with, int starts) {
+        times = starts;
+        origin.refusal = with;
+    };
+    qsizetype before = 0;
+    for (const char *fault : { "500 Internal Server Error", "503 Service Unavailable" }) {
+        refuse(fault, 1);
+        before = f.resolves(f.loft);
+        f.app->playItemId(b);
+        f.playsAt(b, 38, 60, "a film whose stream was refused once plays from its place");
+        waitUntil(
+            [&] { return f.player->playbackStarted() && !f.app->playbackStarting(); }, "it has its first picture");
+        require(f.resolves(f.loft) == before + 2, "it was opened twice");
+        require(f.problem().isEmpty() && f.toasts.isEmpty(), "and nothing was said");
+        f.app->stopPlayback();
+    }
+    for (const auto& [answer, opens] : { std::pair { "500 Internal Server Error", 2 }, { "403 Forbidden", 1 },
+             { "404 Not Found", 1 }, { "429 Too Many Requests", 1 } }) {
+        refuse(answer, 100);
+        before = f.resolves(f.loft);
+        f.app->playItemId(b);
+        waitUntil([&] { return !f.problem().isEmpty(); }, "a stream that stays refused is explained");
+        turn(1500);
+        require(saysTheStreamBroke(f, b), "in the words for a stream");
+        require(f.resolves(f.loft) == before + opens, answer);
+        f.app->dismissPlayProblem();
+        origin.refusal.clear();
+    }
+    // Stop ends the wait.
+    refuse("500 Internal Server Error", 100);
+    before = f.resolves(f.loft);
+    f.app->playItemId(b);
+    waitUntil([&] { return f.app->playbackRetrying(); }, "it waits before it asks again");
+    f.app->stopPlayback();
+    turn(1500);
+    require(f.resolves(f.loft) == before + 1 && !f.player->sessionActive() && f.problem().isEmpty(),
+        "a stopped film is not opened again");
+    f.player->teardownMpv();
+}
+
 // What nobody watches does not leave a dialog behind: music that goes on in the
 // mini player, and what another device plays here, until somebody takes over.
 void nobodyWatchingGetsNoDialog()
@@ -2268,6 +2329,7 @@ void playProblemRecovery(QGuiApplication&)
     nextBeyondTheQueueIsItsOwnEpisode();
     aRetryTakesWhatTheGroupHasNow();
     aStreamThatNeverOpensIsNoBadFile();
+    aServerFaultAtTheStartIsAskedAgainOnce();
     nobodyWatchingGetsNoDialog();
     aDeadStreamDoesNotHoldTheGroup();
 }
