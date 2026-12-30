@@ -460,6 +460,32 @@ class ReleaseFollowUp(unittest.TestCase):
         self.assertEqual(steps.index(retry), steps.index(gate) + 1)
         return job, steps, first, gate, retry
 
+    @unittest.skipIf(os.name == "nt", "runs the wait step's bash")
+    def test_pages_waits_for_this_attempt_before_starting_the_deploy_clock(self):
+        job, steps, first, _, _ = self.pages_deploy()
+        self.assertIn("actions: read", job)
+        upload = next(step for step in steps if "actions/upload-pages-artifact@" in step)
+        wait = steps[steps.index(upload) + 1]
+        self.assertIn("id: deploy-start", steps[steps.index(wait) + 1])
+        script = textwrap.dedent(wait.split("run: |\n", 1)[1])
+        fake = """
+            sleep() { echo waiting; }
+            gh() {
+                echo query >> calls
+                if [[ $MODE == error ]]; then return 1; fi
+                if [[ $MODE == delayed && $(wc -l < calls) == 3 ]]; then
+                    echo github-pages-5
+                fi
+            }
+        """
+        for mode, code, calls in (("delayed", 0, 3), ("missing", 1, 25), ("error", 1, 1)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(["bash", "-e", "-c", fake + script], cwd=directory,
+                                        text=True, capture_output=True, timeout=10,
+                                        env=dict(os.environ, MODE=mode, PAGES_ARTIFACT="github-pages-5"))
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertEqual(len((Path(directory) / "calls").read_text().splitlines()), calls)
+
     def test_pages_deploy_retries_once_after_its_gate_and_reruns_cleanly(self):
         # Pages stalled in syncing_files until deploy-pages' timeout.
         job, steps, first, gate, retry = self.pages_deploy()
