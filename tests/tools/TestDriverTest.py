@@ -882,7 +882,9 @@ sys.exit(not ok)
 
         def short_simctl_timeout(arguments, **options):
             if arguments[0] == str(xcrun):
-                options["timeout"] = 0.5
+                # Only a call that is meant to hang may run out of time: a busy
+                # Mac needs more than half a second to start the fake simctl.
+                options["timeout"] = 2 if hangs else 30
             return original_command(arguments, **options)
 
         args = SimpleNamespace(platform="ios", phase="e2e", timeout=180, cleanup_regression=None)
