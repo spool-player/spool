@@ -34,6 +34,7 @@ public final class DownloadService extends Service {
     private static final int FLAGS = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static Notification latest;
+    private static Notification pendingStart;
     private static boolean attached;
     private static boolean requested;
     private static boolean running;
@@ -104,12 +105,18 @@ public final class DownloadService extends Service {
             if (title == null) {
                 if (latest == null)
                     return;
+                if (Build.VERSION.SDK_INT < 34 && requested && !running)
+                    pendingStart = latest;
                 latest = null;
                 SpoolActivity.downloadsInterrupted = null;
                 if (publish != null) {
                     main.removeCallbacks(publish);
                     publish = null;
                 }
+                // A foreground start must reach startForeground even when the
+                // file finished before Android delivered onStartCommand.
+                if (pendingStart != null)
+                    return;
                 if (requested) {
                     if (Build.VERSION.SDK_INT >= 34)
                         app.getSystemService(JobScheduler.class).cancel(PROGRESS);
@@ -190,16 +197,21 @@ public final class DownloadService extends Service {
     // Before Android 14 a dataSync foreground service protects the same queue.
     @Override public int onStartCommand(Intent intent, int flags, int startId)
     {
+        Notification progress = latest != null ? latest : pendingStart;
+        pendingStart = null;
+        if (progress == null)
+            progress = notice(this).setContentTitle(getString(R.string.downloads)).build();
+        if (Build.VERSION.SDK_INT >= 29)
+            startForeground(PROGRESS, progress, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        else
+            startForeground(PROGRESS, progress);
         if (latest == null) {
+            requested = false;
             if (!attached)
                 interrupted(this);
-            stopSelf();
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
-        if (Build.VERSION.SDK_INT >= 29)
-            startForeground(PROGRESS, latest, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        else
-            startForeground(PROGRESS, latest);
         if (lock == null) {
             lock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Spool:Downloads");
             lock.acquire();
