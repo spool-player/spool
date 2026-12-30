@@ -445,6 +445,7 @@ private:
         PlayStart start = PlayStart::Fresh, std::optional<bool> initialMute = {},
         std::optional<SeriesTrackPreferences> carriedTracks = {}, bool resumeQueueItem = false,
         bool autoAdvance = false, std::optional<qint64> switchingFromRuntime = {}, QList<int> remainingVersions = {});
+    void noteDetails(const QString& itemId, const MovieItem& details);
     QCoro::Task<SeriesTrackPreferences> rememberedTracks(SeriesTrackScope scope);
     void restartForTracks();
     void playsOn();

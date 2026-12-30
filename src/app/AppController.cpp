@@ -104,15 +104,15 @@ namespace {
             || code == QStringLiteral("nothing_to_play");
     }
 
-    // A refusal can be about the tracks rather than the connection or account.
+    // Whether an answer without a stream says something about the tracks asked
+    // for, rather than about the connection or the account.
     bool refusesTracks(const std::exception_ptr& error)
     {
         using Family = UserErrorFormatter::Family;
         const Family family
             = UserErrorFormatter::classify(exceptionMessage(error), UserErrorFormatter::Context::Playback);
         return family != Family::Timeout && family != Family::Unreachable && family != Family::RateLimited
-            && family != Family::Certificate && family != Family::SignIn && family != Family::OriginDenied
-            && family != Family::Permission;
+            && family != Family::Certificate && family != Family::SignIn && family != Family::OriginDenied;
     }
 
     // Fills in what the viewer has not chosen from what the series remembers,
@@ -2473,7 +2473,7 @@ void AppController::playQueueCurrent()
         } else {
             Async::runScoped(
                 this, m_catalog->fetchItemDetails(itemId),
-                [this, itemId](const MovieItem& movie) { m_playQueue->updatePeople(itemId, movie.people); },
+                [this, itemId](const MovieItem& movie) { noteDetails(itemId, movie); },
                 [quiet = asking(m_provider->accountOf(itemId))](
                     const std::exception_ptr&) { qInfo("app: movie credits unavailable"); },
                 "movie credits");
@@ -2485,6 +2485,17 @@ void AppController::playQueueCurrent()
         startPlayback(item, false, false, PlayStart::Fresh, m_attempt->muted ? std::optional(true) : std::nullopt,
             m_attempt->tracks, !m_attempt->fromStart && !m_attempt->startTicks, m_attempt->autoAdvance),
         []() {}, [this](const std::exception_ptr& error) { startFailed(error); }, "playback startup");
+}
+
+// The credits, and the files a row left out. What plays goes on; the player can offer the others.
+void AppController::noteDetails(const QString& itemId, const MovieItem& details)
+{
+    m_playQueue->updatePeople(itemId, details.people);
+    if (m_activePlaybackItem.id != itemId || !m_activePlaybackItem.mediaSources.isEmpty()
+        || details.mediaSources.size() < 2)
+        return;
+    m_activePlaybackItem.mediaSources = details.mediaSources;
+    emit playbackSourcesChanged();
 }
 
 QCoro::Task<void> AppController::releaseLiveStream()
@@ -2675,20 +2686,30 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 auto details = m_content->detailItem();
                 if (details.id != playItem.id && m_provider->needsVersionDetails(playItem)) {
                     // Keep the unqualified play available even if the catalog stalls.
-                    // Destroying the timer detaches both callbacks from a late reply.
+                    // Once the timer is gone, a late reply only fills the player's menu.
                     QTimer deadline;
                     deadline.setSingleShot(true);
                     deadline.start(2000);
+                    const QPointer<QTimer> waiting(&deadline);
                     Async::runScoped(
-                        &deadline, m_catalog->fetchItemDetails(playItem.id),
-                        [&](MovieItem reply) {
-                            details = std::move(reply);
-                            deadline.start(0);
+                        this, m_catalog->fetchItemDetails(playItem.id),
+                        [this, waiting, &details, itemId = playItem.id](const MovieItem& reply) {
+                            noteDetails(itemId, reply);
+                            if (waiting) {
+                                details = reply;
+                                waiting->start(0);
+                            }
                         },
-                        [&](const std::exception_ptr&) { deadline.start(0); }, "playback versions");
+                        [waiting](const std::exception_ptr&) {
+                            if (waiting)
+                                waiting->start(0);
+                        },
+                        "playback versions");
                     co_await qCoro(&deadline, &QTimer::timeout);
                     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                         co_return;
+                    if (details.id != playItem.id && m_provider->hasVersionChoice(playItem))
+                        showToast(tr("The version you chose could not be looked up. The default one plays."));
                 }
                 if (details.id == playItem.id) {
                     playItem.mediaSources = details.mediaSources;
@@ -2722,7 +2743,11 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
             if (inGroup() && !versions.isEmpty()
                 && !SourceRanking::sameRuntime(firstRuntime, playItem.mediaSources.at(versions.first()).runtimeTicks))
                 versions = m_provider->versions(playItem, true);
-            if (start != PlayStart::Fresh && !m_activeMediaSourceId.isEmpty()) {
+            if (start != PlayStart::Fresh && m_activeMediaSourceId.isEmpty() && playItem.mediaSources.size() > 1) {
+                // The source never said which of them runs, so none is named to it.
+                playItem.mediaSources.clear();
+                versions.clear();
+            } else if (start != PlayStart::Fresh) {
                 for (int i = 0; i < playItem.mediaSources.size(); ++i)
                     if (playItem.mediaSources.at(i).id == m_activeMediaSourceId)
                         versions = { i };

@@ -1313,6 +1313,85 @@ void fileChoices(Fixture& f)
     f.hub->setVideoCodecs({}, false);
 }
 
+// What becomes of a choice when the place, the tracks or the file list come from elsewhere.
+void keptChoices(Fixture& f)
+{
+    Converted c(f);
+    const auto last = [&] { return f.resolves(f.first).last().toMap(); };
+    c.answer({ { "versions", true }, { "otherCut", true } });
+    f.opens([&] { c.play(c.episode); }, "the first file plays");
+    c.settles("the longer one can be chosen");
+    f.opens([&] { f.app->selectVersion(c.episode, "small-episode", true, false); }, "choose the longer file");
+    c.stop();
+    f.opens([&] { f.app->playItemIdFrom(c.next, 300'000'000, 1'000'000'000); }, "the next episode resumes");
+    require(last().value("variantId") == "small-episode2" && last().value("positionTicks") == "300000000",
+        "an episode that follows the series choice keeps its place");
+    c.settles("Japanese can be chosen");
+    f.opens([&] { f.player->selectAudio(kJapanese); }, "Japanese audio loads");
+    c.settles("Japanese is remembered");
+    c.stop();
+
+    c.answer({ { "versions", true }, { "otherCut", true }, { "refuse", QVariantList { 4 } }, { "code", "http_403" } });
+    auto before = f.resolves(f.first).size();
+    f.opens([&] { c.play(c.next); }, "a forbidden track does not stop the episode");
+    const auto log = f.resolves(f.first);
+    require(log.size() == before + 2 && log.at(before).toMap().value("audio") == 4 && !last().value("audio").isValid()
+            && last().value("variantId") == "small-episode2",
+        "the same file plays without it");
+    c.settles("can return to automatic");
+    f.opens([&] { f.app->selectVersion(c.next, {}, true, false); }, "forget the series choice");
+    c.stop();
+
+    // A film started from a row that does not list its files.
+    auto *provider = static_cast<PortableProvider *>(f.hub->source(f.first));
+    const auto flags = provider->capabilities();
+    provider->setCapabilities(flags | Provider::StreamQuality);
+    c.answer({ { "versions", true }, { "movieRow", true } });
+    const auto film = f.hub->scoped(f.first, "a");
+    MovieGridModel model { nullptr };
+    model.setMovies(QCoro::waitFor(f.hub->fetchItemsByIds({ film })));
+    const auto play = [&](const char *what) { f.opens([&] { f.app->playFromModel(&model, 0, false); }, what); };
+    const auto rows = [&] { return f.app->versionRows(film, true); };
+    const auto holdDetails = [&](bool holding) { f.configure(f.first, "holdDetails", { { "holding", holding } }); };
+    int menus = 0;
+    const auto changed
+        = QObject::connect(f.app.get(), &AppController::playbackSourcesChanged, [&] { menus = int(rows().size()); });
+    c.said.clear();
+    holdDetails(true);
+    play("the film plays before its details");
+    c.settles("the film runs");
+    require(rows().isEmpty() && last().value("variantId").toString().isEmpty(), "the server chose the file");
+    before = f.resolves(f.first).size();
+    holdDetails(false);
+    waitUntil([&] { return menus == 3; }, "the details bring the version menu");
+    require(rows().at(1).toMap().value("playing").toBool() && f.resolves(f.first).size() == before && c.said.isEmpty(),
+        "and leave the film alone");
+    f.opens([&] { f.app->selectVersion(film, "small-a", true, false); }, "choose the other file");
+    c.stop();
+
+    play("the choice counts from the row too");
+    require(last().value("variantId") == "small-a" && c.said.isEmpty(), "the details came in time");
+    c.stop();
+    holdDetails(true);
+    play("the server's file plays when they do not");
+    require(last().value("variantId").toString().isEmpty() && c.said.size() == 1, "and the viewer is told once");
+    c.settles("the server's file runs");
+    holdDetails(false);
+    waitUntil([&] { return menus == 3; }, "late details still bring the menu");
+    require(rows().at(1).toMap().value("playing").toBool() && rows().at(2).toMap().value("selected").toBool(),
+        "it shows the running file and the choice");
+    f.opens([&] { f.app->selectStreamingQuality(8'000'000, 0); }, "another quality");
+    require(last().value("variantId") == "large-a", "stays on the running file");
+    c.settles("the choice can be taken up");
+    f.opens([&] { f.app->selectVersion(film, "small-a", true, false); }, "take the chosen file");
+    require(last().value("variantId") == "small-a", "the choice still stands");
+    c.settles("back to automatic");
+    f.opens([&] { f.app->selectVersion(film, {}, true, false); }, "forget the film's choice");
+    c.stop();
+    QObject::disconnect(changed);
+    provider->setCapabilities(flags);
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("playback-source-switch")
@@ -1592,6 +1671,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
 
     startRequests(f);
     fileChoices(f);
+    keptChoices(f);
     choosingTracks(f);
     rememberedTracks(f);
     refusedTracks(f);
