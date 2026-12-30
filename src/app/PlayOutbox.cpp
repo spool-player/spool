@@ -526,7 +526,8 @@ QCoro::Task<void> PlayOutbox::sendAccount(const QString& account, const std::vec
         if (!available())
             co_return;
         if (entry.mark != Mark::None) {
-            co_await tellMark(entry);
+            if (!co_await tellMark(entry))
+                ++unresolved;
             continue;
         }
         if (dated && !entry.checkpoint) {
@@ -742,7 +743,7 @@ QCoro::Task<void> PlayOutbox::tell(const QString& account, const PastPlay& play)
         settle(play);
 }
 
-QCoro::Task<void> PlayOutbox::tellMark(const Entry& entry)
+QCoro::Task<bool> PlayOutbox::tellMark(const Entry& entry)
 {
     const auto& play = entry.play;
     const QPointer<PlayOutbox> guard(this);
@@ -750,19 +751,20 @@ QCoro::Task<void> PlayOutbox::tellMark(const Entry& entry)
     const auto current
         = [&] { return guard && source && source == m_sources->source(entry.account) && mayTell(play, entry.mark); };
     if (!current())
-        co_return;
+        co_return true;
     try {
-        if (entry.mark == Mark::Played) {
+        // A mark made before the clock was set has no date to compare.
+        if (entry.mark == Mark::Played && play.deviceAtMs >= kEarliestMs) {
             const QStringList ids { play.itemId };
             const auto held = co_await m_sources->fetchSourceItems(ids);
             if (!current())
-                co_return;
+                co_return true;
             if (!held.empty()) {
                 const auto at = QDateTime::fromString(held.front().datePlayed, Qt::ISODateWithMs);
                 if (at.isValid()
                     && at.toMSecsSinceEpoch() > play.deviceAtMs + m_sources->serverClockOffset(entry.account)) {
                     settle(play, entry.mark);
-                    co_return;
+                    co_return true;
                 }
             }
         }
@@ -778,14 +780,21 @@ QCoro::Task<void> PlayOutbox::tellMark(const Entry& entry)
             co_await m_sources->setItemPlayed(play.itemId, entry.value);
     } catch (const std::exception& error) {
         if (!current())
-            co_return;
+            co_return true;
+        using Family = UserErrorFormatter::Family;
         const QString detail = QString::fromUtf8(error.what());
-        if (UserErrorFormatter::mayPass(UserErrorFormatter::classify(detail)))
+        const auto family = UserErrorFormatter::classify(detail);
+        if (family == Family::Timeout || family == Family::Unreachable || family == Family::SignIn
+            || family == Family::RateLimited || detail == u"http_502" || detail == u"http_503")
             throw;
+        // This one waits for the next round. It must not hold up the others.
+        if (UserErrorFormatter::mayPass(family))
+            co_return false;
         emit markRefused(detail);
     }
     if (current())
         settle(play, entry.mark);
+    co_return true;
 }
 
 bool PlayOutbox::mayTell(const PastPlay& play, Mark mark) const

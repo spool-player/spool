@@ -84,7 +84,8 @@ private:
     bool prune();
     QCoro::Task<void> sendAll();
     QCoro::Task<void> sendAccount(const QString& account, const std::vector<Entry>& entries, bool dated);
-    QCoro::Task<void> tellMark(const Entry& entry);
+    // False when its source failed on this mark, but may take others.
+    QCoro::Task<bool> tellMark(const Entry& entry);
     QCoro::Task<void> tellDated(const QString& account, std::vector<PastPlay> plays);
     enum class Read { Skipped, Send, Settled, Missing, Forbidden };
     QCoro::Task<Read> check(const Entry& entry);

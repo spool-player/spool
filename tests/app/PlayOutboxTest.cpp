@@ -2311,6 +2311,33 @@ void disconnectedMarks()
     require(server.writes.count("played:refused") == 1 && next.errorToasts == 1, "the refusal is final and reported");
 }
 
+// One mark its server always fails on, before others.
+void failingMark(int status)
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForStartup();
+    run.outbox().setHeld(true);
+    server.away = true;
+    auto *state = run.app->itemState();
+    state->setPlayed(run.id("bad"), true);
+    state->setPlayed(run.id("good"), true);
+    waitUntil([&] { return !state->writesPending(); }, "both marks wait");
+    run.outbox().add(run.at("m1", 30, now()));
+    server.away = false;
+    server.refuses["played:bad"] = status;
+    run.outbox().setHeld(false);
+    if (status == 500) {
+        run.backUntil([&] { return run.waiting() == QStringList { "bad" }; }, "the others do not wait for it");
+        require(server.items["good"].played && server.items["m1"].position == 30 * kSecond, "and arrive");
+        return;
+    }
+    waitUntil([&] { return !server.writes.isEmpty() && !PlayOutboxTestAccess::sending(run.outbox()); },
+        "the server asks for a pause");
+    require(server.writes == QStringList { "played:bad" } && run.waiting().size() == 3, "and gets one");
+}
+
 // Spool ends before the server answers.
 void markUnanswered(bool quits)
 {
@@ -2361,11 +2388,28 @@ void markUnanswered(bool quits)
     require(run.waiting().isEmpty(), "and is not sent again");
 }
 
+void markBeforeTheClock()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    server.items["film"] = { .played = true, .playedAtMs = now() - 30 * kDayMs };
+    run.outbox().setHeld(true);
+    const auto unset = QDateTime(QDate(2010, 1, 1), QTime(), QTimeZone::UTC).toMSecsSinceEpoch();
+    run.outbox().keepMark(run.id("film"), PlayOutbox::Mark::Played, false, unset);
+    run.outbox().setHeld(false);
+    run.backUntil([&] { return run.waiting().isEmpty(); }, "a mark from before the clock was set settles");
+    require(!server.items["film"].played && server.writes == QStringList { "played:film" }, "as the viewer set it");
+}
+
 void playOutboxHistory(QGuiApplication&)
 {
     disconnectedMarks();
+    failingMark(500);
+    failingMark(429);
     markUnanswered(false);
     markUnanswered(true);
+    markBeforeTheClock();
     refusedReads(false);
     datedPlays();
     sharedPlay();
