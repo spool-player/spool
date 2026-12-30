@@ -406,11 +406,8 @@ namespace {
             QStringLiteral("playback/unlimitedLocalBitrate"), QStringLiteral("artwork/jpegQuality"),
             QStringLiteral("playback/showVolumeSlider"), QStringLiteral("playback/controlFadeDelaySeconds"),
             QStringLiteral("playback/seekPreviews"), QStringLiteral("playback/accurateTrickplay"),
-            QStringLiteral("playback/trickplayPreviewScalePercent"),
-
-            QStringLiteral("playback/hardwareDecoding"), QStringLiteral("playback/renderQuality"),
-            QStringLiteral("playback/autoAdjustQuality"),
-
+            QStringLiteral("playback/trickplayPreviewScalePercent"), QStringLiteral("playback/hardwareDecoding"),
+            QStringLiteral("playback/renderQuality"), QStringLiteral("playback/autoAdjustQuality"),
             QStringLiteral("playback/forwardCacheSizeMiB"), QStringLiteral("playback/threadedStreaming"),
             QStringLiteral("playback/maxStreamingThreads"), QStringLiteral("playback/forceStreamingThreads"),
             QStringLiteral("input/redButton"), QStringLiteral("input/greenButton"),
@@ -431,23 +428,35 @@ namespace {
         return deviceSyncKeys().contains(key);
     }
 
+    const QStringList& deviceOutputAndConsentKeys()
+    {
+        static const QStringList keys { QStringLiteral("settings/audioDelayMs"), QStringLiteral("playback/videoOutput"),
+            QStringLiteral("playback/softwareRenderer"), QStringLiteral("playback/graphicsApi"),
+            QStringLiteral("playback/hdrOutput"), QStringLiteral("playback/hdrPeakNits"),
+            QStringLiteral("settings/audioOutputMode"), QStringLiteral("playback/alsaBufferMs"),
+            QStringLiteral("subtitles/hdrBrightnessPercent"), QStringLiteral("playback/audioPassthrough"),
+            QStringLiteral("downloads/onMobileData") };
+        return keys;
+    }
+
     // Persisted settings that never leave this device.
     const QStringList& localSyncKeys()
     {
-        static const QStringList keys { // Interface scale depends on this screen and viewing distance.
-            QStringLiteral("appearance/uiScalePercent"),
-            // Apple media keys, the macOS menu and native file dialogs integrate with this OS.
-            QStringLiteral("appearance/appleMediaControls"), QStringLiteral("appearance/macOSNavigateMenu"),
-            QStringLiteral("appearance/systemFileDialogs"),
-            // Diagnostics and stats logging are for debugging this install.
-            QStringLiteral("diagnostics/logPlayerStats"), QStringLiteral("diagnostics/mpvLogLevel"),
-            QStringLiteral("playback/logStreamingPerformance"),
-            // mpv config paths name this filesystem.
-            QStringLiteral("playback/mpvConfigDirectory"), QStringLiteral("playback/mpvConfigMode"),
-            QStringLiteral("playback/volume"), QStringLiteral("playback/muted"),
-            // Security: accepting remote commands must never be switched on remotely.
-            QStringLiteral("remote/acceptCommands")
-        };
+        static const QStringList keys = deviceOutputAndConsentKeys()
+            + QStringList { // Interface scale depends on this screen and viewing distance.
+                  QStringLiteral("appearance/uiScalePercent"),
+                  // Apple media keys, the macOS menu and native file dialogs integrate with this OS.
+                  QStringLiteral("appearance/appleMediaControls"), QStringLiteral("appearance/macOSNavigateMenu"),
+                  QStringLiteral("appearance/systemFileDialogs"),
+                  // Diagnostics and stats logging are for debugging this install.
+                  QStringLiteral("diagnostics/logPlayerStats"), QStringLiteral("diagnostics/mpvLogLevel"),
+                  QStringLiteral("playback/logStreamingPerformance"),
+                  // mpv config paths name this filesystem.
+                  QStringLiteral("playback/mpvConfigDirectory"), QStringLiteral("playback/mpvConfigMode"),
+                  QStringLiteral("playback/volume"), QStringLiteral("playback/muted"),
+                  // Security: accepting remote commands must never be switched on remotely.
+                  QStringLiteral("remote/acceptCommands")
+              };
         return keys;
     }
 }
@@ -951,7 +960,7 @@ const QVector<SettingSpec>& settingSpecs()
                 spec.syncPolicy = SettingSyncPolicy::PortableDefault;
             else if (deviceSyncKey(key))
                 spec.syncPolicy = SettingSyncPolicy::DeviceOptIn;
-            else if (spec.persisted && !localSyncKeys().contains(key) && !deviceOutputOrConsent(key))
+            else if (spec.persisted && !localSyncKeys().contains(key))
                 qWarning("Setting %s has no sync class; it stays on this device", spec.key);
             switch (spec.target) {
             case SettingTarget::AudioLanguage:
@@ -1147,13 +1156,7 @@ SettingSyncClassReport settingSyncClassReport()
 
 bool deviceOutputOrConsent(const QString& key)
 {
-    static const QStringList keys { QStringLiteral("settings/audioDelayMs"), QStringLiteral("playback/videoOutput"),
-        QStringLiteral("playback/softwareRenderer"), QStringLiteral("playback/graphicsApi"),
-        QStringLiteral("playback/hdrOutput"), QStringLiteral("playback/hdrPeakNits"),
-        QStringLiteral("settings/audioOutputMode"), QStringLiteral("playback/alsaBufferMs"),
-        QStringLiteral("subtitles/hdrBrightnessPercent"), QStringLiteral("playback/audioPassthrough"),
-        QStringLiteral("downloads/onMobileData") };
-    return keys.contains(key);
+    return deviceOutputAndConsentKeys().contains(key);
 }
 
 SettingSyncPolicy settingSyncPolicy(const SettingSpec& spec, const QVariant& value)
