@@ -1727,6 +1727,7 @@ int main(int argc, char **argv)
     router->followAccounts(&providers);
     Spool::ApplicationHooks applicationHooks;
     applicationHooks.player = player.get();
+    applicationHooks.downloads = &downloads;
     applicationHooks.settings = controller->settings();
     applicationHooks.playQueue = controller->playQueue();
     applicationHooks.artwork = controller->artwork();

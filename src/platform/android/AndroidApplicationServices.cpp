@@ -3,6 +3,7 @@
 #include "AndroidLocalMediaSession.h"
 #include "AndroidVideoPause.h"
 
+#include "app/DownloadManager.h"
 #include "app/OpenRequests.h"
 #include "app/RouterController.h"
 #include "platform/AudioRouteLookup.h"
@@ -20,6 +21,21 @@ namespace {
 
     // Runs on the GUI thread; what arrives before start() waits in Java.
     std::function<void()> openRequested;
+    QPointer<DownloadManager> downloads;
+
+    void updateDownloads()
+    {
+        const QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        if (!downloads || !activity.isValid())
+            return;
+        const auto transfer = downloads->activeTransfer();
+        const auto title = QJniObject::fromString(transfer ? transfer->title : QString());
+        QJniObject::callStaticMethod<void>("com/sachk/spool/DownloadService", "update",
+            "(Landroid/content/Context;Ljava/lang/String;JJIZ)V", activity.object<jobject>(),
+            transfer ? title.object<jstring>() : nullptr, jlong(transfer ? transfer->received : 0),
+            jlong(transfer ? transfer->total : 0), jint(transfer ? transfer->waiting : 0),
+            jboolean(qGuiApp->applicationState() == Qt::ApplicationActive));
+    }
 
     QList<QUrl> takeOpenRequests()
     {
@@ -31,6 +47,10 @@ namespace {
                                     .toString();
         QList<QUrl> urls;
         for (qsizetype index = 0; requests.isValid() && index + 3 < data.size(); index += 4) {
+            if (data.at(index) == QLatin1String("com.sachk.spool.DOWNLOADS")) {
+                downloads->open();
+                continue;
+            }
             const bool shared = data.at(index) == QLatin1String("android.intent.action.SEND");
             urls.append(openableAddress(
                 { shared, data.at(index + 1), data.at(index + 2), !data.at(index + 3).isEmpty() }, package));
@@ -90,11 +110,17 @@ PlatformApplicationServices::PlatformApplicationServices(
 PlatformApplicationServices::~PlatformApplicationServices()
 {
     openRequested = {};
+    downloads.clear();
 }
 
 void PlatformApplicationServices::start()
 {
     PlatformData *platform = m_platform.get();
+    downloads = platform->hooks->downloads;
+    // Read the queue after a completion has had a chance to start the next transfer.
+    QObject::connect(downloads, &DownloadManager::changed, platform->hooks, updateDownloads, Qt::QueuedConnection);
+    QObject::connect(qGuiApp, &QGuiApplication::applicationStateChanged, platform->hooks, updateDownloads);
+    updateDownloads();
     openRequested = [platform] { platform->hooks->openUrls(takeOpenRequests()); };
     openRequested();
     platform->audioRouteTimer.setInterval(500);
@@ -141,6 +167,18 @@ extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_SpoolActivity_nativeOpenR
             [] {
                 if (Spool::openRequested)
                     Spool::openRequested();
+            },
+            Qt::QueuedConnection);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_DownloadService_pauseAll(JNIEnv *, jclass)
+{
+    if (qGuiApp)
+        QMetaObject::invokeMethod(
+            qGuiApp,
+            [] {
+                if (Spool::downloads)
+                    Spool::downloads->pauseAll();
             },
             Qt::QueuedConnection);
 }
