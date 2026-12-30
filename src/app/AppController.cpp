@@ -1,4 +1,5 @@
 #include "AppController.h"
+#include <QDeadlineTimer>
 
 #include "ArtworkService.h"
 #include "DownloadManager.h"
@@ -2983,12 +2984,21 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_retryPositionTicks = liveChannel ? 0 : std::max<qint64>(0, playItem.resumeTicks);
     try {
         if (m_downloads && m_provider->accountOf(playItem.id) == QStringLiteral("spool-downloads")) {
+            const bool canStream = m_attempt && !m_attempt->downloadedFrom.isEmpty();
+            const QDeadlineTimer deadline(canStream ? 3000 : 10000);
             while (true) {
                 const auto available = m_downloads->fileAvailable(playItem.id);
                 if (available) {
                     if (!*available)
                         throw std::runtime_error("playback_unavailable");
                     break;
+                }
+                if (deadline.hasExpired()) {
+                    if (canStream)
+                        throw std::runtime_error("playback_unavailable");
+                    throw ProviderIssue::PlaybackUnavailable(
+                        ProviderIssue::make(QStringLiteral("drive_unresponsive"), QStringLiteral("error"),
+                            tr("The download drive or folder is not responding."), {}, QStringLiteral("retry")));
                 }
                 // Back and a later Play invalidate this start even if the
                 // operating system never returns from the file check.
