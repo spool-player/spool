@@ -62,7 +62,8 @@ SPOOL_TEST_MAIN("source-hub")
             return fixture.hub.serversUnavailable();
         };
         require(!fallback(), "no downloads keeps the usual server warning");
-        fixture.downloads.setDownloadedFiles({ QVariantMap { { "path", "content://test/film" } } });
+        fixture.downloads.setDownloadedFiles(
+            { QVariantMap { { "path", "content://test/film" }, { "downloadId", "film" } } });
         require(fallback(), "Downloads alone cannot count as a server answering");
         fixture.add("Other", "Kitchen", { { "libraries", QVariantList {} } });
         require(!fallback(), "one server answering restores the usual Home");
@@ -125,7 +126,8 @@ SPOOL_TEST_MAIN("source-hub")
     {
         SpoolTests::SearchFixture fixture;
         const auto id = fixture.add("Viewer", "Study");
-        fixture.downloads.setDownloadedFiles({ QVariantMap { { "path", "content://test/film" } } });
+        fixture.downloads.setDownloadedFiles(
+            { QVariantMap { { "path", "content://test/film" }, { "downloadId", "film" } } });
         QCoro::waitFor(fixture.hub.fetchLibraryListing());
         try {
             QCoro::waitFor(
@@ -144,7 +146,8 @@ SPOOL_TEST_MAIN("source-hub")
         restored.setInstallDirectory(fixture.directory.filePath("providers"));
         restored.loadModules();
         SourceHub hub(&restored);
-        fixture.downloads.setDownloadedFiles({ QVariantMap { { "path", "content://test/film" } } });
+        fixture.downloads.setDownloadedFiles(
+            { QVariantMap { { "path", "content://test/film" }, { "downloadId", "film" } } });
         hub.addSource(&fixture.downloads);
         QCoro::waitFor(restored.restore());
         QCoro::waitFor(hub.fetchLibraryListing());

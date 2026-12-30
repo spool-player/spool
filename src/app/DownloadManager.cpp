@@ -1081,10 +1081,15 @@ void DownloadManager::checkFiles(const DocumentFolders& folders)
                         findDocuments({ { job->destination, { job } } });
                 }
                 if (file.complete || file.published >= 0) {
-                    library |= job->canonicalPath != file.canonical || job->modified != file.modified;
+                    library |= job->canonicalPath != file.canonical;
+                    if (file.modified.isValid() && job->modified != file.modified) {
+                        job->modified = file.modified;
+                        library = true;
+                        if (m_owner && !m_saveTimer->isActive())
+                            m_saveTimer->start(gatheredSaveMs);
+                    }
                     job->canonicalSource = file.path;
                     job->canonicalPath = file.canonical;
-                    job->modified = file.modified;
                 }
                 if (save)
                     persist();
@@ -4488,6 +4493,8 @@ QJsonObject DownloadManager::list() const
             { QStringLiteral("state"), job->state }, { QStringLiteral("error"), job->error },
             { QStringLiteral("received"), QString::number(job->received) },
             { QStringLiteral("total"), QString::number(job->total) } });
+        if (job->modified.isValid())
+            row.insert(QStringLiteral("modified"), job->modified.toUTC().toString(Qt::ISODateWithMs));
         if (job->removing)
             row.insert(QStringLiteral("removing"), true);
         if (m_noSpace.contains(id))
@@ -4625,6 +4632,7 @@ DownloadManager::Publication DownloadManager::recoverDocument(Job& job, const QH
     if (!job.tree.isEmpty() && !files.value(job.temporary).isEmpty() && files.value(job.temporary) != *document)
         return Publication::Unreadable;
     job.path = document->toString(QUrl::FullyEncoded);
+    job.modified = QDateTime::currentDateTimeUtc();
     m_indexed = false;
     job.temporary.clear();
     job.unavailable = false;
@@ -4704,6 +4712,7 @@ void DownloadManager::restore()
         job->pendingFolder = checkFolders && row.value(QStringLiteral("pendingFolder")).toBool()
             && QFileInfo(job->destination).isAbsolute();
         job->etag = row.value(QStringLiteral("etag")).toString().toLatin1();
+        job->modified = QDateTime::fromString(row.value(QStringLiteral("modified")).toString(), Qt::ISODateWithMs);
         job->lastModified = row.value(QStringLiteral("lastModified")).toString().toLatin1();
         job->versioned = !job->etag.isEmpty() || !job->lastModified.isEmpty();
         job->option = row.value(QStringLiteral("option")).toObject().toVariantMap();

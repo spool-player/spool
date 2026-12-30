@@ -893,6 +893,20 @@ export function createSource(config, sourceHost) {
         { { "module", "fixture.test" }, { "account", "download-account" }, { "label", "Downloads fixture" },
             { "configuration", QVariantMap { { "origin", origin } } } });
     waitUntil([&] { return registry.sourceRunning(account); }, "download account activates");
+    if (!DownloadManager::mobile()) {
+        SavedFilms films;
+        const auto id = films.add("film");
+        films.save();
+        {
+            DownloadManager manager(&hub, films.root.path());
+            waitUntil([&] { return manager.fileAvailable(manager.offlineItemId(id)) == true; }, "file date checked");
+            manager.flush();
+        }
+        DownloadManager restored(&hub, films.root.path());
+        require(restored.libraryFiles().first().toMap().value("modified").toDateTime()
+                == QFileInfo(films.folder + "/film.mp4").lastModified(),
+            "the first library snapshot has the saved file date");
+    }
 #ifdef Q_OS_LINUX
     if (!DownloadManager::mobile()) {
         SavedFilms films;
