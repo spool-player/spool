@@ -1427,6 +1427,34 @@ SPOOL_TEST_MAIN("source-hub")
     const QVariantList afterRemoval = reports().last().toMap().value("queue").toMap().value("items").toList();
     require(afterRemoval.size() == 2 && afterRemoval.first().toMap().value("entryId").toString() == "opaque:first",
         "removing the second occurrence keeps the first occurrence of the same media ID");
+    std::vector<SourceHub::ReportingQueueEntry> longQueue;
+    for (int i = 0; i < 1000; ++i)
+        longQueue.push_back({ song, QString::number(i), true });
+    hub.setPlaybackQueue(longQueue, 315);
+    progress();
+    const auto middle = reports().last().toMap();
+    const auto window = middle.value("queue").toMap().value("items").toList();
+    require(window.size() == 1000 && middle.value("queueIndex").toInt() == 315
+            && window.at(315).toMap().value("entryId").toString() == "315",
+        "a thousand entries fit in one report");
+    for (int i = 1000; i < 2500; ++i)
+        longQueue.push_back({ song, QString::number(i), true });
+    const auto reportAt = [&](int index) {
+        hub.setPlaybackQueue(longQueue, index);
+        QCoro::waitFor(hub.playback()->reportPlaybackStart(session, 1, 100, false));
+        const auto report = reports().last().toMap();
+        const auto rows = report.value("queue").toMap().value("items").toList();
+        const int current = report.value("queueIndex").toInt();
+        require(
+            rows.size() == 1000 && rows.value(current).toMap().value("entryId").toString() == QString::number(index),
+            "the report keeps the selected occurrence of a repeated item");
+        return index - current;
+    };
+    require(reportAt(0) == 0 && reportAt(899) == 0, "a hundred following rows keep the window still");
+    const int shifted = reportAt(900);
+    require(shifted >= 250 && reportAt(901) == shifted && reportAt(shifted + 100) == shifted,
+        "the window moves in large steps and stays still away from the edges");
+    require(reportAt(shifted + 99) <= shifted - 250, "stepping back near the start moves the window back");
     hub.setPlaybackQueue({}, -1);
     progress();
     require(reports().last().toMap().contains("queue")

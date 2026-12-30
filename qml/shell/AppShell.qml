@@ -10,6 +10,30 @@ import "RoutePolicy.js" as RoutePolicy
 KeyRouter {
     id: root
 
+    // Qt draws fallback file and folder dialogs in the window's palette.
+    Binding {
+        target: root.Window.window
+        property: "palette"
+        value: Palette {
+            window: Theme.bgPanel
+            windowText: Theme.textPrimary
+            base: Theme.bgRaised
+            text: Theme.textPrimary
+            button: Theme.inputFill
+            buttonText: Theme.textPrimary
+            light: Theme.bgPanel
+            midlight: Theme.bgHover
+            mid: Theme.borderStrong
+            dark: Theme.inputBorder
+            shadow: Theme.bg
+            highlight: Theme.accent
+            highlightedText: Theme.textPrimary
+            placeholderText: Theme.textMuted
+            disabled.buttonText: Theme.textDisabled
+            disabled.text: Theme.textDisabled
+        }
+    }
+
     readonly property string lane: Metrics.lane(width)
     // A rail across the top of a viewport this narrow is a reach rather than
     // a glance, so it moves to the bottom where a thumb already is.

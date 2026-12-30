@@ -33,6 +33,7 @@ class ContentModelController final : public QObject, public ItemStateFollower {
     Q_PROPERTY(QVariantList personItemRows READ personItemRows NOTIFY personItemsChanged)
     Q_PROPERTY(bool detailRowsBusy READ detailRowsBusy NOTIFY detailRowsChanged)
     Q_PROPERTY(bool detailItemBusy READ detailItemBusy NOTIFY detailItemChanged)
+    Q_PROPERTY(QString episodePlayLabel MEMBER m_episodePlayLabel NOTIFY detailRowsChanged)
     Q_PROPERTY(int detailContextInitialIndex READ detailContextInitialIndex NOTIFY detailRowsChanged)
     Q_PROPERTY(bool personItemsBusy READ personItemsBusy NOTIFY personItemsChanged)
 
@@ -84,6 +85,10 @@ public:
     MovieItem detailItem() const
     {
         return m_detailItem;
+    }
+    std::optional<QString> detailNextCursor() const
+    {
+        return m_detailNextCursor;
     }
     MovieItem detailSeasonAt(int index) const
     {
@@ -149,6 +154,8 @@ private:
     bool m_detailItemBusy = false;
     bool m_detailRowsBusy = false;
     bool m_changedWhileLoading = false;
+    std::optional<QString> m_detailNextCursor;
+    QString m_episodePlayLabel;
     int m_detailContextInitialIndex = 0;
     RequestGeneration m_detailRowsGeneration;
     RequestGeneration m_detailItemGeneration;

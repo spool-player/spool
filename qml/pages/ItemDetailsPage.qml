@@ -237,7 +237,7 @@ FocusScope {
     }
     readonly property var technicalInfo: {
         const smart = String(Settings.values["audio/trackMode"] || "Default") === "Smart"
-        const language = Settings.values["audio/language"] || Settings.values["subtitles/language"] || ""
+        const language = Settings.values["audio/trackMode"] === "Smart" ? Settings.values["audio/language"] || "" : ""
         const pref = smart ? String(language) : ""
         if (focusInOtherRow) {
             if (focusZone === "people")
@@ -1828,6 +1828,8 @@ FocusScope {
     }
 
     function primaryLabel() {
+        if (canPlayEpisodicContainer)
+            return Content.episodePlayLabel || qsTr("Play")
         return canPlayAlbum ? qsTr("Play album") : (item.playActionLabel || qsTr("Play"))
     }
 

@@ -71,6 +71,8 @@ QVariantList ContentModelController::personItemRows() const
 void ContentModelController::clearDetailRows()
 {
     m_detailRowsKey.clear();
+    m_episodePlayLabel.clear();
+    m_detailNextCursor.reset();
     m_detailContextInitialIndex = 0;
     m_detailSeasons.clear();
     m_detailSeasonOptions.clear();
@@ -83,7 +85,7 @@ void ContentModelController::loadDetailRows(
     const QString& itemId, const QString& itemType, const QString& seriesId, const QString& seasonId)
 {
     const RequestGeneration::Token generation = m_detailRowsGeneration.next();
-    if (m_api && m_detailRowsBusy)
+    if (m_api && (m_detailRowsBusy || !m_detailRowsKey.isEmpty()))
         m_api->cancelRequests(DetailRowsScope);
     m_detailRowsPending = 0;
     m_detailRowsBusy = false;
@@ -128,6 +130,15 @@ void ContentModelController::loadDetailRows(
                                       : "none");
 
     if (loadSeasons) {
+        // The label is optional. Play can look up the start itself while this is pending.
+        Async::runLatest(
+            this, m_api->fetchEpisodes(itemId, {}, DetailRowsScope), m_detailRowsGeneration, generation,
+            [this](const std::vector<MovieItem>& episodes) {
+                const int start = episodicPlaybackStartIndex(episodes);
+                m_episodePlayLabel = start < 0 ? QString() : episodes[size_t(start)].playActionLabel();
+                emit detailRowsChanged();
+            },
+            [](const std::exception_ptr&) {});
         Async::runLatest(
             this, m_api->fetchSeasons(itemId, DetailRowsScope), m_detailRowsGeneration, generation,
             [this, generation, itemId](const std::vector<MovieItem>& seasons) {
@@ -144,13 +155,10 @@ void ContentModelController::loadDetailRows(
             [this, generation, seriesId, itemId, itemType](std::vector<MovieItem> episodes) {
                 qInfo() << "detail rows: episodes loaded" << seriesId << episodes.size();
                 int initialIndex = episodicPlaybackStartIndex(episodes);
-                if (initialIndex < 0) {
-                    initialIndex = 0;
-                    for (int index = 0; index < static_cast<int>(episodes.size()); ++index) {
-                        if (episodes[static_cast<size_t>(index)].played)
-                            initialIndex = index;
-                    }
-                }
+                if (itemType == QStringLiteral("Season"))
+                    m_episodePlayLabel
+                        = initialIndex < 0 ? QString() : episodes[size_t(initialIndex)].playActionLabel();
+                initialIndex = std::max(0, initialIndex);
                 if (itemType == QStringLiteral("Episode")) {
                     const auto current = std::find_if(episodes.cbegin(), episodes.cend(),
                         [&itemId](const MovieItem& episode) { return itemCoversId(episode, itemId); });
@@ -190,6 +198,7 @@ void ContentModelController::loadDetailRows(
             m_detailRowsGeneration, generation,
             [this, generation, itemId](const PagedMovieItems& page) {
                 qInfo() << "detail rows: box set children loaded" << itemId << page.items.size();
+                m_detailNextCursor = page.exhausted ? std::nullopt : page.nextCursor;
                 m_detailSeasons.setMovies(page.items);
                 m_prefetch->prefetchPosters(page.items);
                 emit detailRowsChanged();
@@ -203,6 +212,7 @@ void ContentModelController::loadDetailRows(
             m_detailRowsGeneration, generation,
             [this, generation, itemId](const PagedMovieItems& page) {
                 qInfo() << "detail rows: album tracks loaded" << itemId << page.items.size();
+                m_detailNextCursor = page.exhausted ? std::nullopt : page.nextCursor;
                 m_detailSeasons.setMovies(page.items);
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
@@ -436,7 +446,7 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
     std::sort(shows.begin(), shows.end(), byTitle);
     std::sort(seasonGroups.begin(), seasonGroups.end(), [](const SeasonGroup& left, const SeasonGroup& right) {
         const int nameOrder = QString::localeAwareCompare(left.seriesName, right.seriesName);
-        return nameOrder != 0 ? nameOrder < 0 : left.seasonNumber < right.seasonNumber;
+        return nameOrder != 0 ? nameOrder < 0 : seasonOrder(left.seasonNumber) < seasonOrder(right.seasonNumber);
     });
 
     auto appendSection = [this](QString title, QString kind, std::vector<MovieItem> items) {
@@ -451,7 +461,9 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
     appendSection(tr("Movies"), QStringLiteral("poster"), std::move(movies));
     appendSection(tr("Shows"), QStringLiteral("poster"), std::move(shows));
     for (SeasonGroup& group : seasonGroups) {
-        const QString seasonName = group.seasonNumber > 0 ? tr("Season %1").arg(group.seasonNumber) : tr("Specials");
+        const QString seasonName = group.seasonNumber < 0 ? tr("Episodes")
+            : group.seasonNumber > 0                      ? tr("Season %1").arg(group.seasonNumber)
+                                                          : tr("Specials");
         appendSection(QStringLiteral("%1 · %2").arg(group.seriesName, seasonName), QStringLiteral("landscape"),
             std::move(group.episodes));
     }
@@ -508,9 +520,10 @@ void ContentModelController::cancelDetailRequests()
     m_changedWhileLoading = false;
     m_detailRowsGeneration.invalidate();
     m_detailItemGeneration.invalidate();
+    if (m_api && (m_detailRowsBusy || !m_detailRowsKey.isEmpty()))
+        m_api->cancelRequests(DetailRowsScope);
     if (std::exchange(m_detailRowsBusy, false)) {
         m_detailRowsPending = 0;
-        m_api->cancelRequests(DetailRowsScope);
         emit detailRowsChanged();
     }
     if (std::exchange(m_detailItemBusy, false)) {

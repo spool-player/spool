@@ -493,10 +493,22 @@ private:
     }
     void fetchPlayItem(const QString& historyAccount = {});
     void playRow(MovieGridModel *model, int index);
-    void playAlbumFrom(const MovieItem& track);
+    struct ListPages {
+        BrowseDescriptor descriptor;
+        std::optional<QString> cursor;
+        int offset = 0;
+        QString track;
+    };
+    ListPages listPages(MovieGridModel *model) const;
+    void playList(const std::vector<MovieItem>& items, int start, bool shuffled, ListPages pages);
+    QCoro::Task<void> loadListPages(
+        ListPages pages, RequestGeneration::Token generation, std::vector<MovieItem> batch, int start, bool shuffled);
+    void cancelListPages();
+    void takeListStep();
+    void appendShuffledPages();
     void playEpisodeWithContext(const MovieItem& episode, int direction);
     void playQueuedItem(const MovieItem& item);
-    void playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool shuffled = false);
+    bool playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool shuffled = false);
     void startQueuedPlayback();
     void playQueueCurrent();
     // The queue's current item, resuming where it was asked to.
@@ -530,6 +542,7 @@ private:
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
     bool restorePreviousQuality();
+    void advanceBeyondQueue();
     // Whether the end of the playing item may move the queue on, and whether
     // it will, to an item already in the queue.
     bool mayAdvanceAtEnd(bool autoAdvanceAllowed) const;
@@ -696,6 +709,16 @@ private:
     LibraryQueryPlan m_libraryQueryPlan;
     int m_librarySourceOffset = 0;
     RequestGeneration m_libraryListGeneration;
+    RequestGeneration m_listGeneration;
+    // Empty when no list is loading. A membership change ends the load.
+    std::optional<bool> m_listInGroup;
+    struct PendingListStep {
+        PlayAttempt::Asker asker;
+        bool local;
+        bool afterEnd;
+    };
+    std::optional<PendingListStep> m_listStep;
+    std::vector<MovieItem> m_shuffledPages;
     RequestGeneration m_playbackLoadGeneration;
     RequestGeneration::Token m_seekGeneration = 0;
     // Accounts with a request out whose failure gets, or no longer needs, an

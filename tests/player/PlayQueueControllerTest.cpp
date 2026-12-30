@@ -1049,6 +1049,10 @@ SPOOL_TEST_MAIN("play-queue-controller")
         "manual queue order can differ from chronological Next Up");
     require(episodicQueue.nextUnplayedEpisode(completed).id == successor.id,
         "Next Up selects the nearest unplayed chronological episode from this scoped series, not queue order");
+    MovieItem special = completed;
+    special.id = QStringLiteral("0123abcd:special");
+    special.seasonNumber = 0;
+    require(episodicQueue.nextUnplayedEpisode(special).id.isEmpty(), "a special does not predict the next episode");
     episodicQueue.applyUserState(successor.id, { .played = true });
     require(episodicQueue.itemAt(3).played && episodicQueue.itemAt(3).resumeTicks == 0
             && episodicQueue.get(3).value(QStringLiteral("played")).toBool(),
@@ -1060,6 +1064,12 @@ SPOOL_TEST_MAIN("play-queue-controller")
     require(!episodicQueue.get(3).value(QStringLiteral("played")).toBool()
             && episodicQueue.nextUnplayedEpisode(completed).id == successor.id,
         "mark unwatched must restore queue successor eligibility without stale progress");
+    MovieItem extra = successor;
+    extra.id = QStringLiteral("0123abcd:extra");
+    extra.seasonNumber = -1;
+    require(episodicQueue.playNow({ laterSeason, extra }, 0)
+            && episodicQueue.nextUnplayedEpisode(laterSeason).id == extra.id,
+        "an unknown season follows the numbered seasons");
     MovieItem unavailable = successor;
     unavailable.id = QStringLiteral("0123abcd:missing");
     unavailable.itemType = QStringLiteral("Series");

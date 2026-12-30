@@ -32,6 +32,14 @@ namespace {
         return ProviderRegistry::accountScope(accountId);
     }
 
+    void orderSeasons(std::vector<MovieItem>& items)
+    {
+        // Preserve the source's order within each run.
+        auto extras = std::stable_partition(
+            items.begin(), items.end(), [](const MovieItem& item) { return item.seasonNumber > 0; });
+        std::stable_partition(extras, items.end(), [](const MovieItem& item) { return item.seasonNumber < 0; });
+    }
+
     // Round-robin, so every account is represented near the top of a row.
     std::vector<MovieItem> interleave(std::vector<std::vector<MovieItem>> lists, int limit)
     {
@@ -1621,7 +1629,7 @@ void SourceHub::setPlaybackQueue(std::vector<ReportingQueueEntry> items, int ind
 {
     if (items != m_reportingQueue) {
         m_reportingQueue = std::move(items);
-        QHash<QString, QVariantList> accountItems;
+        m_accountQueueRows.clear();
         m_queueLocations.clear();
         m_queueLocations.reserve(m_reportingQueue.size());
         for (const auto& item : m_reportingQueue) {
@@ -1639,7 +1647,7 @@ void SourceHub::setPlaybackQueue(std::vector<ReportingQueueEntry> items, int ind
                 m_queueLocations.emplace_back(QString(), -1);
                 continue;
             }
-            auto& rows = accountItems[account];
+            auto& rows = m_accountQueueRows[account];
             m_queueLocations.emplace_back(account, static_cast<int>(rows.size()));
             QVariantMap row { { QStringLiteral("itemId"), rawId(item.itemId) },
                 { QStringLiteral("mediaType"), item.audio ? QStringLiteral("audio") : QStringLiteral("video") } };
@@ -1649,15 +1657,8 @@ void SourceHub::setPlaybackQueue(std::vector<ReportingQueueEntry> items, int ind
         }
         // Keep an empty revision for accounts whose last entry was removed.
         for (auto it = m_queueSnapshots.cbegin(); it != m_queueSnapshots.cend(); ++it) {
-            if (!accountItems.contains(it.key()))
-                accountItems.insert(it.key(), {});
-        }
-        for (auto it = accountItems.cbegin(); it != accountItems.cend(); ++it) {
-            auto& snapshot = m_queueSnapshots[it.key()];
-            if (snapshot.isEmpty() || snapshot.value(QStringLiteral("items")).toList() != it.value()) {
-                snapshot = { { QStringLiteral("revision"), QString::number(++m_queueRevision) },
-                    { QStringLiteral("items"), it.value() } };
-            }
+            if (!m_accountQueueRows.contains(it.key()))
+                m_accountQueueRows.insert(it.key(), {});
         }
     }
     m_queueIndexes.clear();
@@ -1665,6 +1666,34 @@ void SourceHub::setPlaybackQueue(std::vector<ReportingQueueEntry> items, int ind
         const auto& [account, localIndex] = m_queueLocations[static_cast<size_t>(index)];
         if (!account.isEmpty())
             m_queueIndexes.insert(account, localIndex);
+    }
+    // Sources can repeat the snapshot on every progress report. Bound it after
+    // splitting by account, keeping the current occurrence inside the window.
+    constexpr int limit = 1000;
+    constexpr int margin = 100;
+    constexpr int minShift = 250;
+    for (auto it = m_accountQueueRows.cbegin(); it != m_accountQueueRows.cend(); ++it) {
+        const int current = m_queueIndexes.value(it.key(), -1);
+        int& first = m_queueWindowStarts[it.key()];
+        if (it->size() <= limit || first >= it->size())
+            first = 0;
+        if (current >= 0
+            && ((first > 0 && current < first + margin)
+                || (first + limit < it->size() && current >= first + limit - margin))) {
+            // Recenter in one jump. Near the ends allow a shorter last window
+            // and avoid leaving a tiny step back to the beginning.
+            first = current - limit / 2;
+            if (first < minShift)
+                first = 0;
+        }
+        if (current >= 0)
+            m_queueIndexes[it.key()] = current - first;
+        const auto rows = it->mid(first, limit);
+        auto& snapshot = m_queueSnapshots[it.key()];
+        if (snapshot.isEmpty() || snapshot.value(QStringLiteral("items")).toList() != rows) {
+            snapshot = { { QStringLiteral("revision"), QString::number(++m_queueRevision) },
+                { QStringLiteral("items"), rows } };
+        }
     }
     for (const Entry& entry : std::as_const(m_entries)) {
         if (auto *portable = qobject_cast<PortableProvider *>(entry.provider.data()))
@@ -2124,6 +2153,7 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchSeasons(QString seriesId, QS
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
     auto items = co_await provider->catalog()->fetchSeasons(rawId(seriesId), std::move(scope));
+    orderSeasons(items);
     co_return guard ? scopedItems(std::move(items), account, read) : std::vector<MovieItem> {};
 }
 
@@ -2136,6 +2166,7 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchEpisodes(QString seriesId, Q
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
     auto items = co_await provider->catalog()->fetchEpisodes(rawId(seriesId), rawId(seasonId), std::move(scope));
+    orderSeasons(items);
     co_return guard ? scopedRows(std::move(items), account, read) : std::vector<MovieItem> {};
 }
 

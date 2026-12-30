@@ -29,6 +29,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSemaphore>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -144,7 +145,7 @@ export function createSource(configuration, sourceHost) {
         return gated(call, () => JSON.parse(answer));
     }
     const browses = [];
-    const remoteCommands = [];
+    const remoteCommands = [], queues = [];
     const played = [], positions = [], reports = [], starts = [], advances = [], resolved = [], asked = [];
     let answers = {};
     let offline = false;
@@ -157,7 +158,10 @@ export function createSource(configuration, sourceHost) {
     return {
         describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, segments: true, groupPlayback: true, search: true}}; },
         groupJoin() { return {}; },
-        groupSend() { return {}; },
+        groupSend(args) {
+            if (args.action === 'setQueue') queues.push(args.itemIds.length);
+            return {};
+        },
         clock() { return {received: Date.now(), sent: Date.now()}; },
         channels() { return asAsked('channels', () => ({items: [items['ch1']], exhausted: true})); },
         search(args) {
@@ -165,6 +169,9 @@ export function createSource(configuration, sourceHost) {
             return asAsked('search', () => ({items: Object.values(items).filter(item => item.title === args.query), exhausted: true}));
         },
         onNow() { return asAsked('onNow', () => ({items: [items['ch1']], exhausted: true})); },
+        episodes() {
+            return {items: Object.values(items).filter(item => item.type === 'Episode'), exhausted: true};
+        },
         setListing(args) { listing = args.state; return {}; },
         fill(args) {
             for (let i = 20; i < args.count; ++i)
@@ -179,13 +186,13 @@ export function createSource(configuration, sourceHost) {
         },
         setMissingPage(args) { missingPage = args.enabled; return {}; },
         browse(args) {
-            browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
+            const start = Number(args.offset || args.cursor || 0);
+            browses.push(start);
             if (offline) throw new Error('offline');
             const all = Object.values(items).filter(item => item.type !== 'TvChannel');
-            if (missingPage) return {items: [], total: all.length, exhausted: true};
-            const start = Number(args.offset || args.cursor || 0);
+            if (missingPage) return asAsked('browse', () => ({items: [], total: all.length, exhausted: true}));
             const end = start + Number(args.limit || 100);
-            return asAsked('browse', () => end < all.length
+            return asAsked(start === 200 && held.page3 ? 'page3' : 'browse', () => end < all.length
                 ? {items: all.slice(start, end), total: all.length, exhausted: false, cursor: String(end), seekable: true}
                 : {items: all.slice(start), total: all.length, exhausted: true});
         },
@@ -239,7 +246,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {queues, reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return gated('details:' + args.itemId, () => asAsked('details', () => ({item: items[args.itemId]}))); },
         played(args) {
@@ -630,6 +637,10 @@ void shuffleStartsAnywhere()
     }
     require(std::any_of(starts.cbegin(), starts.cend(), [](int start) { return start != 0; }),
         "eight shuffled plays of 20 items do not all start with the first item");
+
+    f.app->playModel(&model, false);
+    require(!f.app->playQueue()->shuffled() && f.queue().at(1) == "m1", "ordinary Play resets the shuffle order");
+    waitUntil([&] { return !f.busy(); }, "ordinary play settles");
 
     // A remote's "shuffle these" starts anywhere too.
     QStringList ids;
@@ -1835,7 +1846,7 @@ void homeSavesWhatWasAnnounced()
     f.announceState("m1", { { "played", true } });
     f.release("nextUp");
     waitUntil([&] { return !home->loading(); }, "they arrive");
-    const auto saved = QCoro::waitFor(f.database.loadHomePayloadAsync(f.hub->homeScopeKey({}), 17));
+    const auto saved = QCoro::waitFor(f.database.loadHomePayloadAsync(f.hub->homeScopeKey({}), 18));
     const auto row = saved.value("latestRows").toArray().at(0).toObject().value("items").toArray();
     require(row.size() == 1 && row.at(0).toObject().value("played").toBool(), "Home is saved as it is shown");
 }
@@ -3252,6 +3263,210 @@ void groupOwnsPlaybackRetry()
         "group interruptions show a plain error without a local retry");
 }
 
+void playlistEpisode()
+{
+    Fixture f;
+    f.set("m0", { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", 1 } });
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m1"); }, "the playlist opens");
+    f.app->playFromModel(f.app->browse()->items(), 0);
+    waitUntil([&] { return !f.busy(); }, "the episode play settles");
+    require(f.queue().size() == 20 && f.queue().at(1) == "m1", "an episode keeps its playlist successor");
+}
+
+void emptyLastPage(bool episode)
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 101 } }));
+    if (episode) {
+        f.set("m99", { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", 1 } });
+        f.set("m100", { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", 2 } });
+    }
+    bool ended = false;
+    QObject observer;
+    QObject::connect(f.app.get(), &AppController::toastMessage, &observer,
+        [&](const QString& text, bool) { ended |= text == AppController::tr("End of queue."); });
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m99"); }, "the first page opens");
+    QCoro::waitFor(f.hub->call(f.account, "setMissingPage", { { "enabled", true } }));
+    f.hold("browse");
+    f.app->playFromModel(f.app->browse()->items(), 99);
+    waitUntil([&] { return f.current() == "m99" && f.heldCalls("browse") == 1; }, "the final page is pending");
+    QMetaObject::invokeMethod(f.app.get(), "playQueueNext");
+    f.release("browse");
+    if (episode)
+        waitUntil([&] { return f.current() == "m100"; }, "Next on an empty final page finds the series successor");
+    else
+        waitUntil([&] { return ended && f.current() == "m99"; }, "Next at the last film explains the end of the queue");
+}
+
+void pageBoundary(bool offline)
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 305 } }));
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m99"); }, "the last row of the first page is available");
+    const auto before = f.browses();
+    f.hold("browse");
+    // Otherwise the fixture refuses the next film while the page retry waits.
+    f.hold("resolve:m100");
+    f.app->playFromModel(f.app->browse()->items(), 99);
+    waitUntil([&] { return f.current() == "m99" && f.heldCalls("browse") == 1; }, "page two is pending");
+    QMetaObject::invokeMethod(f.app.get(), "playQueueNext");
+    QMetaObject::invokeMethod(f.app.get(), "playQueueNext");
+    if (offline)
+        f.position(0, true);
+    bool warned = false;
+    QObject observer;
+    QObject::connect(f.app.get(), &AppController::toastMessage, &observer, [&](const QString& text, bool) {
+        warned |= text == AppController::tr("Could not load the rest of the queue.");
+    });
+    QElapsedTimer outage;
+    outage.start();
+    f.release("browse");
+    if (offline) {
+        waitUntil([&] { return warned; }, "a failed page is reported");
+        require(outage.elapsed() >= 1000, "a brief outage gets time to clear before retrying");
+        // Home can refresh its first page during the retry delay.
+        auto pages = f.stats().value("browses").toList().mid(before);
+        pages.removeAll(0);
+        require(pages == QVariantList { 100, 200, 200 }, "retry the failed third page once");
+        require(f.queue().size() == 200 && f.current() == "m100", "keep the loaded rows and the remembered step");
+    } else {
+        waitUntil([&] { return f.queue().size() == 305; }, "the whole list arrives");
+        require(f.current() == "m100", "repeated Next at the edge remembers one step");
+    }
+    f.release("resolve:m100");
+}
+
+void longPlaylist()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 305 } }));
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m5"); }, "the first page opens");
+    f.hold("browse");
+    f.app->playFromModel(f.app->browse()->items(), 5);
+    waitUntil([&] { return f.current() == "m5"; }, "the selected row starts before the next page arrives");
+    waitUntil([&] { return f.heldCalls("browse") == 1; }, "a background page is underway");
+    emit f.hub->accountEvent(f.account, "remote", { { "command", "next" } });
+    waitUntil([&] { return f.current() == "m6"; }, "remote Next steps inside the list");
+    f.release("browse");
+    waitUntil([&] { return f.queue().size() == 305; }, "all pages reach the queue");
+    require(f.current() == "m6" && f.queue().at(100) == "m100" && f.queue().last() == "m304",
+        "background pages preserve order and the current row");
+    waitUntil([&] { return !f.busy(); }, "play settles");
+
+    f.hold("browse");
+    f.app->playModel(f.app->browse()->items(), true);
+    waitUntil([&] { return f.heldCalls("browse") == 1; }, "shuffle requests more rows");
+    const auto first = f.current();
+    bool intermediate = false;
+    QObject observer;
+    QObject::connect(f.app->playQueue(), &PlayQueueController::queueChanged, &observer, [&] {
+        const int rows = f.app->playQueue()->count();
+        intermediate |= rows > 100 && rows < 305;
+    });
+    f.release("browse");
+    waitUntil([&] { return f.queue().size() == 305; }, "shuffle fills the queue");
+    require(f.queue().first() == first && f.queue().indexOf("m304") >= 0
+            && f.queue().mid(1, 99).filter(QRegularExpression(QStringLiteral("^m[0-9]{3}$"))).size() > 0,
+        "shuffle keeps the current track and mixes new rows into the rest");
+    require(!intermediate, "shuffle publishes the remaining pages together");
+    waitUntil([&] { return !f.busy(); }, "shuffle settles");
+
+    f.hold("browse");
+    f.app->playModel(f.app->browse()->items(), false);
+    waitUntil([&] { return f.heldCalls("browse") == 1; }, "another list starts to fill");
+    f.app->playQueue()->clear();
+    f.release("browse");
+    f.stats();
+    require(f.queue().isEmpty(), "a late page cannot repopulate a cleared queue");
+}
+
+void stopDuringShuffle()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 305 } }));
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m5"); }, "the playlist opens");
+    f.hold("page3");
+    f.app->playModel(f.app->browse()->items(), true);
+    waitUntil([&] { return f.heldCalls("page3") == 1; }, "the third page is delayed");
+    f.app->stopPlayback();
+    f.release("page3");
+    f.stats();
+    require(f.queue().size() == 200, "stopping preserves the shuffled pages received before Stop");
+}
+
+void longGroupPlaylist()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 305 } }));
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m5"); }, "the playlist opens");
+    f.app->group()->joinGroup(f.scoped("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the group joins");
+    f.app->playFromModel(f.app->browse()->items(), 5);
+    waitUntil([&] { return !f.stats().value("queues").toList().isEmpty(); }, "the group receives the list");
+    const auto queues = f.stats().value("queues").toList();
+    require(queues.size() == 1 && queues.first().toInt() == 305, "one group command carries the entire playlist");
+}
+
+void lateAlbumTrack()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 305 } }));
+    f.set("m231", { { "type", "Audio" }, { "albumId", "album" } });
+    MovieGridModel shelf(f.ledger);
+    shelf.setMovies(QCoro::waitFor(f.hub->fetchItemsByIds({ f.scoped("m231") })));
+    f.hold("browse");
+    f.app->playFromModel(&shelf, 0);
+    waitUntil([&] { return f.current() == "m231"; }, "a late song starts without waiting for its album");
+    f.release("browse");
+    waitUntil([&] { return f.queue().size() == 305; }, "album pages around a late song join the queue");
+    require(f.app->playQueue()->currentIndex() == 231 && f.queue().at(232) == "m232",
+        "a song beyond the first two pages has the right neighbours");
+}
+
+void seriesRewatch()
+{
+    Fixture f;
+    f.set("m0",
+        { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", 12 }, { "played", true },
+            { "datePlayed", "2026-12-01T10:00:00Z" } });
+    f.set("m1",
+        { { "type", "Episode" }, { "seriesId", "show" }, { "episode", 13 }, { "played", true },
+            { "datePlayed", "2026-12-02T10:00:00Z" }, { "resumeTicks", "150000000" } });
+    f.app->playEpisodicContainer(f.scoped("show"));
+    waitUntil([&] { return !f.stats().value("resolved").toStringList().isEmpty(); }, "series Play asks for a stream");
+    require(
+        f.queue() == QStringList({ "m0", "m1" }) && f.stats().value("resolved").toStringList().last() == "m1@150000000",
+        "an episode without a season stays in the run and resumes on a rewatch");
+}
+
+void specialQueues()
+{
+    Fixture f;
+    f.set("m0", { { "type", "Episode" }, { "seriesId", "show" }, { "episode", 1 } });
+    for (int i = 1; i <= 4; ++i)
+        f.set(QStringLiteral("m%1").arg(i),
+            { { "type", "Episode" }, { "seriesId", "show" }, { "season", i % 2 }, { "episode", (i + 1) / 2 } });
+    const auto show = f.scoped("show");
+    const auto rows = QCoro::waitFor(f.hub->fetchEpisodes(show));
+    require(rows.size() == 5 && rows[0].id == f.scoped("m1") && rows[1].id == f.scoped("m3")
+            && rows[2].id == f.scoped("m0") && rows[3].id == f.scoped("m2") && rows[4].id == f.scoped("m4"),
+        "the catalog puts unknown seasons before specials and keeps each run in provider order");
+    f.app->playEpisodicContainer(show);
+    waitUntil([&] { return !f.busy() && f.current() == "m1"; }, "series play starts with the first numbered season");
+    require(f.queue() == QStringList({ "m1", "m3", "m0" }), "regular playback ends before specials");
+    MovieGridModel list(f.ledger);
+    list.setMovies(rows);
+    f.app->playFromModel(&list, 3);
+    waitUntil([&] { return !f.busy() && f.current() == "m2"; }, "special play settles");
+    require(f.queue() == QStringList({ "m2", "m4" }), "a deliberately played special stays among specials");
+}
+
 void appBrowseAndQueue(QGuiApplication&)
 {
     {
@@ -3267,6 +3482,17 @@ void appBrowseAndQueue(QGuiApplication&)
         db = {};
         QSqlDatabase::removeDatabase("startup-read");
     }
+    specialQueues();
+    seriesRewatch();
+    playlistEpisode();
+    longPlaylist();
+    pageBoundary(false);
+    pageBoundary(true);
+    emptyLastPage(true);
+    emptyLastPage(false);
+    stopDuringShuffle();
+    longGroupPlaylist();
+    lateAlbumTrack();
     sleepTimerDeadlines();
     episodeDelays();
     minimizedQueueGap();

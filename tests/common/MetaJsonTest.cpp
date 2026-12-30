@@ -618,16 +618,51 @@ void testEpisodePlaybackMetadata()
 
     MovieItem resumableEpisode = episode;
     resumableEpisode.played = false;
-    resumableEpisode.resumeTicks = 12'000'000;
+    resumableEpisode.resumeTicks = 120'000'000;
+    MovieItem fresh = playableSuccessor;
+    fresh.resumeTicks = 0;
+    MovieItem brief = fresh;
+    brief.resumeTicks = 30'000'000;
+    require(episodicPlaybackStartIndex({ resumableEpisode, episode, fresh, brief }) == 2,
+        "an old gap and a three-second start do not override the first unwatched successor");
+    require(episodicPlaybackStartIndex({ episode, fresh, resumableEpisode }) == 2,
+        "meaningful progress after the last watched episode takes priority");
     episodes[1] = resumableEpisode;
     episodes[3].played = true;
-    require(episodicPlaybackStartIndex(episodes) == 1,
-        "Episodic playback should resume an in-progress episode before later watched episodes");
+    require(episodicPlaybackStartIndex(episodes) == 1, "When there is no successor, fill the first playable gap");
 
     episodes[1] = episode;
     episodes[3].played = true;
+    require(episodicPlaybackStartIndex(episodes) == 1, "a finished series restarts on its first playable episode");
+    MovieItem latest = episode;
+    latest.datePlayed = "2026-10-01T11:00:00Z";
+    MovieItem older = episode;
+    older.datePlayed = "2026-10-01T12:00:00+02:00";
+    require(episodicPlaybackStartIndex({ latest, older }) == 1, "a rewatch continues after the latest viewing");
+    MovieItem marked = older;
+    marked.datePlayed = "2026-10-01T10:57:30Z";
+    require(episodicPlaybackStartIndex({ latest, marked, marked }) == 0,
+        "a series marked watched in a few minutes restarts at the beginning");
+    MovieItem opened = fresh;
+    opened.datePlayed = latest.datePlayed;
+    const int third = episodicPlaybackStartIndex({ older, older, opened, fresh });
+    const int pilot = episodicPlaybackStartIndex({ opened, fresh });
+    require(third == 2 && pilot == 0, "a brief opening without a saved position keeps E3 or a new pilot next");
+    latest.resumeTicks = resumableEpisode.resumeTicks;
+    require(episodicPlaybackStartIndex({ older, latest }) == 1, "resume even a previously completed episode");
+    latest.played = false;
     require(
-        episodicPlaybackStartIndex(episodes) == -1, "Episodic playback must not wrap after the final watched episode");
+        episodicPlaybackStartIndex({ latest, older, fresh }) == 0, "a later mark in series order cannot hide progress");
+    MovieItem unknown;
+    unknown.id = "absolute";
+    unknown.itemType = "Episode";
+    unknown.episodeNumber = 13;
+    require(episodicPlaybackStartIndex({ episode, unknown }) == 1, "a missing season number is not a special");
+    MovieItem special = fresh;
+    special.seasonNumber = 0;
+    require(episodicPlaybackStartIndex({ special, episode }) == 1, "a remaining special does not prevent a rewatch");
+    require(episodicPlaybackStartIndex({ special }) == 0, "a season of specials plays on its own");
+    require(episodicPlaybackStartIndex({ virtualEpisode }) == -1, "missing episodes cannot start a rewatch");
 }
 
 } // namespace

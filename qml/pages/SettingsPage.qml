@@ -643,9 +643,7 @@ FocusScope {
     // language, e.g. "Smart (English when available)".
     function preferredLanguageWord(audio) {
         const labels = Settings.subtitleLanguageOptions
-        // An empty audio preference follows the subtitle language, as the player does.
-        const index = audio && Settings.audioLanguageIndex > 0 ? Settings.audioLanguageIndex :
-                                                                 Settings.subtitleLanguageIndex
+        const index = audio ? Settings.audioLanguageIndex : Settings.subtitleLanguageIndex
         if (index <= 0 || index >= labels.length)
             return qsTr("your language")
         return String(labels[index])
@@ -713,15 +711,8 @@ FocusScope {
                 result.push(I18n.displayNameFor(I18n.availableLocales[index]))
             return result
         }
-        if (row.key === "subtitles/language")
+        if (row.key === "subtitles/language" || row.key === "audio/language")
             return Settings.subtitleLanguageOptions
-        if (row.key === "audio/language") {
-            const languages = Settings.subtitleLanguageOptions
-            const result = []
-            for (let index = 0; index < languages.length; ++index)
-                result.push(index === 0 ? qsTr("Use subtitle language") : languages[index])
-            return result
-        }
         if (row.key === "subtitles/mode" || row.key === "audio/trackMode")
             return substitutedLabels(row.choiceLabels || [], row.key === "audio/trackMode")
         return row.choiceLabels || []

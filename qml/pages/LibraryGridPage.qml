@@ -1018,7 +1018,7 @@ FocusScope {
         if (grid.currentIndex < 0 || !grid.currentItem || !grid.currentItem.item || !grid.currentItem.item.movieId)
             return null
         const smart = String(Settings.values["audio/trackMode"] || "Default") === "Smart"
-        const language = Settings.values["audio/language"] || Settings.values["subtitles/language"] || ""
+        const language = Settings.values["audio/trackMode"] === "Smart" ? Settings.values["audio/language"] || "" : ""
         return Browse.mediaInfoFor(grid.currentIndex, smart ? String(language) : "")
     }
 

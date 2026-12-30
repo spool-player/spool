@@ -234,7 +234,9 @@ namespace {
             media.albumId = field(row, "albumId", 1024);
             media.albumArtist = field(row, "albumArtist");
             media.year = smallInteger(row.property(QStringLiteral("year")));
-            media.seasonNumber = smallInteger(row.property(QStringLiteral("season")));
+            const auto season = row.property(QStringLiteral("season"));
+            if (!absent(season))
+                media.seasonNumber = smallInteger(season);
             media.episodeNumber = smallInteger(row.property(QStringLiteral("episode")));
             const int episodeEnd = smallInteger(row.property(QStringLiteral("episodeEnd")));
             media.episodeNumberEnd = (media.episodeNumber > 0 && episodeEnd > media.episodeNumber) ? episodeEnd : 0;

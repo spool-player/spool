@@ -8,6 +8,7 @@
 #include "app/SettingsController.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
+#include "common/DriveTask.h"
 #include "common/HomeNetwork.h"
 #include "common/TlsTrust.h"
 #include "common/UserErrorFormatter.h"
@@ -150,6 +151,15 @@ namespace {
 } // namespace
 
 struct PlayerControllerTestAccess {
+    static void folderScan(NativeAppWindow& window, const QString& path)
+    {
+        PlayerController player(&window, nullptr, nullptr, {});
+        const auto before = Async::driveThreads.size();
+        player.routeLoad({ "loadfile", path.toUtf8(), "replace" }, [](QByteArrayList) { });
+        SpoolTests::require(Async::driveThreads.size() == before + 1,
+            "a subtitle folder scan uses a drive thread so a dead mount cannot hold the global pool at exit");
+    }
+
     static void stalledProxy(PlayerController& player, const QUrl& url)
     {
         const QByteArrayList command { "loadfile", url.toEncoded(), "replace" };
@@ -2061,6 +2071,23 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     require(watched && reachedEnd && !autoAdvanceAllowed,
         "natural EOF still reports completion without advancing during a scrub");
     waitUntil([&] { return details().played; }, "scrubbed EOF still reaches the normal watched sink");
+    player.teardownMpv();
+    itemState.setPlayed(item.id, false);
+
+    startAt(player, 19.0);
+    auto copy = audioSession(directory, QStringLiteral("another-copy"), 20);
+    copy.switchingSource = true;
+    player.play(copy, true);
+    require(!watched && !details().played, "switching copies in the credits continues the same viewing");
+    player.stop();
+    player.teardownMpv();
+
+    startAt(player, 19.0);
+    watched = false;
+    player.play(audioSession(directory, QStringLiteral("following"), 20), true);
+    require(watched && !reachedEnd && !autoAdvanceAllowed, "Next in the credits marks the old title without EOF");
+    waitUntil([&] { return details().played; }, "the replaced title is watched at the source");
+    player.stop();
     player.teardownMpv();
     itemState.setPlayed(item.id, false);
 
@@ -5341,6 +5368,13 @@ void filmStartsWithItsSubtitle()
     waitUntil([&] { return player.fileLoaded() && player.subtitleTracks().size() == 2; }, "the film has a subtitle");
     waitUntil([&] { return player.selectedSubtitleIndex() == 1; }, "mpv selects the only subtitle by itself");
     player.stop();
+    require(QFile::rename(films.filePath("film.srt"), films.filePath("English.srt"))
+            && QFile::copy(film, films.filePath("film-trailer.mkv")),
+        "put an untagged subtitle beside a trailer");
+    player.playLocalFiles({ QUrl::fromLocalFile(film) });
+    waitUntil([&] { return player.fileLoaded() && player.subtitleTracks().size() == 2; },
+        "the local playlist finds the subtitle next to the only feature");
+    player.stop();
 }
 
 // A film with English sound and two subtitles, German and English.
@@ -5776,6 +5810,7 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+    PlayerControllerTestAccess::folderScan(window, directory.filePath("film.mkv"));
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     untrustedFilm(directory.path(), window);
 #endif

@@ -477,8 +477,10 @@ private:
     QVariantMap m_preferences;
     std::function<QVariantMap(const QString&)> m_playbackPreferenceResolver;
     std::vector<ReportingQueueEntry> m_reportingQueue;
+    QHash<QString, QVariantList> m_accountQueueRows;
     QHash<QString, QVariantMap> m_queueSnapshots;
     std::vector<std::pair<QString, int>> m_queueLocations;
+    QHash<QString, int> m_queueWindowStarts;
     QHash<QString, int> m_queueIndexes;
     quint64 m_queueRevision = 0;
     QTimer m_speedTestTimer;

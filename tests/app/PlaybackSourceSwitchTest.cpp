@@ -161,6 +161,7 @@ export function createSource(configuration, host) {
         runtimeTicks: runtime,
         variants: [{id: 'file', streams: [{index: 0, type: 'Video', codec: configuration.codec, height: 1080}]}]});
     const listedStreams = () => sourceStreams
+        .map(stream => stream.index === 1 && mode.extra ? Object.assign({}, stream, {title: mode.extra}) : stream)
         .map(stream => stream.index === 3 && mode.marks ? Object.assign({[mode.marks]: true}, stream) : stream)
         .concat(mode.text ? [Object.assign({url: configuration.text}, textFile)] : []);
     const episode = (id, listed) => ({id: id, title: id, type: 'Episode', seriesId: 'series', season: 1,
@@ -985,6 +986,32 @@ void choicesWhileSomethingFails(Fixture& f)
     }
 }
 
+void automaticSound(Fixture& f)
+{
+    f.useOwnMpvConfig(false);
+    SubtitlePreferences preferences;
+    preferences.audioMode = QStringLiteral("Smart");
+    preferences.audioLanguage = QStringLiteral("eng");
+    f.player->setSubtitlePreferences(preferences);
+    {
+        Converted c(f);
+        c.answer({ { "extra", "Director's commentary" } });
+        c.play(c.episode);
+        c.resolvedWith(2, c.none, "the only English track is commentary, so the original plays");
+        require(f.player->selectedAudioIndex() == kFrench, "the ordinary audio is ticked");
+        f.app->selectStreamingQuality(2'800'000, 720);
+        c.resolvedWith(2, -1, "reopening the stream keeps the ordinary audio");
+        c.stop();
+        preferences.audioLanguage = QStringLiteral("jpn");
+        f.player->setSubtitlePreferences(preferences);
+        c.answer({ { "bare", true }, { "unlisted", true } });
+        c.play(c.next);
+        c.resolvedWith(4, c.none, "a converted stream can reveal a preferred dub", 2);
+    }
+    f.player->setSubtitlePreferences({});
+    f.useOwnMpvConfig(true);
+}
+
 // The film marks a subtitle to come on by itself. In a converted stream only
 // the server can show it: it is asked, but nobody chose anything to remember.
 void markedSubtitles(Fixture& f)
@@ -1381,6 +1408,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
     newerSeekWins(f);
     positionAtTheHandover(f);
     choicesWhileSomethingFails(f);
+    automaticSound(f);
     markedSubtitles(f);
     remoteChoiceBeforeLoading(f);
     Access::remote(*f.app, f.first, { { "command", "volume" }, { "value", 42 } });

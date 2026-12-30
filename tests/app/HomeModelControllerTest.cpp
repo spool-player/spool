@@ -467,7 +467,7 @@ void testLockedRemoval(const QString& path)
             "a viewer whose ID starts alike is not shown the removed viewer's titles");
         session.home.refresh(QCoro::waitFor(session.hub.fetchLibraries()));
         // Earlier builds saved Home under the short IDs, which cannot say whose it is.
-        database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), 17,
+        database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), 18,
             payload(library(SourceHub::scoped(stays, "lib")), movie(SourceHub::scoped(stays, "unknown"))));
         database.flush();
         require(saved().size() == 3, "all three wait for the next start");
@@ -669,6 +669,9 @@ void testPlaybackReconciliation()
     LibraryPrefetchController prefetch(&catalog, &ledger);
     LibraryListModel libraries;
     HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+    for (const auto type : { "Audio", "Trailer", "MusicVideo" })
+        home.upsertResumeItem(movie("skip", type), 90 * 10'000'000LL);
+    require(home.resumeItems()->count() == 0, "songs and promotional clips never create local Continue Watching rows");
     auto completed = movie("episode-1", "Episode");
     completed.seriesId = QStringLiteral("series");
     auto successor = completed;

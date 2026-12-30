@@ -15,6 +15,7 @@
 
 #include <exception>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace Spool {
@@ -296,7 +297,7 @@ public:
     QString albumPrimaryImageTag;
     QString path;
     int year = 0;
-    int seasonNumber = 0;
+    int seasonNumber = -1; // Zero is an explicit season of specials.
     int episodeNumber = 0;
     int episodeNumberEnd = 0;
     QString episodeLabel;
@@ -384,6 +385,11 @@ QString itemSubtitle(const MovieItem& item);
 QString itemDisplaySubtitle(const MovieItem& item);
 QString itemEpisodeCode(const MovieItem& item);
 bool isGenericEpisodeTitle(const MovieItem& item);
+// Numbered seasons first, then missing season numbers (-1), then specials (0).
+inline auto seasonOrder(int season)
+{
+    return std::pair(season <= 0, season);
+}
 int episodicPlaybackStartIndex(const std::vector<MovieItem>& episodes);
 
 struct MediaSegment {

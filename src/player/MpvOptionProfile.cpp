@@ -1,9 +1,13 @@
 #include "MpvOptionProfile.h"
 
+#include <QDeadlineTimer>
 #include <QDebug>
+#include <QDirListing>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
+#include <QMimeDatabase>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QUrl>
 #include <QtGlobal>
@@ -458,6 +462,35 @@ void MpvOptionProfile::guardReplayGain(mpv_handle *handle)
     double bounded = levelling(true, true, false, levels).gainDb;
     mpv_set_property_string(handle, "file-local-options/replaygain", "no");
     mpv_set_property(handle, "file-local-options/volume-gain", MPV_FORMAT_DOUBLE, &bounded);
+}
+
+bool MpvOptionProfile::onlyVideoInFolder(const QString& path)
+{
+    const QDeadlineTimer deadline(300);
+    const QFileInfo film(path);
+    const QMimeDatabase types;
+    const auto video = [&](const QString& name) {
+        return name.endsWith(QLatin1String(".ts"), Qt::CaseInsensitive)
+            || types.mimeTypeForFile(name, QMimeDatabase::MatchExtension).name().startsWith(QLatin1String("video/"));
+    };
+    if (!video(film.fileName()))
+        return false;
+    static const QRegularExpression extra(
+        QStringLiteral(
+            R"((?:^sample|[ ._-]sample|-(?:trailer|featurette|behindthescenes|deletedscene|interview|short|extra|other|scene))\.[^.]+$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    bool found = false;
+    for (const auto& entry : QDirListing(
+             film.absolutePath(), QDirListing::IteratorFlag::FilesOnly | QDirListing::IteratorFlag::IncludeHidden)) {
+        if (deadline.hasExpired())
+            return false;
+        const auto name = entry.fileName();
+        if (name == film.fileName())
+            found = true;
+        else if (video(name) && !extra.match(name).hasMatch())
+            return false;
+    }
+    return found;
 }
 
 QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
@@ -1067,8 +1100,12 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const bool alwaysPlay = subtitleMode == QStringLiteral("Always");
     const bool smart = subtitleMode == QStringLiteral("Smart");
     const bool byMarks = choosesMarkedSubtitles(prefs);
-    const QString audioLanguage
-        = prefs.audioLanguage.trimmed().isEmpty() ? prefs.language.trimmed() : prefs.audioLanguage.trimmed();
+    const auto languages = [](const QString& language) {
+        // mpv equates no with nor, but keeps both written standards separate.
+        const auto code = language.trimmed().toUtf8();
+        return code == "nob" || code == "nno" || code == "nb" || code == "nn" ? code + ",nor" : code;
+    };
+    const QString audioLanguage = prefs.audioLanguage.trimmed();
     const bool smartAudio = prefs.audioMode == QStringLiteral("Smart") && !audioLanguage.isEmpty();
     const auto style = subtitleTextStyle(prefs, hdrPlayback);
     const int bitmapSharpness = qBound(0, prefs.bitmapSharpnessPercent, 100);
@@ -1078,9 +1115,9 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     std::vector<MpvOption> options {
         { "sid", !subtitlesEnabled || noSubtitles ? QByteArrayLiteral("no") : QByteArrayLiteral("auto") },
         // mpv would also show an unmarked track in this language. Spool picks among the marked ones itself.
-        { "slang", byMarks ? QByteArray() : prefs.language.toUtf8() },
-        { "alang", smartAudio ? audioLanguage.toUtf8() : QByteArray() },
-        { "sub-auto", "all" },
+        { "slang", byMarks ? QByteArray() : languages(prefs.language) },
+        { "alang", smartAudio ? languages(audioLanguage) : QByteArray() },
+        { "sub-auto", "fuzzy" },
         { "sub-visibility", mpvBool(!noSubtitles) },
         { "sub-forced-events-only", mpvBool(onlyForced) },
         // Who understands the sound still needs its forced track.

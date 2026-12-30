@@ -69,6 +69,7 @@ public:
     // Set where an answer is held back while something changes here: what
     // leaves SourceHub carries that change.
     ItemStateLedger *ledger = nullptr;
+    std::shared_ptr<QPromise<std::vector<MovieItem>>> pendingEpisodes;
     std::optional<std::vector<MovieItem>> episodeRows;
     bool failContext = false;
     QString scopeKey = QStringLiteral("test-scope");
@@ -169,6 +170,11 @@ public:
         Q_UNUSED(seasonId);
         if (failContext)
             throw std::runtime_error("offline");
+        if (pendingEpisodes) {
+            auto future = pendingEpisodes->future();
+            auto pending = qCoro(future);
+            co_return co_await pending.takeResult();
+        }
         if (episodeRows)
             co_return std::vector<MovieItem>(*episodeRows);
         MovieItem episode;
@@ -312,6 +318,13 @@ public:
         guest2.seriesName = QStringLiteral("Guest Show");
         guest2.seasonNumber = 2;
         guest2.episodeNumber = 2;
+        for (int season : { -1, 0 }) {
+            MovieItem extra = guest2;
+            extra.id = QStringLiteral("extra-%1").arg(season);
+            extra.seasonId.clear();
+            extra.seasonNumber = season;
+            credits.items.push_back(std::move(extra));
+        }
         credits.items.push_back(std::move(guest2));
 
         for (int i = 1; i <= 3; ++i) {
@@ -791,7 +804,7 @@ SPOOL_TEST_MAIN("content-model-controller")
 
     require(waitForPersonRows(controller, 1000), "person credits did not finish loading");
     const QVariantList personRows = controller.personItemRows();
-    require(personRows.size() == 3, "person credits did not produce movies, shows, and guest-season rows");
+    require(personRows.size() == 5, "person credits did not produce movies, shows, and guest-season rows");
     require(personRows.at(0).toMap().value(QStringLiteral("title")).toString() == QStringLiteral("Movies"),
         "person credits did not prioritize movies");
     auto *personMovies
@@ -806,6 +819,9 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(
         personRows.at(2).toMap().value(QStringLiteral("title")).toString() == QStringLiteral("Guest Show · Season 2"),
         "guest episode credits were not grouped by show and season");
+    require(personRows.at(3).toMap().value("title") == "Guest Show · Episodes"
+            && personRows.at(4).toMap().value("title") == "Guest Show · Specials",
+        "unnumbered guest episodes follow numbered seasons and precede specials");
     require(guestSeason && guestSeason->rowCount() == 2, "guest season did not retain its matching episodes");
 
     PagedMovieItems playlistPage;
@@ -869,7 +885,20 @@ SPOOL_TEST_MAIN("content-model-controller")
         controller.loadDetailRows(id, type, QStringLiteral("series-1"), QStringLiteral("season-1"));
         require(waitForDetailRowsIdle(controller, 1000), "episode context did not settle");
     };
+    catalog.pendingEpisodes = std::make_shared<QPromise<std::vector<MovieItem>>>();
+    catalog.pendingEpisodes->start();
+    controller.loadDetailRows("series-1", "Series", {}, {});
+    waitUntil([&] { return !controller.detailRowsBusy(); }, "a pending Play label cannot block series actions");
+    catalog.pendingEpisodes->addResult(seasonEpisodes);
+    catalog.pendingEpisodes->finish();
+    catalog.pendingEpisodes.reset();
+    waitUntil([&] { return !controller.property("episodePlayLabel").toString().isEmpty(); }, "the label arrives later");
+    loadEpisodeContext(QStringLiteral("series-1"), QStringLiteral("Series"));
+    require(controller.property("episodePlayLabel").toString() == seasonEpisodes[4].playActionLabel(),
+        "series Play uses the resumable episode while the row still shows seasons");
     loadEpisodeContext(QStringLiteral("season-1"), QStringLiteral("Season"));
+    require(controller.property("episodePlayLabel").toString() == seasonEpisodes[4].playActionLabel(),
+        "season Play labels the selected episode");
     require(controller.detailContextInitialIndex() == 4,
         "season details should begin at resumable progress before an earlier unwatched gap");
     QString error;
@@ -901,8 +930,7 @@ SPOOL_TEST_MAIN("content-model-controller")
         episode.played = true;
     catalog.episodeRows = seasonEpisodes;
     loadEpisodeContext(QStringLiteral("season-1"), QStringLiteral("Season"));
-    require(controller.detailContextInitialIndex() == 5,
-        "a completed season should begin at its last watched episode rather than wrap to the beginning");
+    require(controller.detailContextInitialIndex() == 0, "a completed season opens on its first episode");
     controller.reset();
     require(controller.detailContextInitialIndex() == 0 && controller.detailSeasons()->rowCount() == 0,
         "reset should discard both the old episode selection and its rows");
