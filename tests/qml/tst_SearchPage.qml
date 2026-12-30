@@ -362,11 +362,10 @@ TestCase {
 
     function test_wordCommittedAfterPunctuation() {
         verify(SurfaceFixture.compose("..."))
-        tryCompare(requestSpy, "count", 1)
-        verify(SurfaceFixture.finishSearch("...", "empty"))
-        tryCompare(Search, "busy", false)
+        compare(Search.query, "...")
         verify(SurfaceFixture.compose("", "matrix"))
-        tryCompare(requestSpy, "count", 2)
+        compare(Search.query, "matrix")
+        tryCompare(requestSpy, "count", 1)
         verify(SurfaceFixture.finishSearch("matrix"))
         tryCompare(Search, "resultCount", 4)
         compare(Search.movieResults.get(0).movieId, "matrixMovie")
