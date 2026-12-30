@@ -248,7 +248,9 @@ public:
         check(config.open(QIODevice::WriteOnly) && config.write("ao=null\nvo=null\n") > 0, "a silent mpv");
         config.close();
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
-        app->setDownloadOrigins([this](const QString& id) { return downloads->originItemIds(id); });
+        app->attachDownloads(downloads.get());
+        QObject::connect(
+            downloads.get(), &DownloadManager::downloadStateRead, offline.get(), &LocalProvider::setDownloadState);
         QObject::connect(app.get(), &AppController::toastMessage, app.get(),
             [this](const QString& text, bool) { said.append(text); });
         QObject::connect(hub.get(), &SourceHub::accountEvent, app.get(),
