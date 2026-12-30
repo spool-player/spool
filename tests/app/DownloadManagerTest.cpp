@@ -2061,8 +2061,9 @@ export function createSource(config, sourceHost) {
             },
             "two transfers run when the server goes away");
         server.close();
-        queuedSockets.value("/queue-away-0.mp4")->abort();
         queuedSockets.value("/queue-away-1.mp4")->abort();
+        waitUntil([&] { return field(items[1], "state") == "queued"; }, "the second transfer disconnects first");
+        queuedSockets.value("/queue-away-0.mp4")->abort();
         waitUntil(
             [&] {
                 return std::all_of(items.cbegin(), items.cend(),
@@ -2074,15 +2075,16 @@ export function createSource(config, sourceHost) {
         away.exec();
         require(toasts.isEmpty() && queueRequests.size() == 2 && field(items[2], "state") != "failed",
             "a lost server fails nothing and reports nothing");
+        // Serve whichever two come back first. Holding both open until a particular
+        // file starts can leave that file waiting for a free slot forever.
+        for (int index = 0; index < 3; ++index)
+            released.insert("/queue-away-" + QByteArray::number(index) + ".mp4");
         require(server.listen(QHostAddress::LocalHost, port), "the server comes back");
         for (int index = 0; index < 3; ++index) {
             const QByteArray path = "/queue-away-" + QByteArray::number(index) + ".mp4";
-            waitUntil([&] { return bool(queuedSockets.value(path)); }, "each download goes on by itself");
+            waitUntil([&] { return field(items[index], "state") == "complete"; }, "each download goes on by itself");
             require(index == 2 || requests[path].back().value("range").toByteArray() == "bytes=64-",
                 "what had arrived is not fetched again");
-            queuedSockets.value(path)->write(media.mid(index == 2 ? 64 : 128));
-            queuedSockets.value(path)->disconnectFromHost();
-            waitUntil([&] { return field(items[index], "state") == "complete"; }, "each download finishes");
         }
         for (const QString& item : items)
             downloads.remove(field(item, "id").toString());
