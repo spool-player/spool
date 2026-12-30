@@ -308,6 +308,7 @@ export function createSource(configuration, sourceHost) {
         items(args) {
             asked.push(args.ids.join(','));
             if (expired) throw new Error('http_401');
+            if (offline) throw new Error('offline');
             return gated('items:' + args.ids.join(','),
                 () => ({items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true}));
         },
@@ -2070,9 +2071,9 @@ void reportAnswersReachTheCards()
     auto *rows = f.app->home()->resumeItems();
     waitUntil([&] { return rows->count() == 1 && !f.app->home()->loading(); }, "resume shelf loaded");
     turn(700);
+    f.app->playQueue()->playNow(f.movies(2), 1);
     // From here on its list cannot be read, so only an answer moves the card.
     f.position(100'000'000, true);
-    f.app->playQueue()->playNow(f.movies(2), 1);
     f.play();
     const auto state = [](const QVariantMap& fields) { return QVariantMap { { "userState", fields } }; };
     f.answerReports({ { "progress", state({ { "favorite", true } }) } });
@@ -2893,19 +2894,31 @@ void confirmEmptyLibraries()
 void failedFeedPreservesState()
 {
     Fixture f;
+    auto *home = f.app->home();
+    waitUntil([&] { return home->settled() && !home->loading(); }, "the first Home load is complete");
     f.position(100'000'000);
-    f.app->home()->refreshPlaybackRows();
-    auto *rows = f.app->home()->resumeItems();
+    home->refreshPlaybackRows();
+    auto *rows = home->resumeItems();
     waitUntil([&] { return rows->count() == 1; }, "resume shelf loaded");
     auto item = rows->get(0);
     f.app->itemState()->keep(item.id, { .resumeTicks = 200'000'000 });
+    // The refresh asks for the item first. Both that lookup and the resume
+    // feed must fail. Next Up still answers, so its empty row tells us when
+    // the shelves have landed.
+    auto *nextUp = home->nextUpItems();
+    nextUp->setMovies({ item });
     f.position(0, true);
+    f.hold("nextUp");
     const int before = f.stats().value("reads").toInt();
     f.app->itemState()->refreshFromSource();
-    waitUntil([&] { return f.stats().value("reads").toInt() > before; }, "offline refresh attempted");
-    turn(200);
-    require(rows->count() == 1 && f.ledger->overlay(item) && item.resumeTicks == 200'000'000,
-        "a failed feed retains its rows and local override");
+    waitUntil([&] { return f.heldCalls("nextUp") && f.stats().value("reads").toInt() > before; },
+        "offline refresh attempted");
+    f.release("nextUp");
+    waitUntil([&] { return !nextUp->count(); }, "the offline refresh finishes");
+    require(rows->count() == 1, "a failed feed retains the resume row");
+    require(rows->get(0).resumeTicks == 200'000'000, "the row still shows the local position");
+    require(f.ledger->overlay(item), "a failed lookup retains the local override");
+    require(item.resumeTicks == 200'000'000, "the override still holds the local position");
     f.position(0);
     f.app->itemState()->refreshFromSource();
     waitUntil([&] { return !rows->count(); }, "a successful empty feed clears the old row");
