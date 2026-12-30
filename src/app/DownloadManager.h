@@ -435,6 +435,7 @@ private:
     QNetworkAccessManager *m_network;
     AndroidDownloadStorage *m_androidStorage;
     DocumentFolders m_pendingFolders;
+    DocumentFolders m_pendingRemovals;
     bool m_listing = false;
     DocumentLookup m_findDocuments;
     VolumeLookup m_volume;

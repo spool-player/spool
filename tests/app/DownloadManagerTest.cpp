@@ -969,10 +969,17 @@ export function createSource(config, sourceHost) {
         };
         const auto first = row(slow);
         const auto second = row(fast);
+        auto deleting = row(slow);
+        deleting["itemId"] = "deleting";
+        deleting["path"] = slow + "/delete.mp4";
+        QFile movie(deleting.value("path").toString());
+        require(movie.open(QIODevice::WriteOnly) && movie.write("movie") == 5, "a remembered file to delete");
+        movie.close();
         QFile list(ledger.filePath("downloads.json"));
         require(list.open(QIODevice::WriteOnly)
-                && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { first, second } },
-                                                { "mounts", QJsonObject { { slow, slow }, { fast, fast } } } })
+                && list.write(
+                       QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { first, second, deleting } },
+                                         { "mounts", QJsonObject { { slow, slow }, { fast, fast } } } })
                            .toJson())
                     > 0,
             "write two remembered downloads");
@@ -994,9 +1001,12 @@ export function createSource(config, sourceHost) {
         waitUntil([&] { return blocked.available() && manager.statusFor(fast).value("missing") == "file"; },
             "a drive that answers settles independently");
         const auto offline = manager.offlineItemId(first.value("id").toString());
-        require(manager.libraryFiles().size() == 1 && !offline.isEmpty() && !manager.fileAvailable(offline).has_value(),
+        require(manager.libraryFiles().size() == 2 && !offline.isEmpty() && !manager.fileAvailable(offline).has_value(),
             "the waiting drive still shows its remembered movie");
+        manager.remove(deleting.value("id").toString());
         releaseDrive.release();
+        waitUntil([&] { return manager.statusFor("deleting").isEmpty(); }, "remove waits for the drive to answer");
+        require(!movie.exists(), "the remembered file was removed");
         waitUntil([&] { return manager.libraryFiles().isEmpty() && manager.fileAvailable(offline) == false; },
             "the second answer settles its own row");
     }

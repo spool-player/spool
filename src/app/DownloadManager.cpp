@@ -532,7 +532,8 @@ void DownloadManager::applyDrive(const QString& folder, const Mount& drive)
 {
     const QPointer<DownloadManager> guard(this);
     // Every download is preceded by such a look, and nearly always all is as it was.
-    if (drive.connected && drive.partSizes.isEmpty() && !m_away.contains(folder) && !m_missingDrives.contains(folder)
+    if (!m_pendingRemovals.contains(folder) && drive.connected && drive.partSizes.isEmpty() && !m_away.contains(folder)
+        && !m_missingDrives.contains(folder)
         && (drive.mountPoint.isEmpty() || m_mounts.value(folder).toString() == drive.mountPoint)
         && std::ranges::none_of(m_jobs,
             [&](const auto& job) { return (job->unavailable || job->restoring) && job->destination == folder; })) {
@@ -582,6 +583,10 @@ void DownloadManager::applyDrive(const QString& folder, const Mount& drive)
         }
     }
     checkFiles(checks);
+    if (!m_checkingDrives.contains(folder) && m_pendingRemovals.contains(folder))
+        startRemovals({ { folder, m_pendingRemovals.take(folder) } });
+    if (!guard)
+        return;
     notifyChanged();
     if (guard && removed)
         emit libraryChanged();
@@ -4069,6 +4074,11 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
     }
     const QPointer<DownloadManager> guard(this);
     for (auto it = folders.cbegin(); it != folders.cend(); ++it) {
+        // Restore treats a remembered mount as away until the first answer.
+        if (m_checkingDrives.contains(it.key())) {
+            m_pendingRemovals[it.key()].append(it.value());
+            continue;
+        }
         QList<Removal> files;
         for (const auto& job : it.value()) {
             // A new download can have taken the same name since a crash.
