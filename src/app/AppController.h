@@ -550,8 +550,13 @@ private:
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
     // Into the group's queue while in a group, otherwise the local one.
-    void queueList(QCoro::Task<std::vector<MovieItem>> items, bool next);
-    bool enqueueItems(const std::vector<MovieItem>& items, bool next);
+    // `load` gets how many rows it need not go beyond.
+    void queueList(const QString& id, const QString& title, bool next,
+        const std::function<QCoro::Task<std::vector<MovieItem>>(int)>& load);
+    void queueContainer(const MovieItem& item, bool next);
+    int queueRoom() const;
+    // How many rows were taken, from the front.
+    int enqueueItems(std::vector<MovieItem> items, bool next);
     // A uniformly random playable row, or -1 when there is none.
     static int randomPlayableIndex(const std::vector<MovieItem>& items);
     void playAdjacentEpisode(int direction, bool local, PlayAttempt::Asker asker);
@@ -720,6 +725,8 @@ private:
     };
     std::optional<PendingListStep> m_listStep;
     std::vector<MovieItem> m_shuffledPages;
+    // Lists still loading for the queue, by ID and place.
+    QSet<QString> m_queueingLists;
     RequestGeneration m_playbackLoadGeneration;
     RequestGeneration::Token m_seekGeneration = 0;
     // Accounts with a request out whose failure gets, or no longer needs, an

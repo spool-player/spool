@@ -2066,7 +2066,7 @@ void AppController::removeQueueItem(int index)
 void AppController::playNextFromItem(const MovieItem& item)
 {
     if (item.itemType == u"MusicAlbum" || item.itemType == u"Playlist")
-        return queueList(m_provider->fetchPlayableList(item.id, item.itemType, QStringLiteral("enqueue-list")), true);
+        return queueContainer(item, true);
     if (dispatchRemotePlay(userPlayDestination(), std::span(&item, 1), 0, true, QStringLiteral("next")))
         return;
     if (enqueueForGroup(item, true))
@@ -2078,7 +2078,7 @@ void AppController::playNextFromItem(const MovieItem& item)
 void AppController::addToQueueFromItem(const MovieItem& item)
 {
     if (item.itemType == u"MusicAlbum" || item.itemType == u"Playlist")
-        return queueList(m_provider->fetchPlayableList(item.id, item.itemType, QStringLiteral("enqueue-list")), false);
+        return queueContainer(item, false);
     if (dispatchRemotePlay(userPlayDestination(), std::span(&item, 1), 0, true, QStringLiteral("last")))
         return;
     if (enqueueForGroup(item, false))
@@ -2226,27 +2226,68 @@ void AppController::queueEpisodicContainer(const QString& seriesId, const QStrin
 {
     if (seriesId.isEmpty())
         return;
-    queueList(m_catalog->fetchEpisodes(seriesId, seasonId), next);
+    queueList(seasonId.isEmpty() ? seriesId : seasonId, {}, next,
+        [&](int) { return m_catalog->fetchEpisodes(seriesId, seasonId); });
 }
 
-void AppController::queueList(QCoro::Task<std::vector<MovieItem>> items, bool next)
+void AppController::queueContainer(const MovieItem& item, bool next)
 {
+    queueList(item.id, item.title, next, [&](int limit) {
+        return m_provider->fetchPlayableList(item.id, item.itemType, QStringLiteral("enqueue-list"), limit);
+    });
+}
+
+int AppController::queueRoom() const
+{
+    return std::max(0, (inGroup() ? kGroupRows : kQueueRows) - m_playQueue->count());
+}
+
+void AppController::queueList(const QString& id, const QString& title, bool next,
+    const std::function<QCoro::Task<std::vector<MovieItem>>(int)>& load)
+{
+    const QString key = id + (next ? QStringLiteral(" next") : QStringLiteral(" last"));
+    if (m_queueingLists.contains(key))
+        return;
     const auto destination = userPlayDestination();
+    const bool remote = destination && !destination->targetId.isEmpty();
+    const int limit = remote ? kQueueRows : queueRoom();
+    if (limit == 0) {
+        setErrorText(tr("The queue is full."));
+        return;
+    }
+    m_queueingLists.insert(key);
+    showToast(title.isEmpty() ? tr("Adding to the queue…") : tr("Adding %1…").arg(title));
+    const auto cut = [this](int rows) { showToast(tr("The queue is full. Only the first %1 were added.").arg(rows)); };
     Async::runScoped(
-        this, std::move(items),
-        [this, next, destination](const std::vector<MovieItem>& rows) {
+        // One more tells whether there is more than fits.
+        this, load(limit + 1),
+        [this, next, destination, key, remote, cut](std::vector<MovieItem> rows) {
+            m_queueingLists.remove(key);
             if (!destinationIsCurrent(destination))
                 return;
             if (rows.empty()) {
                 setErrorText(tr("There is nothing here to queue."));
                 return;
             }
-            if (dispatchRemotePlay(destination, rows, 0, true, next ? QStringLiteral("next") : QStringLiteral("last")))
+            const int found = int(rows.size());
+            if (remote && found > kQueueRows)
+                rows.resize(kQueueRows);
+            if (dispatchRemotePlay(
+                    destination, rows, 0, true, next ? QStringLiteral("next") : QStringLiteral("last"))) {
+                if (found > kQueueRows)
+                    cut(kQueueRows);
                 return;
-            if (!enqueueItems(rows, next))
-                setErrorText(tr("This item cannot be queued."));
+            }
+            const int added = enqueueItems(std::move(rows), next);
+            if (!added)
+                setErrorText(queueRoom() ? tr("This item cannot be queued.") : tr("The queue is full."));
+            else if (added < found)
+                cut(added);
+            else
+                showToast(tr("Added to the queue."));
         },
-        [this, destination](const std::exception_ptr&) {
+        [this, destination, key](const std::exception_ptr&) {
+            m_queueingLists.remove(key);
             if (!destinationIsCurrent(destination))
                 return;
             qWarning("queue: list lookup failed");

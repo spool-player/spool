@@ -8,6 +8,7 @@
 #include "ScriptBridge.h"
 
 #include <QCborArray>
+#include <QCoroTimer>
 #include <QDateTime>
 #include <QDebug>
 #include <QDesktopServices>
@@ -2063,7 +2064,7 @@ QString SourceHub::libraryScopeKey() const
     return keys.join(QLatin1Char('+'));
 }
 
-QCoro::Task<std::vector<MovieItem>> SourceHub::fetchPlayableList(QString id, QString type, QString scope)
+QCoro::Task<std::vector<MovieItem>> SourceHub::fetchPlayableList(QString id, QString type, QString scope, int limit)
 {
     const QPointer<SourceHub> guard(this);
     const auto descriptor = type == u"Playlist" ? BrowseDescriptor::playlist(id) : BrowseDescriptor::folderChildren(id);
@@ -2072,13 +2073,33 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchPlayableList(QString id, QSt
     QSet<QString> seen;
     int offset = 0;
     for (;;) {
-        auto page = co_await fetchBrowsePage(descriptor, offset, 100, {}, cursor, scope);
+        PagedMovieItems page;
+        for (bool again = false;; again = true) {
+            if (again)
+                co_await QCoro::sleepFor(std::chrono::seconds(2));
+            if (!guard)
+                throw std::runtime_error("source_changed");
+            // Without its account a list would look empty.
+            if (!source(accountOf(id)))
+                throw std::runtime_error("source_unavailable");
+            try {
+                page = co_await fetchBrowsePage(descriptor, offset, 100, {}, cursor, scope);
+                break;
+            } catch (const std::exception& error) {
+                if (again || QByteArrayView(error.what()) == "action_cancelled")
+                    throw;
+            }
+        }
         if (!guard)
             throw std::runtime_error("source_changed");
         offset += int(page.items.size());
         for (auto& item : page.items)
             if (!item.id.isEmpty() && item.playable && item.isPlayable())
                 rows.push_back(std::move(item));
+        if (limit > 0 && int(rows.size()) >= limit) {
+            rows.resize(size_t(limit));
+            co_return rows;
+        }
         if (page.exhausted)
             co_return rows;
         cursor = std::move(page.nextCursor);
