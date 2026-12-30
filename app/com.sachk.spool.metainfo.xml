@@ -21,8 +21,8 @@
     <name>Spool</name>
   </developer>
   <releases>
-    <release version="0.13.1" date="2026-12-30">
-      <description><p>Repairs for 0.13.0. On Linux, Stremio can be set up again, Spool starts without a working Vulkan driver, and the packages show every picture. Play on a series continues with the right episode, sound and subtitles stay the ones you chose, and your place survives sleep, hotel networks and missing drives.</p></description>
+    <release version="0.14.0" date="2026-12-31">
+      <description><p>Live TV behaves like a television, whole albums can be queued and downloaded, and you can choose between several versions of a film. Home stays put when a server is slow, downloads wait and go on by themselves, and signing in asks before it goes over the internet without encryption. On Linux, Stremio can be set up again and Spool starts without a working Vulkan driver.</p></description>
     </release>
     <release version="0.13.0" date="2026-12-29">
       <description><p>Spool now explains why a browser download failed and keeps your place on the page while you choose where to save the file.</p></description>
