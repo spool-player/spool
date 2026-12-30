@@ -119,8 +119,8 @@ TestCase {
 
     function test_clockWarning() {
         trustStub.checkClock = true
-        tryVerify(() => !!findChild(decisionDialog, "clockWarning") && findChild(decisionDialog,
-                                                                                 "clockWarning").visible)
+        tryCompare(findChild(decisionDialog, "clockWarning"), "text", "Check the date and time on this device.")
+        compare(findChild(decisionDialog, "cancelTrust").kind, "primary")
 
         decisionDialog.activate()
         compare(cancelCalls, 1)

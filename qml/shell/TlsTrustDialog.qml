@@ -8,6 +8,7 @@ FocusScope {
     required property var trustController
     required property var inputKeys
     property int actionIndex: 0
+    readonly property bool stacked: Metrics.mobileLayout || width < Metrics.scaled(560)
 
     anchors.fill: parent
     focus: visible
@@ -17,9 +18,10 @@ FocusScope {
             return false
         if (!root.inputKeys.isDirection(key))
             return true
-        if (phase === "press" && root.inputKeys.isHorizontal(key)) {
+        if (phase === "press" && (root.inputKeys.isHorizontal(key) || stacked)) {
             const buttons = [cancelButton, onceButton, rememberButton]
-            actionIndex = Math.max(0, Math.min(buttons.length - 1, actionIndex + (key === Qt.Key_Left ? -1 : 1)))
+            actionIndex = Math.max(0, Math.min(buttons.length - 1, actionIndex + (key === Qt.Key_Left || key === Qt.Key_Up
+                                                                                  ? -1 : 1)))
             root.inputKeys.focus(buttons[actionIndex])
         }
         return true
@@ -131,7 +133,7 @@ FocusScope {
             }
 
             GridLayout {
-                columns: Metrics.mobileLayout ? 1 : 3
+                columns: root.stacked ? 1 : 3
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(8)
                 columnSpacing: Metrics.scaled(10)
@@ -139,6 +141,8 @@ FocusScope {
 
                 ActionButton {
                     id: cancelButton
+                    objectName: "cancelTrust"
+                    kind: root.trustController.checkClock ? "primary" : "secondary"
                     Layout.fillWidth: true
                     text: qsTr("Cancel")
                     onActiveFocusChanged: if (activeFocus)
@@ -159,7 +163,7 @@ FocusScope {
                     text: qsTr("Remember")
                     onActiveFocusChanged: if (activeFocus)
                                               root.actionIndex = 2
-                    kind: "primary"
+                    kind: root.trustController.checkClock ? "secondary" : "primary"
                     onClicked: root.trustController.remember()
                 }
             }
