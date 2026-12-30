@@ -9,7 +9,7 @@ namespace Spool {
 bool configurePlatformEnvironment(const QString&)
 {
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
-        qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("wayland"));
+        qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("wayland;xcb"));
     // Without a platform theme a QGuiApplication has no native file dialog,
     // so Qt drew its own light, hard-to-read QML one. The desktop portal
     // opens the system's chooser on KDE, GNOME and others, and Qt falls back

@@ -45,11 +45,8 @@ starts it, and the desktop entry, icons and AppStream metadata are installed
 where a desktop looks for them. Removing it is `sudo pacman -R spool-bin`;
 settings and cache under `~/.config` and `~/.local/share` stay behind.
 
-Qt, mpv and FFmpeg are bundled. The package depends only on the graphics stack
-it deliberately does not carry — `libglvnd` and `mesa` — because that is the
-part that has to match your driver rather than the build.
+Qt, mpv and FFmpeg are bundled. Install the Vulkan driver for your GPU
+from the optional dependencies. The package uses the system graphics stack
+and prefers native Wayland when available.
 
-Updating means the same command against the next release. The wrapper sets
-`SPOOL_PORTABLE_BUNDLE=1`, which is what keeps an installed copy on native
-Wayland; the AppImage forces XWayland instead, for reasons that only apply
-inside its runtime.
+To update, repeat the same command with the next release.

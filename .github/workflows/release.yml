@@ -148,7 +148,6 @@ jobs:
           subject-path: release-assets/*
       - name: Write release safety notice
         env:
-          MACOS_SIGNED: ${{ vars.ENABLE_MACOS_SIGNING == 'true' }}
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -205,9 +204,7 @@ jobs:
               echo "Checksums: [\`SHA256SUMS.txt\`]($base/SHA256SUMS.txt)."
               echo
             fi
-            if [[ "$MACOS_SIGNED" != true ]]; then
-              echo 'The macOS DMG is **not Developer ID signed or notarized**.'
-            fi
+            python3 tools/dmg-ticket.py release-assets/*.dmg
             echo
             echo 'Release CI requires the complete Linux traditional and real OpenGL/Vulkan GUI suites, ASan/UBSan package consumers, and all platform builds and package audits. Windows, Android phone/TV, Apple Silicon macOS native, and iOS/tvOS simulator runtime suites run on release tags and report failures as warnings; the Intel macOS native suite must pass. Successful packages do not certify physical-device playback.'
             echo

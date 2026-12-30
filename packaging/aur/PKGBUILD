@@ -12,6 +12,7 @@ license=('MPL-2.0')
 # is the one thing that reliably breaks: libGLESv2 comes from libglvnd, and
 # libgbm and libglapi from mesa.
 depends=('bash' 'glibc' 'libglvnd' 'mesa')
+optdepends=('vulkan-driver: Vulkan rendering and HDR')
 provides=("spool=${pkgver}")
 conflicts=('spool')
 # Already stripped, and patchelf has set the RPATHs the bundle needs.
@@ -31,11 +32,9 @@ package() {
         "$pkgdir/opt/spool/com.sachk.spool.desktop"
 
     # Not a symlink: AppRun resolves its own directory to find the bundle, so it
-    # has to be invoked by its real path. The flag tells it that this copy is
-    # installed rather than mounted, which is what keeps it on native Wayland.
+    # has to be invoked by its real path.
     install -Dm755 /dev/stdin "$pkgdir/usr/bin/spool" <<'LAUNCHER'
 #!/usr/bin/env bash
-export SPOOL_PORTABLE_BUNDLE=1
 exec /opt/spool/AppRun "$@"
 LAUNCHER
 

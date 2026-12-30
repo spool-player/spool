@@ -1309,6 +1309,17 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_TESTS_platform update-controller tests/platform/UpdateControllerTest.cpp)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_package(Qt6 REQUIRED COMPONENTS Test)
+        add_executable(spool-linux-desktop-tests EXCLUDE_FROM_ALL
+            src/platform/linux/LinuxApplicationServices.cpp
+            tests/platform/LinuxDesktopTest.cpp
+            src/app/GraphicsStartup.cpp
+            src/platform/linux/LinuxPlatformStartup.cpp)
+        target_link_libraries(spool-linux-desktop-tests PRIVATE spool-core Qt6::Test)
+        add_library(spool-test-vulkan SHARED EXCLUDE_FROM_ALL tests/platform/FakeVulkan.cpp)
+        target_compile_definitions(spool-linux-desktop-tests PRIVATE
+            SPOOL_VULKAN_LOADER="$<TARGET_FILE:spool-test-vulkan>")
+        add_dependencies(spool-linux-desktop-tests spool-test-vulkan)
         list(APPEND SPOOL_TESTS_platform
             linux-memory-policy tests/platform/LinuxMemoryPolicyTest.cpp
             linux-cpu-topology tests/platform/LinuxCpuTopologyTest.cpp

@@ -6,6 +6,26 @@
 #include "player/RenderTargetProfile.h"
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
 #include "platform/linux/WaylandColorInfo.h"
+#if QT_CONFIG(vulkan)
+#include <QCryptographicHash>
+#include <QDeadlineTimer>
+#include <QDir>
+#include <QLibrary>
+#include <QProcessEnvironment>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+#include <vulkan/vulkan.h>
+#ifndef SPOOL_VULKAN_LOADER
+#define SPOOL_VULKAN_LOADER "libvulkan.so.1"
+#endif
+#endif
 #endif
 
 #include <QDebug>
@@ -15,6 +35,149 @@
 #include <QSurfaceFormat>
 
 namespace Spool {
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS) && QT_CONFIG(vulkan)
+namespace {
+    bool enumerateDevices()
+    {
+        QLibrary loader(qEnvironmentVariable("QT_VULKAN_LIB", QStringLiteral(SPOOL_VULKAN_LOADER)));
+        const auto create = reinterpret_cast<PFN_vkCreateInstance>(loader.resolve("vkCreateInstance"));
+        const auto enumerate
+            = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(loader.resolve("vkEnumeratePhysicalDevices"));
+        VkInstanceCreateInfo info {};
+        info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+        VkInstance instance {};
+        uint32_t count = 0;
+        const auto properties
+            = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(loader.resolve("vkGetPhysicalDeviceProperties"));
+        if (!create || !enumerate || !properties || create(&info, nullptr, &instance) != VK_SUCCESS
+            || enumerate(instance, &count, nullptr) != VK_SUCCESS || !count)
+            return false;
+        std::vector<VkPhysicalDevice> devices(count);
+        if (enumerate(instance, &count, devices.data()) != VK_SUCCESS)
+            return false;
+        for (uint32_t i = 0; i < count; ++i) {
+            VkPhysicalDeviceProperties device {};
+            properties(devices[i], &device);
+            if (device.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU)
+                return true;
+        }
+        return false;
+    }
+
+    enum class Probe { Failed, Available, Timeout };
+
+    // Before Qt starts threads, isolate driver initialization in a short-lived
+    // child. A driver can crash or deadlock even while listing its adapters.
+    Probe probeVulkanDevice()
+    {
+        int ends[2];
+        if (pipe2(ends, O_CLOEXEC) != 0)
+            return Probe::Failed;
+        // A launcher may ignore SIGCHLD, which discards the exit status.
+        struct sigaction previous {}, action {};
+        action.sa_handler = SIG_DFL;
+        sigemptyset(&action.sa_mask);
+        sigaction(SIGCHLD, &action, &previous);
+        const pid_t child = fork();
+        if (child == 0) {
+            prctl(PR_SET_DUMPABLE, 0);
+            close(ends[0]);
+            _exit(enumerateDevices() ? 0 : 1);
+        }
+        close(ends[1]);
+        pollfd done { ends[0], POLLIN, 0 };
+        int result = -1;
+        int status = 0;
+        if (child > 0) {
+            QDeadlineTimer deadline(10'000);
+            do {
+                result = poll(&done, 1, int(deadline.remainingTime()));
+            } while (result < 0 && errno == EINTR);
+            if (result <= 0)
+                kill(child, SIGKILL);
+            while (waitpid(child, &status, 0) < 0) {
+                if (errno != EINTR) {
+                    result = -1;
+                    break;
+                }
+            }
+        }
+        close(ends[0]);
+        sigaction(SIGCHLD, &previous, nullptr);
+        if (result == 0)
+            return Probe::Timeout;
+        return result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? Probe::Available : Probe::Failed;
+    }
+
+    // Driver initialization can take over 100 ms. Remember success and timeout,
+    // only for this login, and always probe explicit loader/driver overrides.
+    QByteArray driverState()
+    {
+        if (qEnvironmentVariableIsEmpty("XDG_RUNTIME_DIR") || qEnvironmentVariableIsSet("QT_VULKAN_LIB")
+            || qEnvironmentVariableIsSet("LD_PRELOAD"))
+            return {};
+        const auto env = QProcessEnvironment::systemEnvironment();
+        for (const auto& name : env.keys())
+            if (name.startsWith(QLatin1String("VK_")))
+                return {};
+
+        QByteArray state;
+        for (const char *name : { "LD_LIBRARY_PATH", "DRI_PRIME", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS" })
+            state += qgetenv(name) + '\0';
+        // Package updates, NixOS switches, hotplug and device access changes.
+        QStringList paths { QStringLiteral("/etc/ld.so.cache"), QStringLiteral("/run/opengl-driver"),
+            QStringLiteral("/dev/nvidiactl"), QStringLiteral("/dev/dri") };
+        for (const auto& node : QDir(QStringLiteral("/dev/dri")).entryInfoList(QDir::System))
+            paths.append(node.absoluteFilePath());
+        for (auto location : { QStandardPaths::GenericDataLocation, QStandardPaths::GenericConfigLocation }) {
+            for (const auto& root : QStandardPaths::standardLocations(location)) {
+                const QDir dir(root + QStringLiteral("/vulkan/icd.d"));
+                paths.append(dir.absolutePath());
+                for (const auto& file : dir.entryInfoList(QDir::Files))
+                    paths.append(file.absoluteFilePath());
+            }
+        }
+        for (const auto& path : paths) {
+            struct stat info {};
+            if (stat(QFile::encodeName(path).constData(), &info) == 0) {
+                state += path.toUtf8() + '\0';
+                state += QByteArray::number(qulonglong(info.st_ino)) + ':';
+                state += QByteArray::number(qlonglong(info.st_ctim.tv_sec)) + ':';
+                state += QByteArray::number(qlonglong(info.st_ctim.tv_nsec)) + '\n';
+            }
+        }
+        return QCryptographicHash::hash(state, QCryptographicHash::Sha256);
+    }
+
+    bool hasVulkanDevice()
+    {
+        const auto state = driverState();
+        if (state.isEmpty())
+            return probeVulkanDevice() == Probe::Available;
+        const auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+        if (runtime.isEmpty())
+            return probeVulkanDevice() == Probe::Available;
+        QFile marker(runtime + QStringLiteral("/spool-vulkan"));
+        if (marker.open(QIODevice::ReadOnly)) {
+            const auto saved = marker.read(state.size() + 2);
+            if (saved == state + '1')
+                return true;
+            if (saved == state + '0')
+                return false;
+            marker.close();
+        }
+        const auto result = probeVulkanDevice();
+        if (result == Probe::Failed)
+            return false;
+        const auto record = state + (result == Probe::Available ? '1' : '0');
+        QSaveFile save(marker.fileName());
+        if (save.open(QIODevice::WriteOnly) && save.write(record) == record.size())
+            save.commit();
+        return result == Probe::Available;
+    }
+}
+#endif
 
 QSGRendererInterface::GraphicsApi GraphicsStartup::configureBeforeApplication(bool launchTest)
 {
@@ -68,6 +231,10 @@ QSGRendererInterface::GraphicsApi GraphicsStartup::configureBeforeApplication(bo
         qInfo("startup: SPOOL_RENDER_API asked for Vulkan, which this build has no support for");
 #endif
     }
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS) && QT_CONFIG(vulkan)
+    if (graphicsApi == QSGRendererInterface::Vulkan && requestedApi != "vulkan" && !hasVulkanDevice())
+        graphicsApi = QSGRendererInterface::OpenGL;
+#endif
 #if defined(Q_OS_MACOS)
     if (graphicsApi == QSGRendererInterface::Vulkan) {
         // QTBUG-149443: MoltenVK must present through a plain CAMetalLayer.

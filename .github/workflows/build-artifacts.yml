@@ -282,7 +282,9 @@ jobs:
         run: pwsh -NoProfile -File tests/tools/DependencyDownloadTest.ps1
 
       - name: Check artifact workflow policy
-        run: python3 tests/tools/ArtifactWorkflowPolicyTest.py
+        run: |
+          python3 tests/tools/ArtifactWorkflowPolicyTest.py
+          python3 tests/tools/NotarizeMacosTest.py
 
       - name: Check the toolchain pin is the only Qt and FFmpeg version
         run: bash tools/toolchain-versions.sh --check
@@ -478,6 +480,12 @@ jobs:
             build/linux-release/app
             .ccache
           key: ${{ steps.linux-build-cache.outputs.cache-primary-key }}
+
+      - name: Check Linux desktop integration
+        if: ${{ !inputs.cache_only }}
+        run: |
+          nix develop "$RUNNER_TEMP/native-shell" -c cmake --build build/linux-release/app --target spool-linux-desktop-tests -j4
+          nix develop "$RUNNER_TEMP/native-shell" -c timeout 65 bash tests/platform/linux_desktop.sh
 
       - name: Run traditional and real GUI e2e tests
         if: ${{ !inputs.cache_only }}
@@ -806,10 +814,9 @@ jobs:
             exit 1
           fi
           elf_args=(elf "$extracted" --root usr/bin/spool)
-          test ! -f "$extracted/usr/libexec/secret-tool" || elf_args+=(--root usr/libexec/secret-tool)
           while IFS= read -r elf; do elf_args+=(--root "${elf#"$extracted/"}"); done \
             < <(find "$extracted/usr/lib" -type f -name 'libmpv.so.*' | sort)
-          for root in usr/plugins usr/qml; do
+          for root in usr/plugins usr/qml usr/lib/spa-0.2 usr/lib/pipewire-0.3; do
             test ! -d "$extracted/$root" || while IFS= read -r elf; do
               elf_args+=(--root "${elf#"$extracted/"}")
             done < <(find "$extracted/$root" -type f -name '*.so*' | sort)
@@ -820,6 +827,7 @@ jobs:
             elf_args+=(--allow-system "$soname")
           done
           python3 tools/package-audit.py "${elf_args[@]}"
+          bash tests/tools/AppImageRuntimeTest.sh "$extracted"
 
       # The same audited AppDir, extracted rather than mounted: a distro
       # package unpacks it once instead of starting the AppImage runtime and
@@ -1094,6 +1102,7 @@ jobs:
           dmg="$(printf '%s\n' dist/*.dmg)"
           tar -czf "${dmg}.app.tar.gz" -C build/macos/install Spool.app
       - name: Notarize and staple DMG
+        id: notarize
         if: ${{ !inputs.cache_only && env.SPOOL_TRUSTED_BUILD == 'true' && inputs.enable_macos_signing }}
         timeout-minutes: 20
         continue-on-error: true
@@ -1102,6 +1111,15 @@ jobs:
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: tools/notarize-macos.sh dist/*.dmg
+
+      - name: Report failed notarization
+        if: steps.notarize.outcome == 'failure'
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          message="macOS $ARCH notarization or stapling failed. See the notarization step for details."
+          echo "::warning::$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         if: ${{ !inputs.cache_only }}

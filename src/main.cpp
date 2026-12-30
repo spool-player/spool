@@ -132,6 +132,9 @@
 
 #include <shellapi.h>
 #endif
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+#include "platform/linux/LinuxFilePermissions.h"
+#endif
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
 #endif
@@ -817,7 +820,9 @@ int main(int argc, char **argv)
     // Before anything can hash; see OpenSslProviderPin.h.
     if (!Spool::pinOpenSslDefaultProvider())
         std::fprintf(stderr, "OpenSSL refused to load its default provider\n");
-#ifdef Q_OS_UNIX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    Spool::LinuxFilePermissions::makePrivate();
+#elif defined(Q_OS_UNIX)
     umask(S_IRWXG | S_IRWXO);
 #endif
     const Spool::ProcessStartupTiming processStartupTiming = Spool::captureProcessStartupTiming();

@@ -51,6 +51,49 @@ class ReleaseHelpersTest(unittest.TestCase):
         self.assert_ok(result)
         return result.stdout.strip()
 
+    def test_macos_timestamp_retry(self):
+        target = self.write("release image.dmg", "")
+        self.env.update(PATH=f"{self.root}:{self.env['PATH']}", MACOS_CERTIFICATE_P12="Zg==",
+                        MACOS_CERTIFICATE_PASSWORD="dummy", MACOS_SIGNING_IDENTITY="dummy")
+        self.write("security", "#!/bin/sh\nexit 0\n").chmod(0o755)
+        self.write("openssl", "#!/bin/sh\necho dummy\n").chmod(0o755)
+        self.write("sleep", '#!/bin/sh\necho "$1" >> pauses\n').chmod(0o755)
+        self.write("codesign", """#!/usr/bin/env bash
+if [[ $1 == --verify ]]; then
+  echo verify >> calls
+  exit 0
+fi
+[[ $1 == --force && ${!#} == "release image.dmg" ]] || exit 2
+echo sign >> calls
+echo "$MACOS_SIGNING_IDENTITY" >&2
+echo "${!#}: replacing existing signature" >&2
+if (( $(wc -l < calls) <= FAILURES )); then
+  echo "${!#}: $ERROR" >&2
+  exit 7
+fi
+""").chmod(0o755)
+        missing = "A timestamp was expected but was not found."
+        for error, failures, pauses, status in [
+            (missing, 1, ["5"], 0),
+            (missing + "\nIn subcomponent: nested.bundle", 1, ["5"], 0),
+            ("The timestamp service is not available.", 1, ["5"], 0),
+            (missing, 5, ["5", "10", "15", "20"], 7),
+            ("invalid certificate", 1, [], 7),
+            ("damaged file", 1, [], 7),
+        ]:
+            with self.subTest(error=error, failures=failures):
+                calls = self.write("calls", "")
+                delays = self.write("pauses", "")
+                self.env.update(ERROR=error, FAILURES=str(failures))
+                result = self.run_command(["bash", ROOT / "tools/sign-macos.sh", target.name])
+                self.assertEqual(result.returncode, status)
+                self.assertNotIn("dummy", result.stdout + result.stderr)
+                self.assertEqual(result.stderr.count(error), failures)
+                self.assertEqual(result.stderr.count("<identity>"), len(pauses) + 1)
+                self.assertEqual(delays.read_text().splitlines(), pauses)
+                self.assertEqual(calls.read_text().splitlines(),
+                                 ["sign"] * (len(pauses) + 1) + (["verify"] if not status else []))
+
     def test_release_notes(self):
         command = ["bash", ROOT / "tools/release-notes.sh", "v0.1.2"]
         generated = self.write("generated-notes.md", "Pull requests\n")

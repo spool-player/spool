@@ -27,17 +27,19 @@ sort_nul_deepest_first() {
 codesign_with_timestamp() {
   local attempt output status
   for attempt in 1 2 3 4 5; do
-    if output="$(codesign "$@" 2>&1)"; then
-      [[ -z "$output" ]] || printf '%s\n' "$output" >&2
-      return 0
-    else
-      status=$?
+    status=0
+    output="$(codesign "$@" 2>&1)" || status=$?
+    if [[ -n "$output" ]]; then
+      printf '%s\n' "${output//"$MACOS_SIGNING_IDENTITY"/<identity>}" >&2
     fi
-    [[ -z "$output" ]] || printf '%s\n' "$output" >&2
-    if [[ "$output" != *"The timestamp service is not available."* || "$attempt" == "5" ]]; then
+    if [[ "$status" == 0 || "$attempt" == 5 ]]; then
       return "$status"
     fi
-    printf 'Apple timestamp service unavailable; retrying codesign in %d seconds (attempt %d/5)\n' \
+    case "$output" in
+      *"The timestamp service is not available."*|*"A timestamp was expected but was not found."*) ;;
+      *) return "$status" ;;
+    esac
+    printf 'Retrying codesign in %d seconds (attempt %d/5)\n' \
       "$((attempt * 5))" "$attempt" >&2
     sleep "$((attempt * 5))"
   done
@@ -50,7 +52,7 @@ security list-keychains -d user -s "$keychain"
 security set-keychain-settings -lut 21600 "$keychain"
 security unlock-keychain -p "$keychain_password" "$keychain"
 security import "$work/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
 if [[ -f "$target" ]]; then
   [[ "$target" == *.dmg ]] || {
     printf 'unsupported signing target: %s\n' "$target" >&2

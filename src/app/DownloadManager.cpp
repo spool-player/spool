@@ -41,6 +41,12 @@
 #include <algorithm>
 #include <array>
 #include <utility>
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+#include "platform/linux/LinuxFilePermissions.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #if defined(Q_OS_ANDROID)
 #include <QCoreApplication>
 #include <QJniObject>
@@ -182,6 +188,52 @@ void DownloadManager::answerDestination(bool useFolder)
 }
 
 namespace {
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    // Keep the private process umask. Only the folders we create and the
+    // published movie inherit sharing bits from the viewer's destination.
+    void shareDownload(const QString& destination, const QString& path, bool directory)
+    {
+        struct stat root {};
+        if (stat(QFile::encodeName(destination).constData(), &root) != 0)
+            return;
+        const int fd = open(QFile::encodeName(path).constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
+            return;
+        struct stat entry {};
+        if (fstat(fd, &entry) == 0
+            && (directory ? S_ISDIR(entry.st_mode) : S_ISREG(entry.st_mode) && entry.st_nlink == 1)) {
+            const mode_t mode = directory ? (root.st_mode & 0777) | (entry.st_mode & S_ISGID) : root.st_mode & 0666;
+            if (fchmod(fd, mode & ~LinuxFilePermissions::sessionMask) != 0)
+                qWarning("downloads: could not inherit directory permissions");
+        }
+        close(fd);
+    }
+#endif
+
+    bool makeDownloadPath(const QString& path)
+    {
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+        QStringList missing;
+        QString parent = QDir::cleanPath(path);
+        while (!QFileInfo(parent).isDir()) {
+            missing.prepend(parent);
+            parent = QFileInfo(parent).absolutePath();
+            if (parent == missing.first())
+                return false;
+        }
+        for (const auto& folder : missing) {
+            if (QDir().mkdir(folder))
+                shareDownload(parent, folder, true);
+            else if (!QFileInfo(folder).isDir())
+                return false;
+            parent = folder;
+        }
+        return true;
+#else
+        return QDir().mkpath(path);
+#endif
+    }
+
     QStringList televisionFolders()
     {
         QStringList paths;
@@ -1583,7 +1635,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             settle();
         co_return;
     }
-    if (!android && !QDir().mkpath(folder)) {
+    if (!android && !makeDownloadPath(folder)) {
         failed();
         co_return;
     }
@@ -1616,6 +1668,10 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
                 failed();
                 co_return;
             }
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+            if (created)
+                shareDownload(QFileInfo(folder).absolutePath(), folder, true);
+#endif
 #if defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
             if (folder == QDir(destination).filePath(names.first()))
                 excludeFromBackup(folder);
@@ -1717,7 +1773,7 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
         return;
     }
     if (!job->temporary.startsWith(QStringLiteral("content://"))
-        && !QDir().mkpath(QFileInfo(job->path).absolutePath())) {
+        && !makeDownloadPath(QFileInfo(job->path).absolutePath())) {
         // A removable folder may only be unmounted: keep the part for a later resume.
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
         return;
@@ -2270,7 +2326,12 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, int attempt, bool
                 return { {}, true };
             if (done.isFile())
                 return { {}, false, true };
-            return { QFSFileEngine(part).rename(path) ? path : QString() };
+            if (!QFSFileEngine(part).rename(path))
+                return {};
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+            shareDownload(folder, path, false);
+#endif
+            return { path };
         });
     const QPointer<DownloadManager> guard(this);
     Async::deferred(std::move(move)).then([this, guard, job, attempt, retry](const Result& result) {
@@ -2612,7 +2673,7 @@ void DownloadManager::setDestination(const QUrl& folder)
     }
     if (!driveConnected(path)) {
         m_problem = driveNotice();
-    } else if (!QFileInfo(path).isAbsolute() || !QDir().mkpath(path)) {
+    } else if (!QFileInfo(path).isAbsolute() || !makeDownloadPath(path)) {
         m_problem = tr("The download folder is unavailable.");
     } else {
         const QString previous = m_destination;

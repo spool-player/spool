@@ -350,13 +350,10 @@ audit_and_sweep_appdir_elfs() {
     --allow-system libgbm.so.1
     --allow-system libglapi.so.0
   )
-  if [[ -f "$APPDIR/usr/libexec/secret-tool" ]]; then
-    audit_args+=(--root usr/libexec/secret-tool)
-  fi
   while IFS= read -r elf; do
     audit_args+=(--root "${elf#"$APPDIR/"}")
   done < <(find "$APPDIR/usr/lib" -type f -name 'libmpv.so.*' | sort)
-  for rel in usr/plugins usr/qml; do
+  for rel in usr/plugins usr/qml usr/lib/spa-0.2 usr/lib/pipewire-0.3; do
     [[ -d "$APPDIR/$rel" ]] || continue
     while IFS= read -r elf; do
       audit_args+=(--root "${elf#"$APPDIR/"}")
@@ -397,20 +394,6 @@ fi
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr" "$APPDIR/usr/share/spool/notices"
 cp -a "$APP_INSTALL/." "$APPDIR/usr/"
-if command -v secret-tool >/dev/null 2>&1; then
-  mkdir -p "$APPDIR/usr/libexec"
-  cp -f "$(command -v secret-tool)" "$APPDIR/usr/libexec/secret-tool"
-  # The app finds it on PATH; this runs it the way AppRun runs the app.
-  cat >"$APPDIR/usr/bin/secret-tool" <<'WRAPPER'
-#!/bin/sh
-tool="$(dirname "$(readlink -f "$0")")/../libexec/secret-tool"
-if [ -n "${SPOOL_ELF_LOADER:-}" ]; then
-  exec "$SPOOL_ELF_LOADER" --library-path "$SPOOL_ELF_LIBRARY_PATH" "$tool" "$@"
-fi
-exec "$tool" "$@"
-WRAPPER
-  chmod +x "$APPDIR/usr/bin/secret-tool"
-fi
 cp -f "$APP_ROOT/app/notices/OPEN_SOURCE_NOTICES.txt" "$APP_ROOT/LICENSE" \
   "$APP_ROOT/qml/fonts/AtkinsonHyperlegible-LICENSE.txt" \
   "$APP_ROOT/qml/fonts/IBMPlexSans-LICENSE.txt" "$APP_ROOT/qml/fonts/PTRootUI-LICENSE.txt" \
@@ -418,11 +401,25 @@ cp -f "$APP_ROOT/app/notices/OPEN_SOURCE_NOTICES.txt" "$APP_ROOT/LICENSE" \
   "$APPDIR/usr/share/spool/notices/"
 ln -s "usr/share/icons/hicolor/256x256/apps/com.sachk.spool.png" "$APPDIR/com.sachk.spool.png"
 ln -s "usr/share/applications/com.sachk.spool.desktop" "$APPDIR/com.sachk.spool.desktop"
+# Qt opens links through xdg-open, diagnostics can invoke gdb and spoolet
+# uses ssh.
+install -Dm755 "$APP_ROOT/tools/lib/appimage-host-command.sh" "$APPDIR/usr/libexec/host-command"
+for command in xdg-open gdb ssh; do
+  mkdir -p "$APPDIR/usr/libexec/$command"
+  ln -s ../host-command "$APPDIR/usr/libexec/$command/$command"
+done
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/usr/bin/env bash
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$HERE/usr/libexec/host-command"
+# An unconditional xdg-open wrapper prevents Qt trying other browsers when
+# the desktop has no xdg-open. Expose each wrapper only for an installed tool.
+for command in xdg-open gdb ssh; do
+  if type -P "$command" >/dev/null; then
+    PATH="$HERE/usr/libexec/$command:$PATH"
+  fi
+done
 export PATH="$HERE/usr/bin${PATH:+:$PATH}"
-unset QML2_IMPORT_PATH QML_IMPORT_PATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
 if [[ -d /run/opengl-driver/lib ]]; then
   export LD_LIBRARY_PATH="$HERE/usr/lib:/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 else
@@ -453,19 +450,35 @@ EOF
     export __EGL_VENDOR_LIBRARY_DIRS="$egl_vendor_dir"
   fi
 fi
+# VA-API takes a search path. VDPAU accepts only one directory.
+export LIBVA_DRIVERS_PATH="${LIBVA_DRIVERS_PATH-/run/opengl-driver/lib/dri:/usr/lib64/dri:/usr/lib/x86_64-linux-gnu/dri:/usr/lib/dri}"
+for dir in /run/opengl-driver/lib /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib; do
+  if [[ ! -v ALSA_PLUGIN_DIR && -d "$dir/alsa-lib" ]]; then
+    export ALSA_PLUGIN_DIR="$dir/alsa-lib"
+  fi
+  if [[ ! -v VDPAU_DRIVER_PATH && -d "$dir/vdpau" ]]; then
+    export VDPAU_DRIVER_PATH="$dir/vdpau"
+  fi
+done
+export ALSA_CONFIG_DIR="${ALSA_CONFIG_DIR-/usr/share/alsa}"
+export ALSA_CONFIG_PATH="${ALSA_CONFIG_PATH-$ALSA_CONFIG_DIR/alsa.conf}"
+export XLOCALEDIR="${XLOCALEDIR-$HERE/usr/share/X11/locale}"
+# The desktop session may export paths for different Qt and PipeWire builds.
+export SPA_PLUGIN_DIR="$HERE/usr/lib/spa-0.2"
+export PIPEWIRE_MODULE_DIR="$HERE/usr/lib/pipewire-0.3"
+export PIPEWIRE_CONFIG_DIR="$HERE/usr/share/pipewire"
 export QT_PLUGIN_PATH="$HERE/usr/plugins"
 export QT_QPA_PLATFORM_PLUGIN_PATH="$HERE/usr/plugins/platforms"
 export QML2_IMPORT_PATH="$HERE/usr/qml"
 export QML_IMPORT_PATH="$HERE/usr/qml"
 # NixOS appimage-run's FHS container cannot initialize the host Wayland EGL
 # vendor stack reliably. XWayland uses GLX and avoids that mixed-driver path.
-# An installed bundle (/opt/spool, from the portable tarball or the Arch
-# package) is not that container, so it says so and keeps native Wayland.
-if [[ "${SPOOL_PORTABLE_BUNDLE:-0}" != 1 \
-  && "$HERE" != /tmp/.mount_* && -n "${DISPLAY:-}" ]]; then
-  export QT_QPA_PLATFORM=xcb
-else
-  export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
+if [[ ! -v QT_QPA_PLATFORM ]]; then
+  if [[ -n "${DISPLAY:-}" && "$(readlink /init 2>/dev/null)" == /nix/store/*-appimage-run*-init ]]; then
+    export QT_QPA_PLATFORM=xcb
+  else
+    export QT_QPA_PLATFORM='wayland;xcb'
+  fi
 fi
 
 # The bundle carries the glibc it was built with. A host glibc at least as new
@@ -556,6 +569,20 @@ export QML_SOURCES_PATHS="${QML_SOURCES_PATHS:-$APP_ROOT/qml}"
 export APPIMAGE_EXTRACT_AND_RUN="${APPIMAGE_EXTRACT_AND_RUN:-1}"
 export OUTPUT="${OUTPUT:-Spool-${APP_VERSION}-x86_64.AppImage}"
 
+# Take client.conf and its dynamically loaded modules from the same output
+# that supplied libmpv's PipeWire library. No daemon or device backends.
+x11_lib="$(ldd "$APP_INSTALL/lib/libmpv.so" | awk '$1 == "libX11.so.6" {print $3}')"
+pw_lib="$(ldd "$APPDIR/usr/lib/libmpv.so" | awk '$1 == "libpipewire-0.3.so.0" {print $3}')"
+pw_dir="$(dirname "$pw_lib")"
+mkdir -p "$APPDIR/usr/share/pipewire" "$APPDIR/usr/lib/pipewire-0.3"
+cp "$pw_dir/../share/pipewire/client.conf" "$APPDIR/usr/share/pipewire/"
+for module in rt protocol-native client-node client-device adapter metadata session-manager; do
+  cp "$pw_dir/pipewire-0.3/libpipewire-module-$module.so" "$APPDIR/usr/lib/pipewire-0.3/"
+done
+for spa in support audioconvert; do
+  copy_tree_if_exists "$pw_dir/spa-0.2/$spa" "$APPDIR/usr/lib/spa-0.2/$spa"
+done
+
 copy_elf_deps libQt6WebSockets.so.6
 set_appdir_rpaths
 
@@ -565,6 +592,12 @@ prime_linuxdeploy_qt_plugins
 unset EXTRA_PLATFORM_PLUGINS
 bundle_wayland_plugins
 prune_appdir
+# Keep the fcitx libraries searchable while normalizing plugin RPATHs.
+# The host's nix may be linked against an older glibc than the libraries here.
+fcitx="$(env -u LD_LIBRARY_PATH nix build --no-link --print-out-paths "$APP_ROOT#appimage-fcitx")"
+cp "$fcitx/lib/qt-6/plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so" \
+  "$APPDIR/usr/plugins/platforminputcontexts/"
+append_library_path "$fcitx/lib"
 set_appdir_rpaths
 copy_elf_deps
 set_appdir_rpaths
@@ -575,6 +608,11 @@ strip_appdir_elfs
 audit_and_sweep_appdir_elfs
 audit_ffmpeg_closure
 audit_image_formats
+
+# libxkbcommon and Xlib otherwise look in the build machine's store.
+mkdir -p "$APPDIR/usr/share/X11"
+# The store is read-only. Its modes would keep an extracted bundle from being deleted.
+cp -RL --no-preserve=mode "$(dirname "$x11_lib")/../share/X11/locale" "$APPDIR/usr/share/X11/"
 
 rm -f "$DWARFS_IMAGE" "$ARTIFACT_DIR/$OUTPUT.tmp"
 mkdwarfs \

@@ -1959,6 +1959,27 @@ FocusScope {
                         required property string displayTitle
                         required property string displaySubtitle
 
+                        property bool pooled: false
+                        GridView.onPooled: pooled = true
+                        GridView.onReused: pooled = false
+                        Accessible.ignored: pooled || !loaded
+                        Accessible.role: Accessible.Button
+                        Accessible.name: reader.active && loaded && !pooled ? spokenName() : ""
+                        Accessible.focusable: true
+                        Accessible.focused: Metrics.keyboardFocusActive && root.navigationFocusVisible
+                                            && grid.activeFocus && !root.barActive && GridView.isCurrentItem
+                        Accessible.onPressAction: root.openDetailsAt(index)
+
+                        function spokenName() {
+                            const parts = [displayTitle, displaySubtitle]
+                            const progress = ItemTypes.progress(item)
+                            if (progress > 0)
+                                parts.push(qsTr("%1% played").arg(Math.floor(progress * 100)))
+                            else if (rowWatchedMark.visible)
+                                parts.push(qsTr("Watched"))
+                            return parts.filter(Boolean).join(" · ")
+                        }
+
                         // Consumed by the shared highlight delegate.
                         readonly property real focusOutlineHeight: height - Metrics.scaled(6)
 

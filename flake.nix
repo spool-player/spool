@@ -773,13 +773,6 @@
           dontWrapQtApps = pkgs.stdenv.hostPlatform.isDarwin;
           dontConfigure = true;
           dontInstall = true;
-          qtWrapperArgs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-            "--prefix"
-            "PATH"
-            ":"
-            (pkgs.lib.makeBinPath [ pkgs.libsecret ])
-          ];
-
           postUnpack = ''
             rm -rf "$sourceRoot/mpv"
             cp -R ${mpv-src} "$sourceRoot/mpv"
@@ -828,6 +821,13 @@
         native-cache = cachedNativePackage cachedPkgs;
         native-qt-cache = cachedNativeQtPackage cachedPkgs;
       } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        appimage-test-tools = pkgs.symlinkJoin {
+          name = "appimage-test-tools";
+          paths = [ pkgs.bubblewrap pkgs.alsa-plugins ];
+        };
+        appimage-fcitx = pkgs.kdePackages.fcitx5-qt.override {
+          inherit (pkgs.spoolQt6) qtbase qtwayland wrapQtAppsHook;
+        };
         android-emulator = (androidEnvironment pkgs).emulator;
         android-tv-emulator = (androidEnvironment pkgs).tvEmulator;
         # Both native and android-journey need the full fixture encoder.
@@ -865,7 +865,7 @@
 
         native = pkgs.mkShell {
           packages = nativePackages pkgs ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux
-            (with pkgs; [ nginxStable iproute2 util-linux ethtool iputils python3Packages.h2 python3Packages.aioquic ]);
+            (with pkgs; [ nginxStable iproute2 util-linux ethtool iputils pulseaudio python3Packages.dbus-next python3Packages.h2 python3Packages.aioquic ]);
           shellHook = nativeShellHook pkgs;
         };
 

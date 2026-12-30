@@ -4,9 +4,58 @@
 #include <QDBusInterface>
 #include <QDBusReply>
 #include <QDebug>
+#include <QGuiApplication>
+#include <QWindow>
+#include <qpa/qplatformwindow_p.h>
+
+#include "protocol/idle-inhibit-unstable-v1-client-protocol.h"
+#include <X11/extensions/scrnsaver.h>
+#include <wayland-client.h>
 
 namespace Spool {
 namespace {
+
+    zwp_idle_inhibitor_v1 *inhibitWayland(wl_display *display, wl_surface *surface)
+    {
+        // Keep registry discovery off Qt's event queue. No other application
+        // callbacks should run in the middle of a playback state change.
+        auto *queue = wl_display_create_queue(display);
+        if (!queue)
+            return nullptr;
+        auto *wrapper = static_cast<wl_display *>(wl_proxy_create_wrapper(display));
+        if (!wrapper) {
+            wl_event_queue_destroy(queue);
+            return nullptr;
+        }
+        wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(wrapper), queue);
+        auto *registry = wl_display_get_registry(wrapper);
+        wl_proxy_wrapper_destroy(wrapper);
+        if (!registry) {
+            wl_event_queue_destroy(queue);
+            return nullptr;
+        }
+        static const wl_registry_listener listener {
+            [](void *data, wl_registry *registry, uint32_t id, const char *name, uint32_t) {
+                if (strcmp(name, zwp_idle_inhibit_manager_v1_interface.name) == 0)
+                    *static_cast<zwp_idle_inhibit_manager_v1 **>(data) = static_cast<zwp_idle_inhibit_manager_v1 *>(
+                        wl_registry_bind(registry, id, &zwp_idle_inhibit_manager_v1_interface, 1));
+            },
+            [](void *, wl_registry *, uint32_t) {}
+        };
+        zwp_idle_inhibit_manager_v1 *manager = nullptr;
+        wl_registry_add_listener(registry, &listener, &manager);
+        wl_display_roundtrip_queue(display, queue);
+        wl_registry_destroy(registry);
+        zwp_idle_inhibitor_v1 *inhibitor = nullptr;
+        if (manager) {
+            inhibitor = zwp_idle_inhibit_manager_v1_create_inhibitor(manager, surface);
+            if (inhibitor)
+                wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(inhibitor), nullptr);
+            zwp_idle_inhibit_manager_v1_destroy(manager);
+        }
+        wl_event_queue_destroy(queue);
+        return inhibitor;
+    }
 
     class LinuxScreenSaverBackend final : public ScreenSaverBackend {
     public:
@@ -17,6 +66,26 @@ namespace {
             const QDBusReply<quint32> reply = screenSaver.call(
                 QStringLiteral("Inhibit"), QStringLiteral("Spool"), QStringLiteral("Media playback is active"));
             if (!reply.isValid()) {
+                if (auto *wayland = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>()) {
+                    for (auto *window : QGuiApplication::topLevelWindows()) {
+                        if (!window->isVisible() || window->type() != Qt::Window)
+                            continue;
+                        auto *native = window->nativeInterface<QNativeInterface::Private::QWaylandWindow>();
+                        if (native && native->surface()) {
+                            m_idle = inhibitWayland(wayland->display(), native->surface());
+                            return m_idle != nullptr;
+                        }
+                    }
+                }
+                if (auto *x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()) {
+                    int major = 0, minor = 0;
+                    if (XScreenSaverQueryVersion(x11->display(), &major, &minor)
+                        && (major > 1 || (major == 1 && minor >= 1))) {
+                        m_display = x11->display();
+                        XScreenSaverSuspend(m_display, True);
+                        return true;
+                    }
+                }
                 qWarning() << "screensaver: freedesktop inhibit failed" << reply.error().message();
                 return false;
             }
@@ -26,6 +95,14 @@ namespace {
 
         bool release() override
         {
+            if (m_idle) {
+                zwp_idle_inhibitor_v1_destroy(m_idle);
+                m_idle = nullptr;
+            }
+            if (m_display) {
+                XScreenSaverSuspend(m_display, False);
+                m_display = nullptr;
+            }
             if (m_cookie == 0)
                 return true;
             QDBusInterface screenSaver(QStringLiteral("org.freedesktop.ScreenSaver"), QStringLiteral("/ScreenSaver"),
@@ -36,6 +113,8 @@ namespace {
         }
 
     private:
+        zwp_idle_inhibitor_v1 *m_idle = nullptr;
+        Display *m_display = nullptr;
         quint32 m_cookie = 0;
     };
 

@@ -1829,7 +1829,7 @@ QCoro::Task<void> ProviderRegistry::start(
     m_accountErrors.remove(accountId);
     if (replacesRecord)
         m_signedIn.insert(accountId);
-    persist(true);
+    persist(true, {}, replacesRecord ? accountId : QString());
     emit sourceStarted(m_running[accountId].provider);
     transition(accountId);
     emit capabilitiesChanged(accountId);
@@ -1998,7 +1998,8 @@ void ProviderRegistry::forgetRemovedOrigins(const AccountRemoval& removal, const
         emit accountOriginsRemoving(removedOrigins, keptOrigins);
 }
 
-QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<AccountRemoval> removal)
+QFuture<bool> ProviderRegistry::persist(
+    bool credentials, std::shared_ptr<AccountRemoval> removal, const QString& signIn)
 {
     if (m_restoreFailed)
         return {};
@@ -2068,7 +2069,7 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
     // credentials can change: a removal acts on what the list now says.
     const QPointer<ProviderRegistry> guard(this);
     saved.then(QtFuture::Launch::Sync,
-        [this, guard, credentials, before = m_savedList, list, named, secrets, removal, signedIn = m_signedIn](
+        [this, guard, credentials, before = m_savedList, list, named, secrets, removal, signIn, signedIn = m_signedIn](
             QFuture<bool> result) {
             const bool committed = result.result();
             if (committed)
@@ -2093,7 +2094,7 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
                 return;
             // One thread, so saves land in the order they were made.
             Async::background(
-                [this, guard, saving = secrets, removing, signedIn, known = m_storedSecrets]() mutable {
+                [this, guard, saving = secrets, removing, signedIn, signIn, known = m_storedSecrets]() mutable {
                     // A sign-in or an explicit folder selection replaces the
                     // whole record, even when it takes more than one try.
                     known->removeIf([&](const auto& entry) { return signedIn.contains(entry.key()); });
@@ -2112,7 +2113,7 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
                             const auto secret = known->contains(it.key())
                                 ? changedSecret(CredentialStore::load(it.key()), known->value(it.key()), it.value())
                                 : it.value();
-                            if (!secret.isEmpty() && CredentialStore::save(it.key(), secret)) {
+                            if (!secret.isEmpty() && CredentialStore::save(it.key(), secret, it.key() == signIn)) {
                                 known->insert(it.key(), it.value());
                                 succeeded.append(it.key());
                             } else {
