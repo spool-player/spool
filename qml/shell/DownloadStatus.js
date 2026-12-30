@@ -106,7 +106,7 @@ function actionInfo(name) {
 // The names of the actions one title has now, what ends it last.
 function offers(job, enabled) {
     const state = String(job.state || "")
-    if (!state || job.elsewhere)
+    if (!state || state === "removing" || job.elsewhere)
         return []
     const here = state === "complete" && job.missing !== "file"
     return [
@@ -180,6 +180,8 @@ function label(job) {
         return percent(job) >= 0 ? qsTr("Downloading, %1%").arg(percent(job)) : qsTr("Downloading")
     case "paused":
         return job.error || qsTr("Download paused")
+    case "removing":
+        return qsTr("Removing…")
     case "done":
         return qsTr("Downloaded")
     default:

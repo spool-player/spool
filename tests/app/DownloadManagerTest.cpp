@@ -237,6 +237,30 @@ static QByteArray savedBy012(const QByteArray& data)
         .toJson(QJsonDocument::Compact);
 }
 
+struct SavedFilms {
+    QTemporaryDir root;
+    QString folder = root.filePath("films");
+    QJsonArray rows;
+
+    QString add(const QString& name)
+    {
+        const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto path = folder + "/" + name + ".mp4";
+        QFile film(path);
+        require(QDir().mkpath(folder) && film.open(QIODevice::WriteOnly) && film.write("movie") == 5, "save a movie");
+        rows.append(QJsonObject { { "id", id }, { "itemId", name }, { "destination", folder }, { "path", path },
+            { "state", "complete" }, { "received", "5" } });
+        return id;
+    }
+
+    void save()
+    {
+        QFile list(root.filePath("downloads.json"));
+        require(list.open(QIODevice::WriteOnly), "open the download list");
+        list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", rows } }).toJson());
+    }
+};
+
 static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie, Spool::DownloadManager::Storage storage)
 {
     using namespace Spool;
@@ -868,6 +892,35 @@ export function createSource(config, sourceHost) {
         { { "module", "fixture.test" }, { "account", "download-account" }, { "label", "Downloads fixture" },
             { "configuration", QVariantMap { { "origin", origin } } } });
     waitUntil([&] { return registry.sourceRunning(account); }, "download account activates");
+    if (!DownloadManager::mobile()) {
+        SavedFilms films;
+        const auto id = films.add("film");
+        films.save();
+        {
+            DownloadManager manager(&hub, films.root.path());
+            manager.remove(id);
+            require(manager.statusFor("film").value("state") == "removing", "the row shows the pending deletion");
+        }
+        const auto saved = QJsonDocument::fromJson(readFile(films.root.filePath("downloads.json"))).object();
+        require(saved.value("jobs").toArray().first().toObject().value("removing").toBool(),
+            "quit before the answer keeps the deletion");
+        {
+            DownloadManager restored(&hub, films.root.path());
+            waitUntil([&] { return restored.jobs().isEmpty(); }, "restore completes the deletion");
+            require(!QFile::exists(films.folder + "/film.mp4"), "the file was removed");
+        }
+
+        // A later download has taken the original name.
+        auto old = films.rows.first().toObject();
+        old.insert("removing", true);
+        films.rows = { old };
+        const auto replacement = films.add("film");
+        films.save();
+        DownloadManager newer(&hub, films.root.path());
+        waitUntil([&] { return newer.jobs().size() == 1; }, "only the old row is forgotten");
+        require(newer.jobs().first().toMap().value("id") == replacement && QFile::exists(films.folder + "/film.mp4"),
+            "restore leaves the replacement alone");
+    }
     if (!DownloadManager::mobile()) {
         QTemporaryDir ledger;
         const auto slow = ledger.filePath("slow");

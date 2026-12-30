@@ -302,6 +302,7 @@ private:
     QList<std::shared_ptr<Job>> jobsIn(const QString& state) const;
     using DocumentFolders = QHash<QString, QList<std::shared_ptr<Job>>>;
     void checkFiles(const DocumentFolders& folders);
+    void startRemovals(const DocumentFolders& folders);
     void checkAvailability(const std::shared_ptr<Job>& job);
     // Reading a folder of thousands of files takes a while. It is read once for
     // all of its downloads, on another thread. Until that is done none of them
@@ -346,7 +347,7 @@ private:
     QJsonObject list() const;
     // Saves what this window changed since it last read or saved the list.
     // False when it failed. A busy list is saved shortly after.
-    bool persist(int waitMs = 0);
+    bool persist(int waitMs = 0, QJsonArray *savedRows = nullptr);
     // Writing thousands of rows takes time, so the songs of a list share a save
     // every few seconds while others go on. False: this one has to save now.
     bool gather(const Job& job, bool untilPublished = false);

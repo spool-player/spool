@@ -149,6 +149,7 @@ struct DownloadManager::Job {
     bool looking = false;
     bool checkingFile = false;
     bool removing = false;
+    bool restoredRemoval = false;
     bool restoring = false;
     QDateTime modified;
     // The saved list names a version for its part.
@@ -1255,7 +1256,8 @@ QVariantList DownloadManager::jobs() const
             { QStringLiteral("title"), labelOf(job->title, job->metadata) },
             { QStringLiteral("titleInSeries"), labelOf(job->title, job->metadata, false) },
             { QStringLiteral("series"), job->metadata.value(QStringLiteral("seriesName")).toString() },
-            { QStringLiteral("state"), job->state }, { QStringLiteral("waiting"), waiting },
+            { QStringLiteral("state"), job->removing ? QStringLiteral("removing") : job->state },
+            { QStringLiteral("waiting"), waiting },
             { QStringLiteral("missing"),
                 job->gone              ? QStringLiteral("file")
                     : job->unavailable ? QStringLiteral("drive")
@@ -1402,8 +1404,6 @@ void DownloadManager::refreshFiles()
         if (!guard)
             return;
         emit libraryChanged();
-        if (!guard)
-            return;
     }
 }
 void DownloadManager::close()
@@ -3995,12 +3995,8 @@ void DownloadManager::resumeAll()
 }
 void DownloadManager::removeJobs(const QList<std::shared_ptr<Job>>& jobs, const QStringList& listOnly)
 {
-    struct Removal {
-        QString id, path, part;
-        QStringList created;
-        bool document, complete;
-    };
     DocumentFolders folders;
+    bool forgotten = false;
     for (const auto& job : jobs) {
         if (!job || job->removing || !job->stopped || job->publishing() || elsewhere(*job)
             || (job->looking && job->state != QStringLiteral("complete")))
@@ -4012,15 +4008,61 @@ void DownloadManager::removeJobs(const QList<std::shared_ptr<Job>>& jobs, const 
                 continue;
         }
 #endif
+        if (listOnly.contains(job->id) || (job->path.isEmpty() && job->temporary.isEmpty())) {
+            forgotten = true;
+            forgetJob(job);
+            continue;
+        }
+        job->removing = true;
         folders[job->destination].append(job);
+    }
+    if (folders.isEmpty() && !forgotten)
+        return;
+    const QPointer<DownloadManager> guard(this);
+    startRemovals(folders);
+    if (guard)
+        notifyChanged();
+    if (guard && forgotten)
+        emit libraryChanged();
+}
+
+void DownloadManager::startRemovals(const DocumentFolders& folders)
+{
+    struct Removal {
+        QString id, path, part;
+        QStringList created;
+        bool document, complete;
+    };
+    QJsonArray savedRows;
+    if (!persist(0, &savedRows) || m_busy) {
+        if (m_busy)
+            QTimer::singleShot(200, this, [this, folders] { startRemovals(folders); });
+        else {
+            for (const auto& rows : folders)
+                for (const auto& job : rows)
+                    job->removing = false;
+            notifyChanged();
+        }
+        return;
+    }
+    // Another window may already have reused a name this window still shows.
+    QSet<QString> owners;
+    for (const auto& value : savedRows) {
+        const auto row = value.toObject();
+        if (!row.value(QStringLiteral("removing")).toBool()) {
+            for (const auto& field : { QStringLiteral("path"), QStringLiteral("temporary") }) {
+                const auto path = row.value(field).toString();
+                if (!path.isEmpty())
+                    owners.insert(path);
+            }
+        }
     }
     const QPointer<DownloadManager> guard(this);
     for (auto it = folders.cbegin(); it != folders.cend(); ++it) {
         QList<Removal> files;
         for (const auto& job : it.value()) {
-            job->removing = true;
-            // Honour the confirmation even if the drive came back while it was open.
-            if (listOnly.contains(job->id) || (job->path.isEmpty() && job->temporary.isEmpty()))
+            // A new download can have taken the same name since a crash.
+            if (m_jobs.value(job->id) != job || owners.contains(job->path) || owners.contains(job->temporary))
                 continue;
             files.append({ job->id, job->path, job->temporary, job->createdFolders, !job->tree.isEmpty(),
                 job->state == QStringLiteral("complete") });
@@ -4045,6 +4087,8 @@ void DownloadManager::removeJobs(const QList<std::shared_ptr<Job>>& jobs, const 
             }
             if (removed)
                 settle();
+            else if (!failed.isEmpty())
+                persist();
             if (guard && library)
                 emit libraryChanged();
             if (guard && !failed.isEmpty()) {
@@ -4187,7 +4231,7 @@ std::optional<bool> DownloadManager::fileAvailable(const QString& offlineId) con
             }
         }
     }
-    if (!job)
+    if (!job || job->removing)
         return false;
     if (job->checkingFile || job->looking || (job->restoring && m_checkingDrives.contains(job->destination)))
         return std::nullopt;
@@ -4203,7 +4247,7 @@ QString DownloadManager::originalSeries(const QString& itemId) const
 QString DownloadManager::playbackCopy(const QString& itemId) const
 {
     const auto job = liveJobFor({ itemId }, {}, {});
-    if (!job || job->state != QStringLiteral("complete") || job->unavailable || !m_sources)
+    if (!job || job->removing || job->state != QStringLiteral("complete") || job->unavailable || !m_sources)
         return {};
     MovieItem item;
     item.id = itemId;
@@ -4437,6 +4481,8 @@ QJsonObject DownloadManager::list() const
             { QStringLiteral("state"), job->state }, { QStringLiteral("error"), job->error },
             { QStringLiteral("received"), QString::number(job->received) },
             { QStringLiteral("total"), QString::number(job->total) } });
+        if (job->removing)
+            row.insert(QStringLiteral("removing"), true);
         if (m_noSpace.contains(id))
             row.insert(QStringLiteral("noSpace"), true);
         if (job->whole)
@@ -4453,7 +4499,7 @@ QJsonObject DownloadManager::list() const
         { QStringLiteral("selecting"), m_selecting }, { QStringLiteral("mounts"), m_mounts },
         { QStringLiteral("answered"), m_answered }, { QStringLiteral("jobs"), rows } };
 }
-bool DownloadManager::persist(int waitMs)
+bool DownloadManager::persist(int waitMs, QJsonArray *savedRows)
 {
     const auto keep = [this] {
         m_problem = tr("Could not save the download list.");
@@ -4480,6 +4526,8 @@ bool DownloadManager::persist(int waitMs)
     }
     const auto now = list();
     if (now == m_saved && m_finishedParts.isEmpty()) {
+        if (savedRows)
+            *savedRows = saved.root.value(QStringLiteral("jobs")).toArray();
         m_problem.clear();
         return true;
     }
@@ -4492,6 +4540,8 @@ bool DownloadManager::persist(int waitMs)
                 saved.root.value(jobs).toArray(), m_saved.value(jobs).toArray(), now.value(jobs).toArray()));
         root.insert(QStringLiteral("version"), listVersion);
     }
+    if (savedRows)
+        *savedRows = root.value(QStringLiteral("jobs")).toArray();
     if (!saved.save(root))
         return keep();
     m_saved = now;
@@ -4507,6 +4557,12 @@ bool DownloadManager::elsewhere(const Job& job) const
 }
 bool DownloadManager::ownsTransfers()
 {
+    // A takeover reloads the list and would detach a pending deletion from its row.
+    if (!m_owner
+        && std::ranges::any_of(m_jobs, [](const auto& job) { return job->removing && !job->restoredRemoval; })) {
+        m_tryAgain->start(200);
+        return false;
+    }
     const auto lock = m_transfers.take();
     if (lock != FileLock::State::Mine && !m_tryAgain->isActive())
         m_tryAgain->start(3000);
@@ -4660,6 +4716,7 @@ void DownloadManager::restore()
             m_batchAnswers.insert(job->batch, job->answer);
         job->anyNetwork = row.value(QStringLiteral("anyNetwork")).toBool();
         job->state = row.value(QStringLiteral("state")).toString();
+        job->restoredRemoval = job->removing = row.value(QStringLiteral("removing")).toBool();
         job->error = row.value(QStringLiteral("error")).toString();
         job->received = row.value(QStringLiteral("received")).toString().toLongLong();
         job->total = row.value(QStringLiteral("total")).toString().toLongLong();
@@ -4674,6 +4731,7 @@ void DownloadManager::restore()
     }
     // Inspect the whole folder's inventory before deciding any file is gone.
     QSet<QString> probes, choices;
+    DocumentFolders removals;
     if (checkingDestination())
         choices.insert(m_selecting);
     for (const auto& id : std::as_const(m_order)) {
@@ -4693,10 +4751,16 @@ void DownloadManager::restore()
             || (job->state == QStringLiteral("failed") && job->path.contains(job->id));
 #ifdef SPOOL_WEBOS
         if (!job->locate(mounted) && job->state == QStringLiteral("complete")) {
+            job->removing = false;
             job->unavailable = true;
             continue;
         }
 #endif
+        if (job->removing) {
+            if (m_owner)
+                removals[job->destination].append(job);
+            continue;
+        }
         if (job->restoring && !away)
             checks[job->destination].append(job);
         if (job->readyToPublish && !away)
@@ -4719,6 +4783,8 @@ void DownloadManager::restore()
         refreshDrive(folder);
     checkFiles(checks);
     updateMarks();
+    if (!removals.isEmpty())
+        startRemovals(removals);
 }
 } // namespace Spool
 

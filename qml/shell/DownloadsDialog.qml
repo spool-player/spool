@@ -142,7 +142,7 @@ OverlayDialog {
     // What a tap on a title does: the one thing its state asks for.
     function jobAction(job) {
         const phase = DownloadStatus.phase(job)
-        if (job.elsewhere)
+        if (job.elsewhere || phase === "removing")
             return ""
         if (job.waiting === "signIn")
             return "signIn"
@@ -291,6 +291,8 @@ OverlayDialog {
         if (job.elsewhere)
             return DownloadStatus.waiting(job)
         switch (job.state) {
+        case "removing":
+            return DownloadStatus.label(job)
         case "queued":
             return DownloadStatus.waiting(job) || qsTr("Waiting")
         case "paused":
