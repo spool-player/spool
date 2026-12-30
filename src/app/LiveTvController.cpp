@@ -342,7 +342,7 @@ void LiveTvController::loadLineup()
                 emit loadErrorToast(tr("Only the first %1 channels are shown.").arg(m_hooks.maximumChannels));
             if (m_pendingZap)
                 takePendingZap();
-            m_pendingZap = 0;
+            dropPendingZap();
             updateWaiting();
             if (!m_pendingNumber.isEmpty() && (!m_numberTimer.isActive() || uniqueNumber()))
                 commitNumber();
@@ -371,7 +371,7 @@ void LiveTvController::loadLineup()
                 emit keyFailed(message);
             // Digits still being typed can meet a channel that is there.
             if (asked) {
-                m_pendingZap = 0;
+                dropPendingZap();
                 cancelNumber();
             }
         },
@@ -449,6 +449,7 @@ void LiveTvController::playChannelId(const QString& channelId)
 void LiveTvController::tune(const MovieItem& channel, bool pressed)
 {
     m_zapTimer.stop();
+    m_stepHeld = false;
     if (channel.id.isEmpty() || !m_hooks.play)
         return;
     setTarget(channel);
@@ -558,6 +559,7 @@ void LiveTvController::cancelPending()
 {
     stopAiring();
     m_zapTimer.stop();
+    m_stepHeld = false;
     m_pendingZap = 0;
     cancelNumber();
     if (!m_target.id.isEmpty()) {
@@ -583,16 +585,21 @@ bool LiveTvController::zap(int step)
     m_pendingZap += step;
     const bool moved = takePendingZap();
     if (!moved && !m_loading && !m_incomplete && m_channels.count()) {
-        m_pendingZap = 0;
+        dropPendingZap();
         return false;
     }
     if (m_hooks.stepped)
         m_hooks.stepped(from);
     if (!moved) {
+        // The channel in between is only where this press counts from.
+        if (m_zapTimer.isActive()) {
+            m_zapTimer.stop();
+            m_stepHeld = true;
+        }
         updateWaiting();
         ensureLineup();
         if (!m_loading)
-            m_pendingZap = 0;
+            dropPendingZap();
         updateWaiting();
     }
     return true;
@@ -615,10 +622,19 @@ bool LiveTvController::takePendingZap()
         channel = lineup.movieAt((to % count + count) % count);
     }
     m_pendingZap = 0;
+    m_stepHeld = false;
     updateWaiting();
     setTarget(channel);
     m_zapTimer.start();
     return true;
+}
+
+// The rest of the lineup does not come. The step before still counts.
+void LiveTvController::dropPendingZap()
+{
+    m_pendingZap = 0;
+    if (std::exchange(m_stepHeld, false))
+        m_zapTimer.start();
 }
 
 // More of the lineup is in, perhaps with the channel a key waits for.
@@ -684,7 +700,7 @@ void LiveTvController::enterDigit(int digit, bool focusOnly)
         return;
     m_pendingNumber.append(QChar(u'0' + digit));
     emit pendingNumberChanged();
-    m_pendingZap = 0;
+    dropPendingZap();
     m_numberTimer.start();
     updateWaiting();
     ensureLineup();
