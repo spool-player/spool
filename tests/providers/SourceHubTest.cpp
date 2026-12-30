@@ -1189,6 +1189,7 @@ SPOOL_TEST_MAIN("source-hub")
         MediaStreamInfo sound;
         sound.type = QStringLiteral("Audio");
         sound.language = QStringLiteral("eng");
+        sound.index = 1; // Servers always send it.
         for (auto& file : episode.mediaSources)
             file.streams.append(sound);
         episode.mediaSources[0].name = "Show - S01E01 - UHD";

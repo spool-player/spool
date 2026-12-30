@@ -1170,7 +1170,15 @@ void strangersPictures()
     const auto waiting = request(reopened, { "http://pictures.test/a", "http://pictures.test/b" });
     require(finish(request(reopened, { cached })).first().isEmpty() && *waiting.finished == 0,
         "a disk hit passes two tiles waiting for DNS");
-    require(lookups.value("pictures.test") == 1, "the two tiles share an answer");
+    // The proxy answers on a thread of its own, so the disk can be faster than
+    // the tiles' first question.
+    const auto asked = [&] {
+        QMutexLocker locker(&mutex);
+        return lookups.value("pictures.test");
+    };
+    SpoolTests::waitUntil([&] { return asked() > 0; }, "the two tiles look up their server");
+    pump(50); // A second question would follow at once.
+    require(asked() == 1, "the two tiles share an answer");
     reopened.cancelRequests();
     finish(waiting);
     for (const auto& answer : std::exchange(held, {}))
