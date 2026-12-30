@@ -990,12 +990,12 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item, qint64 off
         // Only that cleared position gets the acknowledgement window.
         const bool clearedByStop = play.played && known.stopped && position == 0;
         // A delayed Date header on this read can make the server seem
-        // further behind than it was when it took our stop.
+        // further behind. It may have dated the stop before acknowledging it.
         const auto date = clearedByStop ? std::max(play.deviceAtMs, known.stopAcceptedAtMs) : play.deviceAtMs;
         const qint64 played = date + offset + 1000;
         return play.deviceAtMs >= kEarliestMs && at.isValid()
             && (at.toMSecsSinceEpoch() < played
-                || (clearedByStop && known.stopServerSecond && at.toSecsSinceEpoch() == known.stopServerSecond));
+                || (clearedByStop && known.stopServerSecond && at.toSecsSinceEpoch() <= known.stopServerSecond));
     }
     if (!known.resumeTicks)
         return position == 0 && !item.played;

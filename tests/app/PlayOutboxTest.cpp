@@ -2060,7 +2060,9 @@ void quitting(QGuiApplication& application)
     }
     server.away = false;
     server.refuses = {};
-    // The server has already dated the reply when the headers are delayed.
+    // The server dated the stop a second before acknowledging it. On
+    // restart, its lookup reply is already dated when the headers stall.
+    server.items["m6"].playedAtMs -= 1000;
     server.slowHeaders = "item:m6";
     const auto beforeRestart = server.writes.size();
     Run run(directory, server);
