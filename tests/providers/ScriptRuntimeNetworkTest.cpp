@@ -138,8 +138,10 @@ export function createSource(config, source) {
     add("locked", {}, approval);
     auto last = tell("locked", "stop", "film");
     approval->store(false);
-    runtime.removeSource("locked");
+    rejects(runtime.call("locked", "signOut"), "account_locked");
+    runtime.removeSource("locked", true);
     QCoro::waitFor(std::move(last));
+    wait([&] { return asked.contains("locked/signOut"); }, "the leaving source can sign out after the stop");
 
     // The server gave the same token to the sign-in that came after.
     add("old", "token");

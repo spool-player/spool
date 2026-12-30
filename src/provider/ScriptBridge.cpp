@@ -862,14 +862,14 @@ namespace {
     }
 }
 
-ScriptOperation::ScriptOperation(
-    ScriptAccess *access, std::shared_ptr<ScriptResultSink> sink, QString scope, QObject *parent, const QString& method)
+ScriptOperation::ScriptOperation(ScriptAccess *access, std::shared_ptr<ScriptResultSink> sink, QString scope,
+    QObject *parent, const QString& method, bool signingOut)
     : QObject(parent)
     , m_access(access)
     , m_sink(std::move(sink))
     , m_scope(std::move(scope))
     , m_requests(access, this, replayPolicy(method, m_scope))
-    , m_runsLocked(method == QStringLiteral("activate") || method == QStringLiteral("report"))
+    , m_runsLocked(signingOut || method == QStringLiteral("activate") || method == QStringLiteral("report"))
 {
     m_deadline.setSingleShot(true);
     connect(&m_deadline, &QTimer::timeout, this, [this] { cancel("operation_timeout"); });

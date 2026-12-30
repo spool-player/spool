@@ -164,7 +164,7 @@ class ScriptOperation final : public QObject {
     Q_OBJECT
 public:
     ScriptOperation(ScriptAccess *access, std::shared_ptr<ScriptResultSink> sink, QString scope, QObject *parent,
-        const QString& method = {});
+        const QString& method = {}, bool signingOut = false);
     ~ScriptOperation() override;
     const QString& scope() const
     {

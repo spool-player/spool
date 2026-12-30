@@ -714,9 +714,10 @@ private:
     {
         const QString& method = operation.method;
         const auto& sink = operation.sink;
+        const bool signingOut = source.leaving && method == QStringLiteral("signOut");
         const auto approval = source.host->access()->activationApproval;
         if (approval && !approval->load() && method != QStringLiteral("describe")
-            && method != QStringLiteral("activate") && method != kReport)
+            && method != QStringLiteral("activate") && method != kReport && !signingOut)
             return sink->reject("account_locked");
         if (method.startsWith(QLatin1Char('_')) || !source.object.hasOwnProperty(method)
             || !source.object.property(method).isCallable())
@@ -732,7 +733,7 @@ private:
         } catch (const std::exception& error) {
             return sink->reject(error.what());
         }
-        auto *running = new ScriptOperation(source.host->access(), sink, operation.scope, this, method);
+        auto *running = new ScriptOperation(source.host->access(), sink, operation.scope, this, method, signingOut);
         source.operations.insert(running);
         if (method == kReport || source.leaving)
             source.reports.insert(running, item);
