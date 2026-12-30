@@ -5793,6 +5793,40 @@ end)
 }
 #endif
 
+int playerListSpeed(int argc, char **argv)
+{
+    QGuiApplication app(argc, argv);
+    QTemporaryDir directory;
+    QFile config(directory.filePath("mpv.conf"));
+    require(config.open(QIODevice::WriteOnly) && config.write("ao=null\n") == 8, "the player is silent");
+    config.close();
+    NativeAppWindow window(QStringLiteral("player-list-speed"));
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
+    auto media = audioSession(directory.path(), QStringLiteral("speed-kind"), 60);
+    const auto play = [&](const QString& kind, quint64 list) {
+        media.itemType = kind;
+        media.itemId += "x";
+        media.listId = list;
+        player.play(media, true);
+        return player.playbackSpeed();
+    };
+    for (const auto kind : { "Movie", "AudioBook", "Audio" }) {
+        require(play(QString::fromLatin1(kind), 1) == 1.0, "changing kind starts at normal speed");
+        player.setPlaybackSpeed(1.5);
+    }
+    require(play("Audio", 2) == 1.0, "an album starts at normal speed");
+    play("Audio", 2);
+    player.setPlaybackSpeed(1.25);
+    require(play("Audio", 2) == 1.25, "the third track keeps the speed chosen on the second");
+    require(play("Audio", 3) == 1.0, "the next album starts at normal speed");
+    player.setPlaybackSpeed(1.5);
+    require(play("Movie", 3) == 1.0, "a film never takes the album speed");
+    return EXIT_SUCCESS;
+}
+
+[[maybe_unused]] const bool speedRegistered = SpoolTests::registerTest("player-list-speed", playerListSpeed);
+
 SPOOL_TEST_MAIN("player-controller")
 {
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
@@ -5812,18 +5846,6 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
-    {
-        PlayerController player(&window, nullptr, nullptr, {});
-        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
-        auto media = audioSession(directory.path(), QStringLiteral("speed-kind"), 60);
-        for (const auto kind : { "Movie", "AudioBook", "Audio", "Audio", "Movie" }) {
-            media.itemType = QString::fromLatin1(kind);
-            media.itemId += "x";
-            player.play(media, true);
-            require(player.playbackSpeed() == 1.0, "different playback kinds and each new song start at normal speed");
-            player.setPlaybackSpeed(1.5);
-        }
-    }
     PlayerControllerTestAccess::folderScan(window, directory.filePath("film.mkv"));
     untrustedFilm(directory.path(), window);
     PlayerControllerTestAccess::interruptedAudio(window);

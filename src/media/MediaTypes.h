@@ -575,6 +575,7 @@ struct PlaybackSession {
     std::vector<MediaSegment> segments;
     bool segmentsProvided = false;
     TrickplayInfo trickplay;
+    quint64 listId = 0;
     std::vector<PlaybackQueueItem> nowPlayingQueue;
     int audioStreamIndex = -1;
     int subtitleStreamIndex = -1;

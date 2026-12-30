@@ -2277,12 +2277,12 @@ void PlayerController::playSession(
     // Another version of the film has markers of its own, or none.
     auto previousSegments = sameItem && m_session.mediaSourceId == session.mediaSourceId ? std::move(m_session.segments)
                                                                                          : std::vector<MediaSegment>();
-    // A restart resolves the same play again. Each new song starts at
-    // normal speed, and a book never inherits the speed of a film.
+    // A speed chosen during an album lasts for that list, including additions.
     const bool music = session.itemType == u"Audio" || (!localFiles.isEmpty() && audio);
     const bool wasMusic = m_session.itemType == u"Audio" || (m_localPlaylist && m_mediaKind == u"audio");
     const bool changingBook = (session.itemType == u"AudioBook") != (m_session.itemType == u"AudioBook");
-    if (!continuing && (music || wasMusic || changingBook)) {
+    const bool newMusicList = music && (!session.listId || session.listId != m_session.listId);
+    if (!continuing && (music != wasMusic || newMusicList || changingBook)) {
         setPlaybackSpeed(1.0);
         if (generation != m_playGeneration)
             return;

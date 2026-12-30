@@ -119,6 +119,11 @@ public:
     {
         return rowCount();
     }
+    // Replacing the list starts a new play, even when every row is the same.
+    quint64 listId() const
+    {
+        return m_listId;
+    }
     int currentIndex() const
     {
         return m_orderIndex < 0 || m_orderIndex >= static_cast<int>(m_order.size())
@@ -246,6 +251,7 @@ private:
     QStringList m_reportingIds;
     void insertReportingIds(int first, int count);
     std::vector<int> m_order;
+    quint64 m_listId = 1;
     int m_orderIndex = -1;
     bool m_shuffled = false;
     QString m_repeatMode = QStringLiteral("RepeatNone");

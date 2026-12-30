@@ -1196,6 +1196,7 @@ bool PlayQueueController::replaceQueue(
     cancelEpisodeSuccessors();
     const int previousCurrent = currentIndex();
     if (!keepWaiting) {
+        ++m_listId;
         replaceVisibleRows();
         if (!userQueued)
             m_repeatMode = QStringLiteral("RepeatNone");
