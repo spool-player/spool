@@ -258,6 +258,10 @@ private:
     // A rewatch follows the original order. Only a change in this queue
     // can take a later episode out of automatic advancement.
     QSet<QString> m_newlyWatched;
+    // Whoever picks an episode wants the ones after it again.
+    void pickedByHand();
+    bool goTo(int index);
+    QSet<QString> m_leftByHand;
     QStringList m_reportingIds;
     void insertReportingIds(int first, int count);
     std::vector<int> m_order;

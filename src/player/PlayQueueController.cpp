@@ -991,7 +991,7 @@ void PlayQueueController::applyUserState(const QString& itemId, const UserState&
         if (!setItemUserState(item, itemId, state))
             continue;
         if (item.itemType == u"Episode" && item.played != played) {
-            if (item.played)
+            if (item.played && !m_leftByHand.contains(item.id))
                 m_newlyWatched.insert(item.id);
             else
                 m_newlyWatched.remove(item.id);
@@ -1056,10 +1056,18 @@ int PlayQueueController::advanceIndex() const
     return index < rowCount() ? index : -1;
 }
 
+void PlayQueueController::pickedByHand()
+{
+    m_newlyWatched.clear();
+    // The stop of the one that is left can still mark it as watched.
+    m_leftByHand.insert(currentItem().id);
+}
+
 bool PlayQueueController::next()
 {
     if (!canGoNext())
         return false;
+    pickedByHand();
     setCurrentOrderIndex((m_orderIndex + 1) % static_cast<int>(m_order.size()));
     return true;
 }
@@ -1068,6 +1076,7 @@ bool PlayQueueController::previous()
 {
     if (!canGoPrevious())
         return false;
+    pickedByHand();
     setCurrentOrderIndex(m_orderIndex > 0 ? m_orderIndex - 1 : static_cast<int>(m_order.size()) - 1);
     return true;
 }
@@ -1076,8 +1085,8 @@ bool PlayQueueController::advanceAfterCompletion()
 {
     if (m_repeatMode == QStringLiteral("RepeatOne"))
         return currentIndex() >= 0;
-    const int index = advanceIndex();
-    return index == nextIndex() ? next() : playAt(index);
+    m_leftByHand.clear();
+    return goTo(advanceIndex());
 }
 
 void PlayQueueController::setRepeatMode(const QString& mode)
@@ -1096,6 +1105,12 @@ bool PlayQueueController::playAt(int index)
 {
     if (index < 0 || index >= rowCount())
         return false;
+    pickedByHand();
+    return goTo(index);
+}
+
+bool PlayQueueController::goTo(int index)
+{
     const auto current = std::find(m_order.begin(), m_order.end(), index);
     if (current == m_order.end())
         return false;
@@ -1268,7 +1283,7 @@ bool PlayQueueController::replaceQueue(
             m_repeatMode = QStringLiteral("RepeatNone");
     }
     beginResetModel();
-    m_newlyWatched.clear();
+    pickedByHand();
     m_entries = std::move(nextEntries);
     m_localQueue = m_persistenceEnabled;
     m_userQueued.assign(m_entries.size(), userQueued);

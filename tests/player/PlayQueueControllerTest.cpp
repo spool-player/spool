@@ -1083,6 +1083,38 @@ SPOOL_TEST_MAIN("play-queue-controller")
     episodicQueue.applyUserState(successor.id, { .played = true });
     require(episodicQueue.advanceAfterCompletion() && episodicQueue.currentItem().id == laterSeason.id,
         "automatic playback skips a newly watched episode");
+    // The viewer fell asleep and goes back, in the credits of the last one.
+    for (const bool previous : { false, true }) {
+        MovieItem third = successor;
+        third.id = QStringLiteral("0123abcd:episode-3");
+        third.episodeNumber = 3;
+        require(episodicQueue.playNow({ completed, successor, third, laterSeason }, 0), "a season plays");
+        for (const auto& id : { completed.id, successor.id }) {
+            episodicQueue.applyUserState(id, { .played = true });
+            require(episodicQueue.advanceAfterCompletion(), "one after the other");
+        }
+        if (previous)
+            require(episodicQueue.previous() && episodicQueue.previous(), "back by Previous");
+        else
+            require(episodicQueue.playAt(0), "back from the list");
+        episodicQueue.applyUserState(third.id, { .played = true });
+        require(episodicQueue.advanceAfterCompletion() && episodicQueue.currentItem().id == successor.id
+                && episodicQueue.advanceAfterCompletion() && episodicQueue.currentItem().id == third.id,
+            "the episodes come again in order");
+        const auto watchThird = [&] {
+            episodicQueue.applyUserState(third.id, { .played = false });
+            episodicQueue.applyUserState(third.id, { .played = true });
+        };
+        require(episodicQueue.playAt(0) && episodicQueue.advanceAfterCompletion(), "once more from the first");
+        watchThird();
+        require(episodicQueue.advanceAfterCompletion() && episodicQueue.currentItem().id == laterSeason.id,
+            "one watched elsewhere since is still skipped");
+        require(episodicQueue.playAt(0), "and again");
+        watchThird();
+        require(episodicQueue.next() && episodicQueue.advanceAfterCompletion()
+                && episodicQueue.currentItem().id == third.id,
+            "but not after Next by hand");
+    }
     {
         QTemporaryDir directory;
         DatabaseManager database;

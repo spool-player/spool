@@ -1522,7 +1522,7 @@ void AppController::takeListStep()
         return;
     const auto step = *m_listStep;
     m_listStep.reset();
-    if (m_playQueue->next())
+    if (step.afterEnd ? m_playQueue->advanceAfterCompletion() : m_playQueue->next())
         playQueueStep(false, true, step.afterEnd, step.asker);
 }
 
