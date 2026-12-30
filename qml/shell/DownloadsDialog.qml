@@ -362,7 +362,7 @@ OverlayDialog {
             controls.push(destinationChoices.itemAt(index))
         if (list.count > 0)
             controls.push(list)
-        controls.push(signInButton, downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton,
+        controls.push(signInButton, downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton, keepButton,
                       chooseVersionButton, playButton, removeButton, resumeAllButton, cancelAllButton, retryAllButton,
                       removeEndedButton, openFolderButton, exitButton)
         const available = controls.filter(control => control && control.visible && control.enabled)
@@ -483,7 +483,7 @@ OverlayDialog {
     })
     onSelectedStateChanged: {
         const current = root.Window.window ? root.Window.window.activeFocusItem : null
-        if (current === signInButton || current === cancelButton || current === retryButton || current === playButton
+        if (current === signInButton || current === cancelButton || current === retryButton || current === keepButton || current === playButton
                 || current === pauseButton || current === resumeButton)
             Qt.callLater(focusJobAction)
     }
@@ -845,6 +845,11 @@ OverlayDialog {
         JobButton {
             id: retryButton
             action: "retry"
+        }
+        JobButton {
+            id: keepButton
+            objectName: "keepDownloadButton"
+            action: "keep"
         }
         ActionButton {
             id: chooseVersionButton

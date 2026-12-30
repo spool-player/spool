@@ -74,6 +74,9 @@ TestCase {
         function remove(id, listOnly) {
             calls = calls.concat([(listOnly ? "forget:" : "remove:") + id])
         }
+        function keep(id) {
+            calls = calls.concat(["keep:" + id])
+        }
         function retry(id) {
             calls = calls.concat(["retry:" + id])
         }
@@ -641,6 +644,20 @@ TestCase {
         downloads.jobs = [job("a", "queued"), job("c", "complete")]
         verify(!cancelAll.visible, "one download has its own Cancel")
         verify(!removeFailed.visible)
+    }
+
+    function test_aWholeFileCanBeKept() {
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const keep = findChild(dialog, "keepDownloadButton")
+        downloads.jobs = [job("a", "failed")]
+        verify(!keep.visible, "nothing to keep")
+        downloads.jobs = [job("a", "failed", {
+                                  keep: true
+                              })]
+        tryVerify(() => keep.visible)
+        compare(keep.text, "Keep it")
+        keep.clicked()
+        compare(downloads.calls, ["keep:a"])
     }
 
     function test_wholeListGoesOnAtOnce() {

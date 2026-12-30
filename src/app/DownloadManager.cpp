@@ -107,6 +107,12 @@ struct DownloadManager::Job {
     qint64 wantedMs = -1;
     // How far the last try got that ended too early, for a file without a size.
     qint64 shortMs = -1;
+    // Its part is a whole file, only shorter than the library says.
+    bool whole = false;
+    bool mayKeep() const
+    {
+        return whole && state == QStringLiteral("failed") && !temporary.isEmpty();
+    }
     // Its source has a question, which waits until another one is closed.
     bool wouldAsk = false;
 #ifdef SPOOL_WEBOS
@@ -1063,6 +1069,7 @@ QVariantList DownloadManager::jobs() const
                                        : QString() },
             { QStringLiteral("elsewhere"), elsewhere(*job) },
             { QStringLiteral("restarts"), startsOver(*job) && converted(*job) },
+            { QStringLiteral("keep"), job->mayKeep() },
             { QStringLiteral("error"),
                 waiting == QStringLiteral("drive") ? driveNotice()
                     : job->gone                    ? tr("The file is no longer on this device.")
@@ -2445,6 +2452,7 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
         return;
     }
+    job->whole = false; // It is loaded again.
     // Check a known size before creating a part or truncating one on resume.
     const qint64 savedBytes = job->received;
     if (!checkSpace(job))
@@ -2671,11 +2679,13 @@ void DownloadManager::checkLength(const std::shared_ptr<Job>& job)
         }
         if (!length.broken)
             job->shortMs = length.reachedMs;
+        job->whole = !length.broken;
         guard->finish(job,
             isShort && length.reachedMs >= 60'000 ? tr("Incomplete: the server sent only %1 of %2 minutes. Try again.")
                                                         .arg(length.reachedMs / 60'000)
                                                         .arg((wanted + 30'000) / 60'000)
-                                                  : tr("The server did not return a complete media file."));
+                                                  : tr("The server did not return a complete media file."),
+            job->whole);
     });
 }
 void DownloadManager::startOver(const std::shared_ptr<Job>& job)
@@ -3124,6 +3134,7 @@ bool DownloadManager::discardPartial(const std::shared_ptr<Job>& job)
         return false;
     job->temporary.clear();
     job->restored = false;
+    job->whole = false;
     job->readyToPublish = false;
     job->received = 0;
     job->etag.clear();
@@ -3557,6 +3568,16 @@ void DownloadManager::retryJobs(const QList<std::shared_ptr<Job>>& jobs)
     }
     resumeJobs(failed);
 }
+void DownloadManager::keep(const QString& id)
+{
+    const auto job = m_jobs.value(id);
+    if (!m_enabled || !job || !job->mayKeep() || elsewhere(*job))
+        return;
+    job->shortMs = -1;
+    job->whole = false;
+    job->readyToPublish = true;
+    resume(id);
+}
 void DownloadManager::retry(const QString& id)
 {
     retryJobs({ m_jobs.value(id) });
@@ -3948,6 +3969,8 @@ QJsonObject DownloadManager::list() const
             { QStringLiteral("total"), QString::number(job->total) } });
         if (m_noSpace.contains(id))
             row.insert(QStringLiteral("noSpace"), true);
+        if (job->whole)
+            row.insert(QStringLiteral("whole"), true);
         if (job->shortMs >= 0)
             row.insert(QStringLiteral("shortMs"), job->shortMs);
         if (!job->partOf.isEmpty())
@@ -4164,6 +4187,7 @@ void DownloadManager::restore()
         job->metadata = row.value(QStringLiteral("metadata")).toObject().toVariantMap();
         job->batch = row.value(QStringLiteral("batch")).toString();
         job->answer = row.value(QStringLiteral("answer")).toObject().toVariantMap();
+        job->whole = row.value(QStringLiteral("whole")).toBool();
         job->partOf = row.value(QStringLiteral("partOf")).toString();
         job->shortMs = row.value(QStringLiteral("shortMs")).toInteger(-1);
         if (!job->answer.isEmpty() && !job->batch.isEmpty() && !m_batchAnswers.contains(job->batch))

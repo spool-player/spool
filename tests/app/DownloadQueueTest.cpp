@@ -807,6 +807,7 @@ int lengthTest(int argc, char **argv)
     // Whole as far as it goes, but neither its header nor the library ends there.
     serve("promise", matroska(1500, 3600), 60);
     ends("promise", "failed");
+    downloads->remove(at.row(*downloads, "promise"));
     // Its header alone says too much, which is no reason to throw a whole file away.
     serve("overstated", matroska(3600, 7200), 60);
     ends("overstated", "complete");
@@ -826,10 +827,34 @@ int lengthTest(int argc, char **argv)
     // try ends at the same place, so that is how long it is, also after a restart.
     serve("library-is-wrong", hour, 90);
     ends("library-is-wrong", "failed");
+    require(partsIn(at.root.filePath("length-files")) == 1, "a whole file is not thrown away for that");
     downloads.reset();
     downloads = at.manager("length");
     downloads->retry(at.row(*downloads, "library-is-wrong"));
     at.waitForState(*downloads, "library-is-wrong", "complete");
+    require(at.fetched["library-is-wrong"] == 2, "the viewer had it loaded once more");
+    // The viewer can also take what there is.
+    serve("kept", hour, 90);
+    ends("kept", "failed");
+    require(at.field(*downloads, "kept", "keep").toBool(), "the row offers it");
+    downloads.reset();
+    downloads = at.manager("length");
+    require(at.field(*downloads, "kept", "keep").toBool(), "also after a restart");
+    downloads->keep(at.row(*downloads, "kept"));
+    at.waitForState(*downloads, "kept", "complete");
+    require(at.fetched["kept"] == 1 && !at.field(*downloads, "kept", "keep").toBool(), "nothing is loaded again");
+    // While it is loaded again there is nothing whole to keep.
+    serve("half-again", hour, 90);
+    ends("half-again", "failed");
+    at.files["half-again"].holdAt = 4096;
+    downloads->retry(at.row(*downloads, "half-again"));
+    waitUntil([&] { return at.field(*downloads, "half-again", "received").toLongLong() == 4096; }, "it runs again");
+    downloads->pause(at.row(*downloads, "half-again"));
+    downloads->keep(at.row(*downloads, "half-again"));
+    require(at.field(*downloads, "half-again", "state") == "paused"
+            && !at.field(*downloads, "half-again", "keep").toBool(),
+        "a piece is nothing to keep");
+    downloads->remove(at.row(*downloads, "half-again"));
     // A shorter version of a longer film.
     serve("versions", hour, 90);
     at.versionTicks["versions"] = { { "long", ticks(90) }, { "short", ticks(60) } };

@@ -159,6 +159,8 @@ public:
     Q_INVOKABLE void resume(const QString& id);
     Q_INVOKABLE void cancel(const QString& id);
     Q_INVOKABLE void retry(const QString& id);
+    // Takes a whole file that is shorter than the library says.
+    Q_INVOKABLE void keep(const QString& id);
     // Every failed or every paused download at once.
     Q_INVOKABLE void retryAll();
     Q_INVOKABLE void resumeAll();

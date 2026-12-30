@@ -81,6 +81,7 @@ const actions = {
     "now": { "label": QT_TR_NOOP("Download now"), "icon": "download" },
     "pause": { "label": QT_TR_NOOP("Pause"), "icon": "pause" },
     "resume": { "label": QT_TR_NOOP("Resume"), "icon": "play_arrow" },
+    "keep": { "label": QT_TR_NOOP("Keep it"), "icon": "check" },
     "retry": { "label": QT_TR_NOOP("Try again"), "icon": "refresh" },
     "play": { "label": QT_TR_NOOP("Play offline"), "icon": "play_arrow" },
     "cancel": { "label": QT_TR_NOOP("Cancel download"), "icon": "close" },
@@ -107,6 +108,7 @@ function offers(job, enabled) {
         unfinished(job) && state !== "paused" && "pause",
         enabled && state === "paused" && "resume",
         enabled && (ended(job) || (state === "complete" && !here)) && "retry",
+        enabled && job.keep && "keep",
         here && !job.missing && "play",
         unfinished(job) ? "cancel" : here && !job.missing ? "delete" : "remove"
     ].filter(Boolean)
