@@ -1102,6 +1102,12 @@ FocusScope {
                 grid.restoreIndex()
             }
         }
+        // Changing the sort or filters can give the same row a new random
+        // order. Save it now, while this visit is still on screen.
+        function onReloadRequested() {
+            if (root.visible && root.shell && root.shell.route === "libraryGrid")
+                Router.checkpoint(App.browsePlace())
+        }
         function onSeekMoved(row, settled) {
             root.jumpToRow(row)
         }
