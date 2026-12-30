@@ -87,6 +87,8 @@ signals:
     void reached(const Spool::PastPlay& play, quint64 reportId, qint64 stopDeviceAtMs);
     // The source has the kept place, or a later one.
     void placeTaken(const QString& itemId);
+    // The session was closed for another play, and with it a conversion ends.
+    void sessionClosed();
     void started(const QString& itemId);
     // The source says the running session is over, and why.
     void endedBySource(const QVariantMap& issue);
@@ -124,6 +126,8 @@ private:
         bool gaveWay = false;
         // The pause whose place another play took.
         qint64 takenAtMs = 0;
+        // Its session was closed for that play.
+        bool closed = false;
         bool stopPending = false;
         bool stopReading = false;
         // Sent again while the first try still waits for its read.

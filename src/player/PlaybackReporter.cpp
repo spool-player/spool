@@ -251,6 +251,9 @@ QCoro::Task<void> PlaybackReporter::giveWay(ReportPtr report, PlaybackPlace plac
     if (!report->session.playSessionId.isEmpty() && place.held.resumeTicks) {
         auto session = report->session;
         session.report.transition.clear();
+        report->closed = true;
+        if (report == m_report)
+            emit sessionClosed();
         co_await m_api->reportPlaybackStopped(session, *place.held.resumeTicks, true, report->stopPlaybackRate);
     }
     // An unpause or seek since the check is the newest play. Its stop counts.
@@ -507,7 +510,8 @@ void PlaybackReporter::sendProgress()
     if (report->gaveWay) {
         // A tick may have queued behind the close. Only actual movement
         // reopens a server session, as a continuation of the same play.
-        if (m_pendingPaused && !m_newPause) {
+        // A conversion goes on in a new stream, which has its own start.
+        if ((m_pendingPaused && !m_newPause) || (report->closed && report->session.converted())) {
             m_progressPending = false;
             return;
         }

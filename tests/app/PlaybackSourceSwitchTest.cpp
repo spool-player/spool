@@ -59,6 +59,10 @@ struct PlaybackSourceSwitchTestAccess {
     {
         return !app.m_askedAccounts.isEmpty();
     }
+    static void pausedTick(PlayerController& player)
+    {
+        player.reportProgressNow(true, false, QStringLiteral("tick"));
+    }
     static void forgetOffers(AppController& app)
     {
         app.m_offeredSourcePrompts.clear();
@@ -162,8 +166,10 @@ export function createSource(configuration, host) {
     // draws a subtitle unasked or `always` (`draws`), whether its answer leaves
     // the streams out (`unnamed`), whether the original with every track inside
     // can be played (`original`), and how the film marks its picture subtitle
-    // (`marks`: default or forced).
+    // (`marks`: default or forced). `stream` is where its conversions are, one
+    // for each request, and `elsewhere` what another device left behind.
     let mode = {};
+    const reports = [];
     let holding = false;
     let held = [];
     const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
@@ -188,7 +194,8 @@ export function createSource(configuration, host) {
             || !mode.deaf && args.subtitleStreamIndex === 3 ? 3 : -1;
         return Object.assign({segments: mode.otherCut ? [{type:'Outro', startTicks:'800000000', endTicks:'900000000'}] : undefined,
             segmentsVariantId: mode.scopedMarks ? args.variantId : undefined,
-            url: mode.gone && args.variantId.startsWith('large-') ? mode.gone : mode.brokenQuality === args.maxBitrate ? 'missing.wav'
+            playSessionId: mode.stream ? String(log.length) : undefined,
+            url: mode.stream ? mode.stream + log.length + '.m3u8' : mode.gone && args.variantId.startsWith('large-') ? mode.gone : mode.brokenQuality === args.maxBitrate ? 'missing.wav'
                 : mode.original ? 'film-tracks.mka' : configuration.media,
             playMethod: mode.answer, headers: headers,
             variantId: args.variantId || (mode.versions ? 'large-' + args.itemId : 'file'),
@@ -215,7 +222,8 @@ export function createSource(configuration, host) {
         },
         items(args) {
             return {items: args.ids.map(id => mode.movieRow && id === configuration.copy
-                ? Object.assign(film(), {variants: [], versionCount: mode.count}) : episode(id, true)), exhausted: true};
+                ? Object.assign(film(), {variants: [], versionCount: mode.count}) : Object.assign(episode(id, true), mode.elsewhere)),
+                exhausted: true};
         },
         holdDetails(args) {
             detailsWait = Boolean(args.holding);
@@ -248,8 +256,8 @@ export function createSource(configuration, host) {
             return {url: configuration.media, playMethod: 'DirectPlay', headers: headers,
                 streams: [{index: 0, type: 'Audio', codec: 'pcm_s16le', default: true}]};
         },
-        report() { return {}; },
-        stats() { return {log: log, detailCount: detailCount}; }
+        report(args) { reports.push(args); return {}; },
+        stats() { return {log: log, reports: reports, detailCount: detailCount}; }
     };
 }
 )JS");
@@ -286,7 +294,7 @@ export function createSource(configuration, host) {
         window = std::make_unique<NativeAppWindow>(QStringLiteral("source-switch-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
         QFile config(directory.filePath(QStringLiteral("mpv.conf")));
-        require(config.open(QIODevice::WriteOnly) && config.write("ao=null\nloop-file=inf\n") > 0,
+        require(config.open(QIODevice::WriteOnly) && config.write("ao=null\nloop-file=inf\ncache-secs=10\n") > 0,
             "silent mpv config writes");
         config.close();
         useOwnMpvConfig(true);
@@ -1511,6 +1519,159 @@ void placesInTheLongerCut(Fixture& f)
     }
 }
 
+// Converts silence for whoever asks, and has nothing left of a conversion that
+// it ended.
+class Conversions {
+public:
+    explicit Conversions(QTcpServer& origin)
+    {
+        QObject::connect(&origin, &QTcpServer::newConnection, &m_context, [this, &origin] {
+            auto *socket = origin.nextPendingConnection();
+            QObject::connect(socket, &QTcpSocket::readyRead, &m_context, [this, socket] {
+                const QByteArray body = answer(socket->readAll().split(' ').value(1));
+                socket->write((body.isEmpty() ? "HTTP/1.1 404 Not Found" : "HTTP/1.1 200 OK")
+                    + QByteArrayLiteral("\r\nContent-Length: ") + QByteArray::number(body.size())
+                    + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+    }
+    void end()
+    {
+        m_ended = m_latest;
+        refused = 0;
+    }
+    int refused = 0;
+
+private:
+    // "/3.m3u8" is the third conversion and "/3/17.ts" a piece of it.
+    QByteArray answer(const QByteArray& path)
+    {
+        constexpr int kPacket = 188;
+        constexpr int kFrames = 36;
+        constexpr double kSeconds = kFrames * 1024 / 7350.0;
+        const int conversion = path.mid(1).split('.').first().split('/').first().toInt();
+        m_latest = std::max(m_latest, conversion);
+        if (conversion <= m_ended) {
+            ++refused;
+            return {};
+        }
+        if (path.endsWith(".m3u8")) {
+            QByteArray list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-PLAYLIST-TYPE:VOD\n";
+            for (int piece = 0; piece < 20; ++piece)
+                list += "#EXTINF:" + QByteArray::number(kSeconds, 'f', 6) + ",\n" + QByteArray::number(conversion) + '/'
+                    + QByteArray::number(piece) + ".ts\n";
+            return list + "#EXT-X-ENDLIST\n";
+        }
+        const int piece = path.split('/').last().split('.').first().toInt();
+        const auto ticks = quint64(piece * kSeconds * 90000);
+        // One MPEG-TS packet each for the program list, the program and three
+        // for its sound, which is the same silent AAC frame over and over.
+        QByteArray sound = QByteArray::fromHex("000001c00000808005");
+        for (const quint64 bits :
+            { 0x21 | ((ticks >> 29) & 14), ticks >> 22, (ticks >> 14) | 1, ticks >> 7, (ticks << 1) | 1 })
+            sound += char(bits);
+        sound += QByteArray::fromHex("fff17040017ffc01182007").repeated(kFrames);
+        QByteArray body
+            = QByteArray::fromHex("474000100000b00d0001c100000001f0002ab104b2").leftJustified(kPacket, '\xff')
+            + QByteArray::fromHex("475000100002b0120001c10000e100f0000fe100f000b69bc0d9")
+                  .leftJustified(kPacket, '\xff');
+        for (qsizetype at = 0; at < sound.size(); at += kPacket - 4) {
+            const QByteArray part = sound.mid(at, kPacket - 4);
+            const qsizetype space = kPacket - 4 - part.size();
+            body += QByteArray::fromHex(at == 0 ? "474100" : "470100") + char(space ? 0x30 : 0x10);
+            if (space)
+                body += QByteArray(1, char(space - 1)) + QByteArray(1, '\0').leftJustified(space - 1, '\xff', true);
+            body += part;
+        }
+        return body;
+    }
+
+    QObject m_context;
+    int m_latest = 0;
+    int m_ended = 0;
+};
+
+// A server ends a conversion when the film goes on elsewhere, and by itself
+// after a long pause. The film goes on in a new one, as the same play.
+void conversionsThatEnded(Fixture& f)
+{
+    Conversions server(f.origin);
+    const QVariantMap streams { { "stream", QStringLiteral("http://127.0.0.1:%1/").arg(f.origin.serverPort()) } };
+    const auto reports = [&] {
+        return QCoro::waitFor(f.hub->call(f.first, QStringLiteral("stats"))).value(QStringLiteral("reports")).toList();
+    };
+    const auto count = [&](const char *event, qsizetype from, const char *transition = nullptr) {
+        const auto all = reports().mid(from);
+        return std::count_if(all.cbegin(), all.cend(), [&](const QVariant& report) {
+            const auto row = report.toMap();
+            return row.value("event") == event && (!transition || row.value("transition").toString() == transition);
+        });
+    };
+    int stops = 0;
+    const auto listener
+        = QObject::connect(f.player.get(), &PlayerController::playbackStopped, f.player.get(), [&stops] { ++stops; });
+    for (const bool givesWay : { true, false }) {
+        for (const double target : { 30.0, 80.0 }) {
+            Converted c(f);
+            c.answer(streams);
+            f.app->playItemIdFrom(c.episode, 300'000'000, 1'000'000'000);
+            c.settles("the converted film plays");
+            qsizetype before = reports().size();
+            f.player->setPaused(true);
+            waitUntil([&] { return f.player->paused() && count("progress", before) > 0; }, "and is paused");
+            before = reports().size();
+            if (givesWay) {
+                auto elsewhere = streams;
+                elsewhere.insert("elsewhere",
+                    QVariantMap { { "resumeTicks", "500000000" },
+                        { "datePlayed", QDateTime::currentDateTimeUtc().addSecs(60).toString(Qt::ISODateWithMs) } });
+                c.answer(elsewhere);
+                Access::pausedTick(*f.player);
+                waitUntil([&] { return count("stop", before) == 1; }, "the session is closed for the newer play");
+                before = reports().size();
+            }
+            server.end();
+            stops = 0;
+            c.catchUp();
+            if (target > 30)
+                f.player->seek(target);
+            else
+                f.player->setPaused(false);
+            c.asked(1, "the film goes on in a new conversion");
+            c.settles("which opens");
+            waitUntil([&] { return count("start", before) > 0; }, "and is reported");
+            const auto place = f.resolves(f.first).constLast().toMap().value("positionTicks").toLongLong() / 1e7;
+            if (std::abs(place - target) > 12 || place < target - 1)
+                std::cerr << "asked for " << place << " instead of " << target << "\n";
+            require(place >= target - 1 && place < target + 12, "from the place the viewer wants");
+            require(f.player->paused() == (target > 30), "playing or paused, as before");
+            require(count("start", before) == 1 && count("start", before, "restart") == 1
+                    && count("stop", before) == count("stop", before, "restart"),
+                "as the same play, which is not counted again");
+            // The player first learns of an end nobody told it from a missing piece.
+            if (server.refused > (givesWay ? 0 : 3))
+                std::cerr << server.refused << " requests for pieces that were gone\n";
+            require(server.refused <= (givesWay ? 0 : 3), "without going through the pieces that are gone");
+            require(stops == 1, "the film ended once, for the new stream");
+        }
+    }
+    // Nothing is left to go back to when the server has no new one.
+    Converted c(f);
+    c.answer(streams);
+    f.app->playItemIdFrom(c.episode, 300'000'000, 1'000'000'000);
+    c.settles("the converted film plays once more");
+    f.player->setPaused(true);
+    waitUntil([&] { return f.player->paused(); }, "and is paused again");
+    server.end();
+    f.configure(f.first, "failResolves", { { "failing", true } });
+    f.player->seek(80);
+    waitUntil([&] { return !f.player->sessionActive() && !f.app->property("busy").toBool(); },
+        "a refused conversion ends the play");
+    f.configure(f.first, "failResolves", { { "failing", false } });
+    QObject::disconnect(listener);
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("playback-source-switch")
@@ -1812,6 +1973,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
     automaticSound(f);
     markedSubtitles(f);
     remoteChoiceBeforeLoading(f);
+    conversionsThatEnded(f);
     Access::remote(*f.app, f.first, { { "command", "volume" }, { "value", 42 } });
     require(f.player->volume() == 42, "the remote sets the player volume");
     const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync(QStringLiteral("playback/volume"))); };

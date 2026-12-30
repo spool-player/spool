@@ -3463,6 +3463,11 @@ void AppController::showPageFailure(const QString& detail, UserErrorFormatter::C
 // outside its stream. It is not a start, and may not even stop what plays.
 void AppController::restartFailed(const std::exception_ptr& error)
 {
+    // Nothing is left to go on with.
+    if (m_player->conversionEnded()) {
+        m_player->stopWithReason(QStringLiteral("conversion ended"));
+        return startFailed(error);
+    }
     showPlaybackFailure(Diagnostics::userError(exceptionMessage(error), UserErrorFormatter::Context::Playback));
     playsOn();
 }

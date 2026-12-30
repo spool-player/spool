@@ -174,6 +174,47 @@ void pausedWithoutASession()
     }
 }
 
+// The viewer goes on just as the session is closed for a newer play elsewhere.
+void goingOnWhileTheSessionCloses()
+{
+    constexpr qint64 minute = 60 * qint64(10'000'000);
+    for (const bool converted : { false, true }) {
+        ReportingSource source;
+        PlaybackReporter reporter(&source);
+        bool taken = false;
+        reporter.setCheckPlace([&](PastPlay play, bool) -> QCoro::Task<PlaybackPlace> {
+            co_return PlaybackPlace { { false, taken ? 5 * minute : *play.known.resumeTicks, {} }, !taken };
+        });
+        int closed = 0;
+        QObject::connect(&reporter, &PlaybackReporter::sessionClosed, &reporter, [&] { ++closed; });
+        auto playing = film();
+        playing.playSessionId = QStringLiteral("session");
+        playing.playMethod = converted ? QStringLiteral("Transcode") : QStringLiteral("DirectPlay");
+        playing.startTimeTicks = minute;
+        reporter.start(playing, 1, 100, false);
+        reporter.reportProgress(2 * minute, true, 1, 100, false, QStringLiteral("pause"));
+        taken = source.holdStop = true;
+        reporter.reportProgress(2 * minute, true, 1, 100, false);
+        const size_t stop = source.calls.size() - 1;
+        require(source.calls.at(stop)->kind == ReportingSource::Stop && closed == 1, "the player hears of the close");
+        reporter.reportProgress(2 * minute, false, 1, 100, false, QStringLiteral("unpause"));
+        source.release(stop);
+        if (converted) {
+            // The player opens a new conversion, and only that one is started.
+            source.holdStop = false;
+            reporter.stop(2 * minute, false, 1, false, QStringLiteral("restart"));
+            playing.playSessionId = QStringLiteral("next");
+            playing.report.transition = QStringLiteral("restart");
+            reporter.start(playing, 1, 100, false);
+        }
+        waitUntil([&] { return source.calls.size() > stop + 1; }, "the film goes on");
+        const auto& next = *source.calls.at(stop + 1);
+        require(next.kind == ReportingSource::Start && next.session.report.transition == QStringLiteral("restart")
+                && next.session.playSessionId == playing.playSessionId,
+            "as the same play, in the stream that is left");
+    }
+}
+
 // The same film starts again behind a stop that fails.
 void restartBehindAFailingStop(bool retry)
 {
@@ -821,6 +862,7 @@ SPOOL_TEST_MAIN("playback-reporter")
     QCoreApplication app(argc, argv);
     stopWithoutAStart();
     pausedWithoutASession();
+    goingOnWhileTheSessionCloses();
     restartBehindAFailingStop(false);
     restartBehindAFailingStop(true);
     cadenceAndImmediateUpdates();
