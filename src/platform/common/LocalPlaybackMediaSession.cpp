@@ -36,6 +36,13 @@ LocalPlaybackMediaSession::LocalPlaybackMediaSession(
     , m_queue(*hooks.playQueue)
     , m_session(std::move(backend))
 {
+    if (hooks.artwork)
+        connect(hooks.artwork, &ArtworkService::retryPicture, this, [this](const QString& url) {
+            if (url == m_artworkUrl && !m_artworkResponse && m_artworkPng.isEmpty()) {
+                m_artworkUrl.clear();
+                updateArtwork(url);
+            }
+        });
     connect(&m_session, &PlatformLocalMediaSession::pauseRequested, this, [this](bool paused) {
         if (acceptMediaKey(paused ? Qt::Key_MediaPause : Qt::Key_MediaPlay))
             setPaused(paused);

@@ -75,6 +75,13 @@ struct PlatformApplicationServices::PlatformData : QObject {
         , player(*hooks.player)
         , queue(*hooks.playQueue)
     {
+        if (hooks.artwork)
+            connect(hooks.artwork, &ArtworkService::retryPicture, this, [this](const QString& url) {
+                if (url == artworkUrl && !artworkResponse && artworkFile.isEmpty()) {
+                    artworkUrl.clear();
+                    updateArtwork(url);
+                }
+            });
         audioRetry.setSingleShot(true);
         connect(&audioRetry, &QTimer::timeout, this, &PlatformData::listenForAudioRoutes);
         connect(&session, &LinuxMprisMediaSession::playRequested, this, [this] { setPaused(false); });

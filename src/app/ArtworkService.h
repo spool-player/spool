@@ -88,6 +88,7 @@ public:
     // latency and load, a positive number is fixed.
     void setDownloadLimit(int fixed);
     void setOffline(bool offline);
+    void retryFailed();
     void setMetered(bool metered);
     void setOpeningItem(const QString& itemId);
     // Called once per origin on the GUI thread, before the first download.
@@ -132,8 +133,8 @@ public:
     Target targetFor(const QUrl& identity) const;
     int requestImage(QUrl url, QSize requestedSize, ArtworkImageResponse *response);
     void cancelRequest(int requestId);
-    void handleRenderFetched(
-        int requestId, QByteArray bytes, QString error, bool diskCache, qint64 queueNs, qint64 fetchNs);
+    void handleRenderFetched(int requestId, QByteArray bytes, QString error, bool diskCache, qint64 queueNs,
+        qint64 fetchNs, bool transient = false);
 
 private:
     friend class ArtworkFetchWorker;
@@ -208,6 +209,14 @@ private:
     QThread m_workerThread;
     ArtworkFetchWorker *m_worker = nullptr;
     QHash<int, QPointer<ArtworkImageResponse>> m_responses;
+    struct Failure {
+        qint64 next = 0;
+        int pause = 1000;
+    };
+    QCache<QUrl, Failure> m_failed { 1024 };
+    QList<QUrl> m_retryQueue;
+    QTimer m_retryTimer;
+    bool m_offline = false;
     QHash<int, qint64> m_requestStarts;
     QList<Timing> m_timingBatch;
     QTimer m_timingBatchTimer;
@@ -224,6 +233,7 @@ private:
 signals:
     void downloadStatusChanged();
     void fetchingChanged(bool active);
+    void retryPicture(const QString& url);
 };
 
 } // namespace Spool

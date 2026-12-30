@@ -60,6 +60,30 @@ TestCase {
             height: 18
         }
     }
+    Component {
+        id: liveCard
+        ImageCard {
+            width: 100
+            height: 60
+        }
+    }
+    function test_recovery() {
+        ArtworkFixture.setOffline(true)
+        const card = name => createTemporaryObject(liveCard, testCase, {
+                                                       imageUrl: Art.url({
+                                                                             id: "01234567:protected-" + name,
+                                                                             imageTag: "poster"
+                                                                         }, "poster")
+                                                   })
+        const visibleCard = card("visible")
+        const scrolled = card("scrolled")
+        scrolled.x = testCase.width + 10
+        tryVerify(() => visibleCard.showingFallback && scrolled.showingFallback)
+        ArtworkFixture.setOffline(false)
+        tryVerify(() => visibleCard.artworkReady && !visibleCard.showingFallback)
+        verify(scrolled.showingFallback)
+        verify(!ArtworkFixture.requestedItems.includes("protected-scrolled"))
+    }
     function test_postersOnBack() {
         const poster = createTemporaryObject(playbackPoster, testCase)
         const show = index => {

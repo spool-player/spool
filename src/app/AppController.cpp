@@ -1024,6 +1024,8 @@ void AppController::noteHomeRead()
 
 void AppController::refreshAfterAway()
 {
+    if (m_artwork)
+        m_artwork->retryFailed();
     m_outbox->send();
     m_itemState->refreshFromSource();
     m_prefetch->expirePages();
