@@ -250,8 +250,10 @@ public:
     {
         co_return m_provider->playbackSession(item.id, item.resumeTicks);
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString id) override
     {
+        if (const auto *entry = m_provider->record(id))
+            co_return entry->segments;
         co_return {};
     }
     QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString id) override
@@ -1054,6 +1056,14 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
             item.resumeTicks = 0;
         item.album = meta.value(QStringLiteral("album")).toString();
         item.albumArtist = meta.value(QStringLiteral("artist")).toString();
+        const auto markers = meta.value(QStringLiteral("segments")).toList();
+        for (const auto& marker : markers) {
+            const auto row = marker.toMap();
+            record.segments.push_back({ row.value(QStringLiteral("id")).toString(),
+                row.value(QStringLiteral("type")).toString(), row.value(QStringLiteral("startTicks")).toLongLong(),
+                row.value(QStringLiteral("endTicks")).toLongLong() });
+        }
+        record.segments = sanitizeMediaSegments(std::move(record.segments));
         record.pictureId = meta.value(QStringLiteral("pictureId")).toString();
         record.poster = file.value(QStringLiteral("poster")).toString();
         record.backdrop = file.value(QStringLiteral("backdrop")).toString();

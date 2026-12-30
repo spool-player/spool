@@ -135,6 +135,7 @@ private:
         MovieItem item;
         QString path;
         QDateTime modified;
+        std::vector<MediaSegment> segments;
         QString pictureId;
         QString poster;
         QString backdrop;

@@ -716,7 +716,7 @@ SPOOL_TEST_MAIN("download-manager")
     require(database.initialize(root.filePath("cache.sqlite")), "download database initializes");
     auto package = ProviderFixture::package();
     auto manifest = QJsonDocument::fromJson(package.files["manifest.json"]).object();
-    manifest.insert("capabilities", QJsonArray { "downloads", "downloadTranscode" });
+    manifest.insert("capabilities", QJsonArray { "downloads", "downloadTranscode", "segments" });
     manifest.insert("optionalCapabilities", QJsonArray { "browserDownload" });
     manifest.insert("origins", QJsonArray { origin });
     package.files["manifest.json"] = QJsonDocument(manifest).toJson();
@@ -727,7 +727,11 @@ export function createSource(config, sourceHost) {
     return {
         describe: function() {
             if (config.offline) throw new Error('network_error');
-            return {capabilities: {downloads:true, downloadTranscode:true, browserDownload:!config.legacy}};
+            return {capabilities: {downloads:true, downloadTranscode:true, segments:true, browserDownload:!config.legacy}};
+        },
+        segments: function(args) {
+            return {segments:[{id:"one", type:"Intro", startTicks:"1000", endTicks:"2000"},
+                              {id:"two", type:"Credits", startTicks:"8000000", endTicks:"9000000"}]};
         },
         details: function(args) {
             if (args.itemId === 'late-series') {
@@ -3096,6 +3100,10 @@ export function createSource(config, sourceHost) {
             const auto session = QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
             require(QUrl(session.url).isLocalFile() && hub.playback()->mediaRequestHeaders().isEmpty(),
                 "offline playback uses only the local file with no stale account headers");
+            const auto markers = QCoro::waitFor(hub.playback()->fetchMediaSegments(offline));
+            require(markers.size() == 2 && markers.front().type == "Intro" && markers.front().startTicks == 1000
+                    && markers.back().kind() == MediaSegment::Kind::Outro && markers.back().endTicks == 9000000,
+                "skip markers survive a restart without the source");
             decodeOffline(session.url);
             QCoro::waitFor(hub.setItemPlaybackPosition(offline, 5000000));
             hub.removeSource("spool-downloads");

@@ -2233,6 +2233,28 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         finish(job, tr("Account unavailable. Sign in and try again."), true);
         co_return;
     }
+    const auto *source = sources->source(sources->accountOf(item.id));
+    if (source && source->capabilities().testFlag(Provider::Segments)) {
+        QVariantList markers;
+        try {
+            const auto segments = co_await sources->playback()->fetchMediaSegments(item.id);
+            for (const auto& segment : segments)
+                markers.append(
+                    QVariantMap { { QStringLiteral("id"), segment.id }, { QStringLiteral("type"), segment.type },
+                        { QStringLiteral("startTicks"), QString::number(segment.startTicks) },
+                        { QStringLiteral("endTicks"), QString::number(segment.endTicks) } });
+        } catch (const std::exception&) {
+            // Missing skip markers must not cost the viewer the file.
+        }
+        if (!guard || job->stopped || job->generation != generation)
+            co_return;
+        if (!sources) {
+            finish(job, tr("Account unavailable. Sign in and try again."), true);
+            co_return;
+        }
+        if (!markers.isEmpty())
+            job->metadata.insert(QStringLiteral("segments"), markers);
+    }
     // The episode year can be decades later than the show's premiere.
     if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty() && !m_shows.contains(item.seriesId)) {
         MovieItem show;
