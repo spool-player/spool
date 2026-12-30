@@ -126,6 +126,8 @@ TestCase {
         property int detailContextInitialIndex: 0
         property var personItemRows: []
         property bool personItemsBusy: false
+        property string personItemsError: ""
+        property int personLoads: 0
         property var detailInfo: null
         property var itemInfoById: ({})
         signal detailRowsChanged
@@ -143,6 +145,7 @@ TestCase {
         function cancelDetailRequests() {
         }
         function loadPersonItems() {
+            ++personLoads
         }
         function cancelPersonRequests() {
         }
@@ -345,6 +348,7 @@ TestCase {
         content.itemInfoById = ({})
         content.personItemRows = []
         content.personItemsBusy = false
+        content.personItemsError = ""
         shellFixture.route = "itemDetails"
         shellFixture.routeArgs = ({})
         page = null
@@ -961,6 +965,32 @@ TestCase {
         content.personItemRows = credits()
         wait(50)
         compare(personPage.currentMediaItem().movieId, "a", "another person's page starts at its first title")
+    }
+
+    function test_personPageSaysWhatFailed() {
+        shellFixture.show("personDetails", {
+                              "personId": "someone"
+                          })
+        personPage = createTemporaryObject(personComponent, testCase)
+        personPage.forceActiveFocus()
+        tryVerify(() => content.personLoads > 0)
+        content.personItemsError = "The server did not answer."
+        const placeholder = findChild(personPage, "personErrorPlaceholder")
+        verify(placeholder && placeholder.visible)
+        compare(placeholder.detail, "The server did not answer.")
+        verify(!visibleTexts(personPage).some(item => item.text === "No items"), "an error is not an empty answer")
+        const retry = findChild(personPage, "personRetryButton")
+        tryVerify(() => retry.activeFocus, 5000, "the remote is on Try again")
+        const loads = content.personLoads
+        personPage.activate()
+        compare(content.personLoads, loads + 1)
+        content.personItemsError = ""
+        verify(!placeholder.visible)
+        content.personItemRows = [creditRow("Movies", ["a", "b"])]
+        tryVerify(() => String(personPage.currentMediaItem().movieId || "") === "a" && !retry.activeFocus)
+        verify(waitForPolish(personPage.Window.window))
+        press(personPage, Qt.Key_Right)
+        compare(personPage.currentMediaItem().movieId, "b", "the titles have the focus again")
     }
 
     function test_typeLabelsCoverProviderSchemaAndPassThroughUnknown() {

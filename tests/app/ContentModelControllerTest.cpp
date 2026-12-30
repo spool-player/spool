@@ -80,6 +80,7 @@ public:
     QHash<QString, MovieItem> current;
     std::shared_ptr<QPromise<std::vector<MovieItem>>> pendingResume;
     std::shared_ptr<QPromise<MovieItem>> pendingDetails;
+    bool personFails = false;
     QHash<QString, std::shared_ptr<QPromise<std::vector<MovieItem>>>> pendingLatest;
     int completedHomeRequests = 0;
     bool signedIn() const override
@@ -277,6 +278,8 @@ public:
     {
         Q_UNUSED(personId);
         Q_UNUSED(maximumItems);
+        if (personFails)
+            throw std::runtime_error("offline");
         PersonCredits credits;
         credits.items.reserve(207);
         for (int i = 0; i < 200; ++i) {
@@ -802,7 +805,13 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(searchEpisode.subtitle() == QStringLiteral("S02:E07"),
         "episode search result did not expose its season and episode label");
 
+    catalog.personFails = true;
+    require(waitForPersonRows(controller, 1000), "a person's page that fails ends its wait");
+    require(controller.personItemRows().isEmpty() && !controller.property("personItemsError").toString().isEmpty(),
+        "and says why it is empty");
+    catalog.personFails = false;
     require(waitForPersonRows(controller, 1000), "person credits did not finish loading");
+    require(controller.property("personItemsError").toString().isEmpty(), "trying again clears the error");
     const QVariantList personRows = controller.personItemRows();
     require(personRows.size() == 5, "person credits did not produce movies, shows, and guest-season rows");
     require(personRows.at(0).toMap().value(QStringLiteral("title")).toString() == QStringLiteral("Movies"),

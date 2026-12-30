@@ -1,6 +1,7 @@
 #include "ContentModelController.h"
 
 #include "../common/AsyncTask.h"
+#include "../diagnostics/Diagnostics.h"
 #include "../provider/ItemStateLedger.h"
 #include "LibraryPrefetchController.h"
 
@@ -360,8 +361,8 @@ void ContentModelController::loadPersonItems(const QString& personId)
         [this](const std::exception_ptr& error) {
             clearPersonItems();
             m_personItemsBusy = false;
+            m_personItemsError = Diagnostics::userError(exceptionMessage(error));
             emit personItemsChanged();
-            emit errorOccurred(exceptionMessage(error));
         });
 }
 
@@ -473,6 +474,7 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
 void ContentModelController::clearPersonItems()
 {
     m_personItemSections.clear();
+    m_personItemsError.clear();
 }
 
 void ContentModelController::prepareLinkedItem(const QString& itemId, const QString& title, const QString& itemType,

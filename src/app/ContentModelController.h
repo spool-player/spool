@@ -36,6 +36,7 @@ class ContentModelController final : public QObject, public ItemStateFollower {
     Q_PROPERTY(QString episodePlayLabel MEMBER m_episodePlayLabel NOTIFY detailRowsChanged)
     Q_PROPERTY(int detailContextInitialIndex READ detailContextInitialIndex NOTIFY detailRowsChanged)
     Q_PROPERTY(bool personItemsBusy READ personItemsBusy NOTIFY personItemsChanged)
+    Q_PROPERTY(QString personItemsError MEMBER m_personItemsError NOTIFY personItemsChanged)
 
 public:
     ContentModelController(
@@ -161,6 +162,8 @@ private:
     RequestGeneration m_detailItemGeneration;
     int m_detailRowsPending = 0;
     bool m_personItemsBusy = false;
+    // Why a person's titles did not load, for the page to say.
+    QString m_personItemsError;
     RequestGeneration m_personItemsGeneration;
 };
 
