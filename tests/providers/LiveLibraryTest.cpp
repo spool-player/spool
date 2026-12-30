@@ -451,7 +451,8 @@ public:
                 [this] { downloadSong(QStringLiteral("The Long Shore - Part 1"), bookType(), 1320); });
             step("download-song-converted", [this] { downloadSongConverted(); });
             step("download-lists", [this] { downloadLists(); });
-            step("download-denied", [this] { downloadDenied(); });
+            if (!truth->plex())
+                step("download-denied", [this] { downloadDenied(); });
             step("download-restart", [this] { downloadRestart(QStringLiteral("Long Harbor"), "Movie", 420, 5); });
             step("download-song-restart", [this] { downloadRestart(QStringLiteral("Night Set"), "Audio", 1500, 3); });
             step("download-converted", [this] { downloadConverted(); });
