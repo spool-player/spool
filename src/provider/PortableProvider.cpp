@@ -852,8 +852,10 @@ QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(BrowseDescriptor 
     case BrowseKind::Studio:
         args = filteredBrowseArguments(descriptor, std::move(queryOptions));
         break;
-    case BrowseKind::FolderChildren:
     case BrowseKind::BoxSet:
+        args.insert(QStringLiteral("parentType"), QStringLiteral("BoxSet"));
+        [[fallthrough]];
+    case BrowseKind::FolderChildren:
     case BrowseKind::Playlist:
     case BrowseKind::ArtistAlbums:
         args.insert(QStringLiteral("parentId"), descriptor.id);
