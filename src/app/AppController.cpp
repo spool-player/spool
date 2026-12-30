@@ -2654,6 +2654,8 @@ MovieItem AppController::queueItemToPlay()
 
 void AppController::startQueuedPlayback()
 {
+    if (!m_attempt)
+        return;
     if (!inGroup()) {
         playQueueCurrent();
         return;
@@ -2697,6 +2699,8 @@ void AppController::startQueuedPlayback()
 
 void AppController::playQueueCurrent()
 {
+    if (!m_attempt)
+        return;
     if (m_playQueue->currentItem().id.isEmpty()) {
         endAttempt();
         return;
@@ -2710,6 +2714,8 @@ void AppController::playQueueCurrent()
         noteAttemptItem(item);
     }
     setStage(PlayAttempt::Stage::Starting);
+    if (!m_attempt)
+        return;
     m_upNextPolicy = {};
     m_activePlaybackItem = item;
     if (m_attempt->downloadedFrom.isEmpty() && item.itemType == QStringLiteral("Movie") && item.people.isEmpty()
@@ -2729,6 +2735,8 @@ void AppController::playQueueCurrent()
         }
     }
     setBusy(true, QStringLiteral("Starting…"));
+    if (!m_attempt)
+        return;
     Async::runScoped(
         this,
         startPlayback(item, false, false, PlayStart::Fresh, m_attempt->muted ? std::optional(true) : std::nullopt,

@@ -4006,6 +4006,21 @@ void appBrowseAndQueue(QGuiApplication&)
 {
     {
         Fixture f;
+        MovieGridModel model(nullptr);
+        model.setMovies(f.movies(2));
+        bool cancelled = false;
+        QObject::connect(f.app->playQueue(), &PlayQueueController::queueChanged, &model, [&] {
+            if (!cancelled && f.app->playbackStarting()) {
+                cancelled = true;
+                f.app->stopPlayback();
+            }
+        });
+        f.app->playFromModel(&model, 1);
+        require(cancelled && !f.busy() && !f.app->playbackStarting(), "Stop during queue replacement ends the start");
+    }
+
+    {
+        Fixture f;
         auto db = QSqlDatabase::addDatabase("QSQLITE", "startup-read");
         db.setDatabaseName(f.directory.filePath("state.sqlite"));
         require(db.open() && QSqlQuery(db).exec("ALTER TABLE kv RENAME TO unavailable"), "fail startup snapshot");
