@@ -457,6 +457,11 @@ void AppController::startFailed(const std::exception_ptr& error)
     QString message = Diagnostics::userError(
         code, lookingUp ? UserErrorFormatter::Context::General : UserErrorFormatter::Context::Playback);
     auto problem = error;
+    if (code == QStringLiteral("drive_unresponsive")) {
+        message = tr("The download drive or folder is not responding.");
+        problem = std::make_exception_ptr(ProviderIssue::PlaybackUnavailable(
+            ProviderIssue::make(code, QStringLiteral("error"), message, {}, QStringLiteral("retry"))));
+    }
     if (!lookingUp && m_activePlaybackItem.itemType == QStringLiteral("TvChannel") && !PlayProblem::cancelled(code)) {
         // A channel step has only a toast. Give it the same reason as a direct press.
         try {

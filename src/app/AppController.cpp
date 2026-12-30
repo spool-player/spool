@@ -2996,9 +2996,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 if (deadline.hasExpired()) {
                     if (canStream)
                         throw std::runtime_error("playback_unavailable");
-                    throw ProviderIssue::PlaybackUnavailable(
-                        ProviderIssue::make(QStringLiteral("drive_unresponsive"), QStringLiteral("error"),
-                            tr("The download drive or folder is not responding."), {}, QStringLiteral("retry")));
+                    throw std::runtime_error("drive_unresponsive");
                 }
                 // Back and a later Play invalidate this start even if the
                 // operating system never returns from the file check.

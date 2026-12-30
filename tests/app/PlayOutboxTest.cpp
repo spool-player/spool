@@ -2347,6 +2347,10 @@ void unresponsiveDownload()
                 },
                 25000),
         "offline Play ends with a drive error");
+    run.app->playLocalItemId(film, false, true);
+    require(SpoolTests::waitForEvent([&] { return !run.app->playbackRetryMessage().isEmpty(); }, 25000)
+            && run.app->playbackRetryMessage().contains("drive"),
+        "a device opening the offline file gets the same drive error");
     const int fd = ::open(path.constData(), O_WRONLY | O_NONBLOCK);
     require(fd >= 0, "release the blocked download");
     ::close(fd);
