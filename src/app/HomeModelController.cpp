@@ -28,8 +28,6 @@ namespace {
         return SourceHub::belongsTo(id, QStringLiteral("spool-downloads"));
     }
 
-    constexpr int kHomePayloadSchemaVersion = 19;
-
     // Cover art is square; cropping it to a poster or a thumbnail throws away
     // the edges of the artwork the way the album was meant to be seen.
     bool latestRowPrefersSquare(const LibraryItem& library, const std::vector<MovieItem>& items)
