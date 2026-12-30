@@ -495,6 +495,7 @@ private:
     // Item id to whether it is on this device already.
     QHash<QString, bool> m_marks;
     int m_marksRevision = 0;
+    QTimer *m_libraryTimer;
     QTimer *m_progressTimer;
     struct Hold {
         int misses = 0;

@@ -12,6 +12,7 @@
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
 #include "provider/SourceHub.h"
+#include "providers/local/LocalProvider.h"
 #include <QCoreApplication>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -774,6 +775,7 @@ void downloadAgain(Source& at)
     const auto file = downloads.libraryFiles().first().toMap();
     const auto path = file.value("path").toString();
     require(read(path) == at.film, "the old removal leaves the replacement intact");
+    require(file.value("modified").toDateTime() == QFileInfo(path).lastModified(), "the library uses the date on disk");
 }
 void lastFilm(Source& at)
 {
@@ -790,6 +792,51 @@ void lastFilm(Source& at)
         [&] { return downloads.jobs().isEmpty() || !downloads.problem().isEmpty(); }, "the saved removal settles");
     require(downloads.jobs().isEmpty(), "removal survives losing the last subfolder before the list was saved");
 }
+void manySongs(Source& at, bool returning)
+{
+    constexpr int count = 2000;
+    const auto dir = at.root.filePath(returning ? "back" : "start");
+    const auto films = QDir(dir).filePath("films");
+    require(QDir().mkpath(films), "films");
+    QJsonArray rows;
+    for (int i = 0; i < count; ++i) {
+        const auto path = QDir(films).filePath(QString("song%1.mp3").arg(i));
+        QFile f(path);
+        require(f.open(QIODevice::WriteOnly) && f.write("12345") == 5, "song");
+        f.close();
+        rows.append(listed(uuid(), at.id(QString("s%1").arg(i)), films, path, {}, "complete"));
+    }
+    writeList(dir, rows, { { films, "/music" } });
+    LocalProvider library("spool-downloads", {}, nullptr, {}, QDir(dir).filePath("offline"));
+    int rebuilds = 0;
+    QObject::connect(&library, &Provider::contentChanged, &library, [&] { ++rebuilds; });
+    waitUntil([&] { return rebuilds == 1; }, "initial library scan");
+    rebuilds = 0;
+    static std::atomic_bool plugged;
+    plugged = !returning;
+    DownloadManager downloads(at.hub.get(), dir, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr,
+        [](const QString&) { return DownloadVolume { .connected = plugged, .mountPoint = "/music" }; });
+    if (returning)
+        waitUntil([&] { return downloads.libraryFiles().isEmpty(); }, "the drive is away");
+    int changes = 0;
+    QObject::connect(&downloads, &DownloadManager::libraryChanged, &library, [&] {
+        ++changes;
+        const auto files = downloads.libraryFiles();
+        library.setDownloadedFiles(files);
+        require(changes == 1, "one library signal for a folder");
+    });
+    if (returning) {
+        plugged = true;
+        downloads.open();
+    }
+    waitUntil([&] { return rebuilds > 0; }, "the library rebuilds");
+    const auto files = downloads.libraryFiles();
+    require(files.size() == count
+            && std::ranges::all_of(
+                files, [](const auto& file) { return file.toMap().value("modified").toDateTime().isValid(); }),
+        "all songs checked");
+    require(changes == 1 && rebuilds == 1, "one library rebuild for all checked songs");
+}
 
 int seasonsTest(int argc, char **argv)
 {
@@ -799,6 +846,8 @@ int seasonsTest(int argc, char **argv)
         sameName(at);
         downloadAgain(at);
         lastFilm(at);
+        manySongs(at, false);
+        manySongs(at, true);
         at.toasts.clear();
     }
     // The notification pauses the queue in one step. No waiting episode starts in the gap.

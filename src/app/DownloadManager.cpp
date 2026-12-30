@@ -629,6 +629,9 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
         trust->attachNetworkAccessManager(m_network, QStringLiteral("Download"));
         connect(trust, &TlsTrustController::endpointResolved, this, &DownloadManager::certificateDecided);
     }
+    m_libraryTimer = new QTimer(this);
+    m_libraryTimer->setSingleShot(true);
+    connect(m_libraryTimer, &QTimer::timeout, this, &DownloadManager::libraryChanged);
     m_progressTimer = new QTimer(this);
     m_progressTimer->setSingleShot(true);
     m_progressTimer->setInterval(progressIntervalMs);
@@ -1122,7 +1125,7 @@ void DownloadManager::checkFiles(const DocumentFolders& folders)
                     persist();
                 notifyChanged({ job });
                 if (guard && library)
-                    emit libraryChanged();
+                    m_libraryTimer->start(100);
                 if (guard && !file.complete)
                     startQueued();
             });
@@ -3725,6 +3728,7 @@ void DownloadManager::moveIntoPlace(const std::shared_ptr<Job>& job, int attempt
         QString published;
         bool restart = false;
         bool collision = false;
+        QDateTime modified = {};
     };
     auto move = Async::driveTask(
         [part = job->temporary, path = job->path, bytes = job->received, folder = job->destination, storage = m_storage,
@@ -3749,8 +3753,10 @@ void DownloadManager::moveIntoPlace(const std::shared_ptr<Job>& job, int attempt
                     return { {}, fileIsGone(part, folder, storage) };
                 if (!file.isSequential() && file.size() != bytes)
                     return { {}, true };
+                const auto modified = file.fileTime(QFileDevice::FileModificationTime);
                 file.close();
-                return { AndroidDownloadStorage::renameFile(QUrl(part), path).toString(QUrl::FullyEncoded) };
+                return { AndroidDownloadStorage::renameFile(QUrl(part), path).toString(QUrl::FullyEncoded), false,
+                    false, modified };
             }
             if (usbDriveAway(part))
                 return {};
@@ -3758,7 +3764,7 @@ void DownloadManager::moveIntoPlace(const std::shared_ptr<Job>& job, int attempt
             // list save was lost. A still-present part means a name collision.
             const QFileInfo done(path);
             if (bytes > 0 && !QFile::exists(part) && done.isFile() && done.size() == bytes) {
-                return { path };
+                return { path, false, false, done.lastModified() };
             }
             const QFileInfo file(part);
             if (!file.isFile())
@@ -3772,7 +3778,7 @@ void DownloadManager::moveIntoPlace(const std::shared_ptr<Job>& job, int attempt
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
             shareDownload(folder, path, false);
 #endif
-            return { path };
+            return { path, false, false, QFileInfo(path).lastModified() };
         });
     const QPointer<DownloadManager> guard(this);
     Async::deferred(std::move(move)).then([this, guard, job, attempt, retry](const Result& result) {
@@ -3810,6 +3816,7 @@ void DownloadManager::moveIntoPlace(const std::shared_ptr<Job>& job, int attempt
             job->error = tr("The downloaded file is missing or incomplete. Try again to download it.");
         } else if (!result.published.isEmpty()) {
             job->path = result.published;
+            job->modified = result.modified.isValid() ? result.modified : QDateTime::currentDateTimeUtc();
             index(*job);
             job->temporary.clear();
             job->readyToPublish = false;
@@ -3828,8 +3835,6 @@ void DownloadManager::reportFinished(const std::shared_ptr<Job>& job)
 {
     const QPointer<DownloadManager> guard(this);
     job->state = job->error.isEmpty() ? QStringLiteral("complete") : QStringLiteral("failed");
-    if (job->error.isEmpty())
-        job->modified = QDateTime::currentDateTimeUtc();
     if (!job->error.isEmpty())
         checkAvailability(job);
     // A finished file stays even when the list cannot be saved: the next save
