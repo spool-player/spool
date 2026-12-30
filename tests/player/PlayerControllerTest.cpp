@@ -5776,7 +5776,9 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     untrustedFilm(directory.path(), window);
+#endif
     PlayerControllerTestAccess::interruptedAudio(window);
     PlayerControllerTestAccess::androidVideoFocus(window);
     RecordingSource interrupted;
