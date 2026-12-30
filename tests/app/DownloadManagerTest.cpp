@@ -2360,10 +2360,17 @@ export function createSource(config, sourceHost) {
             downloads.remove(job.toMap().value("id").toString());
         require(downloads.markFor(pilot).isEmpty(), "deleting a title takes its mark");
     }
+    // Give each list its own internal storage, an offered destination on phones.
+    const auto previousHome = qgetenv("SPOOL_DATA_HOME");
+    const auto songFolder = [&](const QString& name) {
+        const QString home = root.filePath(name);
+        qputenv("SPOOL_DATA_HOME", home.toUtf8());
+        return home + "/downloads";
+    };
     // The songs of a list share their saves, and none is on this device before the saved list names it.
     {
         const QString songs = root.filePath("song-ledger");
-        const QString folder = root.filePath("song-files");
+        const QString folder = songFolder("song-files");
         require(QDir().mkpath(folder), "a folder for songs");
         auto first
             = std::make_unique<DownloadManager>(&hub, songs, nullptr, nullptr, DownloadManager::Storage::Selectable);
@@ -2468,7 +2475,7 @@ export function createSource(config, sourceHost) {
     // The list cannot be saved for a while, but the folder of the songs still takes files.
     {
         const QString songs = root.filePath("full-ledger");
-        const QString folder = root.filePath("full-files");
+        const QString folder = songFolder("full-files");
         require(QDir().mkpath(folder), "a folder for songs");
         const auto many = hub.scoped(account, "many");
         const auto song = [&](int i) { return hub.scoped(account, QStringLiteral("queue-many-%1").arg(i)); };
@@ -2576,6 +2583,7 @@ export function createSource(config, sourceHost) {
         }
         writable(songs, true);
     }
+    qputenv("SPOOL_DATA_HOME", previousHome);
     const int resumableReleases = releases;
     const int resumableRequests = authenticated;
     {
