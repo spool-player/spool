@@ -47,6 +47,7 @@
 #include <QtCore/private/qfsfileengine_p.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <utility>
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
 #include "platform/linux/LinuxFilePermissions.h"
@@ -147,7 +148,7 @@ struct DownloadManager::Job {
     bool restored = false;
     // Its folder is being read, and may turn out to hold the finished file.
     bool looking = false;
-    bool checkingFile = false;
+    std::function<void(bool)> checkFile;
     bool removing = false;
     bool restoredRemoval = false;
     bool restoring = false;
@@ -988,26 +989,19 @@ void DownloadManager::checkFiles(const DocumentFolders& folders)
         QDateTime modified = {};
     };
     for (auto it = folders.cbegin(); it != folders.cend(); ++it) {
-        QList<File> files;
-        QList<std::shared_ptr<Job>> jobs;
+        QList<std::function<void(bool)>> checks;
         for (const auto& job : it.value()) {
-            if (job->checkingFile || job->looking || job->removing || (job->publishing() && !job->restoring))
+            if (job->checkFile || job->looking || job->removing || (job->publishing() && !job->restoring))
                 continue;
-            job->checkingFile = true;
-            jobs.append(job);
             const auto expected = job->total > 0 ? job->total : job->received;
             const bool recover = job->restoring && m_owner
                 && (!job->temporary.isEmpty()
                     || (job->state == QStringLiteral("failed") && expected > 0 && job->path.contains(job->id)));
-            files.append({ job->path, job->temporary, expected, job->state == QStringLiteral("complete"), recover,
-                job->readyToPublish, keyedByPath(*job) });
-        }
-        if (files.isEmpty())
-            continue;
-        auto check = Async::driveTask([files, folder = it.key(), storage = m_storage]() mutable {
-            for (auto& file : files) {
-                if (Async::driveStopping())
-                    break;
+            File inputFile { job->path, job->temporary, expected, job->state == QStringLiteral("complete"), recover,
+                job->readyToPublish, keyedByPath(*job) };
+            const auto answer = std::make_shared<QPromise<File>>();
+            answer->start();
+            auto inspect = [file = std::move(inputFile), answer, folder = it.key(), storage = m_storage]() mutable {
                 const auto& path = file.complete ? file.path : file.part;
                 const bool document = path.startsWith(QStringLiteral("content://"));
                 if (!(file.publish && file.recover) && !path.isEmpty()) {
@@ -1031,26 +1025,30 @@ void DownloadManager::checkFiles(const DocumentFolders& folders)
                     if (!document)
                         file.modified = QFileInfo(file.path).lastModified();
                 }
-            }
-            return files;
-        });
-        Async::deferred(std::move(check)).then([guard = QPointer(this), this, jobs](const QList<File>& results) {
-            if (!guard)
-                return;
-            DocumentFolders documents;
-            bool library = false, save = false;
-            QList<std::shared_ptr<Job>> pending;
-            for (qsizetype i = 0; i < jobs.size(); ++i) {
-                const auto& job = jobs[i];
-                const auto& file = results[i];
-                if (m_jobs.value(job->id) != job)
-                    continue;
-                job->checkingFile = false;
+                answer->addResult(std::move(file));
+                answer->finish();
+            };
+            // Play can take its own check out of the folder's queue, even
+            // when an earlier open never returns. Only one thread runs it.
+            job->checkFile = [inspect, claimed = std::make_shared<std::atomic_bool>(false)](bool priority) mutable {
+                if (claimed->exchange(true))
+                    return;
+                if (priority)
+                    Async::startDriveThread(QThread::create(inspect));
+                else
+                    inspect();
+            };
+            checks.append(job->checkFile);
+            Async::deferred(answer->future()).then([guard = QPointer(this), this, job](const File& file) {
+                if (!guard || m_jobs.value(job->id) != job)
+                    return;
+                bool library = false, save = false;
+                job->checkFile = {};
                 const bool restoring = std::exchange(job->restoring, false);
                 if (job->removing || (job->publishing() && !restoring) || file.path != job->path
                     || file.part != job->temporary || m_away.contains(job->destination)
                     || file.complete != (job->state == QStringLiteral("complete")))
-                    continue;
+                    return;
                 const bool document = (file.complete ? file.path : file.part).startsWith(QStringLiteral("content://"));
                 if (file.published >= 0 && m_owner) {
                     job->state = QStringLiteral("complete");
@@ -1065,8 +1063,8 @@ void DownloadManager::checkFiles(const DocumentFolders& folders)
                 } else if (file.publish && restoring && m_owner) {
                     m_queue.removeAll(job->id);
                     job->stopped = true;
-                    pending.append(job);
-                    continue;
+                    publish(job);
+                    return;
                 } else {
                     // A queued part needs its folder lookup before its transfer
                     // can say why it failed. Keep that error visible on the row.
@@ -1080,7 +1078,7 @@ void DownloadManager::checkFiles(const DocumentFolders& folders)
                     if (restoring && !file.complete && !file.publish && (file.size >= 0 || file.missing))
                         job->received = std::max<qint64>(0, file.size);
                     if (document && (file.inaccessible || (restoring && !file.complete && m_owner)))
-                        documents[job->destination].append(job);
+                        findDocuments({ { job->destination, { job } } });
                 }
                 if (file.complete || file.published >= 0) {
                     library |= job->canonicalPath != file.canonical || job->modified != file.modified;
@@ -1088,18 +1086,23 @@ void DownloadManager::checkFiles(const DocumentFolders& folders)
                     job->canonicalPath = file.canonical;
                     job->modified = file.modified;
                 }
-            }
-            findDocuments(documents);
-            if (save)
-                persist();
-            for (const auto& job : pending)
-                publish(job);
-            notifyChanged();
-            if (guard && library)
-                emit libraryChanged();
-            if (guard)
-                startQueued();
-        });
+                if (save)
+                    persist();
+                notifyChanged({ job });
+                if (guard && library)
+                    emit libraryChanged();
+                if (guard && !file.complete)
+                    startQueued();
+            });
+        }
+        if (!checks.isEmpty())
+            Async::startDriveThread(QThread::create([checks] {
+                for (const auto& check : checks) {
+                    if (Async::driveStopping())
+                        return;
+                    check(false);
+                }
+            }));
     }
 }
 
@@ -1367,7 +1370,7 @@ void DownloadManager::refreshFiles()
     QList<std::shared_ptr<Job>> returned;
     DocumentFolders checks;
     for (const auto& job : m_jobs) {
-        if (job->looking || job->checkingFile)
+        if (job->looking || job->checkFile)
             continue;
         if (job->restored && !job->temporary.isEmpty() && !job->readyToPublish) {
             checks[job->destination].append(job);
@@ -1811,6 +1814,8 @@ QString DownloadManager::waitingFor(const Job& job) const
         return {};
     if (m_missingDrives.contains(job.destination))
         return QStringLiteral("drive");
+    if (job.checkFile || job.looking || m_checkingDrives.contains(job.destination))
+        return QStringLiteral("checking");
     if (waitsForWifi(job))
         return QStringLiteral("wifi");
     // Until the saved accounts arrive, there is no known account to wait for.
@@ -2104,7 +2109,7 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::nextQueued() const
     qsizetype longestAgo = 0;
     for (const QString& id : m_queue) {
         const auto job = m_jobs.value(id);
-        if (!job || job->looking || job->checkingFile || m_checkingDrives.contains(job->destination)
+        if (!job || job->looking || job->checkFile || m_checkingDrives.contains(job->destination)
             || m_folderChecks.contains(job->destination) || m_missingDrives.contains(job->destination)
             || waitsForWifi(*job) || accountFor(*job) == Account::Starting
             || m_untrusted.contains(accountKey(job->itemId)) || m_pauses.contains(accountKey(job->itemId))
@@ -4233,7 +4238,9 @@ std::optional<bool> DownloadManager::fileAvailable(const QString& offlineId) con
     }
     if (!job || job->removing)
         return false;
-    if (job->checkingFile || job->looking || (job->restoring && m_checkingDrives.contains(job->destination)))
+    if (job->checkFile)
+        job->checkFile(true);
+    if (job->checkFile || job->looking || (job->restoring && m_checkingDrives.contains(job->destination)))
         return std::nullopt;
     return !job->unavailable && job->state == QStringLiteral("complete");
 }

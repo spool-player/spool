@@ -45,6 +45,8 @@ function percent(job) {
 function waiting(job) {
     if (job.elsewhere)
         return qsTr("In your other Spool window")
+    if (job.waiting === "checking")
+        return qsTr("Checking the download folder…")
     if (job.waiting === "drive")
         return job.error || qsTr("Plug in the drive to continue.")
     if (job.waiting === "choice")

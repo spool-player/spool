@@ -55,6 +55,7 @@
 #include "platform/linux/LinuxFilePermissions.h"
 #endif
 #ifdef Q_OS_LINUX
+#include <fcntl.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -892,6 +893,27 @@ export function createSource(config, sourceHost) {
         { { "module", "fixture.test" }, { "account", "download-account" }, { "label", "Downloads fixture" },
             { "configuration", QVariantMap { { "origin", origin } } } });
     waitUntil([&] { return registry.sourceRunning(account); }, "download account activates");
+#ifdef Q_OS_LINUX
+    if (!DownloadManager::mobile()) {
+        SavedFilms films;
+        const auto first = films.add("first");
+        const auto slow = films.add("slow");
+        const auto last = films.add("last");
+        films.save();
+        const auto pipe = QFile::encodeName(films.folder + "/slow.mp4");
+        require(QFile::remove(pipe) && mkfifo(pipe.constData(), 0600) == 0, "one file blocks on open");
+        DownloadManager manager(&hub, films.root.path());
+        const auto available = [&](const QString& id) { return manager.fileAvailable(manager.offlineItemId(id)); };
+        waitUntil([&] { return available(first) == true; }, "a checked file answers before the next one");
+        waitUntil([&] { return available(last) == true; }, "Play can ask ahead of the blocked file");
+        require(!available(slow).has_value(), "the slow file is still waiting");
+        int fd = -1;
+        waitUntil([&] { return fd >= 0 || (fd = ::open(pipe.constData(), O_WRONLY | O_NONBLOCK)) >= 0; },
+            "release the slow file");
+        ::close(fd);
+        waitUntil([&] { return available(slow).has_value(); }, "the slow file answers too");
+    }
+#endif
     if (!DownloadManager::mobile()) {
         SavedFilms films;
         const auto id = films.add("film");
