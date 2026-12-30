@@ -550,12 +550,12 @@ public:
             entry.itemId = scoped(account, entry.itemId);
         co_return session;
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString itemId) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString itemId, QString scope) override
     {
         PlaybackSource *playback = sourceFor(itemId);
         if (!playback)
             co_return {};
-        co_return co_await playback->fetchMediaSegments(rawId(itemId));
+        co_return co_await playback->fetchMediaSegments(rawId(itemId), std::move(scope));
     }
     QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString seriesId) override
     {

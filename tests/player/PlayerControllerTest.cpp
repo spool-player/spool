@@ -123,7 +123,7 @@ namespace {
         {
             co_return {};
         }
-        QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+        QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString, QString) override
         {
             co_return {};
         }
@@ -1637,7 +1637,7 @@ public:
     {
         co_return co_await m_source->resolvePlayback(std::move(item), force, advance, streams);
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString id) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString id, QString) override
     {
         co_return co_await m_source->fetchMediaSegments(std::move(id));
     }
@@ -1715,7 +1715,7 @@ public:
     {
         co_return {};
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString, QString) override
     {
         co_return {};
     }

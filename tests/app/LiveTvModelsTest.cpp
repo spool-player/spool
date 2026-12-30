@@ -189,7 +189,7 @@ public:
         auto future = answer->future();
         co_return co_await qCoro(future).takeResult();
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString, QString) override
     {
         co_return {};
     }

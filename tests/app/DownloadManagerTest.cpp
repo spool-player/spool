@@ -537,6 +537,7 @@ SPOOL_TEST_MAIN("download-manager")
             socket->deleteLater();
         }
     });
+    QPointer<QTcpSocket> markerRequest;
     int authenticated = 0;
     bool transcodeRequested = false;
     int createdSessions = 0;
@@ -565,6 +566,10 @@ SPOOL_TEST_MAIN("download-manager")
                     return;
                 }
                 socket->setProperty("answered", true);
+                if (request.startsWith("GET /hold-markers")) {
+                    markerRequest = socket;
+                    return;
+                }
                 if (request.startsWith("GET /picture")) {
                     QImage picture(16, 16, QImage::Format_RGB32);
                     picture.fill(Qt::blue);
@@ -730,7 +735,9 @@ export function createSource(config, sourceHost) {
             if (config.offline) throw new Error('network_error');
             return {capabilities: {downloads:true, downloadTranscode:true, segments:true, browserDownload:!config.legacy}};
         },
-        segments: function(args) {
+        segments: function(args, host) {
+            if (args.itemId.startsWith('slow-markers-'))
+                return host.http(config.origin + '/hold-markers').then(() => ({segments: []}));
             return {segments:[{id:"one", type:"Intro", startTicks:"1000", endTicks:"2000"},
                               {id:"two", type:"Credits", startTicks:"8000000", endTicks:"9000000"}]};
         },
@@ -940,6 +947,28 @@ export function createSource(config, sourceHost) {
         return 0;
     }
 #endif
+    {
+        DownloadManager manager(&hub, root.filePath("slow-markers"), nullptr, nullptr, DownloadManager::localStorage());
+        for (const auto action : { "finish", "cancel", "remove" }) {
+            const auto id = hub.scoped(account, "slow-markers-" + QString::fromLatin1(action));
+            manager.start(id, hub.downloadOptions(id).front().toMap());
+            waitUntil([&] { return markerRequest; }, "the marker request reaches the server");
+            const auto job = manager.statusFor(id).value("id").toString();
+            if (QString::fromLatin1(action) == "finish") {
+                require(SpoolTests::waitForCondition(
+                            [&] { return manager.statusFor(id).value("state") == "complete"; }, 8000),
+                    "a silent marker server cannot hold the file");
+                manager.remove(job);
+            } else if (QString::fromLatin1(action) == "cancel") {
+                manager.cancel(job);
+                require(manager.statusFor(id).value("state") == "cancelled", "cancel works during marker lookup");
+            } else {
+                manager.remove(job);
+                require(manager.statusFor(id).isEmpty(), "removal works during marker lookup");
+            }
+            waitUntil([&] { return !markerRequest; }, "the unused marker request is closed");
+        }
+    }
     reclaimedDownloads(hub, movie);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Selectable);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Private);

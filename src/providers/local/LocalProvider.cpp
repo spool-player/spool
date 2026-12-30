@@ -250,7 +250,7 @@ public:
     {
         co_return m_provider->playbackSession(item.id, item.resumeTicks);
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString id) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString id, QString) override
     {
         if (const auto *entry = m_provider->record(id))
             co_return entry->segments;

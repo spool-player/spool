@@ -442,10 +442,11 @@ public:
         co_return session;
     }
 
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString itemId) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString itemId, QString scope) override
     {
-        const QVariantMap result
-            = co_await orEmpty(m_owner->call(QStringLiteral("segments"), { { QStringLiteral("itemId"), itemId } }));
+        const QVariantMap args { { QStringLiteral("itemId"), itemId } };
+        const QVariantMap result = co_await orEmpty(
+            m_owner->m_registry->callSource(m_owner->m_accountId, QStringLiteral("segments"), args, std::move(scope)));
         co_return segmentsFrom(result.value(QStringLiteral("segments")).toList());
     }
 

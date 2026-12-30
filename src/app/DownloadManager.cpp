@@ -2241,7 +2241,14 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     if (source && source->capabilities().testFlag(Provider::Segments)) {
         QVariantList markers;
         try {
-            const auto segments = co_await sources->playback()->fetchMediaSegments(item.id);
+            QTimer deadline;
+            deadline.setSingleShot(true);
+            connect(&deadline, &QTimer::timeout, &deadline, [guard, sources, job, generation] {
+                if (guard && sources && !job->stopped && job->generation == generation)
+                    sources->cancelDownloadNegotiation(job->itemId, job->id);
+            });
+            deadline.start(3000);
+            const auto segments = co_await sources->playback()->fetchMediaSegments(item.id, job->id);
             for (const auto& segment : segments)
                 markers.append(
                     QVariantMap { { QStringLiteral("id"), segment.id }, { QStringLiteral("type"), segment.type },
@@ -3855,12 +3862,13 @@ bool DownloadManager::removeJob(const std::shared_ptr<Job>& job, bool listOnly)
 }
 void DownloadManager::remove(const QString& id, bool listOnly)
 {
-    if (!removeJob(m_jobs.value(id), listOnly))
-        return;
-    persist();
-    lookForRoom();
+    const auto job = m_jobs.value(id);
     const QPointer<DownloadManager> guard(this);
-    notifyChanged();
+    if (job && job->state == QStringLiteral("preparing") && (!cancelJob(job) || !guard))
+        return;
+    if (!removeJob(job, listOnly))
+        return;
+    settle();
     if (guard)
         emit libraryChanged();
 }
