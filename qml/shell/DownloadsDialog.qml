@@ -72,9 +72,17 @@ OverlayDialog {
                                                !root.downloads.mobile || destinationExpanded)
     readonly property bool editingDestination: destinationExpanded && folderControls
     readonly property bool folderBrowsing: editingDestination && Platform.isWebOS
-    readonly property var rows: folderBrowsing ? root.downloads.folderEntries(folderPath.text) : selecting ? options :
-                                                                                                             DownloadStatus.grouped(
-                                                                                                                 visibleJobs)
+    readonly property string browsingPath: folderBrowsing ? folderPath.text : ""
+    onBrowsingPathChanged: folderDelay.restart()
+    Timer {
+        id: folderDelay
+        interval: 150
+        onTriggered: if (root.folderBrowsing)
+                         root.downloads.listFolder(root.browsingPath)
+    }
+    readonly property var rows: folderBrowsing ? root.downloads.folderEntries : selecting ? options :
+                                                                                            DownloadStatus.grouped(
+                                                                                                visibleJobs)
 
     property bool reconcilingRows: false
 
@@ -134,7 +142,7 @@ OverlayDialog {
     // What a tap on a title does: the one thing its state asks for.
     function jobAction(job) {
         const phase = DownloadStatus.phase(job)
-        if (job.elsewhere)
+        if (job.elsewhere || phase === "removing")
             return ""
         if (job.waiting === "signIn")
             return "signIn"
@@ -283,6 +291,8 @@ OverlayDialog {
         if (job.elsewhere)
             return DownloadStatus.waiting(job)
         switch (job.state) {
+        case "removing":
+            return DownloadStatus.label(job)
         case "queued":
             return DownloadStatus.waiting(job) || qsTr("Waiting")
         case "paused":

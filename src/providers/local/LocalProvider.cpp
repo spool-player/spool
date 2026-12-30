@@ -1024,22 +1024,17 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         if (Async::driveStopping())
             return {};
         const QVariantMap file = value.toMap();
-        const auto sourcePath = file.value(QStringLiteral("path")).toString();
-        const QUrl url(sourcePath);
-        const bool content = url.scheme() == QStringLiteral("content");
-        const auto media = content ? MediaPath { sourcePath, sourcePath } : mediaPath(QFileInfo(sourcePath));
-        const auto& path = media.path;
-        if (path.isEmpty() || seen.contains(media.key))
+        // DownloadManager supplies the identity and date without a second drive lookup.
+        const auto path = file.value(QStringLiteral("path")).toString();
+        const bool content = QUrl(path).scheme() == QStringLiteral("content");
+        if (path.isEmpty() || seen.contains(path))
             continue;
         const QVariantMap meta = file.value(QStringLiteral("metadata")).toMap();
         Record record;
         record.path = path;
-        record.modified = QFileInfo(path).lastModified();
+        record.modified = file.value(QStringLiteral("modified")).toDateTime();
         MovieItem& item = record.item;
         item.id = file.value(QStringLiteral("downloadId")).toString();
-        if (item.id.isEmpty())
-            item.id
-                = QString::fromLatin1(QCryptographicHash::hash(media.key.toUtf8(), QCryptographicHash::Sha256).toHex());
         item.title = meta.value(QStringLiteral("title")).toString();
         item.itemType = meta.value(QStringLiteral("type"), QStringLiteral("Movie")).toString();
         item.overview = meta.value(QStringLiteral("overview")).toString();
@@ -1130,7 +1125,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         source.size = file.value(QStringLiteral("size")).toLongLong();
         item.mediaSources.push_back(source);
         result.records.push_back(std::move(record));
-        seen.insert(media.key);
+        seen.insert(path);
     }
     if (Async::driveStopping())
         return {};

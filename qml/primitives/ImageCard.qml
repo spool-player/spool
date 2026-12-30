@@ -102,12 +102,12 @@ Item {
         border.color: root.showingFallback && root.fallbackTint.a > 0 ? "transparent" : Theme.border
         clip: true
 
-        Image {
+        ArtworkImage {
             id: artwork
             z: 1
             anchors.fill: parent
             anchors.margins: frame.border.width
-            source: root.appliedSource
+            picture: root.appliedSource
             fillMode: root.fillMode
             asynchronous: true
             // Never display the previous delegate's artwork after its source

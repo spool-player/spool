@@ -102,7 +102,8 @@ void downloadedLibrary()
             meta.insert("resumeTicks", "900000000");
         if (i >= 4)
             meta.insert("runtimeTicks", "2000000000");
-        files.append(QVariantMap { { "path", path }, { "downloadId", id }, { "metadata", meta } });
+        files.append(QVariantMap { { "path", path }, { "modified", QFileInfo(path).lastModified() },
+            { "downloadId", id }, { "metadata", meta } });
     }
     LocalProvider local("downloads", {}, nullptr, files, fixture.filePath("state"));
     const auto library = BrowseDescriptor::library("local", "movies");
@@ -128,6 +129,7 @@ void downloadedLibrary()
             && QCoro::waitFor(local.fetchResumeItems()).empty(),
         "downloaded songs ignore imported and new positions");
     files.append(QVariantMap { { "path", fixture.filePath("podcast.mp3") }, { "downloadId", "podcast" },
+        { "modified", QFileInfo(fixture.filePath("podcast.mp3")).lastModified() },
         { "metadata",
             QVariantMap { { "type", "Audio" }, { "title", "Podcast" }, { "runtimeTicks", "108000000000" },
                 { "resumeTicks", "60000000000" } } } });
@@ -177,7 +179,8 @@ void searchWords()
     const auto add = [&](const char *id, QVariantMap meta) {
         const QString path = fixture.filePath(QString::fromLatin1(id) + ".mp4");
         writeMedia(path);
-        files.append(QVariantMap { { "path", path }, { "downloadId", id }, { "metadata", meta } });
+        files.append(QVariantMap { { "path", path }, { "modified", QFileInfo(path).lastModified() },
+            { "downloadId", id }, { "metadata", meta } });
     };
     add("spider", { { "type", "Movie" }, { "title", QString::fromUtf8("Spider-Man: Far from Home") } });
     add("ocean", { { "type", "Movie" }, { "title", QString::fromUtf8("Ocean’s Eleven") } });
@@ -215,7 +218,8 @@ void downloadedOrder()
         writeMedia(path);
         meta.insert("seriesName", "Rain");
         meta.insert("seriesId", "account:show");
-        files.append(QVariantMap { { "path", path }, { "downloadId", id }, { "metadata", meta } });
+        files.append(QVariantMap { { "path", path }, { "modified", QFileInfo(path).lastModified() },
+            { "downloadId", id }, { "metadata", meta } });
     };
     add("extra", { { "type", "Episode" }, { "title", "Extra" }, { "episodeNumber", 8 } });
     add("special", { { "type", "Episode" }, { "title", "Special" }, { "seasonNumber", 0 }, { "episodeNumber", 1 } });
@@ -346,7 +350,8 @@ void clearDownloadedProgressBeforeFirstPlay(bool favorite)
     writeMedia(path);
     const auto state = fixture.filePath("state");
     const QVariantMap metadata { { "title", "Film" }, { "resumeTicks", "600000000" } };
-    const QVariantList files { QVariantMap { { "path", path }, { "metadata", metadata } } };
+    const QVariantList files { QVariantMap { { "path", path }, { "downloadId", "film" },
+        { "modified", QFileInfo(path).lastModified() }, { "metadata", metadata } } };
     {
         LocalProvider first("spool-downloads", {}, nullptr, files, state);
         first.scan();

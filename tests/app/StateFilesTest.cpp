@@ -375,16 +375,19 @@ void downloadSamples(SourceHub& hub, const QString& directory)
     {
         DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
         const QVariantMap episode = downloads.statusFor(u"0123abcd:episode-1"_s);
-        const QVariantMap gone = downloads.statusFor(u"0123abcd:gone"_s);
         require(downloads.jobs().size() == 2 && episode.value(u"state"_s) == u"queued"_s
                 && episode.value(u"total"_s).toLongLong() == 2048,
             "download list version 2 loads, and an interrupted download goes on by itself");
         require(downloads.statusFor(u"0123abcd:episode-2"_s).value(u"id"_s) == episode.value(u"id"_s),
             "a download still covers every episode in its file");
+        downloads.setMetered(true);
+        SpoolTests::waitUntil(
+            [&] { return !downloads.statusFor(u"0123abcd:gone"_s).value(u"error"_s).toString().isEmpty(); },
+            "the unavailable drive answers");
+        const QVariantMap gone = downloads.statusFor(u"0123abcd:gone"_s);
         require(gone.value(u"state"_s) == u"complete"_s
                 && gone.value(u"error"_s).toString().contains(u"Drive not connected"_s),
             "a missing download stays complete with an availability notice");
-        downloads.setMetered(true);
         require(downloads.statusFor(u"0123abcd:episode-1"_s).value(u"waiting"_s) == u"wifi"_s,
             "an interrupted download does not go on over mobile data");
     }
@@ -475,7 +478,7 @@ void downloadSamples(SourceHub& hub, const QString& directory)
         write(file + u".part"_s, "complete");
         DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Private);
         const auto state = [&] { return downloads.statusFor(u"0123abcd:finished"_s).value("state"); };
-        SpoolTests::waitUntil([&] { return state() != "downloading"; }, "a finished part gets its name");
+        SpoolTests::waitUntil([&] { return state() == "complete"; }, "a finished part gets its name");
         require(
             state() == "complete" && read(file) == "complete", "a saved finished part publishes without its account");
     }
@@ -487,6 +490,7 @@ void downloadSamples(SourceHub& hub, const QString& directory)
         row.insert("temporary", "");
         write(list, QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { row } } }).toJson());
         DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Private);
+        SpoolTests::waitUntil([&] { return downloads.libraryFiles().size() == 1; }, "find the published film");
         require(downloads.statusFor(u"0123abcd:finished"_s).value("state") == "complete"
                 && downloads.libraryFiles().size() == 1,
             "a failed row without a part finds the finished file when the drive returns");
@@ -503,7 +507,12 @@ void downloadSamples(SourceHub& hub, const QString& directory)
             write(file + u".part"_s, bytes);
         DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Purgeable);
         const auto state = [&] { return downloads.statusFor(u"0123abcd:finished"_s).value("state"); };
-        SpoolTests::waitUntil([&] { return state() == "failed"; }, "a lost finished part can be retried");
+        SpoolTests::waitUntil(
+            [&] {
+                return state() == "failed"
+                    && !downloads.statusFor(u"0123abcd:finished"_s).value("error").toString().isEmpty();
+            },
+            "a lost finished part can be retried");
         const auto saved = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
         // An empty mount point looks just like eviction. Only Try again may
         // discard the marker and start a new transfer, never startup itself.
@@ -537,9 +546,9 @@ void downloadSamples(SourceHub& hub, const QString& directory)
                 return QHash<QString, QUrl> { { u"content://fixture/tree/usb/document/missing"_s, QUrl() } };
             });
         const auto missing = [&](int row) { return documents.jobs().at(row).toMap().value("missing"); };
-        require(
-            missing(0) == "drive" && missing(1) == "drive", "nothing counts as gone before the folder has been read");
-        SpoolTests::waitUntil([&] { return missing(0) != "drive"; }, "the folder is read");
+        require(missing(0).toString().isEmpty() && missing(1).toString().isEmpty(),
+            "nothing counts as gone before the folder has been read");
+        SpoolTests::waitUntil([&] { return missing(0) == "file"; }, "the folder is read");
         require(listings == 1 && missing(0) == "file" && missing(1) == "drive",
             "restore lists a folder once and distinguishes a missing document from an unknown one");
         documents.open();
@@ -1948,6 +1957,12 @@ void windowsTakeTurns(const QString& directory, const QDir& folder)
         DownloadManager second(&hub, directory, nullptr, nullptr, storage);
         const auto row
             = [](const DownloadManager& downloads, const QString& item) { return downloads.statusFor(item); };
+        SpoolTests::waitUntil(
+            [&] {
+                return row(second, "paused").value("received").toLongLong() == 4
+                    && row(second, "failed").value("received").toLongLong() == 6;
+            },
+            "the second window checks the parts");
         require(row(second, "paused").value("received").toLongLong() == 4
                 && row(second, "failed").value("received").toLongLong() == 6,
             "the second window finds both partial files");
@@ -1955,9 +1970,12 @@ void windowsTakeTurns(const QString& directory, const QDir& folder)
             FileLock other(list + ".lock");
             require(other.take() == FileLock::State::Mine, "another window saves the list");
             second.remove(row(second, "watched").value("id").toString());
-            expect(!QFile::exists(watched) && row(second, "watched").isEmpty(), "6: removal takes effect here at once");
+            expect(QFile::exists(watched) && row(second, "watched").value("state") == "removing",
+                "6: deletion waits until the list can record it");
             expect(rows().size() == 3, "6: no save without the lock");
         }
+        SpoolTests::waitUntil([&] { return row(second, "watched").isEmpty(); }, "the watched file is removed");
+        expect(!QFile::exists(watched), "6: removal takes effect after the lock is released");
         SpoolTests::waitForEvent([&] { return rows().size() == 2; }, 8000);
         expect(rows() == QStringList { "paused", "failed" }, "6: and the change is saved later by itself");
         const auto paused = row(second, "paused").value("id").toString();
@@ -2060,6 +2078,8 @@ void aloneWithLocks(const QString& directory, bool impossible)
 
     SourceHub hub(&window.registry);
     DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::Storage::Selectable);
+    SpoolTests::waitUntil(
+        [&] { return downloads.statusFor("done").value("state") == "complete"; }, "the renamed film is found");
     const auto done = downloads.statusFor("done");
     require(done.value("state") == "complete" && done.value("received").toLongLong() == 5
             && !read(list).contains("downloading"),
@@ -2107,8 +2127,9 @@ void downloadNeedsSignIn(const QString& directory, const QDir& folder)
     DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
     const auto row = [&] { return downloads.statusFor(item); };
     require(row().value("state") == "queued", "a restored download waits for startup");
-    require(row().value("received").toLongLong() == 4, "the restored download finds the partial file");
     QCoro::waitFor(registry.restore());
+    SpoolTests::waitUntil(
+        [&] { return row().value("received").toLongLong() == 4; }, "the restored download finds the partial file");
     require(registry.credentialsUnavailable(account), "the restored account's sign-in cannot be read");
     require(row().value("waiting") == "credentials", "a stopped account tells the viewer how to resume the download");
     registry.removeAccount(account);
@@ -2128,6 +2149,7 @@ void oneWindowDownloads(const QString& directory)
     const auto state = [](const DownloadManager& downloads) {
         return downloads.statusFor(u"0123abcd:episode-1"_s).value("state").toString();
     };
+    SpoolTests::waitUntil([&] { return state(first) == u"failed"_s; }, "the first window checks the drive");
     require(state(first) == u"failed"_s && state(second) == u"queued"_s,
         "a second window leaves the file the first one is writing alone");
 }

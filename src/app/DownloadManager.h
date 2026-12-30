@@ -25,6 +25,7 @@ class TlsTrustController;
 class DownloadManager final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList jobs READ jobs NOTIFY changed)
+    Q_PROPERTY(QVariantList folderEntries READ folderEntries NOTIFY folderEntriesChanged)
     Q_PROPERTY(QString destination READ destination NOTIFY changed)
     Q_PROPERTY(bool askDestination READ askDestination NOTIFY changed)
     Q_PROPERTY(QString folderLabel READ folderLabel NOTIFY changed)
@@ -128,7 +129,8 @@ public:
         return m_problem.isEmpty() ? lockedNotice() : m_problem;
     }
     QString lostNotice() const;
-    qint64 freeBytes() const;
+    qint64 freeBytes();
+    void refreshFiles();
     int marksRevision() const
     {
         return m_marksRevision;
@@ -155,7 +157,11 @@ public:
     // DownloadStatus.js gives it. A multi-episode row names the other items of
     // its file and the file, so a download of any of them counts as this one's.
     Q_INVOKABLE void open(const QString& itemId = {}, const QVariantMap& about = {});
-    Q_INVOKABLE QVariantList folderEntries(const QString& path) const;
+    QVariantList folderEntries() const
+    {
+        return m_folderEntries;
+    }
+    Q_INVOKABLE void listFolder(const QString& path);
     Q_INVOKABLE void close();
     Q_INVOKABLE void start(const QString& itemId, const QVariantMap& option, const QVariantMap& about = {});
     // Every episode of the season or series being asked about that is not here
@@ -179,6 +185,8 @@ public:
     Q_INVOKABLE void resetDestination();
     Q_INVOKABLE void chooseFolder();
     Q_INVOKABLE QString offlineItemId(const QString& id) const;
+    // No answer yet while the drive holding this download is being checked.
+    std::optional<bool> fileAvailable(const QString& offlineId) const;
     QString playbackCopy(const QString& itemId) const;
     QString originalSeries(const QString& itemId) const;
     QString finishedCopy(const QString& itemId) const;
@@ -190,6 +198,7 @@ public:
 signals:
     void destinationChosen();
     void drivesChanged();
+    void folderEntriesChanged();
     void changed();
     void enabledChanged();
     void openedChanged();
@@ -208,6 +217,7 @@ private:
     void startQueued(const QString& checkedFolder = {});
     struct Mount {
         QString mountPoint;
+        QString resolved;
         bool connected = true;
         bool writable = true;
         QHash<QString, qint64> partSizes;
@@ -290,7 +300,8 @@ private:
     // the next start, so a bulk action does each of those once.
     bool pauseJob(const std::shared_ptr<Job>& job);
     bool cancelJob(const std::shared_ptr<Job>& job);
-    bool removeJob(const std::shared_ptr<Job>& job, bool listOnly);
+    void removeJobs(const QList<std::shared_ptr<Job>>& jobs, const QStringList& listOnly);
+    void forgetJob(const std::shared_ptr<Job>& job);
     bool resumeJob(const std::shared_ptr<Job>& job);
     void resumeJobs(const QList<std::shared_ptr<Job>>& jobs);
     // Makes an ended download one that can be resumed.
@@ -298,12 +309,15 @@ private:
     void retryJobs(const QList<std::shared_ptr<Job>>& jobs);
     QList<std::shared_ptr<Job>> jobsIn(const QString& state) const;
     using DocumentFolders = QHash<QString, QList<std::shared_ptr<Job>>>;
-    void checkAvailability(const std::shared_ptr<Job>& job, DocumentFolders *folders = nullptr);
+    void checkFiles(const DocumentFolders& folders);
+    void startRemovals(const DocumentFolders& folders);
+    void checkAvailability(const std::shared_ptr<Job>& job);
     // Reading a folder of thousands of files takes a while. It is read once for
     // all of its downloads, on another thread. Until that is done none of them
     // starts, and none counts as gone.
     void findDocuments(const DocumentFolders& folders);
-    void documentsFound(const QList<std::shared_ptr<Job>>& jobs, const QHash<QString, QUrl>& files);
+    void documentsFound(const QList<std::shared_ptr<Job>>& jobs, const QHash<QString, QUrl>& files,
+        const QHash<QString, qint64>& sizes = {});
     // Saves and announces what the calls above changed, then starts what may.
     void settle();
     bool discardPartial(const std::shared_ptr<Job>& job);
@@ -341,7 +355,7 @@ private:
     QJsonObject list() const;
     // Saves what this window changed since it last read or saved the list.
     // False when it failed. A busy list is saved shortly after.
-    bool persist(int waitMs = 0);
+    bool persist(int waitMs = 0, QJsonArray *savedRows = nullptr);
     // Writing thousands of rows takes time, so the songs of a list share a save
     // every few seconds while others go on. False: this one has to save now.
     bool gather(const Job& job, bool untilPublished = false);
@@ -406,6 +420,12 @@ private:
     QJsonObject m_saved;
     QJsonObject m_mounts;
     QSet<QString> m_checkingDrives;
+    QSet<QString> m_measuring;
+    QString m_listedFolder;
+    QVariantList m_folderEntries;
+    QString m_measuredFolder;
+    qint64 m_available = -1;
+    qint64 m_measuredAt = 0;
     QHash<QString, quint64> m_folderRevision;
     QSet<QString> m_away;
     QString m_selecting;
@@ -423,6 +443,7 @@ private:
     QNetworkAccessManager *m_network;
     AndroidDownloadStorage *m_androidStorage;
     DocumentFolders m_pendingFolders;
+    DocumentFolders m_pendingRemovals;
     bool m_listing = false;
     DocumentLookup m_findDocuments;
     VolumeLookup m_volume;

@@ -2200,11 +2200,11 @@ FocusScope {
         cache: true
     }
 
-    Image {
+    ArtworkImage {
         id: backdrop
         objectName: "detailBackdrop"
         anchors.fill: parent
-        source: root.showCompactArt ? "" : Artwork.source(root.backgroundArt)
+        picture: root.showCompactArt ? "" : Artwork.source(root.backgroundArt)
         visible: !root.showCompactArt
         fillMode: Image.PreserveAspectCrop
         opacity: status === Image.Ready ? 0.34 : 0
@@ -2314,11 +2314,11 @@ FocusScope {
                         cache: true
                     }
 
-                    Image {
+                    ArtworkImage {
                         id: compactArtImage
                         objectName: "detailCompactArt"
                         anchors.fill: parent
-                        source: Artwork.source(root.compactHeaderArt)
+                        picture: Artwork.source(root.compactHeaderArt)
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         cache: true

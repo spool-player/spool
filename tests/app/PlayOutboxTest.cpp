@@ -1,6 +1,11 @@
 // What was watched while its server could not be told, against a scripted
 // provider and a server that can be away, is slow to clock or refuses.
 #include "app/PlayOutbox.h"
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include "../providers/ProviderFixture.h"
 #include "AppTest.h"
 #include "TestWait.h"
@@ -2572,6 +2577,50 @@ void markBeforeTheClock()
     require(!server.items["film"].played && server.writes == QStringList { "played:film" }, "as the viewer set it");
 }
 
+#ifdef Q_OS_LINUX
+void unresponsiveDownload()
+{
+    QTemporaryDir directory;
+    Server server;
+    QString origin;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        origin = run.id("m1");
+    }
+    download(directory, { { origin } });
+    const auto path = QFile::encodeName(directory.filePath("film0.wav"));
+    require(QFile::remove(path) && mkfifo(path.constData(), 0600) == 0, "the download blocks on open");
+    Run run(directory, server);
+    run.waitForStartup();
+    const auto film = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
+    require(!run.downloads->fileAvailable(film), "the local copy is still being checked");
+    int resolves = 0;
+    server.onRequest = [&](const QString& what) { resolves += what == "resolve:m1"; };
+    run.app->playItemId(origin);
+    require(SpoolTests::waitForEvent([&] { return resolves > 0; }, 15000), "Play falls back to the server");
+    run.app->stopPlayback();
+    server.onRequest = {};
+    run.app->playItemId(film);
+    require(SpoolTests::waitForEvent(
+                [&] {
+                    return run.app->playProblem().value("issue").toMap().value("summary").toString().contains("drive")
+                        && !run.app->property("busy").toBool();
+                },
+                25000),
+        "offline Play ends with a drive error");
+    run.app->playLocalItemId(film, false, true);
+    require(SpoolTests::waitForEvent([&] { return !run.app->playbackRetryMessage().isEmpty(); }, 25000)
+            && run.app->playbackRetryMessage().contains("drive"),
+        "a device opening the offline file gets the same drive error");
+    const int fd = ::open(path.constData(), O_WRONLY | O_NONBLOCK);
+    require(fd >= 0, "release the blocked download");
+    ::close(fd);
+    require(SpoolTests::waitForEvent([&] { return run.downloads->fileAvailable(film).has_value(); }, 5000),
+        "the late answer arrives");
+}
+#endif
+
 void playOutboxHistory(QGuiApplication&)
 {
     markDownload(true);
@@ -2584,6 +2633,9 @@ void playOutboxHistory(QGuiApplication&)
     markUnanswered(false);
     markUnanswered(true);
     markBeforeTheClock();
+#ifdef Q_OS_LINUX
+    unresponsiveDownload();
+#endif
     startsOffline();
     downloadedState();
     refusedReads(false);

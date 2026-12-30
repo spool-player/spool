@@ -1374,6 +1374,11 @@ int main(int argc, char **argv)
     artworkService->setUiWidth(window.width());
     artworkService->setSource(hub.artwork());
     artworkService->setOffline(providers.offline());
+    QObject::connect(
+        &hub, &Spool::SourceHub::sourceAvailable, artworkService.get(), &Spool::ArtworkService::retryFailed);
+    QObject::connect(&hub, &Spool::SourceHub::catalogueRead, artworkService.get(), &Spool::ArtworkService::retryFailed);
+    QObject::connect(
+        &hub, &Spool::SourceHub::sourceRanksChanged, artworkService.get(), &Spool::ArtworkService::retryFailed);
     QObject::connect(&providers, &Spool::ProviderRegistry::offlineChanged, artworkService.get(),
         [&] { artworkService->setOffline(providers.offline()); });
     artworkService->setNetworkProfileLookup(
@@ -1496,6 +1501,11 @@ int main(int argc, char **argv)
     // A phone in a pocket sleeps through its retries.
     QObject::connect(&app, &QGuiApplication::applicationStateChanged, &downloads,
         [&downloads, &providers](Qt::ApplicationState state) {
+#ifndef SPOOL_WEBOS
+            // On webOS, opening Downloads also discovers and relocates USB files.
+            if (state == Qt::ApplicationActive)
+                downloads.refreshFiles();
+#endif
             if (state == Qt::ApplicationActive && !providers.offline())
                 downloads.retryWaiting();
             else if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
@@ -1535,6 +1545,8 @@ int main(int argc, char **argv)
         firstPath.stop();
         emit caches.reset();
         providers.networkChanged(connected);
+        if (connected)
+            artworkService->retryFailed();
         if (restoreWithPath)
             std::exchange(restoreWithPath, {})();
         hub.setMetered(metered);

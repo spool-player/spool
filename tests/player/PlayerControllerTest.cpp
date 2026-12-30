@@ -1930,6 +1930,8 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     require(stateDirectory.isValid(), "durable watched fixture directory opens");
     const PlaybackSession media = audioSession(directory, QStringLiteral("watched-policy"), 20);
     const QVariantList inventory { QVariantMap { { QStringLiteral("path"), QUrl(media.url).toLocalFile() },
+        { QStringLiteral("downloadId"), QStringLiteral("watched-policy") },
+        { QStringLiteral("modified"), QFileInfo(QUrl(media.url).toLocalFile()).lastModified() },
         { QStringLiteral("metadata"),
             QVariantMap { { QStringLiteral("title"), media.title },
                 { QStringLiteral("type"), QStringLiteral("AudioBook") },
@@ -3732,6 +3734,8 @@ void libraryItemKeepsItsPlaceWhenAFileTakesOver(const QString& directory, Native
     const PlaybackSession media = audioSession(directory, QStringLiteral("library-switch"), 60);
     const PlaybackSession file = audioSession(directory, QStringLiteral("opened-file"), 60);
     const QVariantList inventory { QVariantMap { { QStringLiteral("path"), QUrl(media.url).toLocalFile() },
+        { QStringLiteral("downloadId"), QStringLiteral("watched-policy") },
+        { QStringLiteral("modified"), QFileInfo(QUrl(media.url).toLocalFile()).lastModified() },
         { QStringLiteral("metadata"),
             QVariantMap { { QStringLiteral("title"), media.title },
                 { QStringLiteral("type"), QStringLiteral("AudioBook") },
