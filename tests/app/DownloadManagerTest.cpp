@@ -2542,8 +2542,9 @@ export function createSource(config, sourceHost) {
             require(value.toMap().value("state") == "removing", "each remaining row is being removed");
         changes = 0;
         waitUntil([&] { return downloads.jobs().isEmpty(); }, "the drive removes the whole batch");
-        require(changes == 1 && saves.count() == 1 && downloads.jobs().isEmpty(),
-            "finishing the whole batch saves and redraws once");
+        const auto completedSaves = saves.count();
+        require(changes == 1 && completedSaves == 1 && downloads.jobs().isEmpty(),
+            qPrintable(QString("finishing the batch took %1 saves and %2 redraws").arg(completedSaves).arg(changes)));
     }
     // A whole series is asked for once and ends with one message.
     {

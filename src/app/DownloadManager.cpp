@@ -35,6 +35,7 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -994,6 +995,12 @@ void DownloadManager::checkFiles(const DocumentFolders& folders)
         QDateTime modified = {};
     };
     for (auto it = folders.cbegin(); it != folders.cend(); ++it) {
+        // Inaccessible Android documents need one directory listing together.
+        struct Listing {
+            int remaining = 0;
+            DocumentFolders folders;
+        };
+        const auto listing = std::make_shared<Listing>();
         QList<std::function<void(bool)>> checks;
         for (const auto& job : it.value()) {
             if (job->checkFile || job->looking || job->removing || (job->publishing() && !job->restoring))
@@ -1044,7 +1051,12 @@ void DownloadManager::checkFiles(const DocumentFolders& folders)
                     inspect();
             };
             checks.append(job->checkFile);
-            Async::deferred(answer->future()).then([guard = QPointer(this), this, job](const File& file) {
+            ++listing->remaining;
+            Async::deferred(answer->future()).then([guard = QPointer(this), this, job, listing](const File& file) {
+                const auto list = qScopeGuard([&] {
+                    if (guard && !--listing->remaining && !listing->folders.isEmpty())
+                        findDocuments(listing->folders);
+                });
                 if (!guard || m_jobs.value(job->id) != job)
                     return;
                 bool library = false, save = false;
@@ -1082,8 +1094,10 @@ void DownloadManager::checkFiles(const DocumentFolders& folders)
                     job->unavailable = unavailable;
                     if (restoring && !file.complete && !file.publish && (file.size >= 0 || file.missing))
                         job->received = std::max<qint64>(0, file.size);
-                    if (document && (file.inaccessible || (restoring && !file.complete && m_owner)))
-                        findDocuments({ { job->destination, { job } } });
+                    if (document && (file.inaccessible || (restoring && !file.complete && m_owner))) {
+                        job->looking = true;
+                        listing->folders[job->destination].append(job);
+                    }
                 }
                 if (file.complete || file.published >= 0) {
                     library |= job->canonicalPath != file.canonical;
@@ -4075,7 +4089,7 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
     const QPointer<DownloadManager> guard(this);
     for (auto it = folders.cbegin(); it != folders.cend(); ++it) {
         // Restore treats a remembered mount as away until the first answer.
-        if (m_checkingDrives.contains(it.key())) {
+        if (m_away.contains(it.key()) && m_checkingDrives.contains(it.key())) {
             m_pendingRemovals[it.key()].append(it.value());
             continue;
         }
