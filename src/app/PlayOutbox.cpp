@@ -929,7 +929,9 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
     play.played = false;
     // Some sources only keep the stop, others already have our pause.
     // A session at that very place still needs its heartbeat and stop.
-    if (newPause
+    // A source can date the report but discard a place in the first tenth.
+    const bool early = !item.played && !item.resumeTicks && play.positionTicks <= play.runtimeTicks / 10;
+    if (newPause || early
         || (isSamePosition(placeOf(item), play.positionTicks) && (!item.played || play.known.played.value_or(true)))
         || leadsOver({ account, play }, item,
             source && source == m_sources->source(account) ? m_sources->serverClockOffset(account) : offset))

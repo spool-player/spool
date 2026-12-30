@@ -3076,10 +3076,39 @@ void jumpWhilePaused(bool failedRead)
         "the jump supersedes our own paused report");
 }
 
+void pausedNearStart(bool jumped)
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForStartup();
+    auto *reporter = run.player->reporter();
+    const auto film = openFilm(run, server);
+    reporter->start(film, 1, 100, false);
+    if (jumped) {
+        reporter->reportProgress(30 * kSecond, true, 1, 100, false, "pause");
+        waitUntil([&] { return server.items["film"].position == 30 * kSecond && !run.hub->inFlightRequests(); },
+            "the first pause arrives");
+    }
+    reporter->reportProgress(5 * kSecond, true, 1, 100, false, jumped ? "seek" : "pause");
+    waitUntil([&] { return server.items["film"].position == 5 * kSecond && !run.hub->inFlightRequests(); },
+        "the early pause arrives");
+    auto& item = server.items["film"];
+    item.position = 0; // The source drops short offsets but dates the report.
+    item.playedAtMs += 2000;
+    reporter->reportProgress(5 * kSecond, true, 1, 100, false);
+    reporter->stop(5 * kSecond, false);
+    waitUntil([&] { return !reporter->holdsStop(film.itemId); }, "the stop settles");
+    require(server.releases.empty() && server.writes.contains("stop:film"),
+        "dropping the first few seconds does not end the session");
+}
+
 void playOutboxShutdown(QGuiApplication& application)
 {
     jumpWhilePaused(true);
     jumpWhilePaused(false);
+    pausedNearStart(false);
+    pausedNearStart(true);
     leavingDuringCheck(false, false);
     leavingDuringCheck(true, false);
     leavingDuringCheck(true, true);
