@@ -91,10 +91,7 @@ struct Source {
         registry->loadModules();
         hub = std::make_unique<SourceHub>(registry.get());
         QCoro::waitFor(registry->restore());
-        account = registry->finishSetup({},
-            { { "module", "fixture.test" }, { "account", "queue" }, { "label", "Queue" },
-                { "configuration", QVariantMap { { "origin", origin } } } });
-        waitUntil([this] { return registry->sourceRunning(account); }, "the account runs");
+        account = addAccount("queue");
         QObject::connect(registry.get(), &ProviderRegistry::componentRequested, &server,
             [this](QObject *context) { questions.push_back(qobject_cast<ProviderUiContext *>(context)); });
     }
@@ -111,6 +108,14 @@ struct Source {
         return downloads;
     }
 
+    QString addAccount(const QString& name)
+    {
+        const QString added = registry->finishSetup({},
+            { { "module", "fixture.test" }, { "account", name }, { "label", name },
+                { "configuration", QVariantMap { { "origin", origin } } } });
+        waitUntil([&] { return registry->sourceRunning(added); }, "the account runs");
+        return added;
+    }
     QString id(const QString& name) const
     {
         return hub->scoped(account, name);
@@ -626,6 +631,36 @@ int busyServerTest(int argc, char **argv)
         at.instead = {};
         for (const auto& name : season)
             at.waitForState(*downloads, name, "complete");
+    }
+    // Titles of their own trouble stand in front. The others do not wait for them.
+    {
+        auto downloads = at.manager("bad-titles");
+        const QStringList bad { "bad-1", "bad-2", "bad-3" }, good { "good-1", "good-2", "good-3", "good-4" };
+        for (const auto& name : bad)
+            at.answers[name] = [](const QJsonObject&) { return QJsonObject { { "status", 500 } }; };
+        for (const auto& name : bad + good)
+            at.start(*downloads, name);
+        for (const auto& name : good)
+            at.waitForState(*downloads, name, "complete");
+        for (const auto& name : bad)
+            require(at.asked("download", name) <= 2, "a title that fails goes behind the others");
+    }
+    // One server is away with all it has. Another one goes on.
+    {
+        auto downloads = at.manager("two-servers");
+        const auto first = at.account;
+        for (const auto name : { "down-1", "down-2", "down-3" }) {
+            at.answers[name] = [](const QJsonObject&) { return QJsonObject { { "status", 503 } }; };
+            at.start(*downloads, name);
+        }
+        at.account = at.addAccount("second");
+        for (const auto name : { "up-1", "up-2", "up-3" })
+            at.start(*downloads, name);
+        for (const auto name : { "up-1", "up-2", "up-3" })
+            at.waitForState(*downloads, name, "complete");
+        at.account = first;
+        for (const auto name : { "down-1", "down-2", "down-3" })
+            require(at.field(*downloads, name, "waiting") == "server", "the server that is away is waited for");
     }
     // The server names the pause. Only the viewer can shorten it.
     {

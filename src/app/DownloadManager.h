@@ -244,6 +244,7 @@ private:
     void connectionBroke(const std::shared_ptr<Job>& job);
     void holdAccount(const std::shared_ptr<Job>& job, int milliseconds, bool answered = false, bool named = false);
     void connected(const Job& job);
+    bool endHold(const Job& job);
     // Pauses a download that does not fit. Smaller ones may go on.
     // `sized`: it says how much it needs, so it can go on by itself when that is free.
     void stopForSpace(const std::shared_ptr<Job>& job, const QString& reason, bool sized = false);
@@ -446,9 +447,14 @@ private:
         bool answered = false;
         bool named = false;
         int round = 0;
-        // The last download that tried, so that one title's own trouble does
-        // not keep the others from trying.
-        QString tried;
+        // What tried since, the last one at the end. Everything else gets its
+        // turn first, so that the trouble of some titles keeps no other waiting.
+        QStringList tried;
+        void tries(const QString& id)
+        {
+            tried.removeAll(id);
+            tried.append(id);
+        }
     };
     QHash<QString, Hold> m_holds;
     int m_holdRound = 0;

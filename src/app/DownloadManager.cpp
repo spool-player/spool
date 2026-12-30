@@ -178,6 +178,8 @@ struct DownloadManager::Job {
     bool anyNetwork = false;
     int attempts = 0;
     int drops = 0;
+    // Its server had trouble with this one alone. It comes after all others.
+    bool behind = false;
     // How far any try got: getting further means the transfer is alive.
     qint64 farthest = 0;
 };
@@ -1714,6 +1716,10 @@ void DownloadManager::requeue(const std::shared_ptr<Job>& job)
         return;
     job->stopped = false;
     job->state = QStringLiteral("queued");
+    if (job->behind) {
+        m_queue.append(job->id);
+        return;
+    }
     const auto place = m_order.indexOf(job->id);
     m_queue.insert(
         std::find_if(m_queue.begin(), m_queue.end(), [&](const QString& id) { return m_order.indexOf(id) > place; }),
@@ -1729,7 +1735,7 @@ void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseco
         hold.resting = true;
         hold.answered = answered;
         hold.named = named;
-        hold.tried = job->id;
+        hold.tries(job->id);
         hold.round = ++m_holdRound;
         QTimer::singleShot(milliseconds, this, [this, account, round = hold.round] {
             const auto held = m_holds.find(account);
@@ -1773,12 +1779,30 @@ void DownloadManager::connectionBroke(const std::shared_ptr<Job>& job)
 }
 void DownloadManager::connected(const Job& job)
 {
-    if (m_holds.remove(accountKey(job.itemId)))
+    if (endHold(job))
         startSoon();
+}
+bool DownloadManager::endHold(const Job& job)
+{
+    const auto account = accountKey(job.itemId);
+    const auto held = m_holds.constFind(account);
+    if (held == m_holds.cend())
+        return false;
+    // The server was there for this one, so the others have trouble of their own.
+    for (const QString& id : held->tried) {
+        const auto other = m_jobs.value(id);
+        if (other && id != job.id && m_queue.removeAll(id) > 0) {
+            other->behind = true;
+            m_queue.append(id);
+        }
+    }
+    m_holds.erase(held);
+    return true;
 }
 std::shared_ptr<DownloadManager::Job> DownloadManager::nextQueued() const
 {
     std::shared_ptr<Job> again;
+    qsizetype longestAgo = 0;
     for (const QString& id : m_queue) {
         const auto job = m_jobs.value(id);
         if (!job || job->looking || m_checkingDrives.contains(job->destination)
@@ -1789,12 +1813,16 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::nextQueued() const
         const auto hold = m_holds.constFind(accountKey(job->itemId));
         if (hold == m_holds.cend())
             return job;
-        const auto tried = m_jobs.value(hold->tried);
+        const auto tried = m_jobs.value(hold->tried.isEmpty() ? QString() : hold->tried.last());
         if (hold->resting || (tried && !tried->stopped && tried->state != QStringLiteral("queued")))
             continue;
-        if (hold->tried != id)
+        const auto turn = hold->tried.indexOf(id);
+        if (turn < 0)
             return job;
-        again = job;
+        if (!again || turn < longestAgo) {
+            again = job;
+            longestAgo = turn;
+        }
     }
     return again;
 }
@@ -1878,7 +1906,7 @@ void DownloadManager::startQueued(const QString& checkedFolder)
             continue;
         }
         if (const auto hold = m_holds.find(accountKey(job->itemId)); hold != m_holds.end())
-            hold->tried = job->id;
+            hold->tries(job->id);
         job->state = QStringLiteral("preparing");
         m_running.insert(job->id);
         job->wouldAsk = job->answerGone = false;
@@ -2912,7 +2940,7 @@ void DownloadManager::stopForSpace(const std::shared_ptr<Job>& job, const QStrin
         if (startsOver(*waiting))
             discardPartial(waiting);
     };
-    m_holds.remove(accountKey(job->itemId));
+    endHold(*job);
     pauseForSpace(job);
     // Nobody knows how large a conversion gets or how much room an Android
     // folder has. Such downloads would fail there one after the other.
@@ -3058,7 +3086,7 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
         return;
     const QPointer<DownloadManager> guard(this);
     // However it ended, its server was there to say so.
-    m_holds.remove(accountKey(job->itemId));
+    endHold(*job);
     job->anyNetwork = false;
     job->error = error;
     stop(job);
@@ -3395,6 +3423,7 @@ bool DownloadManager::resumeJob(const std::shared_ptr<Job>& job)
     job->state = QStringLiteral("queued");
     job->error.clear();
     job->drops = 0;
+    job->behind = false;
     // The viewer may know that the server is back, and is here to answer.
     m_holds.remove(accountKey(job->itemId));
     m_askedBatches.remove(job->batch);
