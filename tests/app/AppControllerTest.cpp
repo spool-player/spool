@@ -54,6 +54,10 @@ struct AppControllerTestAccess {
         app.m_lastTick = { 1000, 1000 };
         app.checkForWake({ 3'601'000, steady + 1000 });
     }
+    static void ageHome(AppController& app, qint64 ms)
+    {
+        app.m_homeReadAtMs -= ms;
+    }
     static void interruptStream(PlayerController& player)
     {
         mpv_event_end_file end {};
@@ -152,7 +156,7 @@ export function createSource(configuration, sourceHost) {
     let listing = 'full';
     let missingPage = false;
     let expired = false;
-    let reads = 0;
+    let reads = 0, listings = 0;
     let away = false;
     const remoteState = {state: 'playing', positionTicks: '0', runtimeTicks: '600000000', commands: ['play', 'stop', 'seek']};
     return {
@@ -179,6 +183,7 @@ export function createSource(configuration, sourceHost) {
             return {};
         },
         libraries() {
+            ++listings;
             return gated('libraries', () => {
                 if (listing === 'failed') throw new Error('offline');
                 return {items: listing === 'empty' ? [] : [{id: 'films', title: 'Films', collectionType: 'movies'}]};
@@ -247,7 +252,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {queues, reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {queues, reports, positions, stopped, starts, advances, resolved, asked, reads, listings, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return gated('details:' + args.itemId, () => asAsked('details', () => ({item: items[args.itemId]}))); },
         played(args) {
@@ -2016,6 +2021,60 @@ void refreshAfterSleep()
     }
 }
 
+// Home is read as a whole after a sleep, a reconnect and a long absence, once
+// for all accounts, and stays on screen meanwhile. A short one changes nothing.
+void homeIsReadAgainAfterAnAbsence()
+{
+    Fixture f;
+    const QString second = f.addServer();
+    auto *home = f.app->home();
+    const auto listings = [&] {
+        return f.stats().value("listings").toInt()
+            + QCoro::waitFor(f.hub->call(second, "stats")).value("listings").toInt();
+    };
+    waitUntil(
+        [&] { return !home->loading() && home->libraries()->rowCount() == 2 && home->latestLibraryRows().size() == 2; },
+        "both servers are on Home");
+    turn(700);
+    int emptied = 0;
+    QObject::connect(home, &HomeModelController::latestLibraryRowsChanged, home,
+        [&] { emptied += home->latestLibraryRows().size() != 2 || home->libraries()->rowCount() != 2; });
+    int before = listings();
+    const auto readOnce = [&](const char *when) {
+        waitUntil([&] { return listings() == before + 2 && !home->loading(); }, when);
+        turn(2500);
+        require(listings() == before + 2, "and each server is asked once");
+        before = listings();
+    };
+    using WindowSystem = QWindowSystemInterface;
+    const auto comeBack = [] {
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationInactive);
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+    };
+
+    f.app->goHome();
+    comeBack();
+    turn(500);
+    require(listings() == before, "a short switch to another app asks for nothing");
+    f.announce("userStateStale");
+    turn(2500);
+    require(listings() == before, "nor does a reconnect right after a reading");
+
+    AppControllerTestAccess::ageHome(*f.app, 11 * 60'000);
+    f.app->goHome();
+    readOnce("a visit to Home after a long time reads it again");
+    AppControllerTestAccess::ageHome(*f.app, 11 * 60'000);
+    comeBack();
+    readOnce("so does a return to the window");
+    AppControllerTestAccess::ageHome(*f.app, 2 * 60'000);
+    f.announce("userStateStale");
+    QCoro::waitFor(f.hub->call(second, "announce", { { "type", "userStateStale" }, { "payload", QVariantMap {} } }));
+    readOnce("a reconnect of both servers is one reading");
+    AppControllerTestAccess::wake(*f.app, 3'600'000);
+    readOnce("and so is a wake");
+    require(emptied == 0, "nothing on screen goes away for it");
+}
+
 // One slow server holds back only its own part of Home.
 void lateServerDoesNotHoldHomeUp()
 {
@@ -3685,6 +3744,7 @@ void appStateRefresh(QGuiApplication&)
     reportAnswersReachTheCards();
     refreshAfterSleep();
     staleSourcesAreReadOnceABurst();
+    homeIsReadAgainAfterAnAbsence();
     lateServerDoesNotHoldHomeUp();
 }
 

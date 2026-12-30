@@ -718,6 +718,11 @@ private:
     // Wall-clock time the app left the foreground; a monotonic clock stops
     // while the device sleeps.
     qint64 m_awaySinceMs = 0;
+    // The same clock, for when the libraries and rows of Home were last asked for.
+    qint64 m_homeReadAtMs = 0;
+    QTimer m_homeOutdated;
+    bool m_homeOutdatedBehindPlayer = false;
+    bool homeIsOld() const;
     QTimer m_sleepTimer;
     // Playback saves nothing until it pauses or stops, so the disk is looked at.
     QTimer m_storageCheck;

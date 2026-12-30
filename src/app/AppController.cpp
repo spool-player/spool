@@ -73,6 +73,9 @@ namespace {
     constexpr int kPlaybackTransitionTimeoutMs = 12000;
     // Away this long, the app asks again what other devices changed.
     constexpr qint64 kStaleAfterAwayMs = 60000;
+    // Home is read again on a visit or a return to the window this long after
+    // the last time. Rows may miss what no server announced until then.
+    constexpr qint64 kHomeStaleMs = 10 * 60000;
     // Reopening a library within this window shows the cached page as-is;
     // a server refresh so soon after the last one only causes delegate churn.
     constexpr qint64 kFreshLibraryCacheMs = 30000;
@@ -471,11 +474,25 @@ AppController::AppController(
             const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
             if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs)
                 refreshAfterAway();
+            if (homeIsOld())
+                m_homeOutdated.start(0);
         });
         auto *wakeTimer = new QTimer(this);
         connect(wakeTimer, &QTimer::timeout, this, [this] { checkForWake({}); });
         wakeTimer->start(30'000);
     }
+    m_homeOutdated.setSingleShot(true);
+    connect(&m_homeOutdated, &QTimer::timeout, this, [this] {
+        // Behind a film nobody sees it, and the film needs the line.
+        if (m_player->visible())
+            m_homeOutdatedBehindPlayer = true;
+        else if (!m_shuttingDown)
+            refreshHome();
+    });
+    connect(m_player, &PlayerController::visibleChanged, this, [this] {
+        if (!m_player->visible() && std::exchange(m_homeOutdatedBehindPlayer, false))
+            m_homeOutdated.start(0);
+    });
     m_group = new GroupPlaybackController(provider, player, m_playQueue, this);
     connect(
         m_group, &GroupPlaybackController::membershipNotice, this, [this](const QString& text) { showToast(text); });
@@ -502,6 +519,12 @@ AppController::AppController(
                     qInfo() << "remote: refused, remote control is off";
             } else if (type == QStringLiteral("userStateStale")) {
                 m_itemState->refreshAccount(accountId);
+                // Several accounts reconnect together, and some do it often:
+                // Home is read once for them all, and not every minute.
+                if (m_homeReadAtMs > 0 && !m_homeOutdated.isActive()) {
+                    const qint64 age = QDateTime::currentMSecsSinceEpoch() - m_homeReadAtMs;
+                    m_homeOutdated.start(int(qBound<qint64>(2000, kStaleAfterAwayMs - age, kStaleAfterAwayMs)));
+                }
                 m_prefetch->expirePages();
                 m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
             } else if (type == QStringLiteral("playbackQueueStatus")
@@ -932,6 +955,13 @@ void AppController::checkForWake(ClockSample now)
         m_awaySinceMs = now.wall;
     emit woke();
     refreshAfterAway();
+    m_homeOutdated.start(0);
+}
+
+bool AppController::homeIsOld() const
+{
+    return m_homeReadAtMs > 0 && !m_librariesLoading
+        && QDateTime::currentMSecsSinceEpoch() - m_homeReadAtMs >= kHomeStaleMs;
 }
 
 void AppController::refreshAfterAway()
@@ -1120,6 +1150,8 @@ void AppController::goHome()
     m_catalog->cancelRequests(BrowseScope);
     if (m_librariesLoading || hasMissingSourceLibraries())
         loadLibraries();
+    else if (homeIsOld())
+        refreshHome();
     else
         m_home->refresh(m_libraries.libraries());
 }
@@ -3299,6 +3331,9 @@ void AppController::loadLibraries(bool retry)
     m_libraryRetry.stop();
     if (!retry) {
         m_libraryRetries = 0;
+        m_homeReadAtMs = QDateTime::currentMSecsSinceEpoch();
+        m_homeOutdated.stop();
+        m_homeOutdatedBehindPlayer = false;
         m_prefetch->stop();
         m_librariesLoading = true;
         m_home->setLibrariesLoading(true);
