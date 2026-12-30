@@ -768,6 +768,41 @@ SPOOL_TEST_MAIN("local-provider")
             if (item.path.endsWith("mp3"))
                 album.openedFrom = item.id;
         require(files() == QStringList { "1 Rain.mp3", "1 rain.ogg", "2 Rain.mp3" }, "or from the one that was chosen");
+        album.openedFrom.clear();
+        require(files() == QStringList { "1 Rain.flac", "1 rain.ogg", "2 Rain.mp3" }, "for that one play");
+        QFile::remove(music.filePath("1 Rain.flac"));
+        writeMedia(music.filePath("3 Rain.mp3"));
+        local.scan();
+        require(
+            files() == QStringList { "1 Rain.mp3", "1 rain.ogg", "2 Rain.mp3", "3 Rain.mp3" }, "the next scan counts");
+    }
+    {
+        QTemporaryDir music;
+        constexpr int songs = 6000;
+        for (int i = 1; i <= songs; ++i)
+            writeMedia(music.filePath(QStringLiteral("%1 Song.mp3").arg(i)));
+        writeMedia(music.filePath("4321 Song.flac"), "the larger file");
+        Spool::LocalProvider local("folder-large", { music.path() }, nullptr, {}, music.filePath("state"));
+        local.scan();
+        const auto small = QCoro::waitFor(local.searchItems("4321 Song"));
+        auto album = Spool::BrowseDescriptor::folderChildren(small.at(0).albumId);
+        for (const auto& item : small)
+            if (item.path.endsWith("mp3"))
+                album.openedFrom = item.id;
+        QElapsedTimer timer;
+        timer.start();
+        std::optional<QString> cursor;
+        std::vector<Spool::MovieItem> all;
+        do {
+            const auto page
+                = QCoro::waitFor(local.fetchBrowsePage(album, int(all.size()), 100, {}, std::exchange(cursor, {})));
+            all.insert(all.end(), page.items.begin(), page.items.end());
+            cursor = page.nextCursor;
+        } while (cursor);
+        std::cout << "a folder of " << songs << " songs read in pages: " << timer.elapsed() << " ms\n";
+        require(all.size() == songs && all[4320].id == album.openedFrom && all[4319].title == "4320 Song"
+                && all[4321].title == "4322 Song",
+            "a large folder keeps its order and the chosen file over all pages");
     }
     downloadedOrder();
     homeDoesNotWaitForFolders();
