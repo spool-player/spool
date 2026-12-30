@@ -490,9 +490,10 @@ fi
 
 # The bundle carries the glibc it was built with. A host glibc at least as new
 # runs everything instead, so host GPU drivers get the glibc they were built
-# for. NixOS's /lib64 loader is only real with nix-ld.
+# for. NixOS's /lib64 loader is only real with nix-ld. In a Nix shell on
+# another system the getconf on PATH would speak of Nix's glibc.
 bundled_glibc=@GLIBC_VERSION@
-host_glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null)"
+host_glibc="$(PATH=/usr/bin:/bin:/run/current-system/sw/bin getconf GNU_LIBC_VERSION 2>/dev/null)"
 host_glibc="${host_glibc#glibc }"
 if [[ -n "$host_glibc" && -x /lib64/ld-linux-x86-64.so.2 && ( ! -e /etc/NIXOS || -n "${NIX_LD:-}" ) \
   && "$(printf '%s\n' "$bundled_glibc" "$host_glibc" | sort -V | head -n1)" == "$bundled_glibc" ]]; then
