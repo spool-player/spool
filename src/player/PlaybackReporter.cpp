@@ -244,8 +244,11 @@ QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr re
             co_await giveWay(report, place);
             co_return std::nullopt;
         }
-        if (!report->waiting.isEmpty())
+        // As during its backoff, a retry ends when something newer waits.
+        if (attempt > 1 && !report->waiting.isEmpty()) {
+            finishStop(report);
             co_return std::nullopt;
+        }
     }
     co_return co_await m_api->reportPlaybackStopped(
         report->session, report->stopPositionTicks, report->stopFailed, report->stopPlaybackRate);
@@ -263,6 +266,8 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
     Async::runScoped(
         this, tryStop(report, attempt),
         [this, report](const std::optional<PlaybackReply>& reply) {
+            if (report->stopFinished)
+                return;
             if (!reply) {
                 // No follow-up watched write may undo the other play either.
                 report->stopFailed = true;

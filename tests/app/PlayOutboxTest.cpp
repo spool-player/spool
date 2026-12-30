@@ -2543,6 +2543,40 @@ void pausedAsTheAccountLeaves(bool removed)
     require(!reads, "without a question");
 }
 
+// Something newer waits while a stop after a pause looks at its source.
+void newerDuringTheStop()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForStartup();
+    auto *reporter = run.player->reporter();
+    const auto film = openFilm(run, server);
+    for (const bool restart : { false, true }) {
+        server.items["film"] = {};
+        server.writes.clear();
+        reporter->start(film, 1, 100, false);
+        reporter->reportProgress(52 * kSecond, true, 1, 100, false, "pause");
+        waitUntil([&] { return server.items["film"].position == 52 * kSecond; }, "the pause arrives");
+        waitUntil([&] { return !run.hub->inFlightRequests(); }, "and is answered");
+        const auto starts = server.dates["start:film"].size();
+        if (restart) {
+            stopWatched(run, server);
+            reporter->start(film, 1, 100, false);
+        } else {
+            reporter->stop(52 * kSecond, false);
+            run.app->itemState()->setPlayed(film.itemId, true);
+        }
+        waitUntil([&] { return !reporter->holdsStop(film.itemId) && !run.app->itemState()->writesPending(); },
+            "the stop and the mark settle");
+        require(server.writes == kStoppedAndMarked, "the session is closed before the mark");
+        if (restart)
+            waitUntil([&] { return server.dates["start:film"].size() == starts + 1; }, "the film starts again");
+        reporter->stop(0, true);
+        waitUntil([&] { return !reporter->holdsStop(film.itemId); }, "the film is closed");
+    }
+}
+
 // Its add-on is gone, but the source still keeps the place.
 void leftOutOfTheAnswer()
 {
@@ -2582,6 +2616,7 @@ void playOutboxShutdown(QGuiApplication& application)
     rewatchedThroughARefusal();
     pausedAsTheAccountLeaves(false);
     pausedAsTheAccountLeaves(true);
+    newerDuringTheStop();
     leftOutOfTheAnswer();
     quitting(application);
     endedInBackground(application);

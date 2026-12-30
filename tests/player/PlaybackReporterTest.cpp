@@ -139,6 +139,48 @@ PlaybackSession film()
     return result;
 }
 
+// The same film starts again behind a stop that fails.
+void restartBehindAFailingStop(bool retry)
+{
+    ReportingSource source;
+    PlaybackReporter reporter(&source);
+    std::vector<std::shared_ptr<QPromise<void>>> reads;
+    reporter.setCheckPlace([&](PastPlay play, bool) -> QCoro::Task<PlaybackPlace> {
+        const auto read = std::make_shared<QPromise<void>>();
+        read->start();
+        reads.push_back(read);
+        co_await read->future();
+        co_return PlaybackPlace { play.known, true };
+    });
+    int marks = 0;
+    QObject::connect(&reporter, &PlaybackReporter::watchedPersistenceRequested, [&] { ++marks; });
+    reporter.start(film(), 1, 100, false);
+    const auto place = film().runtimeTicks * 9 / 10;
+    if (!retry) {
+        reporter.reportProgress(place, true, 1, 100, false, QStringLiteral("pause"));
+        reads.at(0)->finish();
+        waitUntil([&] { return source.calls.size() == 2; }, "the pause arrives");
+    }
+    source.holdStop = true;
+    reporter.stop(place, false, 1, true);
+    if (retry) {
+        source.release(1, true);
+        waitUntil([&] { return reads.size() == 1; }, "the retry looks at the source");
+    }
+    const auto before = source.calls.size();
+    reporter.start(film(), 1, 100, false);
+    require(source.calls.size() == before, "the start waits for the stop");
+    reads.back()->finish();
+    waitUntil([&] { return source.calls.size() > before; }, "the source has answered");
+    if (!retry) {
+        require(source.calls.back()->kind == ReportingSource::Stop, "the first stop is still sent");
+        source.release(before, true);
+    }
+    require(source.calls.size() == before + (retry ? 1 : 2) && source.calls.back()->kind == ReportingSource::Start,
+        "the start does not wait for another attempt");
+    require(marks == 1, "the film stays watched");
+}
+
 void stopWithoutAStart()
 {
     ReportingSource source;
@@ -743,6 +785,8 @@ SPOOL_TEST_MAIN("playback-reporter")
 {
     QCoreApplication app(argc, argv);
     stopWithoutAStart();
+    restartBehindAFailingStop(false);
+    restartBehindAFailingStop(true);
     cadenceAndImmediateUpdates();
     startBarrierAndCoalescing();
     for (bool start : { false, true })
