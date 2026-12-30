@@ -404,9 +404,9 @@ signals:
     void sourceStopped(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
+    void downloadSupportReady(const QString& itemId);
     // An account answered again or stopped answering: which copies can play
     // may have changed.
-    void downloadSupportReady(const QString& itemId);
     void sourceRanksChanged();
     // Every account a saved Home may still name.
     void homeOwnersChanged(const QSet<QString>& owners);
@@ -434,7 +434,9 @@ private:
             QString revision;
         };
         // An original can be refused even by a source that offers video downloads.
-        QHash<QString, std::optional<bool>> downloadSupport;
+        enum class Offer { Checking, Available, Refused, Retry };
+        QHash<QString, Offer> downloadSupport;
+        quint64 downloadRevision = 0;
         QHash<QString, RemotePreview> remotePreviews; // by raw target ID
         QHash<QString, RemotePreview> playbackPreviews; // by scoped resource token
     };

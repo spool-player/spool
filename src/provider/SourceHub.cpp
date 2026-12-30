@@ -681,6 +681,27 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent, std::function<
     connect(registry, &ProviderRegistry::modulesChanged, this, &SourceHub::homeProvidersChanged);
     connect(this, &SourceHub::browseSourcesChanged, this, &SourceHub::homeProvidersChanged);
     updateHomeAccounts();
+    connect(this, &SourceHub::capabilitySupportChanged, this, [this](const QString& account) {
+        auto entry = m_entries.find(prefixOf(account));
+        if (entry != m_entries.end()) {
+            entry->downloadSupport.clear();
+            ++entry->downloadRevision;
+        }
+    });
+    connect(this, &SourceHub::accountChanged, this, [this](const AccountTransition& change) {
+        if (change.from == AccountPhase::NeedsSignIn || change.to == AccountPhase::NeedsSignIn)
+            emit capabilitySupportChanged(change.accountId);
+    });
+    const auto retrySongs = [this](const QString& account) {
+        const auto entry = m_entries.constFind(prefixOf(account));
+        if (entry == m_entries.cend())
+            return;
+        const auto songs = entry->downloadSupport.keys(Entry::Offer::Retry);
+        for (const auto& id : songs)
+            emit downloadSupportReady(id);
+    };
+    connect(this, &SourceHub::sourceAvailable, this, retrySongs);
+    connect(this, &SourceHub::catalogueRead, this, retrySongs);
     const auto supportChanged = [this](const QString& account) {
         if (account == m_itemActionsAccount)
             cancelItemActions();
@@ -781,20 +802,30 @@ QVariantList SourceHub::downloadOptions(const QString& itemId, const QString& ki
         return {};
     if (kind == QStringLiteral("Audio") || kind == QStringLiteral("AudioBook")) {
         // Ask only for an original. Never start a conversion or open a picker to build a menu.
-        auto& support = m_entries[prefixOf(provider->id())].downloadSupport;
-        if (!support.contains(itemId)) {
-            if (support.size() >= 128)
+        using Offer = Entry::Offer;
+        auto& entry = m_entries[prefixOf(provider->id())];
+        auto& support = entry.downloadSupport;
+        if (support.value(itemId, Offer::Retry) == Offer::Retry) {
+            if (support.size() >= 128) {
                 support.clear();
-            support.insert(itemId, std::nullopt);
+                ++entry.downloadRevision;
+            }
+            support.insert(itemId, Offer::Checking);
             DownloadRequest request;
             request.itemId = itemId;
             request.ask = [] { return false; };
-            const auto ready = [this, itemId, source = QPointer(owner(itemId))](bool offered) {
-                if (!source || owner(itemId) != source)
-                    return;
-                m_entries[prefixOf(source->id())].downloadSupport.insert(itemId, offered);
-                emit downloadSupportReady(itemId);
-            };
+            const auto ready
+                = [this, itemId, source = QPointer(owner(itemId)), revision = entry.downloadRevision](Offer offer) {
+                      if (!source || owner(itemId) != source)
+                          return;
+                      auto& current = m_entries[prefixOf(source->id())];
+                      if (revision != current.downloadRevision)
+                          return;
+                      current.downloadSupport.insert(itemId, offer);
+                      // Do not wake a binding just to have it repeat a failed request.
+                      if (offer != Offer::Retry)
+                          emit downloadSupportReady(itemId);
+                  };
             Async::runScoped(
                 this, negotiateDownload(request, QStringLiteral("download-support")),
                 [this, ready](const DownloadPlan& plan) {
@@ -802,16 +833,25 @@ QVariantList SourceHub::downloadOptions(const QString& itemId, const QString& ki
                         Async::runScoped(
                             this, releaseDownload(plan.cleanup), [] { }, [](const std::exception_ptr&) { },
                             "download support cleanup");
-                    ready(!plan.url.isEmpty());
+                    ready(plan.url.isEmpty() ? Offer::Retry : Offer::Available);
                 },
                 [ready](const std::exception_ptr& error) {
                     // A choice of editions is itself an offer.
-                    ready(exceptionMessage(error) == QStringLiteral("download_cancelled"));
+                    const QString code = exceptionMessage(error);
+                    if (code == QStringLiteral("download_cancelled"))
+                        ready(Offer::Available);
+                    else if (code == QStringLiteral("download_unavailable")
+                        || code == QStringLiteral("download_forbidden")
+                        || code == QStringLiteral("download_permission_denied")
+                        || code == QStringLiteral("download_not_permitted"))
+                        ready(Offer::Refused);
+                    else
+                        ready(Offer::Retry);
                 },
                 "download support");
             return {};
         }
-        if (!support.value(itemId).value_or(false))
+        if (support.value(itemId) != Offer::Available)
             return {};
     }
     QVariantList options { QVariantMap {
@@ -945,6 +985,7 @@ void SourceHub::addSource(Provider *provider)
     if (restored.measuredBitrate > 200'000'000 || m_registry->speedTestRecent(accountId))
         restored.speedState = Entry::SpeedState::Complete;
     connect(provider, &Provider::capabilitiesChanged, this, [this, accountId, provider] {
+        emit capabilitySupportChanged(accountId);
         if (!provider->capabilities().testFlag(Provider::SpeedTest)) {
             if (m_speedTestAccount == accountId)
                 cancelSpeedTest();

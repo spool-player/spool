@@ -724,6 +724,7 @@ SPOOL_TEST_MAIN("download-manager")
     package.files["logic/provider.mjs"] = R"JS(
 export function createSource(config, sourceHost) {
     let seriesAttempts = 0;
+    const probed = new Set();
     return {
         describe: function() {
             if (config.offline) throw new Error('network_error');
@@ -787,6 +788,10 @@ export function createSource(config, sourceHost) {
             return {url:config.origin + '/private-link', signedIn:args.itemId !== 'public'};
         },
         download: function(args, host) {
+            if (args.itemId.startsWith("probe-") && !probed.has(args.itemId)) {
+                probed.add(args.itemId);
+                throw new Error(args.itemId.slice(6));
+            }
             if (args.itemId === 'wrong-format')
                 return {url:config.origin + '/original.mp4',container:'mkv',headers:{Authorization:'Download account-secret'}};
             if (args.itemId === 'queue-wrong-format')
@@ -903,6 +908,22 @@ export function createSource(config, sourceHost) {
         require(!hub.downloadOptions(song, "Audio").isEmpty() && hub.downloadOptions(refused, "Audio").isEmpty()
                 && !hub.downloadOptions(choice, "Audio").isEmpty(),
             "only the source decides which songs it offers");
+        for (const auto error : { "network_error", "timeout", "sign_in_required", "http_503" }) {
+            const auto id = hub.scoped(account, "probe-" + QString::fromLatin1(error));
+            require(hub.downloadOptions(id, "Audio").isEmpty(), "the first answer is pending");
+            // A lookup when the menu opens again can ask the source again.
+            waitUntil([&] { return !hub.downloadOptions(id, "Audio").isEmpty(); },
+                "a transient failure cannot hide a song for the rest of the session");
+        }
+        const auto changed = hub.scoped(account, "probe-download_unavailable");
+        hub.downloadOptions(changed, "Audio");
+        waitUntil([&] { return answered.contains(changed); }, "the source refuses a song");
+        require(hub.downloadOptions(changed, "Audio").isEmpty(), "a refusal stays until support changes");
+        emit registry.capabilitiesChanged(account);
+        waitUntil(
+            [&] { return !hub.downloadOptions(changed, "Audio").isEmpty(); }, "a capability change forgets refusals");
+        emit registry.accountChanged({ account, AccountPhase::Running, AccountPhase::NeedsSignIn });
+        require(hub.downloadOptions(song, "Audio").isEmpty(), "sign-in changes forget earlier answers");
     }
 #ifdef Q_OS_TVOS
     {
