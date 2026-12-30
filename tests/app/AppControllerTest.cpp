@@ -997,7 +997,8 @@ void backShowsTheListingLeft()
     const auto shows = [&](const QString& kind, const QString& title) {
         return f.app->browse()->viewKind() == kind && f.app->browse()->title() == title;
     };
-    f.app->openNamedCollection(QStringLiteral("genre"), QStringLiteral("Drama"), QStringLiteral("movies"));
+    f.app->openNamedCollection(
+        QStringLiteral("genre"), QStringLiteral("Drama"), QStringLiteral("movies"), f.scoped(QStringLiteral("m2")));
     const QVariantMap genre = f.app->browsePlace();
     openPlaylist(f);
     const QVariantMap list = f.app->browsePlace();
@@ -1014,6 +1015,44 @@ void backShowsTheListingLeft()
         "a playlist returns as an editable list");
     require(!f.app->returnToBrowse({}) && shows(QStringLiteral("playlist"), QStringLiteral("Road trip")),
         "a route with no recorded place changes nothing");
+}
+
+// A genre has no ID to say whose it is. It stays with the server of the title
+// it was opened from, whatever is opened from another one meanwhile.
+void aGenreStaysWithItsAccount()
+{
+    Fixture f(Fixture::Install::Shared, true, true);
+    const auto sources = f.hub->sources();
+    const auto other = std::ranges::find_if(sources, [&](Provider *source) { return source->id() != f.account; });
+    const auto openOther = [&] {
+        const auto id = f.hub->scoped((*other)->id(), QStringLiteral("film"));
+        f.app->content()->loadItemDetail(id);
+        waitUntil([&] { return f.app->content()->detailItem().id == id && !f.app->content()->detailItemBusy(); },
+            "a title of the other server opens");
+    };
+    auto *browse = f.app->browse();
+    const auto settled = [&] { return !browse->loadingMore() && browse->rowCount() > 0; };
+    const auto ours = [&] {
+        const auto& rows = browse->items()->movies();
+        return rows.size() == 20
+            && std::ranges::all_of(rows, [&](const MovieItem& row) { return f.hub->accountOf(row.id) == f.account; });
+    };
+    f.app->openNamedCollection("genre", "Drama", "movies", f.scoped("m2"));
+    waitUntil(settled, "the genre shows");
+    const QVariantMap genre = f.app->browsePlace();
+    openOther();
+    int fewest = browse->rowCount();
+    QObject::connect(browse->items(), &MovieGridModel::countChanged, f.app.get(),
+        [&] { fewest = std::min(fewest, browse->rowCount()); });
+    const auto before = f.browses();
+    emit f.hub->contentChanged({});
+    waitUntil([&] { return f.browses() > before && settled(); }, "the genre is refreshed from its own server");
+    require(ours() && fewest == 20, "a refresh keeps the genre's rows, without emptying it first");
+    openPlaylist(f);
+    openOther();
+    require(f.app->returnToBrowse(genre), "Back returns to the genre");
+    waitUntil(settled, "the genre shows again");
+    require(ours(), "with the titles of its own server");
 }
 
 void movieDetailsPrepareOnlyKnownUnmeteredMedia()
@@ -1188,9 +1227,8 @@ void refreshOfflineKeepsTheListing()
 {
     Fixture f;
     f.openLibrary();
-    f.app->content()->loadItemDetail(f.scoped(QStringLiteral("m2")));
-    waitUntil([&] { return !f.app->content()->detailItem().title.isEmpty(); }, "the film with the genre opens");
-    f.app->openNamedCollection(QStringLiteral("genre"), QStringLiteral("Drama"), QStringLiteral("movies"));
+    f.app->openNamedCollection(
+        QStringLiteral("genre"), QStringLiteral("Drama"), QStringLiteral("movies"), f.scoped(QStringLiteral("m2")));
     waitUntil([&] { return !f.app->browse()->loadingMore() && f.app->browse()->rowCount() > 0; }, "the listing shows");
     const int rows = f.app->browse()->rowCount();
     f.position(0, true);
@@ -1783,7 +1821,7 @@ void olderAnswersGetWhatWasAnnounced()
             [&] { return home->loading(); }, [&] { return firstRow(home->latestLibraryRows()); } },
         { "a grid", "browse", "m3",
             [&, visit = 0]() mutable {
-                f.app->openNamedCollection("genre", QStringLiteral("Drama %1").arg(++visit), "movies");
+                f.app->openNamedCollection("genre", QStringLiteral("Drama %1").arg(++visit), "movies", f.scoped("m2"));
             },
             [&] { return browse->loadingMore(); }, [&] { return inList(browse->items(), 3); } },
         { "search", "search", "m4", [&] { search->search("Movie 4"); }, [&] { return search->busy(); },
@@ -3773,6 +3811,7 @@ void appBrowseAndQueue(QGuiApplication&)
     itemChangesRefreshOnlyTheGridOnScreen();
     editedPlaylistRefreshesInPlace();
     backShowsTheListingLeft();
+    aGenreStaysWithItsAccount();
     movieDetailsPrepareOnlyKnownUnmeteredMedia();
     removedAccountGetsNoEarlyConnection();
     movieDetailsPrepareOnlyForThisScreen();

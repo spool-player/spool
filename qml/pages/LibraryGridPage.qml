@@ -91,9 +91,9 @@ FocusScope {
     readonly property bool longList: grid.contentHeight > grid.height * 2.5
     // The scroll bar doubles as a letter index for a long name-sorted list
     // whose length is known (every row held, or a sparse listing of them all).
-    readonly property bool letterIndex: Boolean(Browse.alphabetical && (Browse.sparse || !Browse.hasMore)) && longList
-
-    readonly property var alphabetLetters: letterIndex && Browse.alphabetRevision >= 0 ? Browse.alphabet : []
+    readonly property var alphabetLetters: Browse.alphabetical && (Browse.sparse || !Browse.hasMore) && longList
+                                           && Browse.alphabetRevision >= 0 ? Browse.alphabet : []
+    readonly property bool letterIndex: alphabetLetters.length > 1
     // Moving faster than a few screens a second, by fling, wheel or scroll
     // bar: nothing passing is seen long enough to be worth a request the
     // server would only finish after the view has moved on.
@@ -102,7 +102,9 @@ FocusScope {
     property real lastScrollY: 0
     // Remote focus has moved off the grid onto the letter bar.
     property bool barActive: false
-    property int barIndex: -1
+    property string barLabel: ""
+    // Its place in the bar moves as letters are learnt from the rows loaded.
+    readonly property int barIndex: alphabetLetters.findIndex(letter => letter.label === barLabel)
     readonly property int viewLetterIndex: {
         const label = currentAlphabetLabel
         return alphabetLetters.findIndex(letter => letter.label === label)
@@ -842,8 +844,10 @@ FocusScope {
     function jumpToLetter(index) {
         if (index < 0 || index >= alphabetLetters.length)
             return
-        barIndex = index
-        jumpToRow(alphabetLetters[index].row)
+        const letter = alphabetLetters[index]
+        barLabel = letter.label
+        if (!Browse.seekLetter(letter.label))
+            jumpToRow(letter.row)
         letterBar.reveal()
     }
 
@@ -867,7 +871,7 @@ FocusScope {
     function enterLetterBar() {
         if (!letterIndex)
             return false
-        barIndex = Math.max(0, viewLetterIndex)
+        barLabel = alphabetLetters[Math.max(0, viewLetterIndex)].label
         barActive = true
         return true
     }
@@ -1122,6 +1126,9 @@ FocusScope {
             }
             return InputKeys.isDirection(key)
         }
+        // Whoever moves on from the guess is not taken back to it.
+        if (phase === "press" && InputKeys.isDirection(key) && Browse.seeking)
+            Browse.cancelSeek()
         if (phase === "press" && grid.activeFocus && (key === Qt.Key_PageUp || key === Qt.Key_PageDown))
             return stepLetter(key === Qt.Key_PageUp ? -1 : 1)
         // Right from the last column steps onto the letter bar.
@@ -1206,6 +1213,8 @@ FocusScope {
         if (controller)
             pendingScrollController = controller
         stopAwaitingRow()
+        if (Browse.seeking)
+            Browse.cancelSeek()
         pointerNavigationPending = true
         navigationFocusVisible = false
     }

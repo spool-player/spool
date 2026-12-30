@@ -159,6 +159,18 @@ TestCase {
         tryVerify(() => !browse.seeking, 5000)
         const seekMs = Date.now() - seekStart
 
+        // The remote's letter bar: each step ends on that letter's first title.
+        verify(page.enterLetterBar())
+        for (let step = 0; step < 3; ++step) {
+            page.routeKey(Qt.Key_Down, "press", false)
+            const letter = page.barLabel
+            tryVerify(() => !browse.seeking && ArtworkFixture.sparseRowLoaded(grid.currentIndex), 5000)
+            compare(browse.labelAt(grid.currentIndex), letter)
+            verify(grid.currentIndex === 0 || browse.labelAt(grid.currentIndex - 1) !== letter)
+            compare(page.alphabetLetters[page.barIndex].label, letter, "the bar stays on its letter")
+        }
+        page.leaveLetterBar()
+
         console.info("LIBRARY_PROFILE " + JSON.stringify({
                                                              "rows": rows,
                                                              "serverLatencyMs": latencyMs,

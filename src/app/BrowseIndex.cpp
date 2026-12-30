@@ -76,8 +76,8 @@ void BrowseIndex::reset(int count, bool descending)
     m_descending = descending;
     m_exactLabels.clear();
     m_exactCounts.clear();
-    m_firstSeen.assign(kLetters, -1);
-    m_lastSeen.assign(kLetters, -1);
+    m_latin.assign(kLetters, {});
+    m_others.clear();
     m_dirty = true;
 }
 
@@ -102,17 +102,18 @@ void BrowseIndex::setExact(const std::vector<BrowseIndexEntry>& entries)
 
 void BrowseIndex::observe(int row, const QString& sortName)
 {
-    if (row < 0 || row >= m_count || m_firstSeen.empty())
+    if (row < 0 || row >= m_count || m_latin.empty())
         return;
-    const int index = estimateIndex(labelFor(sortName));
-    if (index < 0)
+    const QString label = labelFor(sortName);
+    const int index = estimateIndex(label);
+    // Whether "É" or "Ø" is filed among A to Z or after them is the server's choice.
+    if (index != 0 && label.at(0).script() == QChar::Script_Latin && sortName.trimmed().at(0).unicode() >= 0x80)
         return;
-    int& first = m_firstSeen[static_cast<size_t>(index)];
-    int& last = m_lastSeen[static_cast<size_t>(index)];
-    if (first >= 0 && first <= row && last >= row)
+    Seen& seen = index < 0 ? m_others[label] : m_latin[static_cast<size_t>(index)];
+    if (seen.first >= 0 && seen.first <= row && seen.last >= row)
         return;
-    first = first < 0 ? row : std::min(first, row);
-    last = std::max(last, row);
+    seen.first = seen.first < 0 ? row : std::min(seen.first, row);
+    seen.last = std::max(seen.last, row);
     if (!exact())
         m_dirty = true;
 }
@@ -150,20 +151,72 @@ void BrowseIndex::rebuild() const
         return;
     }
 
-    // Estimate: everything in listing order.
+    m_latinFirst = m_count;
+    m_latinLast = -1;
+    for (int index = 1; index < kLetters; ++index) {
+        const Seen& seen = m_latin[static_cast<size_t>(index)];
+        if (seen.first < 0)
+            continue;
+        m_latinFirst = std::min(m_latinFirst, seen.first);
+        m_latinLast = std::max(m_latinLast, seen.last);
+    }
+    const bool latin = m_latinLast >= 0;
+    // Latin titles end where another script is seen. One seen among them is
+    // no letter of its own.
+    int before = -1;
+    int after = m_count;
+    int othersFirst = m_count;
+    int othersLast = -1;
+    for (const auto& [label, seen] : m_others) {
+        othersFirst = std::min(othersFirst, seen.first);
+        othersLast = std::max(othersLast, seen.last);
+        for (const int row : { seen.first, seen.last }) {
+            if (row < m_latinFirst)
+                before = std::max(before, row);
+            else if (row > m_latinLast)
+                after = std::min(after, row);
+        }
+        // Titles in Han characters begin with too many of them for an index.
+        if (label.at(0).script() != QChar::Script_Han
+            && (!latin || seen.first < m_latinFirst || seen.first > m_latinLast))
+            m_letters.push_back({ label, seen.first, false });
+    }
+    const Seen& symbols = m_latin.front();
+    if (latin)
+        estimateLatin(before + 1, after);
+    else if (!m_letters.empty() && symbols.first >= 0
+        && (m_descending ? symbols.first > othersLast : symbols.last < othersFirst))
+        m_letters.push_back({ estimateLabel(0), m_descending ? symbols.first : 0, false });
+    std::stable_sort(m_letters.begin(), m_letters.end(),
+        [](const Letter& left, const Letter& right) { return left.row < right.row; });
+}
+
+void BrowseIndex::estimateLatin(int begin, int end) const
+{
+    // Everything in listing order.
     std::array<double, kLetters> weight {};
     std::array<int, kLetters> first {};
     std::array<int, kLetters> last {};
     for (int position = 0; position < kLetters; ++position) {
         const int ascending = m_descending ? kLetters - 1 - position : position;
+        const Seen& seen = m_latin[static_cast<size_t>(ascending)];
         weight[position] = kPrior[ascending];
-        first[position] = m_firstSeen[static_cast<size_t>(ascending)];
-        last[position] = m_lastSeen[static_cast<size_t>(ascending)];
+        first[position] = seen.first;
+        last[position] = seen.last;
     }
-    int previous = 0;
+    // Digits and signs come before the letters. One a server files among or
+    // after them pins nothing.
+    const int symbols = m_descending ? kLetters - 1 : 0;
+    for (int position = 0; position < kLetters; ++position) {
+        if (position == symbols || first[position] < 0)
+            continue;
+        if (m_descending ? first[symbols] < last[position] : last[symbols] > first[position])
+            first[symbols] = last[symbols] = -1;
+    }
+    int previous = begin;
     for (int k = 0; k < kLetters; ++k) {
         // The nearest pinned rows either side of where letter k begins.
-        int lo = -1;
+        int lo = begin - 1;
         int a = -1;
         for (int j = 0; j < k; ++j) {
             if (last[j] > lo) {
@@ -171,7 +224,7 @@ void BrowseIndex::rebuild() const
                 a = j;
             }
         }
-        int hi = m_count;
+        int hi = end;
         int b = kLetters;
         for (int j = k; j < kLetters; ++j) {
             if (first[j] >= 0 && first[j] < hi) {
@@ -196,7 +249,7 @@ void BrowseIndex::rebuild() const
             const double share = total > 0 ? before / total : 0.0;
             row = lo + 1 + static_cast<int>(std::lround(share * (hi - lo - 1)));
         }
-        row = std::clamp(std::max(row, previous), 0, m_count);
+        row = std::clamp(std::max(row, previous), begin, end);
         previous = row;
         m_letters.push_back(
             { estimateLabel(m_descending ? kLetters - 1 - k : k), std::min(row, m_count - 1), exactRow });
@@ -217,12 +270,42 @@ QString BrowseIndex::labelAt(int row) const
 {
     const auto& all = letters();
     if (all.empty())
-        return QStringLiteral("#");
+        return m_count > 0 ? QString() : QStringLiteral("#");
     // The last letter starting at or before the row: of several letters
     // starting on one row, all but the last are empty.
     const auto after = std::upper_bound(
         all.begin(), all.end(), row, [](int value, const Letter& letter) { return value < letter.row; });
-    return after == all.begin() ? all.front().label : std::prev(after)->label;
+    const QString label = after == all.begin() ? all.front().label : std::prev(after)->label;
+    if (exact() || m_others.empty())
+        return label;
+    // Between two rows seen of another script lie letters not seen yet.
+    const Seen *previous = nullptr;
+    const Seen *next = nullptr;
+    const auto look = [&](const Seen& seen) {
+        if (seen.first >= 0 && seen.first <= row && (!previous || seen.first > previous->first))
+            previous = &seen;
+        if (seen.last >= row && (!next || seen.last < next->last))
+            next = &seen;
+    };
+    for (const Seen& seen : m_latin)
+        look(seen);
+    for (const auto& [other, seen] : m_others) {
+        if (seen.first < m_latinFirst || seen.first > m_latinLast)
+            look(seen);
+    }
+    const auto isLatin = [this](const Seen *seen) {
+        return !seen || (m_latinLast >= 0 && seen >= m_latin.data() && seen < m_latin.data() + m_latin.size());
+    };
+    return previous == next || (isLatin(previous) && isLatin(next)) ? label : QString();
+}
+
+bool BrowseIndex::sameAlphabet(const QString& left, const QString& right)
+{
+    const auto alphabet = [](const QString& label) {
+        const int index = estimateIndex(label);
+        return index > 0 ? -1 : index == 0 ? -2 : static_cast<int>(label.at(0).script());
+    };
+    return alphabet(left) == alphabet(right);
 }
 
 int BrowseIndex::rowForLabel(const QString& label) const

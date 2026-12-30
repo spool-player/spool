@@ -1709,7 +1709,7 @@ FocusScope {
         if (!name)
             return
         App.openNamedCollection(kind, name, typeText === "MusicAlbum" || typeText === "MusicArtist" || typeText
-                                === "Audio" ? "music" : "")
+                                === "Audio" ? "music" : "", String(item.movieId || ""))
         if (shell)
             shell.pushRoute("libraryGrid")
     }
@@ -1912,13 +1912,18 @@ FocusScope {
         return season > 0 ? qsTr("Season %1").arg(season) : qsTr("Season")
     }
 
+    function countedTitle(title) {
+        const total = Content.detailContextTotal || 0
+        return total > 0 ? title + " · " + total : title
+    }
+
     function contextRowTitle() {
         if (typeText === "Series")
             return qsTr("Seasons")
         if (typeText === "BoxSet")
-            return qsTr("Collection")
+            return countedTitle(qsTr("Collection"))
         if (typeText === "MusicAlbum")
-            return qsTr("Tracks")
+            return countedTitle(qsTr("Tracks"))
         if (typeText === "Season")
             return qsTr("Episodes")
         return seasonTitleText !== qsTr("Season") ? qsTr("More from %1").arg(seasonTitleText) : qsTr(
@@ -2786,6 +2791,13 @@ FocusScope {
                         cardGap: root.rowGap
                         allowTrailingSpace: root.compactEpisodicDetail
                         onWidthChanged: Qt.callLater(root.positionContextRow)
+                        readonly property int lastVisibleIndex: Math.ceil((contentX + width) / (cardWidth + cardGap))
+                        function loadNear() {
+                            if (!root.albumDetail && count > 0)
+                                Content.loadDetailRowsNear(lastVisibleIndex)
+                        }
+                        onLastVisibleIndexChanged: loadNear()
+                        onCountChanged: loadNear()
                         enabledRow: !root.albumDetail && root.showContextRow
                         reserveWhenEmpty: !root.albumDetail && root.reserveContextRow
                         loading: !root.albumDetail && root.reserveContextRow
@@ -2845,6 +2857,9 @@ FocusScope {
                                                                                                                  rowStride))
                                                            + windowBuffer * 2 + 2
                         readonly property int poolSize: hasVisibleWindow ? Math.min(count, maxPoolSize) : 0
+
+                        onWindowLastChanged: if (windowLast >= 0)
+                                                 Content.loadDetailRowsNear(windowLast)
 
                         // A new lane or text size moves every row under a fixed scroll position.
                         onRowStrideChanged: keepFocusedRowInView()

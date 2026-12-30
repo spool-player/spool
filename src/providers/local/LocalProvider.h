@@ -138,6 +138,8 @@ private:
         QString poster;
         QString backdrop;
         QString parentId;
+        // The title as search compares it, made while scanning.
+        QString searchText;
     };
     class Playback;
 

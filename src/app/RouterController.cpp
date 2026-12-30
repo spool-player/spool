@@ -41,7 +41,8 @@ namespace {
             QStringLiteral("personRole"), QStringLiteral("personType"), QStringLiteral("title"),
             QStringLiteral("seriesId"), QStringLiteral("seasonId"), QStringLiteral("moduleId"),
             QStringLiteral("rowKey"), QStringLiteral("advanced"), QStringLiteral("set"), QStringLiteral("browseKind"),
-            QStringLiteral("browseId"), QStringLiteral("browseName"), QStringLiteral("browseCollection") };
+            QStringLiteral("browseId"), QStringLiteral("browseName"), QStringLiteral("browseCollection"),
+            QStringLiteral("browseAccount"), QStringLiteral("browseSeed") };
         QVariantMap safe;
         for (auto it = args.cbegin(); it != args.cend(); ++it) {
             if (!keys.contains(it.key()))

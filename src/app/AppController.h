@@ -217,7 +217,8 @@ public:
     // Another page took the screen: the dialog and a Play still on its way
     // belong to the one before.
     Q_INVOKABLE void leavePage();
-    Q_INVOKABLE bool openLibraryById(const QString& libraryId);
+    // `seed` returns to the random order of an earlier visit.
+    Q_INVOKABLE bool openLibraryById(const QString& libraryId, const QString& seed = {});
     Q_INVOKABLE void playFromModel(QObject *model, int index, bool fromStart = false);
     Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId);
     Q_INVOKABLE void playItemId(const QString& itemId, bool fromStart = false);
@@ -303,7 +304,9 @@ public:
     // replaced it; false when nothing had to change.
     Q_INVOKABLE QVariantMap browsePlace() const;
     Q_INVOKABLE bool returnToBrowse(const QVariantMap& place);
-    Q_INVOKABLE void openNamedCollection(const QString& kind, const QString& name, const QString& collectionType = {});
+    // `itemId`: the title it was opened from, whose account it stays with.
+    Q_INVOKABLE void openNamedCollection(
+        const QString& kind, const QString& name, const QString& collectionType, const QString& itemId);
     Q_INVOKABLE void openSearchKind(const QString& query, const QString& kind, const QString& title = {});
     Q_INVOKABLE void onMemoryPressure(const QString& level);
     Q_INVOKABLE void clearError();

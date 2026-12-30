@@ -141,6 +141,7 @@ public:
         return !id.isEmpty() && id == scoped(accountId, rawId(id));
     }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
+    QString accountOf(const BrowseDescriptor& descriptor) const;
     // Whose remembered tracks an episode uses; invalid for anything else.
     SeriesTrackScope seriesTrackScope(const MovieItem& item) const;
     // accountOf(), and the saved account while its source is away. Empty when
@@ -446,6 +447,10 @@ private:
     QVariantList choiceRows(const QStringList& ids) const;
     QCoro::Task<void> runSearch(std::shared_ptr<SearchRun> run, QString searchTerm);
     QCoro::Task<void> searchOne(std::shared_ptr<SearchRun> run, size_t slot, QString searchTerm, SearchTypes types);
+    // The credits of one of `person` on another account, scoped: whoever has
+    // exactly that name in one of `titles` there. Nothing when nobody has.
+    QCoro::Task<PersonCredits> fetchCreditsElsewhere(
+        QString accountId, QString person, std::vector<MovieItem> titles, QString scope);
     Provider *owner(const QString& scopedId) const;
     QVariantList baselineItemActions(const QString& itemId, const QString& itemType) const;
     QCoro::Task<QVariantList> fetchItemActions(
@@ -507,7 +512,6 @@ private:
     bool m_playbackActive = false;
     bool m_metered = false;
     int m_transfers = 0;
-    QString m_lastDetailsAccount;
     QHash<QString, QStringList> m_alternates; // by every member's scoped ID
     QHash<QString, SourceCandidate> m_sourceDetails; // file facts by scoped ID
     QSet<QString> m_sourceDetailsFailed;

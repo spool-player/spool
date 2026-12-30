@@ -23,6 +23,7 @@ TestCase {
     property var personOpens: []
     property var detailOpens: []
     property var collectionOpens: []
+    property string collectionOwner: ""
     property var menus: []
     property var stateWrites: []
 
@@ -87,8 +88,9 @@ TestCase {
         function playEpisodicContainer(seriesId, seasonId) {
             testCase.plays.push(["playEpisodicContainer", seriesId, seasonId])
         }
-        function openNamedCollection(kind, name) {
+        function openNamedCollection(kind, name, collectionType, itemId) {
             testCase.collectionOpens.push([kind, name])
+            testCase.collectionOwner = itemId
         }
     }
 
@@ -124,6 +126,8 @@ TestCase {
         property var detailExtras: extrasModel
         property string episodePlayLabel: ""
         property int detailContextInitialIndex: 0
+        property int detailContextTotal: 0
+        property int nearestRow: -1
         property var personItemRows: []
         property bool personItemsBusy: false
         property var detailInfo: null
@@ -137,6 +141,9 @@ TestCase {
             return itemInfoById[id] || null
         }
         function loadItemDetail() {
+        }
+        function loadDetailRowsNear(index) {
+            nearestRow = Math.max(nearestRow, index)
         }
         function loadDetailRows() {
         }
@@ -653,6 +660,7 @@ TestCase {
         compare(selectedChips(), ["Comedy"])
         page.activate()
         compare(collectionOpens, [["genre", "Comedy"]])
+        compare(collectionOwner, "film", "a genre is opened for the account of its title")
         compare(shellFixture.route, "libraryGrid")
         compare(shellFixture.left.length, 1, "the title stays behind the genre's grid")
 
@@ -1675,6 +1683,53 @@ TestCase {
             }
             page.destroy()
         }
+    }
+
+    // The controller loads the next page as the last rows come into view.
+    function test_longListsTellWhichRowIsShown_data() {
+        return [
+                    {
+                        tag: "collection",
+                        type: "BoxSet",
+                        child: "Movie",
+                        title: "Collection"
+                    },
+                    {
+                        tag: "album",
+                        type: "MusicAlbum",
+                        child: "Audio",
+                        title: "Tracks"
+                    }
+                ]
+    }
+
+    function test_longListsTellWhichRowIsShown(data) {
+        for (let i = 0; i < 60; ++i)
+            seasonsModel.append({
+                                    "movieId": "01234567:detail-track-" + i,
+                                    "itemType": data.child,
+                                    "title": "Title " + (i + 1),
+                                    "year": 2025,
+                                    "playable": true
+                                })
+        content.detailContextTotal = 250
+        content.nearestRow = -1
+        openDetails({
+                        "movieId": "01234567:detail-long",
+                        "itemType": data.type,
+                        "title": "Long List",
+                        "playable": false
+                    }, 1024, 768, 100)
+        compare(page.contextRowTitle(), data.title + " · 250")
+        press(page, Qt.Key_Down)
+        tryVerify(() => page.focusZone === "context" && page.contextRow !== null)
+        tryVerify(() => content.nearestRow >= 0 && content.nearestRow < 30)
+        page.contextRow.currentIndex = 59
+        if (data.type === "MusicAlbum")
+            page.contextRow.positionCurrentTrackRow()
+        tryVerify(() => content.nearestRow >= 59)
+        content.detailContextTotal = 0
+        compare(page.contextRowTitle(), data.title, "no count is shown while it is not known")
     }
 
     function test_technicalStripScrollAndFocusThroughRowsNoBindingLoop() {

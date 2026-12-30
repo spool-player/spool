@@ -130,6 +130,10 @@ public:
     {
         return m_query;
     }
+    // Names the random order of this visit; empty for any other sort.
+    QString seed() const;
+    // `query` as a source is asked for it.
+    QVariantMap listingQuery() const;
     QVariantMap filterOptions() const;
     const QVariantMap& providerFilterOptions() const
     {
@@ -178,6 +182,10 @@ public:
     // loading only the rows it needs to find it. False when this listing
     // cannot seek by name; the page then searches what is loaded.
     Q_INVOKABLE bool seekPrefix(const QString& text);
+    // Moves to where a letter of `alphabet` begins. False when its row there
+    // is already the answer; otherwise that is a first guess, put right from
+    // the rows it brings.
+    Q_INVOKABLE bool seekLetter(const QString& label);
     Q_INVOKABLE void cancelSeek();
     BrowseDescriptor descriptor() const
     {
@@ -214,9 +222,12 @@ public:
     Q_INVOKABLE void prefetchNextPage();
     Q_INVOKABLE QVariantMap mediaInfoFor(int index, const QString& preferredAudioLanguage) const;
 
-    void enterLibrary(const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery = {});
+    // `seed` returns to the random order of an earlier visit.
+    void enterLibrary(const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery = {},
+        const QString& seed = {});
     bool enterItem(const MovieItem& item);
-    void enterNamedCollection(const QString& viewKind, const QString& name, const QString& collectionType = {});
+    void enterNamedCollection(const QString& viewKind, const QString& name, const QString& collectionType = {},
+        const QString& accountId = {});
     void enterSearch(SearchSource *source, const QString& query, const QString& kind, const QString& title);
     SearchController *gridSearch() const
     {
@@ -328,9 +339,11 @@ private:
     QString m_indexRetryKey;
     BrowseIndex m_index;
     // Type-to-seek in progress: the folded prefix and how many guesses so far.
+    QString m_seed;
     QString m_seekKey;
     int m_seekSteps = 0;
     int m_seekWaitingFor = -1;
+    QTimer m_seekTimer;
     int m_alphabetRevision = 0;
 };
 

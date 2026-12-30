@@ -375,6 +375,8 @@ ProviderMediaPage readProviderMediaPage(const QJSValue& value, int maximumItems)
         result.total = integer(total);
     const QJSValue seekable = value.property(QStringLiteral("seekable"));
     result.seekable = boolean(seekable) && result.total.has_value();
+    if (const QJSValue seed = value.property(QStringLiteral("seed")); !absent(seed))
+        result.seed = reader.text(seed, 64);
     result.items.reserve(length);
     for (quint32 i = 0; i < length; ++i)
         result.items.push_back(reader.item(rows.property(i)));

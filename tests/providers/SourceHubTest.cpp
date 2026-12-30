@@ -67,6 +67,61 @@ SPOOL_TEST_MAIN("source-hub")
         require(!fallback(), "one server answering restores the usual Home");
     }
     {
+        // A person's page has what every server knows of them, each title once.
+        SpoolTests::SearchFixture fixture;
+        const auto film = [](const char *id, const char *title, const char *imdb) {
+            return QVariantMap { { "id", id }, { "title", title }, { "type", "Movie" }, { "year", 2020 },
+                { "externalIds", QVariantMap { { "Imdb", imdb } } } };
+        };
+        const auto episode = [](const char *id, const char *show, int number) {
+            return QVariantMap { { "id", id }, { "title", id }, { "type", "Episode" },
+                { "seriesId", QString::fromLatin1(show) + "-id" }, { "seriesName", show }, { "seasonNumber", 1 },
+                { "episodeNumber", number } };
+        };
+        const auto person = [](const char *id, const char *name) {
+            return QVariantList { QVariantMap { { "id", id }, { "name", name }, { "type", "Actor" } } };
+        };
+        const auto study = fixture.add("Viewer", "Study",
+            { { "credits",
+                  QVariantMap { { "ada",
+                      QVariantList { film("shared", "Shared", "tt1"), film("mine", "Mine", "tt2"),
+                          episode("e1", "Rain", 1),
+                          QVariantMap { { "id", "hail" }, { "title", "Hail" }, { "type", "Series" } } } } } },
+                { "people", QVariantMap { { "shared", person("ada", "Ada Lin") } } } });
+        const auto kitchen = fixture.add("Second", "Kitchen",
+            { { "searchItems", QVariantList { film("other", "Shared", "tt9"), film("copy", "Shared", "tt1") } },
+                { "credits",
+                    QVariantMap { { "7",
+                        QVariantList { film("copy", "Shared", "tt1"), film("theirs", "Theirs", "tt3"),
+                            episode("e2", "Rain", 1), episode("e3", "Snow", 1), episode("e4", "Hail", 1) } } } },
+                { "people",
+                    QVariantMap { { "other", person("8", "Ada Lin") }, { "copy", person("7", "Ada Lin") } } } });
+        // The same name in another title, and another name in the same one, are other people.
+        const auto namesake = fixture.add("Third", "Attic",
+            { { "searchItems", QVariantList { film("copy", "Shared", "tt5") } },
+                { "credits", QVariantMap { { "9", QVariantList { film("wrong", "Wrong", "tt6") } } } },
+                { "people", QVariantMap { { "copy", person("9", "Ada Lin") } } } });
+        const auto stranger = fixture.add("Fourth", "Cellar",
+            { { "searchItems", QVariantList { film("copy", "Shared", "tt1") } },
+                { "credits", QVariantMap { { "9", QVariantList { film("wrong", "Wrong", "tt6") } } } },
+                { "people", QVariantMap { { "copy", person("9", "Ada Linn") } } } });
+        const auto credits = QCoro::waitFor(fixture.hub.fetchItemsByPerson(fixture.hub.scoped(study, "ada")));
+        QStringList ids;
+        for (const auto& item : credits.items)
+            ids += item.id;
+        ids.sort();
+        QStringList expected { fixture.hub.scoped(study, "shared"), fixture.hub.scoped(study, "mine"),
+            fixture.hub.scoped(study, "e1"), fixture.hub.scoped(study, "hail"), fixture.hub.scoped(kitchen, "theirs"),
+            fixture.hub.scoped(kitchen, "e3") };
+        expected.sort();
+        require(ids == expected, "the person's titles of both servers, and of nobody else");
+        require(fixture.hub.alternatesOf(fixture.hub.scoped(study, "shared")).size() == 2,
+            "a title on both servers offers both copies");
+        fixture.fail(kitchen, "network_error");
+        require(QCoro::waitFor(fixture.hub.fetchItemsByPerson(fixture.hub.scoped(study, "ada"))).items.size() == 4,
+            "a server that fails takes nothing from the page");
+    }
+    {
         SpoolTests::SearchFixture fixture;
         const auto id = fixture.add("Viewer", "Study");
         fixture.downloads.setDownloadedFiles({ QVariantMap { { "path", "content://test/film" } } });
