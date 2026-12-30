@@ -63,6 +63,14 @@ struct PlaybackSourceSwitchTestAccess {
     {
         player.reportProgressNow(true, false, QStringLiteral("tick"));
     }
+    // The server has the pause, and not only what came before it.
+    static bool pauseTold(const PlayerController& player)
+    {
+        const auto& reporter = player.m_reporter;
+        const auto& report = reporter.m_report;
+        return player.paused() && !player.m_pauseReportPending && report && report->pausedAtMs && report->startReported
+            && !report->newPause && !report->progressInFlight && !reporter.m_progressPending;
+    }
     static void longPause(PlayerController& player)
     {
         player.m_reporter.m_report->checked.invalidate();
@@ -1687,6 +1695,68 @@ void conversionWatchedElsewhere(Fixture& f)
     }
 }
 
+// Another quality or track is a new stream, but no new pause: what was watched
+// elsewhere since stays the newer place, and Play still asks about it.
+void changedWhilePaused(Fixture& f)
+{
+    Conversions server(f.origin);
+    const QVariantMap streams { { "stream", QStringLiteral("http://127.0.0.1:%1/").arg(f.origin.serverPort()) } };
+    const auto reports = [&] {
+        return QCoro::waitFor(f.hub->call(f.first, QStringLiteral("stats"))).value(QStringLiteral("reports")).toList();
+    };
+    qint64 bitrate = 5'000'000;
+    // `early`: Play is pressed before the new stream has opened.
+    for (const bool converted : { true, false }) {
+        for (const bool closed : { true, false }) {
+            for (const bool early : { true, false }) {
+                Converted c(f);
+                const auto usual = converted ? streams : QVariantMap { { "answer", "DirectPlay" } };
+                c.answer(usual);
+                f.app->playItemIdFrom(c.episode, 150'000'000, 1'000'000'000);
+                c.settles("the film plays");
+                f.player->setPaused(true);
+                waitUntil([&] { return Access::pauseTold(*f.player); }, "and is paused");
+                const auto before = reports().size();
+                auto elsewhere = usual;
+                elsewhere.insert("elsewhere",
+                    QVariantMap { { "resumeTicks", "850000000" },
+                        { "datePlayed", QDateTime::currentDateTimeUtc().addSecs(60).toString(Qt::ISODateWithMs) } });
+                c.answer(elsewhere);
+                if (closed) {
+                    Access::pausedTick(*f.player);
+                    waitUntil([&] { return !f.hub->inFlightRequests(); }, "a heartbeat finds the newer play");
+                }
+                c.catchUp();
+                c.hold(true);
+                f.app->selectStreamingQuality(bitrate++, 720);
+                c.asked(1, "another quality is another stream");
+                if (early)
+                    f.player->setPaused(false);
+                c.hold(false);
+                c.settles("which opens");
+                if (!early) {
+                    turn(50);
+                    waitUntil([&] { return !f.hub->inFlightRequests(); }, "and has said all it has to say");
+                    require(f.player->paused(), "still paused");
+                    f.player->setPaused(false);
+                }
+                waitUntil([&] { return !f.player->placeQuestion().isEmpty(); }, "Play asks about the newer place");
+                f.app->stopPlayback();
+                waitUntil([&] { return !f.player->sessionActive() && !f.hub->inFlightRequests(); }, "the film is left");
+                for (const auto& report : reports().mid(before)) {
+                    const auto row = report.toMap();
+                    const bool here = row.value("positionTicks").toLongLong() < 800'000'000;
+                    if (here && row.value("event") != "start" && !row.value("failed").toBool()) {
+                        std::cerr << "converted " << converted << " closed " << closed << " early " << early << ": "
+                                  << row.value("event").toString().toStdString() << "\n";
+                        require(false, "no report undoes the newer place");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // A server ends a conversion when the film goes on elsewhere, and by itself
 // after a long pause. The film goes on in a new one, as the same play.
 void conversionsThatEnded(Fixture& f)
@@ -2104,6 +2174,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
     remoteChoiceBeforeLoading(f);
     conversionsThatEnded(f);
     conversionWatchedElsewhere(f);
+    changedWhilePaused(f);
     Access::remote(*f.app, f.first, { { "command", "volume" }, { "value", 42 } });
     require(f.player->volume() == 42, "the remote sets the player volume");
     const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync(QStringLiteral("playback/volume"))); };

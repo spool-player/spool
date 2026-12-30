@@ -229,8 +229,10 @@ private:
     LookElsewhere m_lookElsewhere;
     // The paused play whose place is not settled.
     ReportPtr m_held;
+    // The paused play whose new stream has yet to begin. The pause goes on.
+    ReportPtr m_replaced;
     bool m_looking = false;
-    bool m_jumps = false;
+    bool m_jumps = false; // and that place has not been reported yet
     quint64 m_looks = 0;
     QTimer m_lookTimer;
     bool m_quitting = false;

@@ -68,6 +68,17 @@ void PlaybackReporter::hold(const PlaybackSession& session)
         .resumeTicks = normalizedResumeTicks(session.startTimeTicks, session.runtimeTicks) };
     m_report->movedToTicks = session.startTimeTicks;
     m_report->id = ++m_nextReportId;
+    if (m_held && (m_jumps || m_held->session.itemId != session.itemId))
+        m_held.reset();
+    if (const auto paused = m_held || m_jumps ? m_held : m_replaced) {
+        // The pause goes on in a new stream, still to be compared from there.
+        m_report->pausedAtMs = paused->pausedAtMs;
+        m_report->takenAtMs = paused->takenAtMs;
+        m_report->movedToTicks = paused->movedToTicks;
+        m_report->movedAtMs = paused->movedAtMs ? paused->movedAtMs : paused->session.report.deviceAtMs;
+        m_report->toldTicks = paused->toldTicks;
+        setKnown(m_report, { paused->known.played, paused->known.resumeTicks, paused->session.datePlayed });
+    }
 }
 
 void PlaybackReporter::start(const PlaybackSession& session, double playbackRate, int volume, bool muted)
@@ -76,16 +87,7 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
         hold(session);
     else
         m_report->session = session;
-    if (m_held && (m_jumps || m_held->session.itemId != session.itemId))
-        m_held.reset();
-    if (m_held) {
-        // The pause goes on in a new stream, still to be compared from there.
-        m_report->pausedAtMs = m_held->pausedAtMs;
-        m_report->takenAtMs = m_held->takenAtMs;
-        m_report->movedToTicks = m_held->movedToTicks;
-        m_report->movedAtMs = m_held->movedAtMs ? m_held->movedAtMs : m_held->session.report.deviceAtMs;
-        setKnown(m_report, { m_held->known.played, m_held->known.resumeTicks, m_held->session.datePlayed });
-    }
+    m_replaced.reset();
     m_report->begun = true;
     m_report->session.report.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     m_startPlaybackRate = playbackRate;
@@ -209,6 +211,10 @@ quint64 PlaybackReporter::stop(
         m_held.reset();
     // Until its stop is settled m_stopTails has it, and then nobody.
     const ReportPtr report = std::exchange(m_report, {});
+    if (transition != QStringLiteral("restart"))
+        m_replaced.reset();
+    else if (report && report->pausedAtMs)
+        m_replaced = report;
     if (!report || !report->active)
         return 0;
 
@@ -612,13 +618,14 @@ std::optional<qint64> PlaybackReporter::placeToAskAbout(qint64 hereTicks, const 
 
 std::optional<qint64> PlaybackReporter::lookElsewhere(qint64 hereTicks)
 {
-    const auto paused = m_report;
-    if (m_held || !paused || !paused->active || !paused->pausedAtMs || paused->newJump || paused->session.live
-        || !m_lookElsewhere || !kAskedAbout.contains(paused->session.itemType))
+    const auto paused = m_replaced ? m_replaced : m_report;
+    if (m_held || !paused || (!paused->active && paused != m_replaced) || !paused->pausedAtMs || paused->newJump
+        || paused->session.live || !m_lookElsewhere || !kAskedAbout.contains(paused->session.itemType))
         return std::nullopt;
     // The pause may still wait for its turn. By now it is not the newest play.
     ++m_looks;
     paused->newPause = m_progressPending = false;
+    paused->checked.invalidate();
     m_progressRetryTimer.stop();
     m_jumps = false;
     if (paused->elsewhere && paused->foundElsewhere.elapsed() <= kRecentMs) {
@@ -694,8 +701,9 @@ void PlaybackReporter::takeBack()
 void PlaybackReporter::sendStart()
 {
     const ReportPtr report = m_report;
-    if (m_held || !report || !report->active || report->startInFlight || report->startReported
-        || !contextCurrent(report))
+    // What gave way is announced again only once the viewer goes on.
+    if (m_held || !report || report->takenAtMs == report->pausedAtMs || !report->active || report->startInFlight
+        || report->startReported || !contextCurrent(report))
         return;
 
     report->startInFlight = true;

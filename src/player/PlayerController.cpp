@@ -2383,7 +2383,7 @@ void PlayerController::playSession(
     m_seekable = false;
     m_seekDispatchReady = false;
     m_buffering = false;
-    m_seeking = m_mpvSeeking = false;
+    m_seeking = m_mpvSeeking = m_seekReportPending = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_initialSubtitleAdds = 0;
