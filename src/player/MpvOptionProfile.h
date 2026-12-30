@@ -112,6 +112,7 @@ public:
     static Levelling levelling(bool enabled, bool audio, bool albumInOrder, const Loudness& levels);
     static void guardReplayGain(mpv_handle *handle);
     static bool onlyVideoInFolder(const QString& path);
+    static bool forcesHls(const PlaybackSession& session);
     static QByteArray loadFileOptions(const PlaybackSession& session);
     static bool needsVideoSurface(const PlaybackSession& session);
     static bool useWebOSSoftwareVideo(const PlaybackSession& session);

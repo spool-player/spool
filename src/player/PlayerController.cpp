@@ -2551,6 +2551,8 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
             return failLoad(tr("mpv could not open the local playlist or files."));
         return sendPlaylistEdit();
     }
+    if (MpvOptionProfile::forcesHls(session) && mpv_hook_add(handle, 0, "on_preloaded", 0) < 0)
+        return failLoad(tr("libmpv rejected the playback settings."));
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
     m_levelling = MpvOptionProfile::levelling(
         m_volumeLevelling, m_mediaKind == QLatin1String("audio"), session.albumInOrder, session.loudness);
@@ -5149,7 +5151,12 @@ void PlayerController::handleMpvEvent(
     switch (event->event_id) {
     case MPV_EVENT_HOOK: {
         const auto *hook = static_cast<mpv_event_hook *>(event->data);
-        if (strcmp(hook->name, "on_loaded") == 0) {
+        if (strcmp(hook->name, "on_preloaded") == 0) {
+            // The film's demuxer is open. Let lavf detect each separate subtitle
+            // or audio file before FILE_LOADED starts adding tracks.
+            mpv_set_property_string(handle, "file-local-options/demuxer-lavf-format", "");
+            mpv_hook_continue(handle, hook->id);
+        } else if (strcmp(hook->name, "on_loaded") == 0) {
             MpvOptionProfile::guardReplayGain(handle);
             mpv_hook_continue(handle, hook->id);
         } else {
