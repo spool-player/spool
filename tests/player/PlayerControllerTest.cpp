@@ -844,6 +844,8 @@ struct PlayerControllerTestAccess {
         using SpoolTests::require;
         using SpoolTests::waitUntil;
         PlayerController player(&window, nullptr, nullptr, {});
+        // A Mac without a sound device never starts the clock of its real output.
+        player.m_audioOutputMode = QStringLiteral("null");
         PlaybackSession session;
         session.itemId = QStringLiteral("landing");
         session.itemType = QStringLiteral("Audio");
