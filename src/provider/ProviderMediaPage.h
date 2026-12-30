@@ -21,6 +21,8 @@ struct ProviderMediaPage {
     bool exhausted = false;
     // The listing accepts any start row (`offset`), and `total` is exact.
     bool seekable = false;
+    // The random order these rows are in, as the request named it.
+    QString seed;
 };
 
 namespace Detail {

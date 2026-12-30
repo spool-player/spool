@@ -238,6 +238,26 @@ public:
         reloadPagedList(false);
         return paged.get();
     }
+    // Another list, whose first page may still be known.
+    Q_INVOKABLE void openPagedList(const QString& id, int rows, bool known)
+    {
+        Spool::MovieItem playlist;
+        playlist.id = id;
+        playlist.title = id;
+        playlist.itemType = QStringLiteral("Playlist");
+        paged->enterItem(playlist);
+        pagedRows = rows;
+        if (known) {
+            paged->resetPaging(QStringLiteral("list"));
+            Spool::PagedMovieItems page;
+            page.items = libraryItems(rows);
+            page.limit = rows;
+            page.exhausted = true;
+            paged->setPage(page, QStringLiteral("list"), false);
+        } else {
+            reloadPagedList(false);
+        }
+    }
     // As AppController opens the listing again, or refreshes it in place.
     Q_INVOKABLE void reloadPagedList(bool inPlace)
     {

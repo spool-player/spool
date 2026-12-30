@@ -258,9 +258,18 @@ QFuture<Place> locate(const QUrl& url, Purpose purpose)
             settle(Place::Unknown);
             return request->future();
         }
-        QTimer::singleShot(remaining, Qt::PreciseTimer, qApp, [proxy, settle] {
-            if (!proxy.isFinished())
-                settle(Place::Unknown);
+        QTimer::singleShot(remaining, Qt::PreciseTimer, qApp, [url, answer = route.answer, settle] {
+            if (answer->future().isFinished())
+                return;
+            // A Windows timer can beat the deadline by a tick. End the
+            // shared wait before waking a poster that will check again.
+            {
+                QMutexLocker locker(&mutex);
+                auto active = routes.find(url);
+                if (active != routes.end() && active->answer == answer)
+                    active->wait = QDeadlineTimer();
+            }
+            settle(Place::Unknown);
         });
     }
     whenReady(proxy, qApp, [request, url, settle](const ProxyDecision& decision) {

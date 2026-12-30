@@ -167,7 +167,9 @@ export type Operation<A, R> = (args: A, host: OperationHost) => R | Promise<R>;
 export interface Page { items: Item[]; cursor: string | null; total?: number | null; exhausted: boolean;
     /** `browse` only. Set when every title has a stable `offset` and `total` is exact.
      *  Since Spool 0.13 short pages continue by cursor. */
-    seekable?: boolean }
+    seekable?: boolean;
+    /** `browse` only: the `seed` asked for, when these rows are in the order it names. */
+    seed?: string }
 export interface PageArgs { cursor?: string; limit: number;
     /** Row to start at, sent instead of `cursor` only to a listing whose first page said `seekable: true`. */
     offset?: number }
@@ -548,9 +550,12 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
          *  get no Latest row (playlists, livetv, boxsets, channels, folders) are not shown. Default 'library';
          *  any other value means 'library'. */
         placement?: 'library' | 'home' }[] }>;
-    browse?: Operation<PageArgs & { parentId?: string; parentType?: 'Playlist' | 'MusicArtist';
-        collectionType?: string; recursive?: boolean; genre?: string;
-        studio?: string; sortBy?: SortBy; sortOrder?: 'Ascending' | 'Descending'; filters?: BrowseFilters }, Page>;
+    browse?: Operation<PageArgs & { parentId?: string; collectionType?: string; recursive?: boolean; genre?: string;
+        studio?: string; sortBy?: SortBy; sortOrder?: 'Ascending' | 'Descending'; filters?: BrowseFilters;
+        /** What `parentId` is, where that matters. A collection without `sortBy` comes in the server's own order. */
+        parentType?: 'BoxSet' | 'Playlist' | 'MusicArtist';
+        /** Names the order of `sortBy: 'Random'`: letters, digits, `_` and `-`. See README, "Pagination". */
+        seed?: string }, Page>;
     items?: Operation<PageArgs & { ids: string[] }, Page>;
     /** With searchItemTypes, restrict to includeItemTypes then omit excludeItemTypes.
      *  Use Item.type names. A search can request up to 301 matches including one overflow check. */

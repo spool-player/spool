@@ -88,6 +88,13 @@ public:
         item.runtimeTicks = 900000000;
         m_home.resumeItems()->setMovies({ item });
     }
+    Q_INVOKABLE void setResume(const QStringList& ids)
+    {
+        std::vector<Spool::MovieItem> items;
+        for (const QString& id : ids)
+            items.push_back(movie(id));
+        m_home.resumeItems()->setMovies(std::move(items));
+    }
     Q_INVOKABLE void clearDownloads()
     {
         offline = serversUnavailable = false;
@@ -133,6 +140,11 @@ public:
     Q_INVOKABLE void setLoading(bool loading)
     {
         m_home.setLibrariesLoading(loading);
+    }
+
+    Q_INVOKABLE void setSettled(bool settled)
+    {
+        Spool::HomeModelControllerTestAccess::setSettled(m_home, settled);
     }
 
     Q_INVOKABLE void setFailedRows(const QVariantMap& rows)

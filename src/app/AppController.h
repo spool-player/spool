@@ -217,7 +217,8 @@ public:
     // Another page took the screen: the dialog and a Play still on its way
     // belong to the one before.
     Q_INVOKABLE void leavePage();
-    Q_INVOKABLE bool openLibraryById(const QString& libraryId);
+    // `seed` returns to the random order of an earlier visit.
+    Q_INVOKABLE bool openLibraryById(const QString& libraryId, const QString& seed = {});
     Q_INVOKABLE void playFromModel(QObject *model, int index, bool fromStart = false);
     Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId);
     Q_INVOKABLE void playItemId(const QString& itemId, bool fromStart = false);
@@ -303,7 +304,9 @@ public:
     // replaced it; false when nothing had to change.
     Q_INVOKABLE QVariantMap browsePlace() const;
     Q_INVOKABLE bool returnToBrowse(const QVariantMap& place);
-    Q_INVOKABLE void openNamedCollection(const QString& kind, const QString& name, const QString& collectionType = {});
+    // `itemId`: the title it was opened from, whose account it stays with.
+    Q_INVOKABLE void openNamedCollection(
+        const QString& kind, const QString& name, const QString& collectionType, const QString& itemId);
     Q_INVOKABLE void openSearchKind(const QString& query, const QString& kind, const QString& title = {});
     Q_INVOKABLE void onMemoryPressure(const QString& level);
     Q_INVOKABLE void clearError();
@@ -429,7 +432,7 @@ private:
     void retryQueue(const QString& accountId, bool rolledBack = false);
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
-    bool hasMissingSourceLibraries() const;
+    bool hasUnansweredSource() const;
     void loadMoreCurrentItems();
     void loadBrowseBlock(int start);
     void loadBrowseIndex();
@@ -648,6 +651,8 @@ private:
     QTimer m_libraryRetry;
     int m_libraryRetries = 0;
     QSet<QString> m_unconfirmedEmptyAccounts;
+    // Whom the last library listing went without; none before the first.
+    std::optional<QSet<QString>> m_unansweredAccounts;
     WatchHistoryModel m_watchHistory;
     // A new lookup may replace m_activePlaybackItem before the old player
     // session emits its final checkpoint, including when the IDs are equal.
@@ -725,6 +730,14 @@ private:
     // Wall-clock time the app left the foreground; a monotonic clock stops
     // while the device sleeps.
     qint64 m_awaySinceMs = 0;
+    // The same clock, for when the libraries and rows of Home were last asked for.
+    qint64 m_homeReadAtMs = 0;
+    QTimer m_homeOutdated;
+    bool m_homeWaitsForPlayer = false;
+    bool homeIsOld() const;
+    bool homeIsDue() const;
+    bool homeCovered() const;
+    void noteHomeRead();
     QTimer m_sleepTimer;
     // Playback saves nothing until it pauses or stops, so the disk is looked at.
     QTimer m_storageCheck;

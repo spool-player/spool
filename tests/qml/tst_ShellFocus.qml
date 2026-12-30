@@ -97,6 +97,8 @@ TestCase {
         }
         function loadItemDetail() {
         }
+        function loadDetailRowsNear() {
+        }
         function loadDetailRows() {
         }
         function cancelDetailRequests() {
@@ -302,6 +304,7 @@ TestCase {
                 content.personItemRows = [
                             {
                                 model: rows,
+                                key: "movies",
                                 title: "Films",
                                 kind: "poster"
                             }
@@ -948,6 +951,30 @@ TestCase {
         shell.dispatch(direction(Qt.Key_Down), "release")
         keyClick(Qt.Key_Up)
         checkFocus(shell.activePage, "Up returns immediately")
+    }
+
+    function test_pageIsLeftWithItsPlace() {
+        const shell = openHome()
+        const page = openPage(shell, "personDetails")
+        content.personItemRows = [
+                    {
+                        model: [
+                            {
+                                movieId: "fixture:film",
+                                itemType: "Movie"
+                            }
+                        ],
+                        key: "movies",
+                        title: "Films",
+                        kind: "poster"
+                    }
+                ]
+        content.personItemsBusy = false
+        tryVerify(() => page.currentMediaItem().movieId === "fixture:film")
+        shell.pushRoute("search")
+        shell.popRoute("home")
+        compare(shell.route, "personDetails")
+        compare(JSON.parse(shell.routeArgs.rowKey), ["movies", 0, "fixture:film"])
     }
 
     function test_tvWaitForDetails() {

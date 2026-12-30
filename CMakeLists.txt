@@ -400,6 +400,7 @@ set(SPOOL_SHELL_SOURCES
     src/cache/StateCopy.cpp
     src/cache/StateCopy.h
     src/common/AsyncTask.h
+    src/common/Gathering.h
     src/common/ByteSize.cpp
     src/common/ByteSize.h
     src/common/LogRotation.h

@@ -781,7 +781,7 @@ namespace {
             args.insert(QStringLiteral("genre"), descriptor.name);
         if (descriptor.kind == BrowseKind::Studio)
             args.insert(QStringLiteral("studio"), descriptor.name);
-        for (const char *key : { "sortBy", "sortOrder" }) {
+        for (const char *key : { "sortBy", "sortOrder", "seed" }) {
             if (const QString name = QLatin1String(key); queryOptions.contains(name))
                 args.insert(name, queryOptions.take(name));
         }
@@ -872,8 +872,10 @@ QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(BrowseDescriptor 
     case BrowseKind::Studio:
         args = filteredBrowseArguments(descriptor, std::move(queryOptions));
         break;
-    case BrowseKind::FolderChildren:
     case BrowseKind::BoxSet:
+        args.insert(QStringLiteral("parentType"), QStringLiteral("BoxSet"));
+        [[fallthrough]];
+    case BrowseKind::FolderChildren:
     case BrowseKind::Playlist:
     case BrowseKind::ArtistAlbums:
         args.insert(QStringLiteral("parentId"), descriptor.id);
@@ -910,7 +912,11 @@ QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(BrowseDescriptor 
     }
     const bool jump = args.contains(QStringLiteral("offset"));
     const QPointer<PortableProvider> guard(this);
+    // A source that does not name the random order it answered in may draw
+    // anew for every page: its rows have no numbers.
+    const QString seed = args.value(QStringLiteral("seed")).toString();
     ProviderMediaPage page = co_await listPage(operation, args, limit, std::move(cursor), scope);
+    page.seekable = page.seekable && page.seed == seed;
     // A jump addresses one fixed window. Follow the provider's cursor
     // inside it, keeping the jump's cancellation scope and never asking
     // past the next block. A filtered page can withdraw positional access.
@@ -930,7 +936,7 @@ QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(BrowseDescriptor 
             empty = next.items.empty() ? empty + 1 : 0;
             if (empty > 8)
                 throw std::runtime_error("invalid_pagination");
-            page.seekable = page.seekable && next.seekable && page.total == next.total;
+            page.seekable = page.seekable && next.seekable && page.total == next.total && next.seed == seed;
             page.items.insert(page.items.end(), std::make_move_iterator(next.items.begin()),
                 std::make_move_iterator(next.items.end()));
             page.cursor = std::move(next.cursor);

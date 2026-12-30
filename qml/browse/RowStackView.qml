@@ -5,6 +5,7 @@ import Spool
 import "../theme"
 import "../primitives"
 import "../primitives/ModelAccess.js" as ModelAccess
+import "../shell/RoutePolicy.js" as RoutePolicy
 
 // A vertical stack of horizontal media rows, walked top to bottom by a
 // remote and scrolled by a wheel or a finger.
@@ -28,6 +29,8 @@ FocusScope {
     // Loading changes row reservation without replacing the section model,
     // which would discard every row's delegates and horizontal position.
     property bool loading: false
+    // Whether rows still to come hold their space.
+    property bool reserveRows: loading
     // Whether pulling the rows down asks for them again.
     property bool refreshable: false
     // Back finishes a move before it leaves anything.
@@ -151,13 +154,7 @@ FocusScope {
             }
             return
         }
-        const previousIndex = Math.min(currentSection, nextCount - 1)
-        let fallback = nextPopulated(previousIndex, 1)
-        if (fallback < 0)
-            fallback = nextPopulated(previousIndex, -1)
-        if (fallback < 0)
-            fallback = nextPopulated(0, 1)
-        currentSection = fallback
+        currentSection = populatedNear(currentSection)
     }
 
     function sectionAt(index) {
@@ -191,6 +188,13 @@ FocusScope {
                 return index
         }
         return -1
+    }
+
+    // The row that takes the place of one that is gone, or stands above it.
+    function populatedNear(index) {
+        const start = Math.max(0, Math.min(index, sectionCount - 1))
+        const below = nextPopulated(start, 1)
+        return below >= 0 ? below : nextPopulated(start, -1)
     }
 
     function focusCurrentSection() {
@@ -242,14 +246,61 @@ FocusScope {
 
     function reset() {
         firstRowReady = false
+        for (let index = 0; index < sectionList.count; ++index) {
+            const row = rowAt(index)
+            if (row)
+                row.startOver()
+        }
         currentSection = nextPopulated(0, 1)
         Qt.callLater(focusCurrentSection)
+    }
+
+    // Where the focus is, for the route to keep while another page is shown.
+    function placeKey() {
+        const row = currentRow()
+        const section = sectionAt(currentSection)
+        return row && section ? RoutePolicy.placeKey(section.key, row.currentIndex, currentItem()) : ""
+    }
+
+    // Back to a card placeKey() named, or to the one that took its place.
+    function returnTo(place) {
+        const own = (sections || []).findIndex(section => String(section.key || "") === place.zone)
+        const candidates = own >= 0 ? [own] : []
+        for (let index = 0; index < sectionCount; ++index)
+            if (index !== own)
+                candidates.push(index)
+        let target = -1
+        let card = -1
+        for (const index of candidates) {
+            const model = sectionAt(index).model
+            card = RoutePolicy.placeIndex(place, ModelAccess.count(model), row => ModelAccess.at(model, row))
+            if (card >= 0) {
+                target = index
+                break
+            }
+        }
+        if (target < 0) {
+            if (own < 0 || !isPopulated(own))
+                return false
+            target = own
+            card = Math.min(place.index, ModelAccess.count(sectionAt(own).model) - 1)
+        }
+        sectionList.positionViewAtIndex(target, ListView.Contain)
+        sectionList.forceLayout()
+        currentSection = target
+        const row = currentRow()
+        if (!row)
+            return false
+        row.currentIndex = card
+        if (activeFocus && Metrics.keyboardFocusActive)
+            row.focusList()
+        return true
     }
 
     // Keep focus somewhere sensible when rows repopulate underneath it.
     function repair() {
         if (!isPopulated(currentSection)) {
-            const next = nextPopulated(0, 1)
+            const next = populatedNear(currentSection)
             if (next < 0)
                 return false
             currentSection = next
@@ -414,7 +465,7 @@ FocusScope {
             readonly property var sectionDescriptor: sectionObject && sectionObject.descriptor || ({})
             readonly property bool enabledRow: sectionDescriptor.enabled === undefined || Boolean(
                                                    sectionDescriptor.enabled)
-            readonly property bool reserveWhenEmpty: Boolean(sectionDescriptor.reserveWhenEmpty) || (root.loading
+            readonly property bool reserveWhenEmpty: Boolean(sectionDescriptor.reserveWhenEmpty) || (root.reserveRows
                                                                                                      && Boolean(
                                                                                                          sectionDescriptor.reserveWhileLoading))
             // Loading a row for the first time costs a list view and all its
@@ -429,6 +480,9 @@ FocusScope {
                                    active = true
             Component.onCompleted: if (needsRow)
                                        active = true
+            // The next section it shows knows nothing of this one's titles.
+            ListView.onPooled: if (item)
+                                   item.place = null
             onLoaded: {
                 if (root.measureFirstRow && index === 0 && item.count === 0)
                     root.firstRowReady = true

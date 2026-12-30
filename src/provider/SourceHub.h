@@ -141,6 +141,7 @@ public:
         return !id.isEmpty() && id == scoped(accountId, rawId(id));
     }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
+    QString accountOf(const BrowseDescriptor& descriptor) const;
     // Whose remembered tracks an episode uses; invalid for anything else.
     SeriesTrackScope seriesTrackScope(const MovieItem& item) const;
     // accountOf(), and the saved account while its source is away. Empty when
@@ -178,6 +179,11 @@ public:
         QStringList hiddenModuleIds; // Empty means every currently authorized browsing source.
         std::vector<MovieItem> previous = {};
         std::shared_ptr<QSet<QString>> failedAccounts = {};
+        // Told the row as it stands while an account is late with its part,
+        // which is `previous` until then.
+        std::function<void(std::vector<MovieItem>)> partial = {};
+        // The library listing has waited for that account already.
+        bool knownLate = false;
     };
     QVariantList homeProviderChoices() const;
     QVariantMap homeProviderStatus(const QStringList& hiddenModuleIds) const;
@@ -242,7 +248,8 @@ public:
     int inFlightRequests() const;
 
     // Keep an account's last libraries until it answers, and confirm a
-    // transition to no libraries with a second successful reading.
+    // transition to no libraries with a second successful reading. While an
+    // account is late, `partial` is told what the others have.
     struct LibraryListing {
         std::vector<LibraryItem> libraries;
         QStringList unavailableAccounts;
@@ -256,8 +263,8 @@ public:
             return unavailableAccounts.isEmpty() && unconfirmedEmptyAccounts.isEmpty();
         }
     };
-    QCoro::Task<LibraryListing> fetchLibraryListing(
-        std::vector<LibraryItem> previous = {}, QSet<QString> confirmEmpty = {});
+    QCoro::Task<LibraryListing> fetchLibraryListing(std::vector<LibraryItem> previous = {},
+        QSet<QString> confirmEmpty = {}, std::function<void(const LibraryListing&)> partial = {});
 
     enum class ItemLookupFailure {
         Transient,
@@ -446,6 +453,10 @@ private:
     QVariantList choiceRows(const QStringList& ids) const;
     QCoro::Task<void> runSearch(std::shared_ptr<SearchRun> run, QString searchTerm);
     QCoro::Task<void> searchOne(std::shared_ptr<SearchRun> run, size_t slot, QString searchTerm, SearchTypes types);
+    // The credits of one of `person` on another account, scoped: whoever has
+    // exactly that name in one of `titles` there. Nothing when nobody has.
+    QCoro::Task<PersonCredits> fetchCreditsElsewhere(
+        QString accountId, QString person, std::vector<MovieItem> titles, QString scope);
     Provider *owner(const QString& scopedId) const;
     QVariantList baselineItemActions(const QString& itemId, const QString& itemType) const;
     QCoro::Task<QVariantList> fetchItemActions(
@@ -507,7 +518,6 @@ private:
     bool m_playbackActive = false;
     bool m_metered = false;
     int m_transfers = 0;
-    QString m_lastDetailsAccount;
     QHash<QString, QStringList> m_alternates; // by every member's scoped ID
     QHash<QString, SourceCandidate> m_sourceDetails; // file facts by scoped ID
     QSet<QString> m_sourceDetailsFailed;

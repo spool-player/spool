@@ -218,6 +218,8 @@ private:
     QSet<QString> m_changedAccounts;
     QSet<QString> m_staleAccounts;
     QTimer m_staleTimer;
+    static constexpr int kStalePauseMs = 5000;
+    int m_stalePauseMs = kStalePauseMs;
     bool m_refreshHeld = false;
     QTimer m_refreshTimer;
 };

@@ -37,6 +37,10 @@ FocusScope {
     signal edgeUp
 
     readonly property int count: ModelAccess.count(model)
+    readonly property int lastVisibleIndex: {
+        const index = list.indexAt(0, list.contentY + list.height - 1)
+        return index >= 0 ? index : currentIndex
+    }
 
     function itemAt(index) {
         return ModelAccess.at(model, index)
