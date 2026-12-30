@@ -13,4 +13,13 @@ namespace Spool {
 // once every platform's Qt has that fix.
 void removeWeakCollections(QJSEngine *engine);
 
+// Keeps an engine from resuming a generator (function*, yield), so that using
+// one is an ordinary script error too. The engine's own iterators still work.
+//
+// Up to Qt 6.12.0 the garbage collector misses what a generator stores while a
+// collection is under way and frees it, so resuming the generator reads freed
+// memory (QTBUG-151273). Same rule: call it before any provider code runs, and
+// it can go once every platform has Qt 6.12.1.
+void disableGenerators(QJSEngine *engine);
+
 } // namespace Spool

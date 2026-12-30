@@ -481,8 +481,9 @@ TestCase {
                               tunable: data.tag === "TvChannel"
                           })
         open(item)
-        compare(Boolean(option("playNext")), item.playable)
-        compare(Boolean(option("addQueue")), item.playable)
+        const queueable = item.playable || data.tag === "MusicAlbum" || data.tag === "Playlist"
+        compare(Boolean(option("playNext")), queueable)
+        compare(Boolean(option("addQueue")), queueable)
         compare(Boolean(option("play")), item.playable || data.tag === "Series")
         menu.closeMenu()
 
@@ -491,7 +492,7 @@ TestCase {
                                             itemId: "fixture-item",
                                             itemType: data.tag
                                         }, null).item)
-        compare(Boolean(option("playNext")), item.playable && data.tag !== "TvChannel",
+        compare(Boolean(option("playNext")), queueable && data.tag !== "TvChannel",
                 "a stand-in is offered to the queue only when its type can be queued")
     }
 
@@ -768,6 +769,21 @@ TestCase {
              })
         settle()
         compare(Boolean(option("browserDownload")), data.shown)
+    }
+
+    function test_musicLists() {
+        downloads.supported = true
+        downloads.enabled = true
+        sources.canDownload = true
+        for (const type of ["MusicAlbum", "Playlist"]) {
+            open({
+                     movieId: "list",
+                     itemType: type,
+                     title: "List"
+                 })
+            tryVerify(() => Boolean(option("playNext")) && Boolean(option("addQueue")) && Boolean(option("download")))
+            compare(option("download").label, "Download…")
+        }
     }
 
     function test_seasonAndSeriesDownload_data() {

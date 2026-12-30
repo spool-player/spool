@@ -57,7 +57,7 @@ signals:
     // Emitted after this session and older same-item sessions drain, including
     // final stop attempts. A late report cannot then undo the newest played
     // mutation or restore its cleared resume position.
-    void watchedPersistenceRequested(const QString& itemId, quint64 reportId, qint64 deviceAtMs);
+    void watchedPersistenceRequested(const QString& itemId, quint64 reportId, qint64 deviceAtMs, bool startReported);
     // A stop report reached the source, or gave up; for a live session the
     // source has closed its stream by then.
     void stopSettled(quint64 reportId);
@@ -102,6 +102,10 @@ private:
         UserState known;
         bool startInFlight = false;
         bool startReported = false;
+        bool startDelivered() const
+        {
+            return kept && startReported;
+        }
         bool progressInFlight = false;
         bool stopPending = false;
         bool stopFailed = false;

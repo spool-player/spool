@@ -89,10 +89,11 @@ function canResume(item) {
     return resumeTicks >= 50000000 && (runtimeTicks <= 0 || resumeTicks < runtimeTicks)
 }
 
-// Audiobooks and trailers resume like films but carry no watched mark.
+// Audiobooks and trailers resume like films but carry no watched mark. Of Audio only
+// what keeps its place, such as a long podcast, arrives with a position.
 function showsProgress(item) {
     return Boolean(item) && !item.tunable && (supportsWatchedState(item.itemType) || item.itemType === "AudioBook"
-                                              || item.itemType === "Trailer")
+                                              || item.itemType === "Audio" || item.itemType === "Trailer")
 }
 
 // How much of the item has been played, 0 to 1; 0 when there is nothing to

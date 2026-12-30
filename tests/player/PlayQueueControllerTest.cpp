@@ -72,6 +72,31 @@ void testPersistence()
         require(database.initialize(databasePath), "queue state database initializes");
         require(QCoro::waitFor(database.loadSettingAsync(key)).isEmpty(), "new queue state starts empty");
         PlayQueueController queue(nullptr);
+        require(queue.playNow(entries, 0), "first album plays");
+        const auto album = queue.listId();
+        queue.setRepeatMode(QStringLiteral("RepeatAll"));
+        require(queue.addToQueue(entries.front()) && queue.repeatMode() == "RepeatAll" && queue.listId() == album,
+            "adding keeps the list and its repeat mode");
+        queue.setShuffled(true);
+        require(queue.playNow(entries, 1) && queue.repeatMode() == "RepeatAll" && queue.listId() == album
+                && queue.shuffled(),
+            "another row of the same list keeps repeat");
+        queue.setShuffled(false);
+        require(queue.playNow({ entries[0], entries[1] }, 1) && queue.repeatMode() == "RepeatNone"
+                && queue.listId() != album,
+            "another list ends repeat even if it begins alike");
+        auto song = [&](const char *id, const char *record) {
+            auto track = item(QString::fromLatin1(id), QString::fromLatin1(id));
+            track.itemType = "Audio";
+            track.albumId = QString::fromLatin1(record);
+            return track;
+        };
+        require(queue.playNow({ song("1", "record"), song("2", "record") }, 0), "an album plays");
+        queue.setRepeatMode(QStringLiteral("RepeatAll"));
+        require(queue.playNow(song("2", "record")) && queue.repeatMode() == "RepeatAll",
+            "a song of the album that plays keeps repeat before its other pages are here");
+        require(queue.playNow(song("3", "other")) && queue.repeatMode() == "RepeatNone", "another album ends it");
+        queue.clear();
         queue.setPersistenceDatabase(&database);
         require(queue.playNow(entries, 2, true), "persistent queue accepts duplicate occurrences");
         queue.setShuffled(true);
@@ -784,6 +809,7 @@ SPOOL_TEST_MAIN("play-queue-controller")
         auto first = item("one", "First");
         first.itemType = "Audio";
         first.albumId = "record";
+        first.album = "Record";
         first.episodeNumber = 1;
         auto second = first;
         second.id = "two";
@@ -802,6 +828,10 @@ SPOOL_TEST_MAIN("play-queue-controller")
         require(album.moveItem(1, 0) && !album.albumInOrder(), "reordered tracks use track gain");
         second.albumId = "other";
         require(album.playNow({ first, second }, 0) && !album.albumInOrder(), "mixed albums use track gain");
+        second.albumId = first.albumId;
+        first.album.clear();
+        second.album.clear();
+        require(album.playNow({ first, second }, 0) && !album.albumInOrder(), "loose songs of a folder are no album");
         first.albumId.clear();
         second.albumId.clear();
         require(album.playNow({ first, second }, 0) && !album.albumInOrder(), "no album identity is not an album");

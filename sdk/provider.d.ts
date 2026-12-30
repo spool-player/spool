@@ -539,7 +539,8 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
          *  get no Latest row (playlists, livetv, boxsets, channels, folders) are not shown. Default 'library';
          *  any other value means 'library'. */
         placement?: 'library' | 'home' }[] }>;
-    browse?: Operation<PageArgs & { parentId?: string; collectionType?: string; recursive?: boolean; genre?: string;
+    browse?: Operation<PageArgs & { parentId?: string; parentType?: 'Playlist' | 'MusicArtist';
+        collectionType?: string; recursive?: boolean; genre?: string;
         studio?: string; sortBy?: SortBy; sortOrder?: 'Ascending' | 'Descending'; filters?: BrowseFilters }, Page>;
     items?: Operation<PageArgs & { ids: string[] }, Page>;
     /** With searchItemTypes, restrict to includeItemTypes then omit excludeItemTypes.
@@ -618,7 +619,8 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
 
     favorite?: Operation<{ itemId: string; value: boolean }, {}>;
     /** Marking unplayed also clears the resume position on the server.
-     *  Since Spool 0.13 an automatic mark carries the stop's deviceAt in UTC epoch milliseconds.
+     *  Since Spool 0.13 an automatic mark carries the stop's deviceAt in UTC epoch milliseconds
+     *  only if the source did not acknowledge the start.
      *  Manual marks and unmarks omit it. */
     played?: Operation<{ itemId: string; value: boolean; deviceAt?: number }, {}>;
     /**

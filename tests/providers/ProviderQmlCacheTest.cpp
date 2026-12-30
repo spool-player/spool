@@ -84,6 +84,19 @@ SPOOL_TEST_MAIN("provider-qml-cache")
         require(built && built->property("failed").toInt() == 3,
             "a page that builds a weak collection gets an error by every route");
     }
+    {
+        // The collector also frees what a suspended generator still holds.
+        QQmlComponent page(&engine);
+        page.setData("import QtQml\nQtObject {"
+                     " function *steps() { yield 1 }\n"
+                     " readonly property var routes: [() => steps().next(), () => [...steps()],"
+                     " () => eval('(function*() { yield 1 })().next()')]\n"
+                     " readonly property int failed: routes.filter(resume => {"
+                     " try { resume(); return false } catch (error) { return true } }).length }",
+            installedRoot);
+        const std::unique_ptr<QObject> built(page.create());
+        require(built && built->property("failed").toInt() == 3, "a page that resumes a generator gets an error");
+    }
     int failures = 0;
     bool finished = false;
     QSet<QUrl> ready;

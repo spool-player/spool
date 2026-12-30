@@ -1928,7 +1928,8 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     const PlaybackSession media = audioSession(directory, QStringLiteral("watched-policy"), 20);
     const QVariantList inventory { QVariantMap { { QStringLiteral("path"), QUrl(media.url).toLocalFile() },
         { QStringLiteral("metadata"),
-            QVariantMap { { QStringLiteral("title"), media.title }, { QStringLiteral("type"), QStringLiteral("Audio") },
+            QVariantMap { { QStringLiteral("title"), media.title },
+                { QStringLiteral("type"), QStringLiteral("AudioBook") },
                 { QStringLiteral("runtimeTicks"), media.runtimeTicks } } } } };
     LocalProvider provider(QStringLiteral("watched-test"), {}, nullptr, inventory, stateDirectory.path());
     provider.scan();
@@ -3729,7 +3730,8 @@ void libraryItemKeepsItsPlaceWhenAFileTakesOver(const QString& directory, Native
     const PlaybackSession file = audioSession(directory, QStringLiteral("opened-file"), 60);
     const QVariantList inventory { QVariantMap { { QStringLiteral("path"), QUrl(media.url).toLocalFile() },
         { QStringLiteral("metadata"),
-            QVariantMap { { QStringLiteral("title"), media.title }, { QStringLiteral("type"), QStringLiteral("Audio") },
+            QVariantMap { { QStringLiteral("title"), media.title },
+                { QStringLiteral("type"), QStringLiteral("AudioBook") },
                 { QStringLiteral("runtimeTicks"), media.runtimeTicks } } } } };
     DatabaseManager database;
     require(database.initialize(state.filePath(QStringLiteral("cache.sqlite"))), "library switch database");
@@ -5790,6 +5792,48 @@ end)
     player.teardownMpv();
 }
 #endif
+
+int playerListSpeed(int argc, char **argv)
+{
+    QGuiApplication app(argc, argv);
+    QTemporaryDir directory;
+    QFile config(directory.filePath("mpv.conf"));
+    require(config.open(QIODevice::WriteOnly) && config.write("ao=null\n") == 8, "the player is silent");
+    config.close();
+    NativeAppWindow window(QStringLiteral("player-list-speed"));
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
+    auto media = audioSession(directory.path(), QStringLiteral("speed-kind"), 60);
+    const auto play = [&](const QString& kind, quint64 list) {
+        media.itemType = kind;
+        media.itemId += "x";
+        media.listId = list;
+        player.play(media, true);
+        return player.playbackSpeed();
+    };
+    for (const auto kind : { "Movie", "AudioBook", "Audio" }) {
+        require(play(QString::fromLatin1(kind), 1) == 1.0, "changing kind starts at normal speed");
+        player.setPlaybackSpeed(1.5);
+    }
+    require(play("Audio", 2) == 1.0, "an album starts at normal speed");
+    play("Audio", 2);
+    player.setPlaybackSpeed(1.25);
+    require(play("Audio", 2) == 1.25, "the third track keeps the speed chosen on the second");
+    require(play("Audio", 3) == 1.0, "the next album starts at normal speed");
+    media.runtimeTicks = 3 * 3600 * 10'000'000LL;
+    require(play("Audio", 4) == 1.0, "a podcast starts at normal speed");
+    player.setPlaybackSpeed(1.5);
+    media.itemId.chop(1);
+    require(play("Audio", 5) == 1.5, "a podcast opened again keeps its speed");
+    require(play("Audio", 5) == 1.5, "and passes it on to the next one of its list");
+    media.runtimeTicks = 0;
+    require(play("Audio", 6) == 1.0, "another list starts at normal speed");
+    player.setPlaybackSpeed(1.5);
+    require(play("Movie", 3) == 1.0, "a film never takes the album speed");
+    return EXIT_SUCCESS;
+}
+
+[[maybe_unused]] const bool speedRegistered = SpoolTests::registerTest("player-list-speed", playerListSpeed);
 
 SPOOL_TEST_MAIN("player-controller")
 {

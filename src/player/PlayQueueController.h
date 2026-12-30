@@ -119,6 +119,11 @@ public:
     {
         return rowCount();
     }
+    // Replacing the list starts a new play, even when every row is the same.
+    quint64 listId() const
+    {
+        return m_listId;
+    }
     int currentIndex() const
     {
         return m_orderIndex < 0 || m_orderIndex >= static_cast<int>(m_order.size())
@@ -193,7 +198,9 @@ public:
     Q_INVOKABLE bool removeItem(int index);
     Q_INVOKABLE void clear();
 
-    bool playNow(const std::vector<MovieItem>& items, int startIndex, bool userQueued = false);
+    // Another row of the list that plays keeps its repeat mode and list ID.
+    // `more`: only the list's first page is here yet.
+    bool playNow(const std::vector<MovieItem>& items, int startIndex, bool userQueued = false, bool more = false);
     bool playNow(const MovieItem& item, bool userQueued = false);
     bool playNext(const MovieItem& item);
     bool addToQueue(const MovieItem& item);
@@ -246,6 +253,7 @@ private:
     QStringList m_reportingIds;
     void insertReportingIds(int first, int count);
     std::vector<int> m_order;
+    quint64 m_listId = 1;
     int m_orderIndex = -1;
     bool m_shuffled = false;
     QString m_repeatMode = QStringLiteral("RepeatNone");
@@ -277,7 +285,9 @@ private:
     // Playing on into the next episodes keeps what waits; the viewer's own choice does not.
     enum class Insert { Next, Last, EarlierPage, LaterPage };
     bool insertItems(const std::vector<MovieItem>& items, Insert where);
-    bool replaceQueue(const std::vector<MovieItem>& items, int startIndex, bool userQueued, bool keepWaiting);
+    bool replaceQueue(
+        const std::vector<MovieItem>& items, int startIndex, bool userQueued, bool keepWaiting, bool more = false);
+    bool holdsList(const std::vector<MovieItem>& items, bool more) const;
     bool rebuildWaitingQueue(const std::function<bool(const QString&)>& dropped = {});
     QJsonObject queueState() const;
     QJsonObject savedRow(size_t index) const;

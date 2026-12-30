@@ -277,6 +277,7 @@ public:
     // Catalog
     bool signedIn() const override;
     QString libraryScopeKey() const override;
+    QCoro::Task<std::vector<MovieItem>> fetchPlayableList(QString id, QString type, QString scope, int limit = 0);
     QCoro::Task<PagedMovieItems> fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
         QVariantMap queryOptions, std::optional<QString> cursor, QString scope = {}) override;
     void cancelBrowseJump(const BrowseDescriptor& descriptor, int startIndex) override;

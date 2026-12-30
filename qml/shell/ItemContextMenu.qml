@@ -50,7 +50,8 @@ FocusScope {
     readonly property bool continueWatchingContext: String(context && context.source ? context.source : "")
                                                     === "resumeItems"
     readonly property bool actionable: itemId.length > 0
-    readonly property bool queueable: actionable && ItemTypes.isPlayable(item)
+    readonly property bool queueable: actionable && (ItemTypes.isPlayable(item) || itemType === "MusicAlbum"
+                                                     || itemType === "Playlist")
     readonly property bool inPlaylist: containerId.length > 0 && Browse.viewKind === "playlist"
     readonly property bool inCollection: containerId.length > 0 && Browse.viewKind === "boxset"
     readonly property bool collectionEligible: actionable && (itemType === "Movie" || itemType === "Series" || itemType

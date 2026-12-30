@@ -38,8 +38,8 @@ OverlayDialog {
         return itemId ? root.downloads.statusFor(itemId, root.downloads.selectionCoveredItemIds) : ({})
     }
     readonly property bool selecting: root.downloads.enabled && !!itemId && (!itemStatus.id || choosingAgain)
-    // A season or a series is asked about as one; its rows are the versions
-    // every one of its episodes is saved in.
+    // One version choice applies to every file in the list.
+    readonly property bool musicList: ["MusicAlbum", "Playlist"].includes(root.downloads.selectionAbout.type)
     readonly property var episodes: root.downloads.selectionEpisodes
     readonly property bool severalEpisodes: Object.keys(episodes).length > 0
     readonly property int missingEpisodes: Number(episodes.total || 0) - Number(episodes.present || 0)
@@ -201,18 +201,22 @@ OverlayDialog {
     // "12 episodes · 2 already in Downloads · about 14.2 GB · 31.0 GB free"
     function episodesText() {
         if (episodes.loading)
-            return qsTr("Counting episodes…")
+            return musicList ? qsTr("Counting items…") : qsTr("Counting episodes…")
         if (episodes.failed)
-            return qsTr("Spool could not list these episodes. Check the connection and try again.")
+            return musicList ? qsTr("Spool could not load this list. Check the connection and try again.") : qsTr(
+                                   "Spool could not list these episodes. Check the connection and try again.")
         const total = Number(episodes.total)
         const present = Number(episodes.present)
         const bytes = Number(episodes.bytes)
         const free = root.downloads.freeBytes
         if (tooLarge)
             return qsTr("The original files need about %1. %2 free.").arg(Format.bytes(bytes)).arg(Format.bytes(free))
-        return [qsTr("%n episodes", "", total), present > 0 ? qsTr("%n already in Downloads", "", present) : "", bytes
-                > 0 ? qsTr("originals about %1").arg(Format.bytes(bytes)) : "", free >= 0 ? qsTr("%1 free").arg(Format.bytes(
-                                                                                                                    free)) : ""].filter(
+        return [musicList ? qsTr("%n items", "", total) : qsTr("%n episodes", "", total), present > 0 ? qsTr(
+                                                                                                            "%n already in Downloads",
+                                                                                                            "", present) :
+                                                                                                        "", bytes > 0
+                ? qsTr("originals about %1").arg(Format.bytes(bytes)) : "", free >= 0 ? qsTr("%1 free").arg(Format.bytes(
+                                                                                                                free)) : ""].filter(
                     Boolean).join(" · ")
     }
 
@@ -558,7 +562,10 @@ OverlayDialog {
         id: downloadButton
         objectName: "startDownloadButton"
         visible: !root.editingDestination && root.selecting && root.options.length === 1
-        text: !root.severalEpisodes ? qsTr("Download") : qsTr("Download %n episodes", "", root.missingEpisodes)
+        text: !root.severalEpisodes ? qsTr("Download") : root.musicList ? qsTr("Download %n items", "",
+                                                                               root.missingEpisodes) : qsTr(
+                                                                              "Download %n episodes", "",
+                                                                              root.missingEpisodes)
         kind: "primary"
         onClicked: root.choose(root.options[0])
     }
