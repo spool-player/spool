@@ -489,6 +489,8 @@ AppController::AppController(
         wakeTimer->start(30'000);
     }
     m_homeOutdated.setSingleShot(true);
+    // homeIsDue() goes by the time that is left, which a coarse timer rounds up.
+    m_homeOutdated.setTimerType(Qt::PreciseTimer);
     connect(&m_homeOutdated, &QTimer::timeout, this, [this] {
         // Behind a film nobody sees it, and a film that plays or is about to
         // needs the line.
