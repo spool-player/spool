@@ -1931,6 +1931,7 @@ void interruptedGivesWay()
         const auto known = [&](qint64 seconds, qint64 dateMs = 0) {
             return PastPlay::Known { std::nullopt, seconds * kSecond, dateMs ? dateOf(dateMs) : QString() };
         };
+        add("rewound", { 10 * kSecond }, known(20));
         add("cleared", { 0, false, start }, known(20));
         add("unwatched", { 0 }, known(5, start - kDayMs));
         // A server keeps no place from the first minutes, and Plex leaves a
@@ -1939,7 +1940,7 @@ void interruptedGivesWay()
         add("again", { 20 * kSecond, true, start }, known(20));
         // Begun from a place that was only saved here: killed twice in a row.
         add("twice", { 0, false, start }, { false, 20 * kSecond, dateOf(start) });
-        require(run.waiting().size() == 5, "all five places reached disk");
+        require(run.waiting().size() == 6, "all six places reached disk");
     }
     server.away = false;
     Run next(directory, server);
@@ -2126,8 +2127,11 @@ void recoveredStream(bool dated, bool resume)
     {
         Run run(directory, server);
         run.waitForSavedSignIn();
-        for (const QString id : { "ahead", "behind", "same", "watched", "later" })
-            emit run.player->reporter()->reached(run.at(id, 30, now()), 1, 0);
+        for (const QString id : { "ahead", "behind", "same", "watched", "later" }) {
+            auto play = run.at(id, 30, now());
+            play.known = { false, 10 * kSecond };
+            emit run.player->reporter()->reached(play, 1, 0);
+        }
         require(run.waiting().size() == 5, "all five places reached disk");
     }
     server.items["ahead"] = { 40 * kSecond };
@@ -2313,6 +2317,17 @@ void retryAfterAnotherPlay()
 
 void playOutboxShutdown(QGuiApplication& application)
 {
+    {
+        QTemporaryDir directory;
+        Server server;
+        Run run(directory, server);
+        run.watch(run.id("inactive"), 10);
+        int checkpoints = 0;
+        QObject::connect(run.player.get(), &PlayerController::playbackCheckpoint, [&] { ++checkpoints; });
+        emit application.applicationStateChanged(Qt::ApplicationInactive);
+        require(checkpoints > 0, "going inactive saves the playing position before the app is hidden");
+        run.player->stop();
+    }
     pausedOnAnotherDevice();
     retryAfterAnotherPlay();
     quitting(application);

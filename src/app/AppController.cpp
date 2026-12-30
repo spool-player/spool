@@ -470,7 +470,7 @@ AppController::AppController(
         // Install after platform setup so a mobile video pause is already pending.
         QTimer::singleShot(0, this, [this, application] {
             connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-                if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
+                if (state != Qt::ApplicationActive)
                     m_player->reportForBackground();
             });
         });

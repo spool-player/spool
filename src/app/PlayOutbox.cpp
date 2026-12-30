@@ -695,8 +695,11 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
             && ((!play.known.played && play.known.resumeTicks.value_or(0) > play.runtimeTicks / 10)
                 || (held.datePlayed.isEmpty() && !play.known.datePlayed.isEmpty())))
             return false;
+        // A smaller, undated place may be a rewind made after the power
+        // went out. Only advance the place we actually started from.
         if (held.datePlayed.isEmpty())
-            return true;
+            return isSamePosition(position, play.known.resumeTicks.value_or(0))
+                && play.known.played.value_or(item.played) == item.played;
         const auto at = QDateTime::fromString(held.datePlayed, Qt::ISODateWithMs);
         return play.deviceAtMs >= kEarliestMs && at.isValid()
             && at.toMSecsSinceEpoch() <= play.deviceAtMs + m_sources->serverClockOffset(entry.account);
