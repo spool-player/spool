@@ -32,7 +32,7 @@ def main():
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--retry-failed", action="store_true")
     parser.add_argument("--retry-once", action="store_true",
-                        help="retry each phase's failures once in isolation, including crashed selectors")
+                        help="retry each phase's failures once in isolation, leaving crashes failed")
     parser.add_argument("--ctest", default="ctest")
     parser.add_argument("--config", help="CTest configuration for multi-configuration builds (for example Release)")
     parser.add_argument("--phase", action="append", choices=PHASES,
@@ -74,6 +74,13 @@ def main():
     return run_phases(args, build, ctest, environment)
 
 
+def warn(message):
+    print(f"::warning::{message}", flush=True)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as output:
+            print(f"- ⚠️ {message}", file=output)
+
+
 def report_retry(build, phase, failed_tests):
     native = "traditional-native" if phase == "traditional" else "gui-e2e-native"
     names = []
@@ -81,17 +88,16 @@ def report_retry(build, phase, failed_tests):
         _, name = line.split(":", 1)
         if name == native:
             journal = json.loads((build / f"{phase}-results.json").read_text(encoding="utf-8"))
-            selectors = [key for key, row in journal["results"].items() if row["status"] not in ("passed", "skipped")]
-            if not selectors:
-                raise ValueError(f"{native} failed without a failed selector")
-            names.extend(selectors)
+            for selector, row in journal["results"].items():
+                if row["status"] == "crashed":
+                    warn(f"{phase} selector {selector} crashed, not repeated")
+                elif row["status"] not in ("passed", "skipped"):
+                    names.append(selector)
         else:
             names.append(name)
-    message = f"Retrying {phase} tests with one worker: {', '.join(names)}"
-    print(f"::warning::{message}", flush=True)
-    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(summary, "a", encoding="utf-8") as output:
-            print(f"- ⚠️ {message}", file=output)
+    if names:
+        warn(f"Retrying {phase} tests with one worker: {', '.join(names)}")
+    return bool(names)
 
 
 def run_phases(args, build, ctest, environment):
@@ -125,14 +131,13 @@ def run_phases(args, build, ctest, environment):
                 failed_tests.unlink(missing_ok=True)
             code = subprocess.run(command, env=phase_environment, check=False).returncode
             if args.retry_once and code and failed_tests.is_file():
-                report_retry(build, phase, failed_tests)
                 shutil.copyfile(failed_tests.with_name("LastTest.log"), failed_tests.with_name(f"LastTest-{phase}.log"))
                 # CTest selects failed suites and standalone checks. Inside a
                 # suite the supervisor keeps passes and numbers each new log.
-                command[command.index("--parallel") + 1] = "1"
-                phase_environment.update(SPOOL_TEST_WORKERS="1", SPOOL_TEST_RESUME="1",
-                                         SPOOL_TEST_RETRY_FAILED="1", SPOOL_TEST_RETRY_CRASHES="1")
-                code = subprocess.run([*command, "--rerun-failed"], env=phase_environment, check=False).returncode
+                if report_retry(build, phase, failed_tests):
+                    command[command.index("--parallel") + 1] = "1"
+                    phase_environment.update(SPOOL_TEST_WORKERS="1", SPOOL_TEST_RESUME="1", SPOOL_TEST_RETRY_FAILED="1")
+                    code = subprocess.run([*command, "--rerun-failed"], env=phase_environment, check=False).returncode
         except (OSError, ValueError, KeyError) as error:
             print(f"{phase}: cannot run tests: {error}", file=sys.stderr)
             code = 2

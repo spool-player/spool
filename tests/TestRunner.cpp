@@ -747,7 +747,6 @@ int supervise(QCoreApplication& app)
         = arguments.contains(QStringLiteral("--resume")) || qEnvironmentVariableIntValue("SPOOL_TEST_RESUME") != 0;
     const bool retry = arguments.contains(QStringLiteral("--retry-failed"))
         || qEnvironmentVariableIntValue("SPOOL_TEST_RETRY_FAILED") != 0;
-    const bool retryCrashes = retry && qEnvironmentVariableIntValue("SPOOL_TEST_RETRY_CRASHES") != 0;
     if (retry && !resume) {
         std::cerr << "--retry-failed requires --resume; the previous journal must remain intact\n";
         return 2;
@@ -811,10 +810,10 @@ int supervise(QCoreApplication& app)
                 { QStringLiteral("log"), row.value(QStringLiteral("log")) } });
             row.insert(QStringLiteral("attempts"), attempts);
         }
-        if (resume && status == QStringLiteral("crashed") && !retryCrashes) {
+        if (resume && status == QStringLiteral("crashed")) {
             row.insert(QStringLiteral("resumeSkipped"), true);
         } else if (!resume || status.isEmpty() || status == QStringLiteral("pending")
-            || status == QStringLiteral("interrupted") || (retryCrashes && status == QStringLiteral("crashed"))
+            || status == QStringLiteral("interrupted")
             || (retry
                 && (status == QStringLiteral("failed") || status == QStringLiteral("timed-out")
                     || status == QStringLiteral("start-failed")))) {

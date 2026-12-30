@@ -30,7 +30,6 @@ def setUpModule():
     unittest.addModuleCleanup(environment.stop)
     os.environ.pop("SPOOL_TEST_RESUME", None)
     os.environ.pop("SPOOL_TEST_RETRY_FAILED", None)
-    os.environ.pop("SPOOL_TEST_RETRY_CRASHES", None)
 
 
 class TestPhaseDriver(unittest.TestCase):
@@ -46,14 +45,14 @@ with open("runs", "a") as runs:
     print(name, int(retry), file=runs)
 if retry:
     assert os.environ["SPOOL_TEST_RESUME"] == os.environ["SPOOL_TEST_WORKERS"] == "1"
-    assert os.environ["SPOOL_TEST_RETRY_CRASHES"] == "1"
 if name == "traditional-native":
-    pathlib.Path("traditional-results.json").write_text(json.dumps({"results": {
-        "already-passed": {"status": "passed"}, "flaky": {"status": "passed" if retry else "failed"}
-    }}))
-    sys.exit(0 if retry else 1)
+    rows = {"already-passed": {"status": "passed"}, "flaky": {"status": "passed" if retry else "failed"}}
+    if os.environ["CASE"] == "crash":
+        rows["fatal"] = {"status": "crashed"}
+    pathlib.Path("traditional-results.json").write_text(json.dumps({"results": rows}))
+    sys.exit(0 if retry and "fatal" not in rows else 1)
 if name == "gui":
-    sys.exit(1 if not retry or pathlib.Path("persistent").exists() else 0)
+    sys.exit(1 if not retry or os.environ["CASE"] == "persistent" else 0)
 ''', encoding="utf-8")
             tests = []
             for name, phase in (("pass", "traditional"), ("traditional-native", "traditional"), ("gui", "e2e")):
@@ -61,14 +60,12 @@ if name == "gui":
                               f'set_tests_properties({name} PROPERTIES LABELS {phase})'])
             (build / "CTestTestfile.cmake").write_text("\n".join(tests), encoding="utf-8")
             summary = build / "summary"
-            for expected in (0, 1):
-                if expected:
-                    (build / "persistent").touch()
+            for case, expected in (("recovered", 0), ("persistent", 1), ("crash", 1)):
                 (build / "runs").write_text("")
                 summary.write_text("")
                 result = subprocess.run([sys.executable, str(ROOT / "tools/run-tests.py"), "--build-dir", directory,
                                          "--workers", "3", "--retry-once"], timeout=30, text=True,
-                                        env=dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)),
+                                        env=dict(os.environ, CASE=case, GITHUB_STEP_SUMMARY=str(summary)),
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 self.assertEqual(result.returncode, expected, result.stdout)
                 runs = (build / "runs").read_text().splitlines()
@@ -79,6 +76,9 @@ if name == "gui":
                     self.assertIn("flaky", report)
                     self.assertIn("gui", report)
                     self.assertNotIn("already-passed", report)
+                    if case == "crash":
+                        self.assertIn("fatal crashed, not repeated", report)
+                        self.assertNotRegex(report, "Retrying.*fatal")
                 for phase in ("traditional", "e2e"):
                     self.assertTrue((build / f"Testing/Temporary/LastTest-{phase}.log").is_file())
 
