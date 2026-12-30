@@ -379,7 +379,8 @@ export function createSource(config) {
 };
 
 // One finished download for each list: the items its file holds.
-void download(const QTemporaryDir& directory, const std::vector<QStringList>& files, const QString& type = "Movie")
+void download(const QTemporaryDir& directory, const std::vector<QStringList>& files, const QString& type = "Movie",
+    bool converted = false)
 {
     QJsonArray jobs;
     for (const QStringList& ids : files) {
@@ -388,8 +389,9 @@ void download(const QTemporaryDir& directory, const std::vector<QStringList>& fi
         require(QFile::copy(QUrl(SpoolTests::silentAudio<60>().url).toLocalFile(), directory.filePath(name + ".wav")),
             "download fixture copies");
         jobs.append(QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) },
-            { "itemId", ids.front() }, { "title", "Film" }, { "destination", directory.path() },
-            { "path", directory.filePath(name + ".wav") }, { "state", "complete" }, { "batch", "season" },
+            { "option", QJsonObject { { "mode", converted ? "transcoded" : "original" } } }, { "itemId", ids.front() },
+            { "title", "Film" }, { "destination", directory.path() }, { "path", directory.filePath(name + ".wav") },
+            { "state", "complete" }, { "batch", "season" },
             { "metadata",
                 QJsonObject { { "title", "Film" }, { "type", type }, { "runtimeTicks", "600000000" },
                     { "coveredItemIds", QJsonArray::fromStringList(ids) } } } });
@@ -447,6 +449,25 @@ void progressAcrossTransferHandoff()
         require(QCoro::waitFor(reopened.fetchItemDetails(SourceHub::rawId(id))).resumeTicks == 30 * kSecond,
             "the last position survives a changed file list and shutdown");
     }
+}
+
+void startsOffline()
+{
+    QTemporaryDir directory;
+    Server server;
+    QString origin;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        origin = run.id("m1");
+    }
+    download(directory, { { origin } }, "Movie", true);
+    Run run(directory, server, true);
+    const QString film = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
+    require(run.hub->offline() && run.app->playsFromDevice(origin), "offline mode prefers a converted file");
+    run.app->playItemId(origin);
+    waitUntil([&] { return run.player->playbackItemId() == film; }, "the source need not start to play its download");
+    run.player->stop();
 }
 
 void downloadedState()
@@ -2291,6 +2312,7 @@ void playOutboxReconnect(QGuiApplication&)
 
 void playOutboxHistory(QGuiApplication&)
 {
+    startsOffline();
     downloadedState();
     refusedReads(false);
     datedPlays();
