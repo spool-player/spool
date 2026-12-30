@@ -4,9 +4,11 @@
 #include "../provider/PlaybackSource.h"
 #include "../provider/UserItemStateSink.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QPromise>
 #include <QTimer>
 #include <QtTypes>
 
@@ -45,6 +47,8 @@ public:
     bool setQueue(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
     quint64 stop(qint64 positionTicks, bool failed, double playbackRate = 1.0, bool watched = false,
         const QString& transition = {});
+    // At program exit a recent answer can stand in for another read.
+    void prepareForShutdown();
     // The source is leaving. Hand it any last reports, including pending place checks.
     void hurryStops(const std::function<bool(const QString&)>& leaves);
     // The system may end the app from here on without another word. A place the
@@ -134,7 +138,12 @@ private:
         // Its session was closed for that play.
         bool closed = false;
         bool stopPending = false;
-        bool stopReading = false;
+        QElapsedTimer checked;
+        std::shared_ptr<QPromise<PlaybackPlace>> stopReading;
+        bool recentlyChecked() const
+        {
+            return pausedAtMs && checked.isValid() && checked.elapsed() <= 15'000 && takenAtMs != pausedAtMs;
+        }
         PlaybackSource::LastStop lastStop;
         bool stopFailed = false;
         bool watched = false;
@@ -170,6 +179,7 @@ private:
     QPointer<PlaybackSource> m_api;
     CheckPlace m_checkPlace;
     AfterStop m_afterStop;
+    bool m_quitting = false;
     ReportPtr m_report;
     quint64 m_nextReportId = 0;
     // The latest outstanding stop for each scoped item.

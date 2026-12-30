@@ -3309,6 +3309,7 @@ void AppController::shutdown(bool windowClosed)
     if (m_shuttingDown)
         return;
     m_shuttingDown = true;
+    m_player->reporter()->prepareForShutdown();
     appendShuffledPages();
     cancelListPages();
     // Closing the window still counts as an explicit stop. Its report must

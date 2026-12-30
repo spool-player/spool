@@ -3103,12 +3103,31 @@ void pausedNearStart(bool jumped)
         "dropping the first few seconds does not end the session");
 }
 
+void quitWhilePaused()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForStartup();
+    auto *reporter = run.player->reporter();
+    reporter->start(openFilm(run, server), 1, 100, false);
+    reporter->reportProgress(52 * kSecond, true, 1, 100, false, "pause");
+    waitUntil([&] { return server.items["film"].position == 52 * kSecond && !run.hub->inFlightRequests(); },
+        "the pause arrives");
+    server.holds = "item";
+    stopWatched(run, server);
+    run.app->shutdown();
+    run.app->finishReports(1500);
+    require(server.writes == kStoppedAndMarked, "quitting can use the recent check without waiting for another");
+}
+
 void playOutboxShutdown(QGuiApplication& application)
 {
     jumpWhilePaused(true);
     jumpWhilePaused(false);
     pausedNearStart(false);
     pausedNearStart(true);
+    quitWhilePaused();
     leavingDuringCheck(false, false);
     leavingDuringCheck(true, false);
     leavingDuringCheck(true, true);

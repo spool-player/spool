@@ -2,6 +2,7 @@
 
 #include "../common/AsyncTask.h"
 
+#include <QCoroFuture>
 #include <QDateTime>
 
 #include <algorithm>
@@ -152,6 +153,8 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     m_pendingDetails.runtimeTicks = runtimeTicks;
     m_pendingDetails.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     m_report->newPause = paused && (!m_report->pausedAtMs || reason == QStringLiteral("seek") || m_report->newPause);
+    if (!paused || m_report->newPause)
+        m_report->checked.invalidate();
     if (!paused)
         m_report->pausedAtMs = 0;
     else if (!m_report->pausedAtMs || reason == QStringLiteral("seek"))
@@ -219,6 +222,22 @@ void PlaybackReporter::sendStopIfReady(const ReportPtr& report)
     sendStop(report, 1);
 }
 
+void PlaybackReporter::prepareForShutdown()
+{
+    m_quitting = true;
+    // The window may already have stopped the player and begun the read.
+    auto reports = m_stopTails.values();
+    if (m_report)
+        reports.append(m_report);
+    for (const auto& report : reports) {
+        const auto read = report->stopReading;
+        if (read && !read->future().isFinished() && !report->lastStop && report->recentlyChecked()) {
+            read->addResult(PlaybackPlace { pastPlay(*report).known, true });
+            read->finish();
+        }
+    }
+}
+
 void PlaybackReporter::hurryStops(const std::function<bool(const QString&)>& leaves)
 {
     for (const ReportPtr& report : m_stopTails.values()) {
@@ -243,20 +262,44 @@ void PlaybackReporter::hurryStops(const std::function<bool(const QString&)>& lea
 QCoro::Task<PlaybackPlace> PlaybackReporter::checkPlace(ReportPtr report, bool newPause)
 {
     const QPointer<PlaybackReporter> guard(this);
-    report->stopReading = true;
+    const auto pausedAtMs = report->pausedAtMs;
+    const auto play = pastPlay(*report);
+    if (m_quitting && report->recentlyChecked())
+        co_return PlaybackPlace { play.known, true };
+    auto read = std::make_shared<QPromise<PlaybackPlace>>();
+    read->start();
+    report->stopReading = read;
     std::optional<PlaybackPlace> place;
     try {
-        place = co_await m_checkPlace(pastPlay(*report), newPause);
+        m_checkPlace(play, newPause)
+            .then(
+                [read](PlaybackPlace answer) {
+                    if (!read->future().isFinished()) {
+                        read->addResult(std::move(answer));
+                        read->finish();
+                    }
+                },
+                [read](const std::exception&) {
+                    if (!read->future().isFinished()) {
+                        read->setException(std::current_exception());
+                        read->finish();
+                    }
+                });
+        place = co_await read->future();
         // A pause can have arrived since the place we read before it.
         if (report->toldTicks && place->held.resumeTicks && !place->held.played.value_or(false)
             && isSamePosition(*place->held.resumeTicks, *report->toldTicks))
             place->current = true;
+        if (place->current && pausedAtMs == report->pausedAtMs)
+            report->checked.start();
+        else
+            report->checked.invalidate();
     } catch (const std::exception&) {
-        report->stopReading = false;
+        report->stopReading.reset();
         if (!report->lastStop)
             throw;
     }
-    report->stopReading = false;
+    report->stopReading.reset();
     if (!report->lastStop)
         co_return *place;
 
