@@ -2208,9 +2208,17 @@ void reconnectsShareOneReading()
     before = calls();
     AppControllerTestAccess::wake(*f.app, 3'600'000);
     const int woken = cost(before);
-    qInfo() << "home calls: reconnect" << reconnected << "wake" << woken;
+    turn(5000);
+    before = calls();
+    AppControllerTestAccess::wake(*f.app, 3'600'000);
+    for (const QString& server : servers)
+        QCoro::waitFor(
+            f.hub->call(server, "announce", { { "type", "userStateStale" }, { "payload", QVariantMap {} } }));
+    const int both = cost(before);
+    qInfo() << "home calls: reconnect" << reconnected << "wake" << woken << "both" << both;
     require(reconnected == 12, "a listing, two feeds and the latest titles of each server");
     require(woken == 12, "and no more after a sleep");
+    require(both == 12, "nor when the servers reconnect as it ends");
 }
 
 // Home is read neither behind a film nor while the next one starts.
@@ -2228,23 +2236,32 @@ void homeWaitsForTheFilm()
     f.app->playQueueItem(0);
     waitUntil([&] { return f.player->playbackStarted(); }, "the first item starts");
     const auto listings = [&] { return f.stats().value("listings").toInt(); };
+    const auto calls = [&] { return f.stats().value("homeCalls").toInt(); };
     const int before = listings();
     f.app->refreshHome();
     waitUntil([&] { return listings() == before + 1 && !home->loading(); }, "Home can be read by hand");
     AppControllerTestAccess::wake(*f.app, 3'600'000);
     AppControllerTestAccess::homeIsDue(*f.app);
     turn(500);
+    const int read = calls();
     require(f.player->visible() && listings() == before + 1, "nothing is read behind a film");
     f.hold("resolve:m1");
     f.player->seek(59.5);
     waitUntil([&] { return f.heldCalls("resolve:m1") == 1 && !f.player->visible(); }, "the next one is asked for");
-    turn(500);
-    require(
-        listings() == before + 1 && AppControllerTestAccess::homeDueIn(*f.app) < 0, "nor is anything while it starts");
+    turn(2000); // Long enough for the items that changed meanwhile.
+    AppControllerTestAccess::homeIsDue(*f.app);
+    turn(100);
+    require(calls() == read && AppControllerTestAccess::homeDueIn(*f.app) < 0, "nor is anything while it starts");
     f.release("resolve:m1");
     waitUntil([&] { return f.player->playbackStarted(); }, "the next one starts");
     f.app->stopPlayback();
-    waitUntil([&] { return listings() == before + 2; }, "Home is read once nothing plays");
+    waitUntil([&] { return !f.player->visible(); }, "the player closes");
+    const int due = AppControllerTestAccess::homeDueIn(*f.app);
+    require(due >= 0 && due <= 5000, "then Home is due");
+    waitUntil([&] { return listings() == before + 2 && !home->loading(); }, "Home is read once nothing plays");
+    turn(1500);
+    qInfo() << "home calls: after films" << calls() - read;
+    require(calls() == read + 4, "its rows with it, and not a second time");
 }
 
 // One slow server holds back only its own part of Home.

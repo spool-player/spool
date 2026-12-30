@@ -450,6 +450,8 @@ void UserItemStateController::refreshChanged()
         return;
     const bool all = std::exchange(m_allChanged, false);
     const bool rows = std::exchange(m_rowsChanged, false);
+    if (all)
+        m_staleAccounts.clear(); // This asks them as well.
     const auto accounts = std::exchange(m_changedAccounts, {});
     const auto changed = std::exchange(m_waitingChanges, {});
     const auto mustWait

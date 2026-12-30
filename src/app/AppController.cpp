@@ -453,8 +453,6 @@ AppController::AppController(
         endAttempt();
         showPlaybackFailure(message);
     });
-    connect(m_player, &PlayerController::visibleChanged, m_itemState,
-        [this] { m_itemState->setRefreshHeld(m_player->visible()); });
     // Changes made elsewhere while the app was away may never be announced: a
     // closed socket replays nothing and some sources have none.
     if (auto *application = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
@@ -498,15 +496,18 @@ AppController::AppController(
         if (!m_homeWaitsForPlayer && !m_shuttingDown)
             refreshHome();
     });
-    const auto readWaitingHome = [this] {
+    const auto coverChanged = [this] {
+        m_itemState->setRefreshHeld(homeCovered());
         if (m_homeWaitsForPlayer && !homeCovered() && !homeIsDue())
             m_homeOutdated.start(kHomeAfterItemsMs);
     };
-    connect(m_player, &PlayerController::visibleChanged, this, readWaitingHome);
-    connect(this, &AppController::playbackStartingChanged, this, readWaitingHome);
-    connect(this, &AppController::playbackTransitionChanged, this, readWaitingHome);
+    connect(m_player, &PlayerController::visibleChanged, this, coverChanged);
+    connect(this, &AppController::playbackStartingChanged, this, coverChanged);
+    connect(this, &AppController::playbackTransitionChanged, this, coverChanged);
     connect(m_itemState, &UserItemStateController::playbackRowsStale, this, [this] {
-        if (homeIsDue())
+        if (homeCovered())
+            m_itemState->notePlaybackRowsChanged(); // Again once nothing plays.
+        else if (homeIsDue())
             m_homeOutdated.start(0);
         else
             m_home->refreshPlaybackRows();
