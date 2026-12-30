@@ -47,6 +47,8 @@ public:
     enum class Mark { None, Played, Favorite };
     bool disconnected(const QString& account) const;
     bool hasMark(const QString& itemId) const;
+    // Only for the next start, while the mark is on its way to its source.
+    void saveMark(const QString& itemId, Mark mark, bool value, qint64 at);
     void keepMark(const QString& itemId, Mark mark, bool value, qint64 at);
     void clearMark(const QString& itemId, Mark mark);
     // A live retry must give way to the same changes as a saved stop.

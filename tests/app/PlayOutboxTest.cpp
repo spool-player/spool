@@ -95,6 +95,7 @@ public:
     bool away = false;
     qint64 clockMs = 0; // ahead of this device
     QHash<QString, int> refuses; // status by what is asked: "item", or "item:m1"
+    QString hangs; // what is never answered
     QString leftOut; // the item its answers leave out
     std::function<void(const QString&)> onRequest; // before the answer: "item:m1"
     qint64 runtime = 60 * kSecond;
@@ -134,6 +135,8 @@ private:
         const int status = refuses.value(what + ':' + id, refuses.value(what, 200));
         if (const auto act = onRequest)
             act(what + ':' + id);
+        if (what == hangs)
+            return;
         if (what == "pastPlays") {
             const auto plays = QJsonDocument::fromJson(id.toUtf8()).array();
             body = QJsonDocument(QJsonObject { { "results", pastPlays(plays) }, { "error", batchError } })
@@ -2308,9 +2311,61 @@ void disconnectedMarks()
     require(server.writes.count("played:refused") == 1 && next.errorToasts == 1, "the refusal is final and reported");
 }
 
+// Spool ends before the server answers.
+void markUnanswered(bool quits)
+{
+    QTemporaryDir directory;
+    Server server;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        run.waitForStartup();
+        run.outbox().setHeld(true);
+        run.outbox().add(run.at("film", 30, now() - kMinuteMs));
+        server.hangs = "played";
+        run.app->itemState()->setPlayed(run.id("film"), true);
+        waitUntil([&] { return run.waiting() == QStringList { "film", "film" }; }, "the mark is on disk at once");
+        require(!run.notices, "without a notice");
+        if (quits)
+            run.quit();
+    }
+    server.hangs.clear();
+    server.writes.clear();
+    Run run(directory, server);
+    waitUntil([&] { return run.waiting().isEmpty(); }, "the next start sends it");
+    require(server.items["film"].played && server.writes == QStringList { "played:film" },
+        "and not the play that was waiting before it");
+
+    auto *state = run.app->itemState();
+    state->setPlayed(run.id("film"), false);
+    state->setPlayed(run.id("film"), true);
+    state->setPlayed(run.id("film"), false);
+    waitUntil([&] { return !state->writesPending(); }, "a mark is taken back");
+    require(run.waiting().isEmpty() && !server.items["film"].played, "which leaves nothing behind");
+
+    server.refuses["favorite"] = 403;
+    state->setFavorite(run.id("film"), true);
+    waitUntil([&] { return !state->writesPending(); }, "a heart is refused");
+    require(run.waiting().isEmpty() && run.errorToasts == 1, "for good");
+
+    // A play ends while the mark before it is on its way.
+    MovieItem film;
+    film.id = run.id("film");
+    film.runtimeTicks = server.runtime;
+    server.onRequest = [&](const QString& what) {
+        if (what == "played:film")
+            state->recordPlaybackStopped(film, film.id, 0, false, {}, 0);
+    };
+    state->setPlayed(film.id, true);
+    waitUntil([&] { return !state->writesPending(); }, "the older mark arrives");
+    require(run.waiting().isEmpty(), "and is not sent again");
+}
+
 void playOutboxHistory(QGuiApplication&)
 {
     disconnectedMarks();
+    markUnanswered(false);
+    markUnanswered(true);
     refusedReads(false);
     datedPlays();
     sharedPlay();

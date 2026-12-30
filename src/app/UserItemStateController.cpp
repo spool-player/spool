@@ -58,6 +58,11 @@ void UserItemStateController::askAgain(const QString& itemId)
 
 namespace {
 
+    PlayOutbox::Mark markOf(bool favorite)
+    {
+        return favorite ? PlayOutbox::Mark::Favorite : PlayOutbox::Mark::Played;
+    }
+
     // A source can announce our own write, and accept it, before its lists
     // show it.
     constexpr int kSourceSettleMs = 2000;
@@ -232,15 +237,15 @@ void UserItemStateController::holdAccount(const QString& accountId)
                 return false;
             if (write.kind == WriteKind::Favorite || writes.playbackRevision.isCurrent(write.playbackRevision))
                 interrupted[entry.key()].append(write);
+            else
+                m_outbox->clearMark(entry.key(), PlayOutbox::Mark::Played);
             return true;
         });
         return writes.requests.isEmpty();
     });
     for (auto it = interrupted.cbegin(); it != interrupted.cend(); ++it) {
         for (const auto& write : it.value())
-            m_outbox->keepMark(it.key(),
-                write.kind == WriteKind::Favorite ? PlayOutbox::Mark::Favorite : PlayOutbox::Mark::Played,
-                write.value != 0, write.deviceAtMs);
+            m_outbox->keepMark(it.key(), markOf(write.kind == WriteKind::Favorite), write.value != 0, write.deviceAtMs);
     }
     const auto asked = m_asked.keys();
     for (const QString& id : asked) {
@@ -675,14 +680,15 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
         if (m_outbox->disconnected(account) || m_awayAccounts.contains(account)) {
             if (kind == WriteKind::Played)
                 m_unacceptedStops.remove(itemId);
-            m_outbox->keepMark(itemId,
-                kind == WriteKind::Favorite ? PlayOutbox::Mark::Favorite : PlayOutbox::Mark::Played, value != 0,
-                deviceAtMs);
+            m_outbox->keepMark(itemId, markOf(kind == WriteKind::Favorite), value != 0, deviceAtMs);
             return;
         }
     }
     if (!m_api->signedIn() && !m_awayAccounts.contains(account))
         return;
+    // Spool may end before the source answers.
+    if (publish && kind != WriteKind::Position && m_outbox && !account.isEmpty())
+        m_outbox->saveMark(itemId, markOf(kind == WriteKind::Favorite), value != 0, deviceAtMs);
 
     // Serialize writes for an item so the server sees the same order as the
     // client. A channel menu has the old heart to restore on refusal. Keep
@@ -763,13 +769,14 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     }
     const bool edited = std::any_of(pending->requests.cbegin(), pending->requests.cend(),
         [](const PendingWrite& next) { return next.kind != WriteKind::Favorite; });
-    const bool lastMark = publish && write.kind != WriteKind::Position && m_outbox
+    const bool saved = write.publish && write.kind != WriteKind::Position && m_outbox
         && std::ranges::none_of(pending->requests, [&](const PendingWrite& next) { return next.kind == write.kind; });
+    const bool lastMark = saved && publish;
     if (!more)
         m_pendingWrites.erase(pending);
 
     QPointer<UserItemStateController> guard(this);
-    const auto mark = write.kind == WriteKind::Favorite ? PlayOutbox::Mark::Favorite : PlayOutbox::Mark::Played;
+    const auto mark = markOf(write.kind == WriteKind::Favorite);
     const auto transient = [](const QString& detail) {
         using Family = UserErrorFormatter::Family;
         const auto family = UserErrorFormatter::classify(detail);
@@ -778,7 +785,7 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     };
     const bool defer
         = error && publish && write.kind != WriteKind::Position && m_outbox && transient(exceptionMessage(error));
-    if (lastMark && !defer)
+    if (saved && !defer)
         m_outbox->clearMark(itemId, mark);
     if (write.told) {
         if (error)

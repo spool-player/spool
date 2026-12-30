@@ -153,19 +153,27 @@ bool PlayOutbox::hasMark(const QString& itemId) const
         m_entries, [&](const Entry& entry) { return entry.mark != Mark::None && entry.play.itemId == itemId; });
 }
 
-void PlayOutbox::keepMark(const QString& itemId, Mark mark, bool value, qint64 at)
+void PlayOutbox::saveMark(const QString& itemId, Mark mark, bool value, qint64 at)
 {
     const QString account = m_sources->ownerOf(itemId);
     if (account.isEmpty())
         return;
     if (const auto old = entryOf(itemId, mark); old != m_entries.end())
         m_entries.erase(old);
+    m_entries.push_back({ account, { itemId, at }, 0, false, 0, mark, value });
+    save();
+}
+
+void PlayOutbox::keepMark(const QString& itemId, Mark mark, bool value, qint64 at)
+{
+    const QString account = m_sources->ownerOf(itemId);
+    if (account.isEmpty())
+        return;
     if (mark == Mark::Played) {
         if (const auto old = entryOf(itemId); old != m_entries.end())
             m_entries.erase(old);
     }
-    m_entries.push_back({ account, { itemId, at }, 0, false, 0, mark, value });
-    save();
+    saveMark(itemId, mark, value, at);
     if (!disconnected(account) && m_retry.remainingTime() > kRetryAfterFailureMs)
         m_retry.start(kRetryAfterFailureMs);
     m_itemState->keep(itemId, marked(mark, value));
@@ -290,7 +298,14 @@ void PlayOutbox::load(const QVariantMap& values)
                 entries.push_back(m_saved.back());
         }
     }
-    const bool changed = !m_entries.empty();
+    // Spool can end before a source answers a mark, which counts more than an earlier play.
+    const auto overruled = std::erase_if(entries, [this](const Entry& play) {
+        return play.mark == Mark::None && std::ranges::any_of(m_saved, [&](const Entry& mark) {
+            return mark.mark == Mark::Played && mark.play.itemId == play.play.itemId
+                && mark.play.deviceAtMs > play.play.deviceAtMs;
+        });
+    });
+    const bool changed = !m_entries.empty() || overruled;
     m_entries.insert(m_entries.begin(), entries.begin(), entries.end());
     if (prune() || changed)
         save();
