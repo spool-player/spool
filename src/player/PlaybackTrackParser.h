@@ -75,6 +75,9 @@ public:
         const QList<MediaStreamInfo>& streams, TrackKind kind, const SeriesTrackPreference& preference);
     static std::optional<int> automaticAudioStream(
         const QList<MediaStreamInfo>& streams, const SubtitlePreferences& preferences, std::optional<int> delivered);
+    // The language that is heard when nobody chooses a track, empty when it is not known.
+    static QString heardLanguage(const QList<MediaStreamInfo>& streams, const SubtitlePreferences& preferences,
+        const std::optional<SeriesTrackPreference>& remembered);
     static int match(const QList<SeriesTrackPreference>& tracks, const SeriesTrackPreference& wanted);
     // One key for every spelling of a language, empty without one.
     static QString languageKey(QString language);

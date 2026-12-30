@@ -167,8 +167,11 @@ public:
     bool needsVersionDetails(const MovieItem& item) const;
     int pickedVersion(const MovieItem& item) const;
     bool onDevice(const QString& accountId) const;
-    QList<int> versions(const MovieItem& item, bool automatic = false) const;
+    // `audio` is the track remembered for the series.
+    QList<int> versions(const MovieItem& item, bool automatic = false,
+        const std::optional<SeriesTrackPreference>& audio = std::nullopt) const;
     void setVideoCodecs(QStringList codecs, bool restrict);
+    void setTrackPreferences(std::function<SubtitlePreferences()> preferences);
     // Home has its own query scope; it never changes enabled accounts or
     // the sources used by browsing, search, playback and remote control.
     struct HomeQuery {
@@ -487,6 +490,7 @@ private:
     QVariantMap m_versionChoices;
     QStringList m_videoCodecs;
     bool m_restrictVideoCodecs = false;
+    std::function<SubtitlePreferences()> m_trackPreferences;
     QVariantMap m_preferences;
     std::function<QVariantMap(const QString&)> m_playbackPreferenceResolver;
     std::vector<ReportingQueueEntry> m_reportingQueue;

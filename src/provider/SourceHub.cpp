@@ -1470,7 +1470,8 @@ void SourceHub::chooseVersion(const MovieItem& item, int index, DatabaseManager 
     });
 }
 
-QList<int> SourceHub::versions(const MovieItem& item, bool automatic) const
+QList<int> SourceHub::versions(
+    const MovieItem& item, bool automatic, const std::optional<SeriesTrackPreference>& audio) const
 {
     const QString account = accountOf(item.id);
     if (item.mediaSources.size() < 2 || onDevice(account))
@@ -1485,8 +1486,15 @@ QList<int> SourceHub::versions(const MovieItem& item, bool automatic) const
             bitrate = entry.measuredBitrate * 3 / 4;
     }
     const int height = m_height > 0 ? m_height : preferences.value(QStringLiteral("preferredMaxHeight")).toInt();
-    return SourceRanking::versions(
-        item, { m_videoCodecs, m_restrictVideoCodecs, bitrate, height }, automatic ? -1 : pickedVersion(item));
+    return SourceRanking::versions(item,
+        { m_videoCodecs, m_restrictVideoCodecs, bitrate, height,
+            m_trackPreferences ? m_trackPreferences() : SubtitlePreferences {}, audio },
+        automatic ? -1 : pickedVersion(item));
+}
+
+void SourceHub::setTrackPreferences(std::function<SubtitlePreferences()> preferences)
+{
+    m_trackPreferences = std::move(preferences);
 }
 
 void SourceHub::setVideoCodecs(QStringList codecs, bool restrict)

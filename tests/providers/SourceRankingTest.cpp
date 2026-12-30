@@ -47,6 +47,7 @@ Spool::MediaSourceInfo file(const char *name, int width, int height, const char 
         stream = {};
         stream.type = "Audio";
         stream.language = language;
+        stream.index = int(source.streams.size());
         source.streams.append(stream);
     }
     return source;
@@ -247,6 +248,31 @@ SPOOL_TEST_MAIN("source-ranking")
     require(
         order({ uhd("4K", { "ger" }), hd("1080p", { "deu" }) }, noHevc).first() == 1, "ger and deu are one language");
     require(order({ uhd("4K", { "eng", "fre" }), hd() }, noHevc) == Order({ 0 }), "no language goes missing");
+    // Both files speak the same languages, but the default track decides which one is heard.
+    const auto starting = [](Spool::MediaSourceInfo source, int track) {
+        source.streams[track].isDefault = true;
+        return source;
+    };
+    const QStringList two { "eng", "ger" };
+    require(order({ starting(uhd("4K", two), 1), starting(hd("1080p", two), 2) }, noHevc) == Order({ 0, 1 }),
+        "the file that would play another language waits for a refusal");
+    require(order({ uhd("4K", two), starting(hd("1080p", two), 2) }, noHevc).first() == 0
+            && order({ uhd("4K", two), hd("1080p", { "ger", "eng" }) }, noHevc).first() == 0,
+        "without a mark the first track is the one that is heard");
+    require(order({ starting(uhd("4K", two), 2), starting(hd("1080p", { "ger", "eng" }), 1) }, noHevc).first() == 1,
+        "the order of the tracks changes nothing");
+    require(order({ starting(uhd("4K", two), 1), starting(hd("1080p", { "eng", "ger", "" }), 3) }, noHevc).first() == 0,
+        "a default track without a language is no promise");
+    auto german = noHevc;
+    german.tracks = { .audioLanguage = "ger", .audioMode = "Smart" };
+    require(order({ starting(uhd("4K", two), 1), starting(hd("1080p", two), 2) }, german).first() == 1,
+        "the viewer's language is heard from either file");
+    require(order({ uhd(), hd("1080p", two) }, german).first() == 0, "but not where only the other file has it");
+    auto series = noHevc;
+    series.audio = Spool::SeriesTrackPreference { .key = "lang:de", .occurrence = 1 };
+    require(order({ starting(uhd("4K", two), 1), starting(hd("1080p", two), 2) }, series).first() == 1
+            && order({ uhd(), hd("1080p", two) }, series).first() == 0,
+        "nor does what is remembered for a series change it");
     require(order({ uhd(), hd("1080p", { "eng", "" }) }, noHevc).first() == 1, "an extra unnamed track does no harm");
     for (const QStringList& audio : { QStringList {}, QStringList { "und" }, QStringList { "eng", "" } })
         require(order({ uhd("4K", audio), hd() }, noHevc) == Order({ 0, 1 }), "unknown languages only after a refusal");

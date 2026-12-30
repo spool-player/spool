@@ -481,6 +481,8 @@ public:
     void setSyncPlaybackSpeed(double speed);
     void clearSyncPlaybackSpeed();
     void setSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
+    // What chooses tracks here. The viewer's own mpv configuration has rules of its own.
+    SubtitlePreferences trackPreferences() const;
     void previewSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
     Q_INVOKABLE void setSubtitleBottomClearance(int clearancePx, bool underMenu = false);
     Q_INVOKABLE void setSubtitleSideClearance(int panelWidth, const QSize& backButton);

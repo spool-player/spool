@@ -305,6 +305,9 @@ AppController::AppController(
         if (key == QStringLiteral("playback/watchedThresholdPercent"))
             applyWatchedThreshold();
     });
+    m_provider->setTrackPreferences([player = QPointer<PlayerController>(m_player)] {
+        return player ? player->trackPreferences() : SubtitlePreferences {};
+    });
     m_prefetch = new LibraryPrefetchController(m_catalog, m_ledger, artwork, this);
     m_browse = new BrowseSessionController(m_ledger, m_prefetch, this);
     m_home = new HomeModelController(database, m_catalog, m_ledger, m_prefetch, m_libraries, this);
@@ -2878,13 +2881,13 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                     co_return;
             }
             // Choose before looking up language preferences. Stream numbers are file-local.
-            QList<int> versions
-                = remainingVersions.isEmpty() ? m_provider->versions(playItem) : std::move(remainingVersions);
+            QList<int> versions = remainingVersions.isEmpty() ? m_provider->versions(playItem, false, remembered.audio)
+                                                              : std::move(remainingVersions);
             const auto firstLength = playItem.mediaSources.isEmpty() ? 0 : playItem.mediaSources.first().runtimeTicks;
             const auto firstRuntime = firstLength > 0 ? firstLength : playItem.runtimeTicks;
             if (inGroup() && !versions.isEmpty()
                 && !SourceRanking::sameRuntime(firstRuntime, playItem.mediaSources.at(versions.first()).runtimeTicks))
-                versions = m_provider->versions(playItem, true);
+                versions = m_provider->versions(playItem, true, remembered.audio);
             if (start != PlayStart::Fresh && m_activeMediaSourceId.isEmpty() && playItem.mediaSources.size() > 1) {
                 // The source never said which of them runs, so none is named to it.
                 playItem.mediaSources.clear();

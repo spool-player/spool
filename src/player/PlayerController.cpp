@@ -4388,6 +4388,11 @@ void PlayerController::changePlaybackSpeed(double speed, bool syncOverride, bool
         emit playbackSpeedChanged();
 }
 
+SubtitlePreferences PlayerController::trackPreferences() const
+{
+    return personalConfig(m_mpvConfigPolicy) ? SubtitlePreferences {} : m_subtitlePreferences;
+}
+
 void PlayerController::setSubtitlePreferences(const SubtitlePreferences& preferences)
 {
     if (m_subtitlePreferences == preferences) {
