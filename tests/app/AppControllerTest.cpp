@@ -189,6 +189,8 @@ export function createSource(configuration, sourceHost) {
         browse(args) {
             const start = Number(args.offset || args.cursor || 0);
             parents.push(args.parentType || "");
+            if (args.parentId === 'dups' && args.parentType === 'Playlist')
+                return {items: ['m0', 'm1', 'm0'].map(id => ({id, title: id, type: 'Audio', entryId: id})), exhausted: true};
             browses.push(start);
             if (offline) throw new Error('offline');
             const all = Object.values(items).filter(item => item.type !== 'TvChannel');
@@ -3495,6 +3497,18 @@ void appBrowseAndQueue(QGuiApplication&)
         f.app->playNextFromItem(album);
         waitUntil([&] { return f.queue().size() == 210; }, "a playlist inserts next");
         require(f.queue().at(1) == "m0" && f.queue().at(105) == "m104", "play next keeps list order");
+    }
+    {
+        Fixture f;
+        MovieItem playlist;
+        playlist.id = f.scoped("dups");
+        playlist.itemType = "Playlist";
+        f.app->addToQueueFromItem(playlist);
+        auto *queue = f.app->playQueue();
+        waitUntil([&] { return queue->count() == 3; }, "a playlist can repeat the same entry ID");
+        require(f.queue() == QStringList { "m0", "m1", "m0" } && queue->itemAt(0).playlistItemId == "m0"
+                && queue->itemAt(2).playlistItemId == "m0" && queue->reportingEntryId(0) != queue->reportingEntryId(2),
+            "the original entry IDs and order survive while reports distinguish the rows");
     }
     specialQueues();
     seriesRewatch();
