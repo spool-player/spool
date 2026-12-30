@@ -608,8 +608,8 @@ void databaseSample(const QString& directory)
     hd.id = u"hd"_s;
     film.mediaSources = { MediaSourceInfo {}, hd };
     require(hub.pickedVersion(film) == 1, "saved version choices load");
-    for (const auto *name :
-        { "play-outbox-1.json", "play-outbox-1-start.json", "play-outbox-1-song.json", "play-outbox-1-marks.json" }) {
+    for (const auto *name : { "play-outbox-1.json", "play-outbox-1-start.json", "play-outbox-1-song.json",
+             "play-outbox-1-marks.json", "play-outbox-1-stop.json" }) {
         database.saveSetting(PlayOutboxKey, QString::fromUtf8(sample(name)));
         PlayOutbox outbox(&database, &hub, nullptr);
         outbox.setHeld(true);
