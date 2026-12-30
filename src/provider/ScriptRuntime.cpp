@@ -599,7 +599,7 @@ private:
     struct NoAnswer final : ScriptResultSink {
         void prepare(const QJSValue&) override { }
         void complete() override { }
-        void reject(const char *, const char *) override { }
+        void reject(const char *, const char *, const ReplyNote&) override { }
     };
 
     struct Waiting {
