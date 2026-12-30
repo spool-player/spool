@@ -18,6 +18,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -147,8 +149,14 @@ public final class DownloadService extends Service {
             if (!requested && visible) {
                 try {
                     if (Build.VERSION.SDK_INT >= 34) {
+                        // A local server needs no internet validation. Qt applies the viewer's Wi-Fi rule.
+                        NetworkRequest network = new NetworkRequest.Builder()
+                            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                            .removeCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                            .build();
                         JobInfo job = new JobInfo.Builder(PROGRESS, new ComponentName(app, TransferJob.class))
-                            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setUserInitiated(true).build();
+                            .setRequiredNetwork(network).setUserInitiated(true).build();
                         requested = app.getSystemService(JobScheduler.class).schedule(job) == JobScheduler.RESULT_SUCCESS;
                     } else {
                         requested = app.startForegroundService(new Intent(app, DownloadService.class)) != null;
