@@ -15,6 +15,8 @@ for tool in bash env dirname readlink sort head; do
 done
 cp "$(pkg-config --variable=libdir libpipewire-0.3)/alsa-lib/libasound_module_pcm_pipewire.so" plugins/
 cp "$tools/lib/alsa-lib/libasound_module_pcm_pulse.so" plugins/
+# A Nix shell puts a getconf for another glibc first.
+printf '#!/bin/bash\necho glibc 99\n' >host/getconf
 cat >host/xdg-open <<'HOST'
 #!/bin/bash
 [[ $PATH == /host:/bin && $LD_LIBRARY_PATH == /viewer && $QT_PLUGIN_PATH == 'original path' &&
@@ -23,7 +25,7 @@ cat >host/xdg-open <<'HOST'
    $PIPEWIRE_MODULE_DIR == 'original path' && $PIPEWIRE_CONFIG_DIR == 'original path' &&
    ! -v SPOOL_ELF_LOADER && ! -v XLOCALEDIR && ! -v QT_QPA_PLATFORM ]]
 HOST
-chmod +x host/xdg-open
+chmod +x host/*
 ln -s xdg-open host/gdb
 ln -s xdg-open host/ssh
 # A host manifest names a lib64 driver. Record discovery without using a GPU.
@@ -84,6 +86,7 @@ int main(int argc, char **argv)
             check(argv[i], equal(argv[i], "viewer"));
         return failed;
     }
+    check("bundled glibc", getenv("SPOOL_ELF_LOADER") != NULL);
     check("QT_QPA_PLATFORMTHEME", equal("QT_QPA_PLATFORMTHEME", "xdgdesktopportal"));
     check("QT_PLUGIN_PATH", equal("QT_PLUGIN_PATH", "/app/usr/plugins"));
     check("QT_QPA_PLATFORM_PLUGIN_PATH", equal("QT_QPA_PLATFORM_PLUGIN_PATH", "/app/usr/plugins/platforms"));
