@@ -307,6 +307,7 @@ FocusScope {
             return
         scrolledAway = !grid.selectionInView()
         savedIndex = scrolledAway ? row : grid.currentIndex
+        checkpointRoute()
     }
 
     function rememberPlace() {
@@ -1803,6 +1804,7 @@ FocusScope {
                     onScrolled: root.beginPointerNavigation(gridWheelHandler)
                     flickable: grid
                 }
+                onMovementEnded: root.followPointer()
                 onDraggingChanged: if (dragging)
                                        root.beginPointerNavigation(null)
                 LetterScrollBar {

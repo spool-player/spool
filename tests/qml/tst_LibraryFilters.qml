@@ -255,6 +255,30 @@ TestCase {
         tryVerify(() => router.kept.browseSeed === "shuffled")
     }
 
+    function test_flickSavedWithoutLeavingTheGrid() {
+        const page = openPagedList(180, 130)
+        page.shell = {
+            route: "libraryGrid",
+            routeArgs: {}
+        }
+        const grid = findChild(page, "libraryResultsGrid")
+        router.kept = {}
+        grid.currentIndex = 0
+        tryVerify(() => router.kept.focusIndex === 0)
+        page.beginPointerNavigation(null)
+        grid.positionViewAtIndex(130, GridView.Center)
+        tryVerify(() => grid.topLeftVisibleIndex() > 60)
+        tryVerify(() => router.kept.focusIndex === grid.topLeftVisibleIndex())
+        const place = router.kept.focusIndex
+        page.visible = false
+        const restored = openPagedList(180, 0)
+        restored.returnToPlace(place)
+        const again = findChild(restored, "libraryResultsGrid")
+        while (again.count <= place)
+            answerPage()
+        tryCompare(again, "currentIndex", place)
+    }
+
     function test_placeOfAPointer_data() {
         return [
                     {
