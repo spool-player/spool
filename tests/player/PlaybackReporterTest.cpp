@@ -206,8 +206,12 @@ void stopInvalidatesLateCallbacks(bool stopDuringStart, bool rejected)
     source.holdProgress = !stopDuringStart;
     PlaybackReporter reporter(&source);
     int watched = 0;
+    bool startReported = false;
     QObject::connect(&reporter, &PlaybackReporter::watchedPersistenceRequested, &reporter,
-        [&](const QString&, quint64) { ++watched; });
+        [&](const QString&, quint64, qint64, bool delivered) {
+            ++watched;
+            startReported = delivered;
+        });
     reporter.start(session(), 1, 100, false);
     reporter.reportProgress(10, false, 1, 100, false);
     reporter.reportProgress(20, true, 1, 100, false);
@@ -216,6 +220,8 @@ void stopInvalidatesLateCallbacks(bool stopDuringStart, bool rejected)
     require(source.calls.size() == held + 1 && watched == 0, "stop and watched persistence wait for in-flight report");
     source.release(held, rejected);
     waitUntil([&] { return watched == 1; }, "late callback drains stop and watched persistence");
+    require(
+        startReported == !(stopDuringStart && rejected), "a late start reply decides whether the mark needs a date");
     reporter.reportProgress(1000, false, 1, 100, false);
     QCoreApplication::sendPostedEvents();
     require(source.calls.size() == held + 2 && source.calls.back()->kind == ReportingSource::Stop,

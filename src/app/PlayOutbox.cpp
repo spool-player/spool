@@ -206,7 +206,8 @@ void PlayOutbox::load(const QVariantMap& values)
                 row.value(QStringLiteral("runtimeTicks")).toInteger(), row.value(QStringLiteral("played")).toBool(),
                 { known[0].isBool() ? std::optional(known[0].toBool()) : std::nullopt,
                     known[1].isDouble() ? std::optional(known[1].toInteger()) : std::nullopt, known[2].toString(),
-                    known[3].toBool(), known[4].toInteger() } };
+                    known[3].toBool(), known[4].toInteger() },
+                row.value(QStringLiteral("startReported")).toBool() };
             if (play.itemId.isEmpty())
                 continue;
             const bool checkpoint = row.value(QStringLiteral("checkpoint")).toBool();
@@ -305,6 +306,7 @@ void PlayOutbox::save()
                         { QStringLiteral("positionTicks"), play.positionTicks },
                         { QStringLiteral("runtimeTicks"), play.runtimeTicks },
                         { QStringLiteral("played"), play.played }, { QStringLiteral("checkpoint"), entry.checkpoint },
+                        { QStringLiteral("startReported"), play.startReported },
                         { QStringLiteral("known"),
                             QJsonArray { play.known.played ? QJsonValue(*play.known.played) : QJsonValue(),
                                 play.known.resumeTicks ? QJsonValue(*play.known.resumeTicks) : QJsonValue(),

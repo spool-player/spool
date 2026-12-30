@@ -556,11 +556,13 @@ void databaseSample(const QString& directory)
     registry.loadModules();
     SourceHub hub(&registry);
     QCoro::waitFor(registry.restore());
-    database.saveSetting(PlayOutboxKey, QString::fromUtf8(sample("play-outbox-1.json")));
-    PlayOutbox outbox(&database, &hub, nullptr);
-    outbox.setHeld(true);
-    SpoolTests::waitUntil([&] { return QCoro::waitFor(database.loadSettingAsync(PlayOutboxKey)) == u"{}"_s; },
-        "a future play already waiting over a month expires on load");
+    for (const auto *name : { "play-outbox-1.json", "play-outbox-1-start.json" }) {
+        database.saveSetting(PlayOutboxKey, QString::fromUtf8(sample(name)));
+        PlayOutbox outbox(&database, &hub, nullptr);
+        outbox.setHeld(true);
+        SpoolTests::waitUntil([&] { return QCoro::waitFor(database.loadSettingAsync(PlayOutboxKey)) == u"{}"_s; },
+            "a future play already waiting over a month expires on load");
+    }
     const QVariantList accounts = registry.accounts();
     require(accounts.size() == 1 && accounts.front().toMap().value(u"id"_s) == account
             && accounts.front().toMap().value(u"label"_s) == u"Viewer"_s,

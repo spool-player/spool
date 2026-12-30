@@ -450,7 +450,9 @@ correct it by the server's `Date` before comparing it with a server time. Never
 store a time later than the server's now.
 
 Since Spool 0.13, an automatic `played` mark carries the stop's `deviceAt`
-through retries. Marks by hand and unmarks omit it. To compare clocks, pair
+through retries only if the source did not acknowledge the start. A source
+may already have counted a play at its start. Marks by hand and unmarks omit
+the date. To compare clocks, pair
 `response.headers.date` with `response.receivedAt`, sampled when the final
 response headers arrived, even after a retry. Both device times are positive
 safe integers in UTC milliseconds since the epoch. Older hosts and responses

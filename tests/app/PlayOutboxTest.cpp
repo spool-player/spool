@@ -1723,6 +1723,10 @@ void quitting(QGuiApplication& application)
         server.refuses = {};
         run.backUntil([&] { return run.waiting().isEmpty(); }, "until it is told");
         require(server.items["m3"].position >= 29 * kSecond, "once");
+        run.watch(run.id("online"), 57);
+        waitUntil([&] { return server.writes.contains("played:online"); }, "the online film ends");
+        require(server.dates.contains("start:online") && server.dates["played:online"].first() == "manual",
+            "a delivered start already counted the play");
         // Watched to its end, and the server refuses only for now. It has the
         // stop already, which is older than the mark.
         server.refuses = { { "played", 503 } };
@@ -1731,25 +1735,46 @@ void quitting(QGuiApplication& application)
             if (what == "stop:m4")
                 SpoolTests::waitForEvent([] { return false; }, 2500);
         };
-        for (const QString film : { "m4", "m5" }) {
+        for (const QString film : { "m4", "m5", "m6" }) {
+            if (film == "m6")
+                server.refuses.insert("start", 503);
             run.watch(run.id(film), 57);
             waitUntil([&] { return server.writes.contains("played:" + film); }, "a film ends");
             waitUntil([&] { return run.waiting().contains(film); }, "its watched mark waits");
             require(
                 server.writes.contains("stop:" + film) && !server.items[film].played, "the server has the stop alone");
         }
+        server.refuses.remove("start");
+        server.items["song"].dated = false;
+        PlaybackSession song;
+        song.itemId = run.id("song");
+        song.itemType = "Audio";
+        song.runtimeTicks = 60 * kSecond;
+        auto *reporter = run.player->reporter();
+        reporter->start(song, 1, 100, false);
+        reporter->reportProgress(10 * kSecond, false, 1, 100, false);
+        waitUntil([&] { return server.dates.contains("progress:song"); }, "the server accepted the song start");
+        server.away = true;
+        reporter->stop(song.runtimeTicks, false, 1, true);
+        waitUntil([&] { return run.waiting().contains("song"); }, "the song ends offline");
         require(!run.errorToasts, "without a notice");
         run.quit();
     }
+    server.away = false;
     server.refuses = {};
     Run run(directory, server);
     waitUntil([&] { return run.waiting().isEmpty(); }, "the next start settles it");
-    for (const QString film : { "m4", "m5" }) {
+    require(server.dates["played:song"] == QList<QString> { "manual" } && !server.writes.contains("position:song"),
+        "the song already counted at its start has neither a dated mark nor a place after restarting");
+    for (const QString film : { "m4", "m5", "m6" }) {
         const auto stops = server.dates.value("stop:" + film);
         const auto marks = server.dates.value("played:" + film);
         require(!stops.isEmpty() && stops.first().toLongLong() > 0 && marks.size() >= 2
-                && std::ranges::all_of(marks, [&](const auto& date) { return date == stops.first(); }),
-            "automatic marks keep the stop date through delay, refusal and restart");
+                && std::ranges::all_of(marks,
+                    [&](const auto& date) {
+                        return date == (film == "m6" ? stops.first() : QStringLiteral("manual"));
+                    }),
+            "only a missing start needs the same dated mark through refusal and restart");
     }
     require(server.items["m4"].played && server.items["m5"].played, "and the server holds both as watched");
 }

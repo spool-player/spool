@@ -29,6 +29,8 @@ struct PastPlay {
     qint64 runtimeTicks = 0;
     bool played = false;
     Known known {};
+    // A source that accepted the start may already have counted this play.
+    bool startReported = false;
     bool operator==(const PastPlay&) const = default;
 };
 
