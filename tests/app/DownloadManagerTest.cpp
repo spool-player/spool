@@ -2536,9 +2536,14 @@ export function createSource(config, sourceHost) {
                 "Cancel all ends what was unfinished and leaves failures as they are");
         changes = 0;
         downloads.clearFinished();
+        require(changes == 1 && saves.count() == 1 && !downloads.jobs().isEmpty(),
+            "recording the whole batch saves and redraws once");
+        for (const auto& value : downloads.jobs())
+            require(value.toMap().value("state") == "removing", "each remaining row is being removed");
+        changes = 0;
         waitUntil([&] { return downloads.jobs().isEmpty(); }, "the drive removes the whole batch");
         require(changes == 1 && saves.count() == 1 && downloads.jobs().isEmpty(),
-            "removing every failed download saves and redraws once");
+            "finishing the whole batch saves and redraws once");
     }
     // A whole series is asked for once and ends with one message.
     {
