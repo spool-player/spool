@@ -1896,8 +1896,8 @@ void quitting(QGuiApplication& application)
                 return now() > until;
             },
             "time passes");
-        require(!server.writes.contains("position:m3") && run.waiting() == QStringList { "m3" },
-            "a play the reporter still has is only kept");
+        require(!server.writes.contains("position:m3"), "a play the reporter still has is not told as well");
+        require(run.waiting() == QStringList { "m3" }, "but it is kept");
         server.refuses = {};
         run.backUntil([&] { return run.waiting().isEmpty(); }, "until it is told");
         require(server.items["m3"].position >= 29 * kSecond, "once");
