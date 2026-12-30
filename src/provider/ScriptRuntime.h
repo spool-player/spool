@@ -63,7 +63,8 @@ public:
     QCoro::Task<std::vector<LiveProgramme>> callGuide(
         QString sourceId, QString method, QVariantMap arguments = {}, QString scope = {});
     void cancelScope(const QString& sourceId, const QString& scope);
-    void removeSource(const QString& sourceId);
+    // Reports already called still finish, then the sign-out, for 3 s each.
+    void removeSource(const QString& sourceId, bool signOut = false);
     int inFlightOperations() const;
     // The server's clock minus this device's, in ms. Zero until an answer says.
     qint64 serverClockOffset(const QString& sourceId) const;

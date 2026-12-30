@@ -131,6 +131,7 @@ public:
     void speedTest(const QVariantMap& options, QJSValue resolve, QJSValue reject);
     void delay(int milliseconds, QJSValue resolve, QJSValue reject);
     void discover(int port, const QString& message, int timeoutMs, QJSValue resolve, QJSValue reject);
+    void dropTimers();
     void release(const char *code = nullptr);
     const char *networkCause() const
     {
@@ -189,7 +190,7 @@ private:
     ScriptRequests m_requests;
     QTimer m_deadline;
     bool m_settled = false;
-    bool m_activationOperation = false;
+    bool m_runsLocked = false;
 };
 
 // Services that live as long as a source: websockets, events and timers.
@@ -202,6 +203,8 @@ public:
     ScriptSourceHost(ScriptAccess access, EventSink events, QString providerId, QString sourceId,
         const QVariantMap& configuration, QObject *parent);
     ~ScriptSourceHost() override;
+    // Its account has left. Only requests go on: a last report may need them.
+    void quiet();
     ScriptAccess *access()
     {
         return &m_access;
@@ -224,6 +227,7 @@ private:
     ScriptRequests m_requests;
     QHash<int, QPointer<QWebSocket>> m_sockets;
     int m_nextSocket = 1;
+    bool m_quiet = false;
 };
 
 } // namespace Spool

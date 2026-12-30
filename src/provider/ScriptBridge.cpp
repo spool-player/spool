@@ -754,6 +754,12 @@ void ScriptRequests::delay(int milliseconds, QJSValue resolve, QJSValue reject)
     timer->start(milliseconds);
 }
 
+void ScriptRequests::dropTimers()
+{
+    qDeleteAll(m_pending.keys());
+    m_pending.clear();
+}
+
 void ScriptRequests::discover(int port, const QString& message, int timeoutMs, QJSValue resolve, QJSValue reject)
 {
     if (!m_access->capabilities.value(QStringLiteral("discovery")).toBool())
@@ -863,7 +869,7 @@ ScriptOperation::ScriptOperation(
     , m_sink(std::move(sink))
     , m_scope(std::move(scope))
     , m_requests(access, this, replayPolicy(method, m_scope))
-    , m_activationOperation(method == QStringLiteral("activate"))
+    , m_runsLocked(method == QStringLiteral("activate") || method == QStringLiteral("report"))
 {
     m_deadline.setSingleShot(true);
     connect(&m_deadline, &QTimer::timeout, this, [this] { cancel("operation_timeout"); });
@@ -947,7 +953,7 @@ void ScriptOperation::http(const QString& url, const QVariantMap& options, QJSVa
     // removal has already destroyed the ScriptAccess we borrow.
     if (m_settled)
         return;
-    if (m_access->activationApproval && !m_access->activationApproval->load() && !m_activationOperation) {
+    if (m_access->activationApproval && !m_access->activationApproval->load() && !m_runsLocked) {
         reject.call({ QStringLiteral("account_locked") });
         return;
     }
@@ -958,7 +964,7 @@ void ScriptOperation::speedTest(const QVariantMap& options, QJSValue resolve, QJ
 {
     if (m_settled)
         return;
-    if (m_access->activationApproval && !m_access->activationApproval->load() && !m_activationOperation) {
+    if (m_access->activationApproval && !m_access->activationApproval->load() && !m_runsLocked) {
         reject.call({ QStringLiteral("account_locked") });
         return;
     }
@@ -1013,6 +1019,13 @@ ScriptSourceHost::ScriptSourceHost(ScriptAccess access, EventSink events, QStrin
 
 ScriptSourceHost::~ScriptSourceHost()
 {
+    quiet();
+}
+
+void ScriptSourceHost::quiet()
+{
+    m_quiet = true;
+    m_requests.dropTimers();
     for (const auto& socket : std::as_const(m_sockets)) {
         if (socket) {
             disconnect(socket, nullptr, this, nullptr);
@@ -1020,6 +1033,7 @@ ScriptSourceHost::~ScriptSourceHost()
             delete socket;
         }
     }
+    m_sockets.clear();
 }
 
 bool ScriptSourceHost::isLogEnabled(const QString& level) const
@@ -1115,13 +1129,14 @@ void ScriptSourceHost::http(const QString& url, const QVariantMap& options, QJSV
 
 void ScriptSourceHost::delay(int milliseconds, QJSValue resolve, QJSValue reject)
 {
-    m_requests.delay(milliseconds, std::move(resolve), std::move(reject));
+    if (!m_quiet)
+        m_requests.delay(milliseconds, std::move(resolve), std::move(reject));
 }
 
 int ScriptSourceHost::socket(
     const QString& address, const QVariantMap& headers, QJSValue onOpen, QJSValue onMessage, QJSValue onClose)
 {
-    if (m_access.activationApproval && !m_access.activationApproval->load())
+    if (m_quiet || (m_access.activationApproval && !m_access.activationApproval->load()))
         return 0;
     const QUrl url(address);
     for (auto it = m_sockets.begin(); it != m_sockets.end();)

@@ -1881,24 +1881,9 @@ void ProviderRegistry::stopPublished(const QString& sourceId, bool signOut)
         m_preparing.remove(state.accountId);
     cancelNetworkConsent(sourceId);
     if (ScriptRuntime *runtime = m_modules.value(state.module).runtime) {
-        // Detach immediately. Only after the local removal commits may the
-        // old instance end the server session, with a bounded lifetime.
-        if (signOut && state.provider) {
-            const auto finish = [runtime, id = state.runtimeId] { runtime->removeSource(id); };
-            auto *timeout = new QTimer(runtime);
-            timeout->setSingleShot(true);
-            connect(timeout, &QTimer::timeout, timeout, [timeout, finish] {
-                finish();
-                timeout->deleteLater();
-            });
-            timeout->start(3000);
-            Async::runScoped(
-                timeout, runtime->call(state.runtimeId, QStringLiteral("signOut")),
-                [timeout](QVariantMap) { timeout->start(0); },
-                [timeout](const std::exception_ptr&) { timeout->start(0); }, "provider sign out");
-        } else {
-            runtime->removeSource(state.runtimeId);
-        }
+        // Only after the local removal commits may the old instance end the
+        // server session.
+        runtime->removeSource(state.runtimeId, signOut && state.provider);
     }
     emit contextSourceStopped(sourceId);
     emit capabilitiesChanged(sourceId);

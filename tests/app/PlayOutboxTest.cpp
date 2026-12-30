@@ -96,6 +96,8 @@ public:
     qint64 clockMs = 0; // ahead of this device
     QHash<QString, int> refuses; // status by what is asked: "item", or "item:m1"
     QString hangs; // what is never answered
+    QString holds; // what is answered only on release()
+    QList<std::pair<QPointer<QTcpSocket>, QUrl>> held;
     QString leftOut; // the item its answers leave out
     std::function<void(const QString&)> onRequest; // before the answer: "item:m1"
     qint64 runtime = 60 * kSecond;
@@ -125,10 +127,21 @@ public:
         return QStringLiteral("http://127.0.0.1:%1").arg(listener.serverPort());
     }
 
+    void release()
+    {
+        holds.clear();
+        for (const auto& [socket, url] : std::exchange(held, {})) {
+            if (socket && socket->state() == QAbstractSocket::ConnectedState)
+                answer(socket, url);
+        }
+    }
+
 private:
     void answer(QTcpSocket *socket, const QUrl& url)
     {
         const QString what = url.path().mid(1);
+        if (what == holds)
+            return held.append({ socket, url });
         const QUrlQuery query(url);
         const QString id = query.queryItemValue(QStringLiteral("id"), QUrl::FullyDecoded);
         QByteArray body = "{}";
@@ -162,7 +175,7 @@ private:
             dates[what + ':' + id].append(query.queryItemValue("at"));
             if (status == 200 && what == "favorite")
                 items[id].favorite = query.queryItemValue("value") == "true";
-            else if (status == 200 && what != "start") {
+            else if (status == 200 && what != "start" && what != "signOut") {
                 Item& item = items[id];
                 item.position = query.queryItemValue(QStringLiteral("ticks")).toLongLong();
                 // As Stremio does: a stop near the end clears the position and
@@ -245,6 +258,7 @@ export function createSource(config) {
         played(args, host) { return ask(host, 'played', {id: args.itemId, value: args.value,
             at: 'deviceAt' in args ? args.deviceAt : 'manual'}); },
         progress(args, host) { return ask(host, 'position', {id: args.itemId, ticks: args.positionTicks}); },
+        signOut(args, host) { return ask(host, 'signOut', {}); },
         resume() { return {items: [], exhausted: true}; },
         nextUp() { return {items: [], exhausted: true}; },
         latest() { return {items: [], exhausted: true}; }
@@ -306,11 +320,11 @@ export function createSource(config) {
         hub->removeSource("spool-downloads");
     }
 
-    QString signIn(const Server& server, const QString& name = "a")
+    QString signIn(const Server& server, const QString& name = "a", const QString& group = {})
     {
         return registry->finishSetup({},
-            { { "module", "fixture.outbox" }, { "account", name }, { "group", name }, { "label", name },
-                { "configuration", QVariantMap { { "origin", server.origin() } } } });
+            { { "module", "fixture.outbox" }, { "account", name }, { "group", group.isEmpty() ? name : group },
+                { "label", name }, { "configuration", QVariantMap { { "origin", server.origin() } } } });
     }
 
     // A library read at startup can clear a refusal or start an outbox send.
@@ -2615,31 +2629,99 @@ void rewatchedThroughARefusal()
     require(server.writes == QStringList { "stop:film" } + kStoppedAndMarked, "and marks the film");
 }
 
-// Its server gets the stop at once: there is no time for a question.
-void pausedAsTheAccountLeaves(bool removed)
+enum class Leaves { Switched, Off, Removed };
+
+void leave(Run& run, const Server& server, Leaves how)
+{
+    if (how == Leaves::Switched)
+        run.signIn(server, "b", "a");
+    else if (how == Leaves::Off)
+        run.registry->setAccountEnabled(run.account, false);
+    else
+        run.registry->removeAccount(run.account);
+}
+
+void startFilm(Run& run, const Server& server)
+{
+    run.waitForSavedSignIn();
+    run.watch(run.id("film"), 10);
+    waitUntil([&] { return !server.dates["start:film"].isEmpty() && !run.hub->inFlightRequests(); },
+        "the server knows the play");
+}
+
+void pauseFilm(Run& run, Server& server)
+{
+    run.player->setPaused(true);
+    waitUntil([&] { return server.items["film"].position > 0; }, "the pause arrives");
+    waitUntil([&] { return !run.hub->inFlightRequests(); }, "and is answered");
+}
+
+// The server takes its time with the last report of an account that leaves.
+void lastReportOfAnAccount(Leaves how, bool paused)
 {
     QTemporaryDir directory;
     Server server;
     Run run(directory, server);
-    run.waitForSavedSignIn();
-    run.watch(run.id("film"), 10);
-    run.player->setPaused(true);
-    waitUntil([&] { return server.items["film"].position > 0; }, "the pause arrives");
-    waitUntil([&] { return !run.hub->inFlightRequests(); }, "and is answered");
+    startFilm(run, server);
+    if (paused)
+        pauseFilm(run, server);
     int reads = 0;
     server.onRequest = [&](const QString& what) { reads += what == "item:film"; };
-    QStringList failures;
-    QObject::connect(run.player->reporter(), &PlaybackReporter::reportFailed,
-        [&](const QString&, const QString& message) { failures.append(message); });
-    if (removed)
-        run.registry->removeAccount(run.account);
-    else
-        run.registry->setAccountEnabled(run.account, false);
-    // The source ends right after it was given the stop and does not wait for the answer.
-    waitUntil(
-        [&] { return server.writes == QStringList { "stop:film" } || failures == QStringList { "source_removed" }; },
-        "the stop is handed over");
-    require(!reads, "without a question");
+    server.holds = "stop";
+    leave(run, server, how);
+    waitUntil([&] { return server.held.size() == 1; }, "the stop is on its way");
+    const auto accounts = [&] { return run.registry->accounts(); };
+    if (how == Leaves::Switched)
+        waitUntil([&] { return accounts().size() == 2 && run.hub->source(accounts().back().toMap()["id"].toString()); },
+            "the next viewer does not wait for it");
+    else if (how == Leaves::Removed)
+        waitUntil([&] { return accounts().isEmpty(); }, "nor does the removal");
+    SpoolTests::waitForEvent([] { return false; }, 200);
+    require(server.writes.isEmpty(), "the sign-out waits for the stop");
+    server.release();
+    const auto told = how == Leaves::Removed ? QStringList { "stop:film", "signOut:" } : QStringList { "stop:film" };
+    waitUntil([&] { return server.writes == told; }, "the server takes the stop");
+    waitUntil([&] { return !run.hub->inFlightRequests(); }, "and the source is gone");
+    require(!reads && server.writes == told, "without a question");
+    require(how != Leaves::Removed || run.waiting().isEmpty(), "a removed account leaves nothing behind");
+}
+
+void lastReportUnanswered(bool quit)
+{
+    QTemporaryDir directory;
+    Server server;
+    server.holds = "stop";
+    {
+        Run run(directory, server);
+        startFilm(run, server);
+        leave(run, server, Leaves::Removed);
+        waitUntil([&] { return server.held.size() == 1; }, "the stop is on its way");
+        if (!quit) {
+            waitUntil([&] { return server.writes == QStringList { "signOut:" }; }, "the sign-out waits only so long");
+            waitUntil([&] { return !run.hub->inFlightRequests(); }, "nothing hangs");
+        }
+    }
+    waitUntil([&] { return !server.held.front().first; }, "the stop is given up");
+    require(server.writes == (quit ? QStringList {} : QStringList { "signOut:" }), "Spool ends without waiting");
+}
+
+// The same viewer is back before the server took the last report.
+void backBeforeTheLastReport()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    startFilm(run, server);
+    server.holds = "stop";
+    leave(run, server, Leaves::Off);
+    waitUntil([&] { return server.held.size() == 1; }, "the stop is on its way");
+    run.registry->useAccount(run.account);
+    waitUntil([&] { return run.hub->source(run.account); }, "the account starts at once");
+    run.watch(run.id("film"), 20);
+    require(server.dates["start:film"].size() == 1, "the new play waits for the old stop");
+    server.release();
+    waitUntil([&] { return server.dates["start:film"].size() == 2; }, "and then begins");
+    require(server.writes == QStringList { "stop:film" }, "the old stop came first");
 }
 
 // Something newer waits while a stop after a pause looks at its source.
@@ -2753,8 +2835,13 @@ void playOutboxShutdown(QGuiApplication& application)
     retryAfterAnotherPlay();
     pausedInTheCredits();
     rewatchedThroughARefusal();
-    pausedAsTheAccountLeaves(false);
-    pausedAsTheAccountLeaves(true);
+    for (const auto how : { Leaves::Switched, Leaves::Off, Leaves::Removed }) {
+        lastReportOfAnAccount(how, false);
+        lastReportOfAnAccount(how, true);
+    }
+    lastReportUnanswered(false);
+    lastReportUnanswered(true);
+    backBeforeTheLastReport();
     newerDuringTheStop();
     movedWhileGivingWay();
     leftOutOfTheAnswer();
