@@ -31,6 +31,8 @@ def main():
     parser.add_argument("--workers", type=int, help="override both CTest slots and native selector workers")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--retry-failed", action="store_true")
+    parser.add_argument("--retry-once", action="store_true",
+                        help="retry each phase's failures once in isolation, leaving crashes failed")
     parser.add_argument("--ctest", default="ctest")
     parser.add_argument("--config", help="CTest configuration for multi-configuration builds (for example Release)")
     parser.add_argument("--phase", action="append", choices=PHASES,
@@ -43,6 +45,8 @@ def main():
         parser.error("--workers must be between 1 and 32")
     if args.retry_failed and not args.resume:
         parser.error("--retry-failed requires --resume")
+    if args.retry_once and args.resume:
+        parser.error("--retry-once requires a fresh run")
     build = args.build_dir.resolve()
     if not (build / "CTestTestfile.cmake").is_file():
         parser.error("build directory has no configured CTest suite")
@@ -70,6 +74,32 @@ def main():
     return run_phases(args, build, ctest, environment)
 
 
+def warn(message):
+    print(f"::warning::{message}", flush=True)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as output:
+            print(f"- ⚠️ {message}", file=output)
+
+
+def report_retry(build, phase, failed_tests):
+    native = "traditional-native" if phase == "traditional" else "gui-e2e-native"
+    names = []
+    for line in failed_tests.read_text(encoding="utf-8").splitlines():
+        _, name = line.split(":", 1)
+        if name == native:
+            journal = json.loads((build / f"{phase}-results.json").read_text(encoding="utf-8"))
+            for selector, row in journal["results"].items():
+                if row["status"] == "crashed":
+                    warn(f"{phase} selector {selector} crashed, not repeated")
+                elif row["status"] not in ("passed", "skipped"):
+                    names.append(selector)
+        else:
+            names.append(name)
+    if names:
+        warn(f"Retrying {phase} tests with one worker: {', '.join(names)}")
+    return bool(names)
+
+
 def run_phases(args, build, ctest, environment):
     state = {"format": 1, "buildDir": str(build), "phases": []}
     failed = False
@@ -95,9 +125,21 @@ def run_phases(args, build, ctest, environment):
             command = ["bash", str(launcher), *command]
         started = time.time()
         try:
+            # CTest shares its last failure list across phases and even invocations.
+            failed_tests = build / "Testing/Temporary/LastTestsFailed.log"
+            if args.retry_once:
+                failed_tests.unlink(missing_ok=True)
             code = subprocess.run(command, env=phase_environment, check=False).returncode
-        except OSError as error:
-            print(f"{phase}: cannot start test command: {error}", file=sys.stderr)
+            if args.retry_once and code and failed_tests.is_file():
+                shutil.copyfile(failed_tests.with_name("LastTest.log"), failed_tests.with_name(f"LastTest-{phase}.log"))
+                # CTest selects failed suites and standalone checks. Inside a
+                # suite the supervisor keeps passes and numbers each new log.
+                if report_retry(build, phase, failed_tests):
+                    command[command.index("--parallel") + 1] = "1"
+                    phase_environment.update(SPOOL_TEST_WORKERS="1", SPOOL_TEST_RESUME="1", SPOOL_TEST_RETRY_FAILED="1")
+                    code = subprocess.run([*command, "--rerun-failed"], env=phase_environment, check=False).returncode
+        except (OSError, ValueError, KeyError) as error:
+            print(f"{phase}: cannot run tests: {error}", file=sys.stderr)
             code = 2
         state["phases"].append({"phase": phase, "started": started, "finished": time.time(), "exitCode": code})
         failed |= code != 0
