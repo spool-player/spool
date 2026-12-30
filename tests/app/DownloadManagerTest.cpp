@@ -1982,9 +1982,19 @@ export function createSource(config, sourceHost) {
         downloads->clearFinished();
         queueRequests.clear();
 
+        const auto refusedLedger = root.filePath("refused-deletion");
+        const auto deniedPart = hub.scoped(account, "resume-denied-part");
+        const auto waitForRefusal = [&](DownloadManager& manager) {
+            waitUntil(
+                [&] {
+                    const auto row = manager.statusFor(deniedPart);
+                    return row.value("state") == "failed" && row.value("error").toString().contains("Could not remove")
+                        && manager.fileAvailable(row.value("id").toString()).has_value();
+                },
+                "the refused partial stays listed with the reason it could not be removed");
+        };
         {
-            DownloadManager denied(
-                &hub, root.filePath("refused-deletion"), nullptr, nullptr, DownloadManager::localStorage());
+            DownloadManager denied(&hub, refusedLedger, nullptr, nullptr, DownloadManager::localStorage());
             denied.setDestination(QUrl("content://com.sachk.spool.tests.downloads/tree/denied"));
             const auto film = hub.scoped(account, "resume-denied");
             denied.start(film, hub.downloadOptions(film).front().toMap());
@@ -1995,15 +2005,24 @@ export function createSource(config, sourceHost) {
             require(status().value("state") == "complete" && denied.problem().contains("Could not remove"),
                 "a provider that refuses to delete a film leaves its row and an explanation");
 
-            const auto part = hub.scoped(account, "resume-denied-part");
-            denied.start(part, hub.downloadOptions(part).front().toMap());
-            waitUntil([&] { return denied.statusFor(part).value("received").toLongLong() >= 256; },
+            denied.start(deniedPart, hub.downloadOptions(deniedPart).front().toMap());
+            waitUntil([&] { return denied.statusFor(deniedPart).value("received").toLongLong() >= 256; },
                 "a partial document exists before cancellation");
-            denied.cancel(denied.statusFor(part).value("id").toString());
+            denied.cancel(denied.statusFor(deniedPart).value("id").toString());
+            waitForRefusal(denied);
             denied.clearFinished();
-            require(denied.statusFor(part).value("state") == "failed"
-                    && denied.statusFor(part).value("error").toString().contains("Could not remove"),
-                "cancel and clear never hide a document that could not be deleted");
+            require(denied.statusFor(deniedPart).value("state") == "removing", "the row shows the pending deletion");
+            waitForRefusal(denied);
+
+            // Quit before the drive answers the next removal.
+            denied.clearFinished();
+            require(denied.statusFor(deniedPart).value("state") == "removing", "the second removal is pending");
+        }
+        {
+            DownloadManager restored(&hub, refusedLedger, nullptr, nullptr, DownloadManager::localStorage());
+            require(
+                restored.statusFor(deniedPart).value("state") == "removing", "restart resumes the pending deletion");
+            waitForRefusal(restored);
         }
         downloads->resetDestination();
 #endif
