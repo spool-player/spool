@@ -479,6 +479,15 @@ namespace {
         return account;
     }
 
+    bool replacesViewer(const ProviderAccount& candidate, const ProviderAccount& other)
+    {
+        if (other.id == candidate.id || other.module != candidate.module)
+            return false;
+        if (!candidate.activationFamily.isEmpty() && other.activationFamily == candidate.activationFamily)
+            return other.activationIdentity != candidate.activationIdentity;
+        return !candidate.group.isEmpty() && other.group == candidate.group;
+    }
+
     QString rowId(const QJsonValue& row)
     {
         return row.toObject().value(QStringLiteral("id")).toString();
@@ -1084,6 +1093,18 @@ QStringList ProviderRegistry::expectedAccountIds() const
     return ids;
 }
 
+bool ProviderRegistry::anotherViewerSelected(const QString& accountId) const
+{
+    // A selection still counts when its source could not load.
+    auto accounts = m_accounts;
+    for (const auto& row : m_unloadedAccounts)
+        accounts.push_back(fromJson(row));
+    const auto owner = std::ranges::find(accounts, accountId, &ProviderAccount::id);
+    return owner != accounts.end() && !owner->enabled && std::ranges::any_of(accounts, [&](const auto& other) {
+        return other.enabled && replacesViewer(other, *owner);
+    });
+}
+
 QVariantList ProviderRegistry::waitingAccounts() const
 {
     QVariantList rows;
@@ -1554,13 +1575,7 @@ void ProviderRegistry::commitSelection(const ProviderAccount& candidate)
     QStringList retired;
     QStringList revoked;
     for (auto& other : m_accounts) {
-        if (other.id == candidate.id || other.module != candidate.module)
-            continue;
-        const bool family
-            = !candidate.activationFamily.isEmpty() && other.activationFamily == candidate.activationFamily;
-        const bool conflict = family ? other.activationIdentity != candidate.activationIdentity
-                                     : !candidate.group.isEmpty() && other.group == candidate.group;
-        if (conflict) {
+        if (replacesViewer(candidate, other)) {
             if (other.enabled)
                 revoked.append(other.id);
             other.enabled = false;

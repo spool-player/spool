@@ -174,6 +174,7 @@ public:
     // Accounts whose source is meant to run: while it does not, what belongs to
     // them is unavailable, not gone.
     QStringList expectedAccountIds() const;
+    bool anotherViewerSelected(const QString& accountId) const;
     bool hasAccounts() const
     {
         return !m_accounts.empty();

@@ -1236,11 +1236,7 @@ QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values
     ++m_pendingLocalCommits;
     if (m_loadFailed)
         return {};
-    // With nobody else switched on, offline edits still belong to the owner.
-    // Both lists include saved accounts whose source did not load.
-    const auto selected = m_registry->expectedAccountIds();
-    const bool anotherViewer = !m_accountId.isEmpty() && !selected.isEmpty() && !selected.contains(m_accountId)
-        && m_registry->keptAccountIds().contains(m_accountId);
+    const bool anotherViewer = !m_accountId.isEmpty() && m_registry->anotherViewerSelected(m_accountId);
     for (auto it = values.cbegin(); it != values.cend(); ++it) {
         const auto *spec = findSettingSpec(it.key());
         if (!spec || spec->syncPolicy == SettingSyncPolicy::Never)

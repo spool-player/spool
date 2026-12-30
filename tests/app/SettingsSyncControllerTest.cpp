@@ -372,7 +372,7 @@ void inactiveViewerEdits()
         "only the selected viewer's offline edits reach the account");
 }
 
-void onlyViewerSwitchedOff()
+void onlyViewerSwitchedOff(bool otherSource)
 {
     Server server;
     const auto account = server.add("alone");
@@ -381,6 +381,8 @@ void onlyViewerSwitchedOff()
     first.sync->setForeground(false);
     server.registry->setAccountEnabled(account, false);
     require(server.registry->expectedAccountIds().isEmpty(), "no other viewer is selected");
+    if (otherSource)
+        server.add("unrelated", {}, true, "another server");
     first.edit("theme/reducedMotion", true);
     first.edit("theme/accent", "1");
     server.registry->useAccount(account);
@@ -2234,7 +2236,8 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     bootstrapAndChannels();
     provisionalAndReadbackRaces();
     editsWhileSourceUnloaded();
-    onlyViewerSwitchedOff();
+    onlyViewerSwitchedOff(false);
+    onlyViewerSwitchedOff(true);
     inactiveViewerEdits();
     competingEdits();
     alternatingEdits();
