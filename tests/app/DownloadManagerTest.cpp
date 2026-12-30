@@ -66,6 +66,14 @@ void waitUntil(const std::function<bool()>& condition, const char *message)
     SpoolTests::waitForCondition(condition);
     require(condition(), message);
 }
+
+// File checks run on threads of their own. Windows moves a folder only when
+// nobody has a file open in it, so give a check that is still reading its time.
+void moveFolder(const QString& from, const QString& to, const char *message)
+{
+    bool moved = false;
+    waitUntil([&] { return moved = moved || QDir().rename(from, to); }, message);
+}
 // Exercise a minute of list retries without waiting a minute.
 void retryListSaves(Spool::DownloadManager& manager)
 {
@@ -279,7 +287,7 @@ static void movedDownloadFolder(Spool::SourceHub& hub, const QString& movie, Spo
             "both rows survive a save without optional fields");
     }
     require(QThreadPool::globalInstance()->waitForDone(10000), "the first launch finishes saving playback progress");
-    require(QDir().rename(first, second), "the app container moves");
+    moveFolder(first, second, "the app container moves");
     qputenv("SPOOL_DATA_HOME", second.toUtf8());
     {
         DownloadManager downloads(&hub, second, nullptr, nullptr, storage);
@@ -429,11 +437,11 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
         "the film ends");
     require(downloads->statusFor(linked).value("state") == "complete" && downloadFiles(elsewhere).size() == 1,
         "a linked folder of the viewer takes the film");
-    require(QDir().rename(elsewhere, elsewhere + "-out"), "the other disk goes away");
+    moveFolder(elsewhere, elsewhere + "-out", "the other disk goes away");
     downloads.reset();
     downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
     require(downloads->statusFor(linked).value("missing") == "drive", "a link that leads nowhere is a disk away");
-    require(QDir().rename(elsewhere + "-out", elsewhere), "the other disk returns");
+    moveFolder(elsewhere + "-out", elsewhere, "the other disk returns");
     downloads->open();
     waitUntil(
         [&] { return downloads->statusFor(linked).value("missing").toString().isEmpty(); }, "linked disk returns");
