@@ -47,8 +47,8 @@ FocusScope {
     readonly property bool nightModeEnabled: Settings.nightModeEnabled
     readonly property bool nightModeAvailable: hasPlayer && Settings.nightModeAvailable &&
                                                !player.audioPassthroughEnabled
-    readonly property bool playbackSpeedShortcutsEnabled: hasPlayer && !isMenuOpen() && !audioSyncVisible &&
-                                                          !subtitleSettingsVisible && !browsePanelVisible &&
+    readonly property bool playbackSpeedShortcutsEnabled: hasPlayer && !liveStream && !isMenuOpen() && !audioSyncVisible
+                                                          && !subtitleSettingsVisible && !browsePanelVisible &&
                                                           !queuePanelVisible && !chaptersPanelVisible
     readonly property bool playbackSpeedLocked: syncPlayActive
     // A group plays at normal speed. What it does to catch up nobody chose.
@@ -283,8 +283,8 @@ FocusScope {
     }
     // In a group, repeat is the group's policy.
     readonly property string repeatMode: syncPlayActive ? syncPlay.repeatMode : playQueue.repeatMode
-    readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive &&
-                                                     !player.localPlaylist)
+    readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive && !liveStream
+                                                     && !player.localPlaylist)
     readonly property bool syncPlayMenuOpen: chrome.syncPlayMenuOpen
     readonly property string episodeContextText: {
         if (!episodeQueue)
@@ -456,10 +456,11 @@ FocusScope {
                             "action": "syncplay",
                             "label": qsTr("Watch together")
                         })
-        values.push({
-                        "action": "speed",
-                        "label": qsTr("Playback speed")
-                    })
+        if (!liveStream)
+            values.push({
+                            "action": "speed",
+                            "label": qsTr("Playback speed")
+                        })
         if (canSeek && !liveStream)
             values.push({
                             "action": "goTo",
@@ -488,7 +489,7 @@ FocusScope {
                             "label": qsTr("Account")
                         })
         // mpv owns both the order and the next entry of a loose playlist.
-        if (!player.localPlaylist)
+        if (!player.localPlaylist && !liveStream)
             values.push({
                             "action": "repeat",
                             "label": qsTr("Repeat")
@@ -947,6 +948,8 @@ FocusScope {
             return SourceChoices.detail(sourceOptions[index])
         }
         const action = debugAction(index)
+        if (action === "lastChannel")
+            return [LiveTv.previousChannel?.channelNumber, LiveTv.previousChannel?.title].filter(Boolean).join(" · ")
         if (action === "quality") {
             const chosen = qualityOptions.find(option => option.selected)?.label || ""
             const reason = player.conversionExplanation || ""

@@ -840,6 +840,21 @@ TestCase {
         compare(menu.menuOptions.map(o => o.action), ["play"])
     }
 
+    // A channel row is as wide as the page. Its menu starts at the name.
+    function test_channelMenuStartsAtTheName() {
+        const anchor = createTemporaryQmlObject('import QtQuick; Item { x: 150; y: 200; width: 900; height: 50 }', host)
+        verify(menu.openForItem({
+                                    movieId: "channel",
+                                    itemType: "TvChannel",
+                                    playable: true
+                                }, anchor, {
+                                    source: "liveChannels"
+                                }))
+        const panel = findChild(menu, "itemContextMenuPanel")
+        tryCompare(panel, "x", 150)
+        verify(panel.y >= 250)
+    }
+
     function test_nonActionableAndUnplayableItems() {
         open({
                  title: "Metadata only",

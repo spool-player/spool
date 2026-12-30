@@ -356,6 +356,8 @@ TestCase {
     QtObject {
         id: liveTv
         property bool hasPrevious: false
+        property var previousChannel: ({})
+        property bool waitingForChannels: false
         property int recalls: 0
         function lastChannel() {
             ++recalls
@@ -554,6 +556,8 @@ TestCase {
         liveTv.targetChannel = ({})
         liveTv.pendingNumber = ""
         liveTv.hasPrevious = false
+        liveTv.previousChannel = ({})
+        liveTv.waitingForChannels = false
         liveTv.recalls = 0
         playQueue.count = 2
         playQueue.shuffled = false
@@ -1118,13 +1122,43 @@ TestCase {
         player.live = true
         compare(previous(), -1)
         liveTv.hasPrevious = true
+        liveTv.previousChannel = {
+            channelNumber: "5",
+            title: "Horizon"
+        }
         overlay.openMenu("debug")
         verify(previous() >= 0)
+        compare(overlay.menuDetail(previous()), "5 · Horizon")
         verify(!findChild(overlay, "playerLiveBanner").visible, "the channel banner must not cover the menu")
         overlay.activateMenuItem(previous())
         compare(liveTv.recalls, 1)
         player.live = false
         compare(previous(), -1)
+    }
+
+    function test_liveChannelOffersNoSpeedRepeatOrShuffle() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const offered = () => ["speed", "repeat", "shuffle"].filter(action => overlay.debugOptions.some(o => o.action
+                                                                                                             === action))
+        compare(offered(), ["speed", "repeat", "shuffle"])
+        verify(overlay.playbackSpeedShortcutsEnabled)
+        player.live = true
+        compare(offered(), [])
+        verify(!overlay.playbackSpeedShortcutsEnabled && !overlay.shuffleAvailable)
+    }
+
+    function test_channelKeyWaitsForTheLineup() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        player.live = true
+        overlay.controlsVisible = false
+        const banner = findChild(overlay, "playerLiveBanner")
+        const waiting = findChild(banner, "liveWaiting")
+        tryVerify(() => !banner.visible, 6000)
+        liveTv.waitingForChannels = true
+        verify(banner.visible && waiting.visible)
+        compare(waiting.text, "Loading channels…")
+        liveTv.waitingForChannels = false
+        verify(!banner.visible)
     }
 
     function test_liveSessionClearsBackButtonAndHidesDurationAndEndsAt() {
@@ -2791,6 +2825,10 @@ TestCase {
         try {
             player.live = true
             liveTv.hasPrevious = true
+            liveTv.previousChannel = {
+                channelNumber: "5",
+                title: "Horizon"
+            }
             for (const size of [Screens.sizes[0], Screens.sizes[2]]) {
                 Platform.isTV = !size.touch
                 Platform.touchscreen = size.touch

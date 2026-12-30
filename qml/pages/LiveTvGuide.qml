@@ -17,6 +17,8 @@ FocusScope {
     property var guideModel
     signal channelMenuRequested(int index, Item anchor)
     property bool channelFocused: false
+    // Its cell keeps the focus look while its menu is open.
+    property string menuChannel: ""
     readonly property Item channelAnchor: rows.currentItem ? rows.currentItem.channelCell : null
     signal escapeUp
     signal programmeRequested(var programme, var channel)
@@ -63,13 +65,19 @@ FocusScope {
         function onModelReset() {
             root.channelRevision++
         }
+        function onRowsInserted() {
+            root.channelRevision++
+        }
+        function onRowsRemoved() {
+            root.channelRevision++
+        }
     }
     readonly property int channelColumnWidth: compact ? Math.min(Math.round(width * 0.32), Metrics.scaled(136)) :
                                                         Math.min(Math.round(width * 0.36), Math.max(Metrics.scaled(280),
                                                                                                     Math.ceil(
                                                                                                         channelNameSample.advanceWidth)
                                                                                                     + Metrics.scaled(
-                                                                                                        128)))
+                                                                                                        154)))
     readonly property int rowHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(wide ? 78 : 66))
     readonly property int guideDays: 14
     readonly property int windowDay: days.indexOf(dayLabel(windowStartMs))
@@ -319,6 +327,20 @@ FocusScope {
         function onDataChanged() {
             root.guideRevision++
         }
+        // The focus stays on its channel when one above it comes or goes.
+        function onRowsInserted(parent, first, last) {
+            const added = last - first + 1
+            if (first <= root.focusRow && first + added < root.guideModel.count)
+                root.focusRow += added
+            root.guideRevision++
+        }
+        function onRowsRemoved(parent, first, last) {
+            if (last < root.focusRow)
+                root.focusRow -= last - first + 1
+            else if (first <= root.focusRow)
+                root.focusRow = Math.max(0, Math.min(first, root.guideModel.count - 1))
+            root.guideRevision++
+        }
         function onModelReset() {
             root.focusRow = 0
             root.guideRevision++
@@ -507,25 +529,28 @@ FocusScope {
                     readonly property var channel: root.channels && root.channelRevision >= 0 ? root.channels.get(index) : (
                                                                                                     {})
                     readonly property bool focusedRow: rows.activeFocus && root.focusRow === index
+                    readonly property bool channelLit: (focusedRow && root.channelFocused) || (root.menuChannel && root.menuChannel
+                                                                                               === channel.movieId)
+                    readonly property color channelText: channelLit ? Theme.accentText : Theme.textPrimary
 
                     width: rows.width
                     height: root.rowHeight
 
                     Rectangle {
                         id: channelCell
-                        border.width: guideRow.focusedRow && root.channelFocused ? Metrics.scaled(2) : 0
-                        border.color: Theme.accent
+                        objectName: "guideChannelCell"
                         width: root.channelColumnWidth - Metrics.scaled(6)
                         height: parent.height
                         radius: Metrics.scaled(6)
-                        color: guideRow.focusedRow ? Theme.focusedFill : Theme.bgRaised
+                        color: guideRow.channelLit ? Theme.accent : guideRow.focusedRow ? Theme.focusedFill :
+                                                                                          Theme.bgRaised
 
                         GridLayout {
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.leftMargin: Metrics.scaled(10)
-                            anchors.rightMargin: Metrics.scaled(10)
+                            anchors.rightMargin: Metrics.scaled(heart.visible && !root.compact ? 36 : 10)
                             // Too narrow for a number and a name side by side.
                             columns: root.handheld ? 1 : 3
                             columnSpacing: Metrics.scaled(8)
@@ -535,6 +560,7 @@ FocusScope {
                                 visible: text.length > 0 || !root.handheld
                                 font.pixelSize: root.handheld ? root.timeSize : root.nameSize
                                 font.weight: Font.DemiBold
+                                color: guideRow.channelText
                             }
                             ImageCard {
                                 visible: !root.compact
@@ -549,6 +575,7 @@ FocusScope {
                                 objectName: "liveTvGuideChannelName"
                                 Layout.fillWidth: true
                                 text: String(guideRow.channel.title || "")
+                                color: guideRow.channelText
                                 font.pixelSize: root.wide ? root.nameSize : root.compact && !root.handheld ? root.timeSize :
                                                                                                              Metrics.metaSizePx
                                 wrapMode: root.handheld ? Text.Wrap : Text.NoWrap
@@ -557,13 +584,16 @@ FocusScope {
                             }
                         }
                         MaterialIcon {
+                            id: heart
+                            objectName: "guideHeart"
                             anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: Metrics.scaled(3)
+                            anchors.rightMargin: Metrics.scaled(root.compact ? 6 : 10)
+                            // Beside the name, or in the corner where a name needs the width.
+                            y: root.compact ? Metrics.scaled(6) : Math.round((parent.height - height) / 2)
                             visible: Boolean(guideRow.channel.favorite)
                             name: "favorite"
-                            iconColor: Theme.accent
-                            iconSize: Metrics.scaled(14)
+                            iconColor: guideRow.channelLit ? Theme.accentText : Theme.textMuted
+                            iconSize: Metrics.scaled(18)
                         }
                         function menu() {
                             root.focusRow = guideRow.index

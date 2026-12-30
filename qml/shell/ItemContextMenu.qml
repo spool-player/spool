@@ -345,7 +345,12 @@ FocusScope {
         if (anchorItem) {
             const anchor = anchorItem.mapToItem(root, 0, 0)
             desiredX = anchor.x + anchorItem.width - menuPanel.width
-            const below = anchor.y + Math.min(anchorItem.height, menuRowHeight) + 8
+            let below = anchor.y + Math.min(anchorItem.height, menuRowHeight) + 8
+            if (context.source === "liveChannels") {
+                // A channel row can be as wide as the screen: start at its name.
+                desiredX = anchor.x
+                below = anchor.y + anchorItem.height + 8
+            }
             desiredY = below + menuPanel.height <= height - edge ? below : anchor.y - menuPanel.height - 8
         }
         menuPanel.x = clamp(desiredX, edge, Math.max(edge, width - menuPanel.width - edge))
