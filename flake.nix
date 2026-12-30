@@ -675,13 +675,9 @@
         unset native_qt_cmake_path
         export SPOOL_SHELL=1
 
-        # macdeployqt and linuxdeploy-plugin-qt both discover plugins under one
-        # Qt prefix, and every Qt module is a separate store path here. That
-        # leaves qtimageformats invisible to packaging, so the bundles shipped
-        # only qtbase's gif/ico/jpeg readers while ArtworkService asks Jellyfin
-        # for webp. tools/lib/qt-deploy.sh and tools/package-appimage.sh take
-        # qwebp from this prefix; both then assert it landed.
-        export SPOOL_QT_EXTRA_PLUGIN_DIRS="${pkgs.spoolQt6.qtimageformats}/lib/qt-6/plugins"
+        # Deployment tools see one Qt prefix. The WebP and SVG readers live
+        # outside qtbase in a split Nix installation.
+        export SPOOL_QT_EXTRA_PLUGIN_DIRS="${pkgs.spoolQt6.qtimageformats}/lib/qt-6/plugins:${pkgs.spoolQt6.qtsvg}/lib/qt-6/plugins"
 
         ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
           # The test driver opts into these CPU drivers only inside its isolated

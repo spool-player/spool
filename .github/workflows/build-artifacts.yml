@@ -828,7 +828,7 @@ jobs:
           done
           python3 tools/package-audit.py "${elf_args[@]}"
           bash tests/tools/AppImageRuntimeTest.sh "$extracted"
-          bash tools/launch-native-app.sh "$extracted/AppRun"
+          SPOOL_TEST_DISPLAY_BACKEND=xvfb bash tools/launch-native-app.sh "$extracted/AppRun"
 
       # The same audited AppDir, extracted rather than mounted: a distro
       # package unpacks it once instead of starting the AppImage runtime and

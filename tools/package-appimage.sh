@@ -101,11 +101,14 @@ copy_tree_if_exists() {
 }
 
 
-bundle_wayland_plugins() {
+bundle_platform_plugins() {
   local plugins_dir
   plugins_dir="$(qt_deploy_query_path QT_INSTALL_PLUGINS)"
   [[ -d "$plugins_dir" ]] || return 0
 
+  # Without the XCB integrations Qt finds neither GLX nor EGL on X11.
+  copy_tree_if_exists "$plugins_dir/xcbglintegrations" \
+    "$APPDIR/usr/plugins/xcbglintegrations"
   copy_tree_if_exists "$plugins_dir/platforms/libqwayland.so" \
     "$APPDIR/usr/plugins/platforms/libqwayland.so"
   copy_tree_if_exists "$plugins_dir/wayland-shell-integration" \
@@ -155,32 +158,30 @@ prime_linuxdeploy_qt_plugins() {
     fi
   done
 
-  # qtimageformats is not on QMAKEPATH — nothing links it, it is loaded at
-  # runtime — so the readers above stop at qtbase's gif/ico/jpeg. Artwork is
-  # served as webp, which lands in none of them. Take that one reader and leave
-  # the rest of the module alone: its JPEG 2000 plugin pulls libheif and the
-  # x265/aom/vmaf closure that audit_ffmpeg_closure exists to keep out.
-  local extra_roots=()
+  # linuxdeploy discovers only the plugins staged here. Take JPEG from
+  # qtbase, WebP from qtimageformats and SVG from qtsvg. Copying all of
+  # qtimageformats would pull in the JPEG 2000 plugin and its codec closure.
+  local extra_roots=() reader
   IFS=: read -r -a extra_roots <<< "${SPOOL_QT_EXTRA_PLUGIN_DIRS:-}"
-  for plugins_dir in "${extra_roots[@]}"; do
-    [[ -n "$plugins_dir" && -f "$plugins_dir/imageformats/libqwebp.so" ]] || continue
-    mkdir -p "$APPDIR/usr/lib/qt-6/plugins/imageformats"
-    cp -a "$plugins_dir/imageformats/libqwebp.so" \
-      "$APPDIR/usr/lib/qt-6/plugins/imageformats/"
-    chmod u+w "$APPDIR/usr/lib/qt-6/plugins/imageformats/libqwebp.so" 2>/dev/null || true
+  for plugins_dir in "${plugin_roots[@]}" "${extra_roots[@]}"; do
+    [[ -n "$plugins_dir" ]] || continue
+    for reader in jpeg svg webp; do
+      copy_tree_if_exists "$plugins_dir/imageformats/libq$reader.so" \
+        "$APPDIR/usr/lib/qt-6/plugins/imageformats/libq$reader.so"
+    done
+    copy_tree_if_exists "$plugins_dir/iconengines/libqsvgicon.so" \
+      "$APPDIR/usr/lib/qt-6/plugins/iconengines/libqsvgicon.so"
   done
 }
 
-# Artwork is served as webp, so a bundle without this reader shows an app with
-# no posters at all while every download still succeeds. tools/windows/stage.ps1
-# asserts the same thing for qwebp.dll; the failure is silent without a check.
 audit_image_formats() {
-  local plugin="$APPDIR/usr/plugins/imageformats/libqwebp.so"
-  if [[ ! -f "$plugin" ]]; then
-    printf 'error: qwebp imageformat plugin was not deployed to %s\n' "$plugin" >&2
-    printf 'hint: SPOOL_QT_EXTRA_PLUGIN_DIRS must point at the qtimageformats plugin prefix (see flake.nix)\n' >&2
-    exit 1
-  fi
+  local reader
+  for reader in jpeg svg webp; do
+    if [[ ! -f "$APPDIR/usr/plugins/imageformats/libq$reader.so" ]]; then
+      echo "error: missing Qt image format plugin: $reader" >&2
+      exit 1
+    fi
+  done
 }
 
 prune_appdir() {
@@ -467,6 +468,12 @@ export XLOCALEDIR="${XLOCALEDIR-$HERE/usr/share/X11/locale}"
 export SPA_PLUGIN_DIR="$HERE/usr/lib/spa-0.2"
 export PIPEWIRE_MODULE_DIR="$HERE/usr/lib/pipewire-0.3"
 export PIPEWIRE_CONFIG_DIR="$HERE/usr/share/pipewire"
+# This Qt has no GLib event dispatcher. A host gtk3 theme can still load
+# on NixOS, but its chooser never paints or handles input. Use the portal
+# (and Qt's own chooser when absent), as on a clean installation.
+if [[ "${QT_QPA_PLATFORMTHEME:-}" == gtk3 ]]; then
+  export QT_QPA_PLATFORMTHEME=xdgdesktopportal
+fi
 export QT_PLUGIN_PATH="$HERE/usr/plugins"
 export QT_QPA_PLATFORM_PLUGIN_PATH="$HERE/usr/plugins/platforms"
 export QML2_IMPORT_PATH="$HERE/usr/qml"
@@ -590,7 +597,7 @@ prime_linuxdeploy_qt_plugins
 "$QT_PLUGIN" --appdir "$APPDIR"
 
 unset EXTRA_PLATFORM_PLUGINS
-bundle_wayland_plugins
+bundle_platform_plugins
 prune_appdir
 # Keep the fcitx libraries searchable while normalizing plugin RPATHs.
 # The host's nix may be linked against an older glibc than the libraries here.
