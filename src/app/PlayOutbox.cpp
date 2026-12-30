@@ -135,7 +135,6 @@ PlayOutbox::PlayOutbox(
 void PlayOutbox::begin(const QStringList& itemIds)
 {
     m_before.clear();
-    m_retryOpeningReadAt = m_now() + kRetryAfterFailureMs;
     if (itemIds.isEmpty() || m_sources->offline())
         return;
     Async::runScoped(
@@ -942,24 +941,6 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
         co_return PlaybackPlace { stateOf(item), true };
     // Preserve even a small offset the player would round to the beginning.
     co_return PlaybackPlace { { item.played, item.resumeTicks, item.datePlayed }, false };
-}
-
-QCoro::Task<PlaybackPlace> PlayOutbox::lookElsewhere(PastPlay play, QString origin)
-{
-    if (origin.isEmpty())
-        co_return co_await checkPlace(std::move(play), false);
-    // A quick pause and Play must not repeat the opening read while it
-    // is still pending or its source has just failed to answer.
-    if (!m_before.contains(origin) && m_now() < m_retryOpeningReadAt)
-        co_return PlaybackPlace { {}, true };
-    play.itemId = origin;
-    const auto entry = entryOf(origin);
-    play.known = entry != m_entries.end() ? entry->play.known : m_before.value(origin);
-    const bool comparable = play.known.resumeTicks.has_value();
-    auto place = co_await checkPlace(std::move(play), false);
-    // Without a date or a place from before, nothing says which is newer.
-    place.current |= !comparable && place.held.datePlayed.isEmpty();
-    co_return place;
 }
 
 bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item, qint64 offset) const

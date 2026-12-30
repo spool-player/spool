@@ -114,7 +114,6 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QString activeSegmentType READ activeSegmentType NOTIFY segmentsChanged)
     Q_PROPERTY(double activeSegmentEndSeconds READ activeSegmentEndSeconds NOTIFY segmentsChanged)
     Q_PROPERTY(bool trickplayAvailable READ trickplayAvailable NOTIFY trickplayChanged)
-    Q_PROPERTY(QVariantMap placeQuestion READ placeQuestion NOTIFY placeQuestionChanged)
     Q_PROPERTY(bool localPlaylist READ localPlaylist NOTIFY localPlaylistChanged)
     Q_PROPERTY(QVariantList localPlaylistEntries READ localPlaylistEntries NOTIFY localPlaylistChanged)
 
@@ -314,21 +313,10 @@ public:
     {
         m_groupHold = std::move(held);
     }
-    // `attended`: whoever pressed Play can answer a question on this screen.
-    Q_INVOKABLE void togglePause(bool attended = true);
+    Q_INVOKABLE void togglePause();
     Q_INVOKABLE bool forwardMpvKey(int key, int modifiers, const QString& text, bool pressed, bool repeat);
     Q_INVOKABLE void releaseMpvKeys();
-    Q_INVOKABLE void setPaused(bool paused, bool attended = true);
-    // The film was watched on elsewhere during the pause, and Play waits for
-    // the viewer to say where: `seconds` there, `hereSeconds` on this screen,
-    // or `finished` elsewhere. Empty while there is nothing to ask.
-    QVariantMap placeQuestion() const
-    {
-        return m_placeQuestion;
-    }
-    Q_INVOKABLE void answerPlaceQuestion(bool goThere);
-    // The film stays paused. The next Play goes on here.
-    Q_INVOKABLE void dismissPlaceQuestion();
+    Q_INVOKABLE void setPaused(bool paused);
     void pauseForInterruption();
     bool pausedForInterruption() const;
     bool takeInterruptionResume(bool permitted, bool foreground);
@@ -532,7 +520,6 @@ signals:
     void durationChanged();
     void hdrPlaybackChanged();
     void playbackStateChanged();
-    void placeQuestionChanged();
     void performanceStatsChanged();
     // Raised once per playback when the opening seconds drop more frames than
     // this device can be asked to absorb. Carries what was measured so the
@@ -751,9 +738,6 @@ private:
     void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle, const QByteArray& headers);
     bool mpvPauseRequestPending() const;
     void sendMpvPauseRequest();
-    void requestPause(bool paused);
-    bool placeAsked(bool attended);
-    void askAboutPlace(qint64 ticks);
     void noteConversionEnded();
     void applyMpvPauseState(bool paused);
     template <typename Callback> void postMpvEvent(quint64 generation, Callback callback)
@@ -871,9 +855,6 @@ private:
     QDeadlineTimer m_retiringLimit;
     std::function<void()> m_mpvPreparationContinuation;
     QTimer m_progressTimer;
-    QVariantMap m_placeQuestion;
-    bool m_placeAttended = true;
-    QTimer m_placeTimer;
     quint64 m_positionRefreshSerial = 0;
     std::optional<double> m_checkpointSeconds;
     bool m_pauseReportPending = false;

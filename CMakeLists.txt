@@ -766,7 +766,6 @@ qt_add_qml_module(spool
         qml/shell/ItemActivation.js
         qml/primitives/Artwork.js
         qml/primitives/ArtworkImage.qml
-        qml/primitives/Clock.js
         qml/primitives/ItemTypes.js
         qml/primitives/ModelAccess.js
         qml/pages/OpenSourceNoticesPage.qml
@@ -879,7 +878,6 @@ qt_add_qml_module(spool
         qml/shell/OpenMenu.qml
         qml/shell/PageBack.qml
         qml/shell/SettingsConflictPrompt.qml
-        qml/shell/PlaceQuestionPrompt.qml
         qml/shell/PlayProblemDialog.qml
         qml/shell/ShortcutsHelpDialog.qml
         qml/shell/ProviderSurface.qml
@@ -1170,7 +1168,6 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         play-outbox-reconnect tests/app/PlayOutboxTest.cpp
         play-outbox-history tests/app/PlayOutboxTest.cpp
         play-outbox-shutdown tests/app/PlayOutboxTest.cpp
-        play-outbox-place-question tests/app/PlayOutboxTest.cpp
         playback-source-switch tests/app/PlaybackSourceSwitchTest.cpp
         play-problem-start tests/app/PlayProblemTest.cpp
         play-problem-recovery tests/app/PlayProblemTest.cpp

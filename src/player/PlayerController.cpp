@@ -84,8 +84,6 @@ namespace {
     // ends a paused transcode after 60 s without word and the session after
     // five minutes.
     constexpr int kPausedReportMs = 10000;
-    // How long a question waits when Play did not come from this screen.
-    constexpr int kUnattendedQuestionMs = 20'000;
     // A pause lands a little after it was asked for. Positions this close are
     // the same pause.
     constexpr double kSamePauseSeconds = 0.5;
@@ -833,14 +831,6 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     });
     connect(&m_reporter, &PlaybackReporter::stopAccepted, this, &PlayerController::playbackStopAccepted,
         Qt::QueuedConnection);
-    connect(&m_reporter, &PlaybackReporter::watchedElsewhere, this, &PlayerController::askAboutPlace);
-    connect(&m_reporter, &PlaybackReporter::nothingElsewhere, this, [this] {
-        if (m_progressTimer.isActive())
-            sendProgressReport(m_paused, m_paused ? QStringLiteral("pause") : QStringLiteral("unpause"));
-    });
-    m_placeTimer.setSingleShot(true);
-    m_placeTimer.setInterval(kUnattendedQuestionMs);
-    connect(&m_placeTimer, &QTimer::timeout, this, [this] { answerPlaceQuestion(false); });
     connect(&m_reporter, &PlaybackReporter::sessionClosed, this, &PlayerController::noteConversionEnded);
     connect(&m_reporter, &PlaybackReporter::endedBySource, this, [this](const QVariantMap& issue) {
         const QPointer<PlayerController> guard(this);
@@ -2184,8 +2174,6 @@ void PlayerController::playSession(
 
     const bool continuing = restart && !session.itemId.isEmpty() && m_session.itemId == session.itemId;
     const bool landed = readLanding();
-    if (!continuing)
-        dismissPlaceQuestion();
     if (!continuing && sampledPositionSeconds())
         m_positionTracker.accept();
     m_progressTimer.stop();
@@ -3087,17 +3075,14 @@ void PlayerController::setGroupPlaybackActive(bool active)
     if (m_groupPlaybackActive == active)
         return;
     m_groupPlaybackActive = active;
-    dismissPlaceQuestion();
     updateMediaSegment();
 }
 
-void PlayerController::togglePause(bool attended)
+void PlayerController::togglePause()
 {
     qInfo() << "player: toggle pause requested";
-    if (placeAsked(attended))
-        return;
     if ((!m_mpvLifecycle.handle() || m_conversionEnded) && m_sessionActive) {
-        requestPause(!pauseRequested());
+        setPaused(!pauseRequested());
         return;
     }
     m_pauseCommandSerial = (m_pauseCommandSerial + 1) & kMpvReplySerialMask;
@@ -3128,77 +3113,7 @@ bool PlayerController::takeInterruptionResume(bool permitted, bool foreground)
     return resume;
 }
 
-void PlayerController::setPaused(bool paused, bool attended)
-{
-    if (paused)
-        dismissPlaceQuestion();
-    else if (placeAsked(attended))
-        return;
-    requestPause(paused);
-}
-
-// Every Play after a pause comes through here. True while it waits for an answer.
-bool PlayerController::placeAsked(bool attended)
-{
-    if (!m_sessionActive || !pauseRequested())
-        return false;
-    if (m_groupPlaybackActive) {
-        m_reporter.goesOn();
-        return false;
-    }
-    m_placeAttended = attended && QGuiApplication::applicationState() == Qt::ApplicationActive;
-    // Who has just sought has said where to go on.
-    if (m_placeQuestion.isEmpty() && !m_seeking && !m_replacingConversion)
-        m_reporter.lookElsewhere();
-    if (m_placeQuestion.isEmpty())
-        return false;
-    if (!m_placeAttended && !m_placeTimer.isActive())
-        m_placeTimer.start();
-    return true;
-}
-
-void PlayerController::askAboutPlace(qint64 ticks)
-{
-    if (!m_sessionActive || m_groupPlaybackActive) {
-        m_reporter.goesOn();
-        return;
-    }
-    if (!pauseRequested())
-        requestPause(true);
-    m_placeQuestion = { { QStringLiteral("seconds"), static_cast<double>(ticks) / 10'000'000.0 },
-        { QStringLiteral("hereSeconds"), m_positionTracker.position() }, { QStringLiteral("finished"), ticks == 0 } };
-    if (!m_placeAttended)
-        m_placeTimer.start();
-    emit placeQuestionChanged();
-}
-
-void PlayerController::dismissPlaceQuestion()
-{
-    m_placeTimer.stop();
-    if (m_placeQuestion.isEmpty())
-        return;
-    m_placeQuestion.clear();
-    emit placeQuestionChanged();
-}
-
-void PlayerController::answerPlaceQuestion(bool goThere)
-{
-    if (m_placeQuestion.isEmpty())
-        return;
-    const double there = m_placeQuestion.value(QStringLiteral("seconds")).toDouble();
-    dismissPlaceQuestion();
-    m_reporter.goesOn();
-    if (goThere) {
-        // The old stream stays still until the one with that place is here.
-        if (!m_timeline.containsPosition(there))
-            noteConversionEnded();
-        m_positionTracker.confirm(there);
-        seek(there);
-    }
-    requestPause(false);
-}
-
-void PlayerController::requestPause(bool paused)
+void PlayerController::setPaused(bool paused)
 {
     if (!m_sessionActive)
         return;
@@ -4987,7 +4902,6 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     const bool wasSessionActive = m_sessionActive;
     qInfo() << "player: stopProgressReporting sessionActive=" << m_sessionActive << "visible=" << m_visible
             << "failed=" << failed << "reachedEnd=" << reachedEnd;
-    dismissPlaceQuestion();
     m_progressTimer.stop();
     m_playerStatsTimer.stop();
     m_uiPositionTimer.stop();
@@ -5169,8 +5083,6 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
         m_segmentSeekFrom.reset();
         return false;
     }
-    dismissPlaceQuestion();
-    m_reporter.goesOn();
     if (m_conversionEnded || !m_timeline.containsPosition(clampedTarget)) {
         m_segmentTracker.noteSeek(seekFrom, clampedTarget);
         m_segmentSeekFrom.reset();

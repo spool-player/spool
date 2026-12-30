@@ -54,16 +54,6 @@ struct PlayOutboxTestAccess {
     {
         return box.m_entries.empty() && box.m_saved.empty();
     }
-    static bool paused(const PlaybackReporter& reporter)
-    {
-        return reporter.m_report && reporter.m_report->pausedAtMs;
-    }
-    // As after a long pause.
-    static void oldCheck(PlaybackReporter& reporter)
-    {
-        reporter.m_report->checked.invalidate();
-        reporter.m_report->elsewhere.reset();
-    }
     static QTimer& retry(PlayOutbox& box)
     {
         return box.m_retry;
@@ -660,33 +650,13 @@ void opensOffline()
     Run run(directory, server);
     const QString film = run.downloads->offlineItemId(run.downloads->statusFor(item).value("id").toString());
     server.refuses = { { "item", 503 } };
-    qint64 ms = 0;
-    PlayOutboxTestAccess::clock(run.outbox(), ms);
     int asked = 0;
     server.onRequest = [&](const QString& what) { asked += what == "item:m1"; };
     run.app->playItemId(film);
     waitUntil([&] { return asked > 0; }, "the server is asked as the download opens");
-    run.watch(film, 10);
-    const auto paused = [&] { return run.player->paused() && PlayOutboxTestAccess::paused(*run.player->reporter()); };
-    run.player->setPaused(true);
-    waitUntil(paused, "the copy is paused");
-    run.player->seek(30);
-    waitUntil(
-        [&] {
-            return paused() && run.player->sampledPositionSeconds().value_or(0) >= 29 && !run.player->seeking()
-                && !run.hub->inFlightRequests();
-        },
-        "the saved film pauses after the seek");
-    run.player->setPaused(false);
-    waitUntil([&] { return !run.player->paused() && !run.hub->inFlightRequests(); }, "the saved film resumes");
+    run.watchSome(film);
+    SpoolTests::waitForEvent([] { return false; }, 1500);
     require(asked == 1 && run.player->sessionActive(), "once, and not again while it plays");
-
-    run.player->setPaused(true);
-    waitUntil(paused, "the saved film pauses again");
-    ms += kMinuteMs;
-    server.refuses.clear();
-    run.player->setPaused(false);
-    waitUntil([&] { return asked > 1 && !run.hub->inFlightRequests(); }, "a later Play checks the source again");
 }
 
 void connectionDuringFilm(bool overrideLoss)
@@ -2688,6 +2658,7 @@ void playOutboxHistory(QGuiApplication&)
     unknownAccount();
     twoWindows();
     marksByHand();
+    opensOffline();
     season();
 }
 
@@ -3430,287 +3401,6 @@ void quitWhilePaused()
     require(server.writes == kStoppedAndMarked, "quitting can use the recent check without waiting for another");
 }
 
-// A film of ten minutes, paused at 100 s on this screen.
-class PausedFilm {
-public:
-    QTemporaryDir directory;
-    Server server;
-    std::optional<Run> run;
-    QString id;
-    QStringList told; // what the server was told, without its answers
-
-    // With a session its server hears that the pause goes on.
-    void open(bool session, const QString& type = "Movie")
-    {
-        server.runtime = 600 * kSecond;
-        run.emplace(directory, server);
-        run->waitForSavedSignIn();
-        id = run->id("film");
-        server.onRequest = [this](const QString& what) {
-            if (what != "item:film")
-                told += what;
-        };
-        play(session, type);
-        pause();
-    }
-    void play(bool session, const QString& type = "Movie")
-    {
-        auto film = SpoolTests::silentAudio<600>();
-        film.itemId = id;
-        film.itemType = type;
-        film.runtimeTicks = server.runtime;
-        MediaStreamInfo sound;
-        sound.type = "Audio";
-        film.mediaStreams = { sound };
-        film.startTimeTicks = 100 * kSecond;
-        film.playSessionId = session ? "session" : "";
-        run->player->play(film);
-        waitUntil([&] { return run->player->sampledPositionSeconds().value_or(0) >= 100; }, "the film plays");
-    }
-    void pause()
-    {
-        waitUntil([&] { return !run->hub->inFlightRequests(); }, "the play is known");
-        told.clear();
-        run->player->setPaused(true);
-        waitUntil(
-            [&] { return run->player->paused() && told.contains("progress:film") && !run->hub->inFlightRequests(); },
-            "the pause reaches the server");
-        told.clear();
-    }
-    // Another device goes on for a minute from now.
-    void elsewhere(qint64 seconds, bool played = false)
-    {
-        server.items["film"] = { seconds * kSecond, played, now() + kMinuteMs };
-    }
-    void heartbeat()
-    {
-        run->player->reporter()->reportProgress(100 * kSecond, true, 1, 100, false);
-        waitUntil([&] { return told.contains("release:film") && !run->hub->inFlightRequests(); },
-            "a heartbeat gives way to the other device");
-    }
-    void longAgo()
-    {
-        PlayOutboxTestAccess::oldCheck(*run->player->reporter());
-    }
-    void press()
-    {
-        run->player->setPaused(false);
-    }
-    bool asked() const
-    {
-        return !run->player->placeQuestion().isEmpty();
-    }
-    bool here() const
-    {
-        const auto position = server.items["film"].position;
-        return position >= 99 * kSecond && position < 160 * kSecond;
-    }
-    void playsHere(const char *why)
-    {
-        waitUntil([&] { return !run->player->paused() && here(); }, why);
-        require(!asked(), why);
-    }
-    void leaves()
-    {
-        run->player->stopWithReason("test", true);
-        waitUntil([&] { return !run->player->reporter()->holdsStop(id) && !run->app->itemState()->writesPending(); },
-            "the player is left");
-    }
-};
-
-// What the last heartbeat of the pause saw is asked about at once.
-void askedAtOnce(bool goThere)
-{
-    PausedFilm film;
-    film.open(true);
-    film.elsewhere(400);
-    film.heartbeat();
-    film.told.clear();
-    film.press();
-    const auto question = film.run->player->placeQuestion();
-    require(
-        question["seconds"].toInt() == 400 && question["hereSeconds"].toInt() == 100 && !question["finished"].toBool(),
-        "Play asks which place to go on from");
-    require(film.run->player->pauseRequested() && film.told.isEmpty(), "while the film stays paused");
-    qint64 oldPlaces = 0;
-    film.server.onRequest = [&](const QString& what) {
-        film.told += what;
-        oldPlaces += what != "item:film" && film.server.items["film"].position < 400 * kSecond;
-    };
-    film.run->player->answerPlaceQuestion(goThere);
-    if (goThere) {
-        waitUntil([&] { return film.told.contains("restart:film") && !film.run->player->paused(); },
-            "the film goes on where the other device was");
-        waitUntil([&] { return film.told.contains("progress:film"); }, "and says so");
-        film.leaves();
-        require(film.server.items["film"].position >= 400 * kSecond && !oldPlaces, "the old place is never reported");
-    } else {
-        film.playsHere("the film goes on here, which is the newest place from now on");
-        // The next pause has nothing to ask.
-        film.pause();
-        film.longAgo();
-        film.press();
-        waitUntil([&] { return film.told.contains("progress:film") && !film.run->hub->inFlightRequests(); },
-            "the second pause is over");
-        film.playsHere("one choice settles one pause");
-        // Until another device takes over once more.
-        film.pause();
-        film.elsewhere(300);
-        film.longAgo();
-        film.press();
-        waitUntil([&] { return film.asked(); }, "another pause can ask again");
-        require(film.run->player->placeQuestion()["seconds"].toInt() == 300, "about the new place");
-        // Closing Spool leaves it there.
-        film.run->quit();
-        require(film.server.items["film"].position == 300 * kSecond, "quitting with an open question writes nothing");
-    }
-}
-
-// After a long pause Play does not wait for the server.
-void askedOverThePicture(bool session, bool gaveWay)
-{
-    PausedFilm film;
-    film.open(session);
-    if (gaveWay) {
-        film.elsewhere(180);
-        film.heartbeat();
-    }
-    film.elsewhere(400);
-    film.longAgo();
-    film.told.clear();
-    film.server.holds = "item";
-    film.press();
-    waitUntil([&] { return !film.run->player->paused() && film.server.held.size() == 1; }, "Play starts at once");
-    waitUntil([&] { return film.run->player->sampledPositionSeconds().value_or(0) > 100.2; }, "the picture moves");
-    require(!film.asked() && film.told.isEmpty(), "and nothing is reported until the server has answered");
-    film.server.release();
-    waitUntil([&] { return film.asked() && film.run->player->paused(); }, "the answer pauses it and asks");
-    film.run->player->dismissPlaceQuestion();
-    waitUntil([&] { return !film.run->hub->inFlightRequests(); }, "the old session closes");
-    film.run->player->reporter()->reportProgress(105 * kSecond, true, 1, 100, false);
-    waitUntil([&] { return !film.run->hub->inFlightRequests(); }, "a heartbeat follows");
-    require(film.run->player->paused() && film.server.items["film"].position == 400 * kSecond,
-        "Back leaves the film paused and the other place alone");
-    film.press();
-    film.playsHere("the next Play goes on here without asking again");
-    film.leaves();
-    require(film.here(), "from the newest place");
-}
-
-void finishedElsewhere()
-{
-    PausedFilm film;
-    film.open(true);
-    film.elsewhere(0, true);
-    film.heartbeat();
-    film.press();
-    require(film.run->player->placeQuestion()["finished"].toBool(), "Play says that the film was finished");
-    film.told.clear();
-    film.leaves();
-    require(film.server.items["film"].played && !film.server.items["film"].position && film.told.isEmpty(),
-        "closing the player leaves it finished");
-}
-
-// Nothing to ask, for each its own reason.
-void playsOnHere()
-{
-    PausedFilm film;
-    film.open(false);
-    film.elsewhere(130);
-    film.longAgo();
-    film.press();
-    film.playsHere("less than a minute is not worth a question");
-
-    film.pause();
-    film.longAgo();
-    film.elsewhere(400);
-    film.server.away = true;
-    film.press();
-    waitUntil([&] { return !film.run->player->paused() && !film.run->hub->inFlightRequests(); },
-        "Play works without the server");
-    film.server.away = false;
-    film.playsHere("and counts when it is back");
-
-    film.pause();
-    film.elsewhere(400);
-    film.longAgo();
-    film.server.hangs = "item";
-    film.press();
-    waitUntil([&] { return film.told.contains("progress:film"); }, "a server that is silent is not waited for");
-    film.server.hangs.clear();
-    film.playsHere("nor asked about later");
-
-    film.pause();
-    film.elsewhere(400);
-    film.longAgo();
-    film.server.holds = "item";
-    film.press();
-    waitUntil([&] { return film.server.held.size() == 1; }, "the check is on its way");
-    film.run->player->seek(200);
-    film.server.release();
-    waitUntil([&] { return qAbs(film.server.items["film"].position - 200 * kSecond) < 10 * kSecond; },
-        "whoever seeks meanwhile has chosen");
-    require(!film.asked(), "and is not asked");
-
-    film.run->player->seek(100);
-    film.pause();
-    film.elsewhere(400);
-    film.longAgo();
-    film.run->player->setGroupPlaybackActive(true);
-    film.press();
-    film.playsHere("a group goes on together");
-    film.run->player->setGroupPlaybackActive(false);
-    film.run->player->stop();
-}
-
-// The place of a downloaded copy is at the server it came from.
-void downloadedCopy(bool offline)
-{
-    PausedFilm film;
-    film.server.runtime = 600 * kSecond;
-    {
-        Run first(film.directory, film.server);
-        first.waitForSavedSignIn();
-        film.id = first.id("film");
-    }
-    download(film.directory, { { film.id } });
-    film.server.items["film"] = { 5 * kSecond, false, now() - kDayMs };
-    Run& run = film.run.emplace(film.directory, film.server);
-    const auto copy = run.downloads->offlineItemId(run.downloads->statusFor(film.id).value("id").toString());
-    run.watch(copy, 10);
-    run.player->setPaused(true);
-    waitUntil([&] { return run.player->paused() && run.waiting() == QStringList { "film" }; }, "the copy is paused");
-    film.elsewhere(90);
-    film.longAgo();
-    film.server.away = offline;
-    film.press();
-    if (offline) {
-        waitUntil([&] { return !run.player->paused() && !run.hub->inFlightRequests(); }, "the copy plays offline");
-        require(!film.asked(), "without a question");
-        run.player->stop();
-        return;
-    }
-    waitUntil([&] { return film.asked(); }, "the copy asks too");
-    require(run.player->placeQuestion()["seconds"].toInt() == 90, "about the place at its source");
-    run.player->stop();
-    waitUntil([&] { return run.waiting().isEmpty(); }, "the copy settles with its source");
-    require(film.server.items["film"].position == 90 * kSecond, "which keeps the newer place");
-}
-
-void playOutboxPlaceQuestion(QGuiApplication&)
-{
-    opensOffline();
-    askedAtOnce(true);
-    askedAtOnce(false);
-    askedOverThePicture(true, false);
-    askedOverThePicture(true, true);
-    askedOverThePicture(false, false);
-    finishedElsewhere();
-    playsOnHere();
-    downloadedCopy(false);
-    downloadedCopy(true);
-}
-
 void playOutboxShutdown(QGuiApplication& application)
 {
     for (auto check : { ResumeCheck::Retry, ResumeCheck::Heartbeat, ResumeCheck::Stop }) {
@@ -3777,8 +3467,6 @@ void playOutboxShutdown(QGuiApplication& application)
     = SpoolTests::registerTest("play-outbox-reconnect", SpoolTests::runAppTest<playOutboxReconnect>);
 [[maybe_unused]] const bool playOutboxHistoryRegistered
     = SpoolTests::registerTest("play-outbox-history", SpoolTests::runAppTest<playOutboxHistory>);
-[[maybe_unused]] const bool playOutboxPlaceQuestionRegistered
-    = SpoolTests::registerTest("play-outbox-place-question", SpoolTests::runAppTest<playOutboxPlaceQuestion>);
 [[maybe_unused]] const bool playOutboxShutdownRegistered
     = SpoolTests::registerTest("play-outbox-shutdown", SpoolTests::runAppTest<playOutboxShutdown>);
 } // namespace

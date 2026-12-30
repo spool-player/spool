@@ -371,12 +371,6 @@ AppController::AppController(
             if (box)
                 co_await box->rememberStop(std::move(itemId), ticks);
         });
-    player->reporter()->setLookElsewhere([this, box = QPointer(m_outbox)](PastPlay play) {
-        if (!box)
-            throw std::runtime_error("source_changed");
-        const QString origin = m_downloads ? m_downloads->originItemIds(play.itemId).value(0) : QString();
-        return box->lookElsewhere(std::move(play), origin);
-    });
     connect(player->reporter(), &PlaybackReporter::reached, m_outbox,
         [this](PastPlay play, quint64 reportId, qint64 stopDeviceAtMs) {
             // A download is reported to the library on this device only.
