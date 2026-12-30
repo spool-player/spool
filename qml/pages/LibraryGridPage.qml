@@ -133,8 +133,7 @@ FocusScope {
     readonly property bool browseLoadFailed: Boolean(Browse.loadFailed)
     readonly property bool showingLoadError: grid.count === 0 && !browseLoading && browseLoadFailed
     readonly property string loadErrorText: showingLoadError ? String(Browse.loadError || "") : ""
-    readonly property string browseIdentity: String(Browse.viewKind || "") + "|" + String(Browse.libraryId || "") + "|"
-                                             + String(Browse.containerId || "") + "|" + String(Browse.title || "")
+    readonly property int visit: Number(Browse.visit || 0)
     // Fixed descriptor-backed pages reuse this grid but have no library
     // switcher, sort, or filter controls.
     readonly property bool isFixedBrowseView: ["genre", "studio", "playlist", "boxset", "folder", "artist", "search"].indexOf(
@@ -143,7 +142,7 @@ FocusScope {
                                     closeMenus()
     onVisibleChanged: if (!visible)
                           resetOpenMenus(false)
-    onBrowseIdentityChanged: {
+    onVisitChanged: {
         // Another listing starts at its top; the way back names its row after
         // this. Its rows may take the place of these without a gap. A page
         // that is being made has its row from the route.

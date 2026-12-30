@@ -8,6 +8,7 @@
 
 #include <QHash>
 #include <QObject>
+#include <QRandomGenerator>
 #include <QSet>
 #include <QString>
 #include <QTimer>
@@ -38,6 +39,9 @@ class BrowseSessionController final : public QObject {
     Q_PROPERTY(QString libraryCollectionType READ libraryCollectionType NOTIFY changed)
     Q_PROPERTY(QString title READ title NOTIFY changed)
     Q_PROPERTY(QString viewKind READ viewKind NOTIFY changed)
+    // Another number each time a listing is opened, the same while it is
+    // refreshed, sorted or filtered.
+    Q_PROPERTY(int visit READ visit NOTIFY changed)
     Q_PROPERTY(QVariantMap query READ query NOTIFY changed)
     Q_PROPERTY(QVariantMap filterOptions READ filterOptions NOTIFY changed)
     Q_PROPERTY(int filterActiveCount READ filterActiveCount NOTIFY changed)
@@ -117,6 +121,10 @@ public:
     QString viewKind() const
     {
         return m_viewKind;
+    }
+    int visit() const
+    {
+        return m_visit;
     }
     QString seriesId() const
     {
@@ -340,6 +348,8 @@ private:
     BrowseIndex m_index;
     // Type-to-seek in progress: the folded prefix and how many guesses so far.
     QString m_seed;
+    // Saved routes outlive the session: theirs must not be a number of this one.
+    int m_visit = QRandomGenerator::global()->bounded(1 << 30);
     QString m_seekKey;
     int m_seekSteps = 0;
     int m_seekWaitingFor = -1;

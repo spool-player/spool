@@ -1049,6 +1049,20 @@ void backShowsTheListingLeft()
         "a playlist returns as an editable list");
     require(!f.app->returnToBrowse({}) && shows(QStringLiteral("playlist"), QStringLiteral("Road trip")),
         "a route with no recorded place changes nothing");
+
+    // The same library again, in another random order: Back has its own.
+    f.app->openLibraryById(f.scoped(QStringLiteral("films")));
+    f.app->browse()->setSort(QStringLiteral("Random"), QStringLiteral("Ascending"));
+    const int visit = f.app->browse()->visit();
+    f.app->refreshLibrary();
+    require(f.app->browse()->visit() == visit, "a refresh is the same visit");
+    const QVariantMap shuffled = f.app->browsePlace();
+    f.app->openLibraryById(f.scoped(QStringLiteral("films")));
+    require(f.app->browse()->visit() != visit, "opened again it is another");
+    require(f.app->browse()->seed() != shuffled.value(QStringLiteral("browseSeed")).toString(), "with another order");
+    require(f.app->returnToBrowse(shuffled)
+            && f.app->browse()->seed() == shuffled.value(QStringLiteral("browseSeed")).toString(),
+        "Back shows the order that was left");
 }
 
 // A genre has no ID to say whose it is. It stays with the server of the title

@@ -439,6 +439,34 @@ TestCase {
         compare(router.kept.focusIndex, data.expected)
     }
 
+    function test_aListingOfTheSameNameStartsAtItsTop_data() {
+        return [
+                    {
+                        tag: "genre"
+                    },
+                    {
+                        tag: "folder"
+                    }
+                ]
+    }
+    function test_aListingOfTheSameNameStartsAtItsTop(data) {
+        const page = openPagedList(180, 0)
+        const grid = findChild(page, "libraryResultsGrid")
+        ArtworkFixture.openTwin(data.tag, "01234567:one")
+        answerPage()
+        tryCompare(grid, "count", 50)
+        wait(0)
+        grid.currentIndex = 30
+        ArtworkFixture.reloadPagedList(true)
+        answerPage()
+        wait(50)
+        compare(grid.currentIndex, 30, "a refresh is the same visit")
+        ArtworkFixture.openTwin(data.tag, "89abcdef:two")
+        answerPage()
+        tryCompare(grid, "count", 50)
+        tryCompare(grid, "currentIndex", 0)
+    }
+
     function test_aNewPageStartsAtItsRoutesRow() {
         ArtworkFixture.install("App", app)
         ArtworkFixture.install("Router", router)

@@ -3678,7 +3678,8 @@ QVariantMap AppController::browsePlace() const
         { QStringLiteral("browseId"), search ? search->query() : descriptor.id },
         { QStringLiteral("browseName"), m_browse->title() },
         { QStringLiteral("browseCollection"), m_browse->libraryCollectionType() },
-        { QStringLiteral("browseAccount"), descriptor.accountId }, { QStringLiteral("browseSeed"), m_browse->seed() } };
+        { QStringLiteral("browseAccount"), descriptor.accountId }, { QStringLiteral("browseSeed"), m_browse->seed() },
+        { QStringLiteral("browseVisit"), m_browse->visit() } };
 }
 
 bool AppController::returnToBrowse(const QVariantMap& place)
@@ -3688,14 +3689,7 @@ bool AppController::returnToBrowse(const QVariantMap& place)
     const QString name = place.value(QStringLiteral("browseName")).toString();
     const QString collectionType = place.value(QStringLiteral("browseCollection")).toString();
     const QString accountId = place.value(QStringLiteral("browseAccount")).toString();
-    if (kind.isEmpty())
-        return false;
-    const BrowseDescriptor current = m_browse->descriptor();
-    // A genre or studio has no ID of its own; its name, kind of title and account tell it apart.
-    if (current.isValid() && m_browse->viewKind() == kind && current.id == id
-        && (!id.isEmpty()
-            || (m_browse->title() == name && m_browse->libraryCollectionType() == collectionType
-                && current.accountId == accountId)))
+    if (kind.isEmpty() || place.value(QStringLiteral("browseVisit")).toInt() == m_browse->visit())
         return false;
     if (kind == QStringLiteral("library"))
         return openLibraryById(id, place.value(QStringLiteral("browseSeed")).toString());
@@ -3705,9 +3699,6 @@ bool AppController::returnToBrowse(const QVariantMap& place)
         return true;
     }
     if (kind == QStringLiteral("search")) {
-        if (m_browse->gridSearch() && m_browse->gridSearch()->query() == id
-            && m_browse->libraryCollectionType() == collectionType)
-            return false;
         openSearchKind(id, collectionType, name);
         return true;
     }

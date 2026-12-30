@@ -283,6 +283,20 @@ public:
             reloadPagedList(false);
         }
     }
+    // A listing told apart from the last one by nothing it shows.
+    Q_INVOKABLE void openTwin(const QString& kind, const QString& id)
+    {
+        if (kind == QLatin1String("genre")) {
+            paged->enterNamedCollection(kind, QStringLiteral("Drama"), QStringLiteral("movies"), id);
+        } else {
+            Spool::MovieItem folder;
+            folder.id = id;
+            folder.title = QStringLiteral("Disc 1");
+            folder.itemType = QStringLiteral("Folder");
+            paged->enterItem(folder);
+        }
+        reloadPagedList(false);
+    }
     // As AppController opens the listing again, or refreshes it in place.
     Q_INVOKABLE void reloadPagedList(bool inPlace)
     {
