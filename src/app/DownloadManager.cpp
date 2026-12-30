@@ -711,7 +711,7 @@ namespace {
         QStringLiteral("mov"), QStringLiteral("avi"), QStringLiteral("m4v"), QStringLiteral("ts"),
         QStringLiteral("mpg"), QStringLiteral("mpeg"), QStringLiteral("wmv"), QStringLiteral("mp3"),
         QStringLiteral("flac"), QStringLiteral("ogg"), QStringLiteral("opus"), QStringLiteral("m4a"),
-        QStringLiteral("wav"), QStringLiteral("aac") };
+        QStringLiteral("m4b"), QStringLiteral("wav"), QStringLiteral("aac") };
 
     // Only a disposable, private cache can lose its list independently of
     // its files. Keep anything we cannot attribute to an absent job.
