@@ -342,7 +342,7 @@ public:
 
     void add(const QString& id, const QVariantMap& configuration, const QList<QUrl>& origins,
         const QVariantMap& capabilities, bool loginDraft, std::shared_ptr<std::atomic_bool> activationApproval,
-        std::shared_ptr<std::atomic<qint64>> serverClock, quint64 generation,
+        std::shared_ptr<ScriptAccess::Connection> connection, quint64 generation,
         const std::shared_ptr<QPromise<QVariantMap>>& promise)
     {
         if (!m_engine) {
@@ -372,7 +372,7 @@ public:
         access.capabilities = capabilities;
         access.loginDraft = loginDraft;
         access.activationApproval = std::move(activationApproval);
-        access.serverClock = std::move(serverClock);
+        access.connection = std::move(connection);
         if (loginDraft && capabilities.value(QStringLiteral("lanProbe")).toBool()) {
             access.lanSession = std::make_shared<LanProbeSession>();
             access.lanSession->targets = m_hooks.lanTargets;
@@ -493,6 +493,14 @@ public:
         const auto source = m_sources.find(id);
         if (!m_engine || m_engine->isInterrupted() || source == m_sources.end())
             return sink->reject("source_unavailable");
+        if (method == kReport && scope == LastStopScope && source->reserved > 0) {
+            --source->reserved;
+            start(id, *source, { method, args, scope, sink, std::move(inFlightGuard) });
+            proceed(id);
+            return;
+        }
+        if (source->leaving)
+            return sink->reject("source_unavailable");
         if (source->waitingCount >= kWaitingOperations)
             return sink->reject("operation_limit");
         auto& queue = source->waiting[scope];
@@ -527,23 +535,55 @@ public:
             waiting.sink->reject("action_cancelled");
     }
 
-    void remove(const QString& id)
+    void reserveStop(const QString& id)
+    {
+        if (auto source = m_sources.find(id); source != m_sources.end() && !source->leaving)
+            ++source->reserved;
+    }
+
+    // Its server still gets the reports handed over before, then the sign-out.
+    // Each has a bounded time, and nothing else of the source goes on.
+    void remove(const QString& id, bool signOut)
     {
         const auto source = m_sources.find(id);
-        if (source == m_sources.end())
+        if (source == m_sources.end() || source->leaving)
             return;
-        for (ScriptOperation *operation : std::as_const(source->operations))
-            operation->cancel("source_removed");
+        source->leaving = true;
+        source->signOut = signOut;
+        source->host->quiet();
+        for (auto& queue : source->waiting) {
+            std::erase_if(queue, [&](const Waiting& operation) {
+                if (operation.method != kReport && !placeRead(operation))
+                    return false;
+                source->held.push_back(operation);
+                return true;
+            });
+        }
         rejectWaiting(*source, "source_removed");
         m_waitingSources.removeOne(id);
-        delete source->host;
-        m_sources.erase(source);
+        for (ScriptOperation *operation : std::as_const(source->operations)) {
+            if (!source->reports.contains(operation))
+                operation->cancel("source_removed");
+        }
+        source->limit = new QTimer(source->host);
+        source->limit->setSingleShot(true);
+        // Leave time for the close even if the server never answers the read.
+        if (source->reserved)
+            QTimer::singleShot(kLeavingMs - 500, source->host, [this, id] { cancelScope(id, PlaybackPlaceScope); });
+        connect(source->limit, &QTimer::timeout, this, [this, id] {
+            auto& leaving = m_sources[id];
+            leaving.reserved = 0;
+            cancelAll(leaving);
+            proceed(id);
+        });
+        source->limit->start(kLeavingMs);
+        proceed(id);
     }
 
     void shutdown()
     {
         for (const QString& id : m_sources.keys())
-            remove(id);
+            drop(id);
         // Bridges hold JS callbacks: destroy them before the engine.
         qDeleteAll(findChildren<ScriptOperation *>(QString(), Qt::FindDirectChildrenOnly));
         release();
@@ -553,6 +593,14 @@ private:
     static constexpr qsizetype kSourceOperations = 8;
     static constexpr int kRuntimeOperations = 32;
     static constexpr qsizetype kWaitingOperations = 64;
+    static constexpr int kLeavingMs = 3000;
+    static constexpr QLatin1StringView kReport { "report" };
+
+    struct NoAnswer final : ScriptResultSink {
+        void prepare(const QJSValue&) override { }
+        void complete() override { }
+        void reject(const char *, const char *, const ReplyNote&) override { }
+    };
 
     struct Waiting {
         QString method;
@@ -561,6 +609,11 @@ private:
         std::shared_ptr<ScriptResultSink> sink;
         std::shared_ptr<void> inFlightGuard;
     };
+
+    static bool placeRead(const Waiting& operation)
+    {
+        return operation.method == QStringLiteral("items") && operation.scope == PlaybackPlaceScope;
+    }
 
     struct Source {
         QJSValue object;
@@ -573,7 +626,62 @@ private:
         QHash<QString, std::deque<Waiting>> waiting;
         QStringList waitingScopes;
         qsizetype waitingCount = 0;
+        // Running reports by item, and stops that follow one of them.
+        QHash<ScriptOperation *, QString> reports;
+        std::deque<Waiting> held;
+        int reserved = 0;
+        bool leaving = false;
+        bool signOut = false;
+        QTimer *limit = nullptr;
     };
+
+    static void cancelAll(Source& source)
+    {
+        for (const Waiting& stop : std::exchange(source.held, {}))
+            stop.sink->reject("source_removed");
+        for (ScriptOperation *operation : std::as_const(source.operations))
+            operation->cancel("source_removed");
+    }
+
+    void drop(const QString& id)
+    {
+        Source source = m_sources.take(id);
+        cancelAll(source);
+        rejectWaiting(source, "source_removed");
+        m_waitingSources.removeOne(id);
+        delete source.host;
+    }
+
+    // A server can give the same token out again. Ending it would end the new sign-in.
+    bool signedInAgain(const Source& source) const
+    {
+        const QStringList& secrets = source.host->access()->logSecrets;
+        return !secrets.isEmpty() && std::ranges::any_of(m_sources, [&](const Source& other) {
+            const QStringList& kept = other.host->access()->logSecrets;
+            return !other.leaving
+                && std::ranges::all_of(secrets, [&](const QString& secret) { return kept.contains(secret); });
+        });
+    }
+
+    // After a report has ended, or as the source leaves.
+    void proceed(const QString& id)
+    {
+        const auto source = m_sources.find(id);
+        if (source == m_sources.end())
+            return;
+        if (m_engine->isInterrupted())
+            return drop(id);
+        for (Waiting& report : std::exchange(source->held, {}))
+            start(id, *source, std::move(report));
+        if (!source->leaving || source->reserved || !source->reports.isEmpty())
+            return;
+        if (std::exchange(source->signOut, false) && !signedInAgain(*source)) {
+            source->limit->start();
+            start(id, *source, { QStringLiteral("signOut"), {}, {}, std::make_shared<NoAnswer>(), {} });
+        }
+        if (source->reports.isEmpty())
+            drop(id);
+    }
 
     // Starts waiting operations while there are slots, one per source and
     // scope in turn.
@@ -636,13 +744,18 @@ private:
     {
         const QString& method = operation.method;
         const auto& sink = operation.sink;
+        const bool finishing = (source.leaving && method == QStringLiteral("signOut")) || placeRead(operation);
         const auto approval = source.host->access()->activationApproval;
         if (approval && !approval->load() && method != QStringLiteral("describe")
-            && method != QStringLiteral("activate"))
+            && method != QStringLiteral("activate") && method != kReport && !finishing)
             return sink->reject("account_locked");
         if (method.startsWith(QLatin1Char('_')) || !source.object.hasOwnProperty(method)
             || !source.object.property(method).isCallable())
             return sink->reject("unsupported_operation");
+        const QString item = operation.args.value(QStringLiteral("itemId")).toString();
+        if (method == kReport && operation.args.value(QStringLiteral("event")) == QStringLiteral("stop")
+            && std::ranges::find(source.reports, item) != source.reports.end())
+            return source.held.push_back(std::move(operation));
         QJSValue jsArguments;
         try {
             jsArguments
@@ -650,14 +763,19 @@ private:
         } catch (const std::exception& error) {
             return sink->reject(error.what());
         }
-        auto *running = new ScriptOperation(source.host->access(), sink, operation.scope, this, method);
+        auto *running = new ScriptOperation(source.host->access(), sink, operation.scope, this, method, finishing);
         source.operations.insert(running);
+        if (method == kReport || source.leaving || placeRead(operation))
+            source.reports.insert(running, item);
         ++m_activeOperations;
         connect(running, &QObject::destroyed, this,
             [this, id, running, inFlightGuard = std::move(operation.inFlightGuard)] {
                 --m_activeOperations;
-                if (const auto found = m_sources.find(id); found != m_sources.end())
+                if (const auto found = m_sources.find(id); found != m_sources.end()) {
                     found->operations.remove(running);
+                    if (found->reports.remove(running))
+                        QMetaObject::invokeMethod(this, [this, id] { proceed(id); }, Qt::QueuedConnection);
+                }
                 scheduleWaiting();
             });
         QJSEngine::setObjectOwnership(running, QJSEngine::CppOwnership);
@@ -765,7 +883,8 @@ struct ScriptRuntime::Private {
     std::atomic<int> queued = 0;
     std::shared_ptr<std::atomic<int>> inFlight = std::make_shared<std::atomic<int>>(0);
     QHash<QString, quint64> sourceGenerations;
-    QHash<QString, std::shared_ptr<std::atomic<qint64>>> serverClocks;
+    QHash<QString, std::shared_ptr<std::atomic_bool>> approvals;
+    QHash<QString, std::shared_ptr<ScriptAccess::Connection>> connections;
     quint64 nextGeneration = 0;
 
     template <typename T, typename Decoder>
@@ -774,6 +893,16 @@ struct ScriptRuntime::Private {
         auto promise = std::make_shared<QPromise<T>>();
         promise->start();
         auto future = promise->future();
+        // Check before posting. A busy worker can receive this read only
+        // after the account has left and its approval has been revoked.
+        if (scope == PlaybackPlaceScope) {
+            const auto approval = approvals.value(sourceId);
+            if (method != QStringLiteral("items")
+                || !std::is_same_v<T, ProviderMediaPage> || (approval && !approval->load())) {
+                fail(promise, "account_locked");
+                return awaitResult(std::move(future));
+            }
+        }
         // Calls posted while the worker is busy wait here unread. This bound
         // is only against a runaway flood: the worker's own limits (eight
         // running and 64 waiting per account) decide what a burst may queue,
@@ -839,14 +968,15 @@ QCoro::Task<QVariantMap> ScriptRuntime::addSource(QString sourceId, QVariantMap 
     if (source == d->sourceGenerations.end())
         source = d->sourceGenerations.insert(sourceId, ++d->nextGeneration);
     const quint64 generation = source.value();
-    const auto serverClock = std::make_shared<std::atomic<qint64>>(0);
-    d->serverClocks.insert(sourceId, serverClock);
+    const auto connection = std::make_shared<ScriptAccess::Connection>();
+    d->connections.insert(sourceId, connection);
+    d->approvals.insert(sourceId, activationApproval);
     QMetaObject::invokeMethod(
         d->worker,
         [worker = d->worker, sourceId = std::move(sourceId), configuration = std::move(configuration),
             origins = std::move(origins), capabilities = std::move(capabilities), loginDraft,
-            activationApproval = std::move(activationApproval), serverClock, generation, promise] {
-            worker->add(sourceId, configuration, origins, capabilities, loginDraft, activationApproval, serverClock,
+            activationApproval = std::move(activationApproval), connection, generation, promise] {
+            worker->add(sourceId, configuration, origins, capabilities, loginDraft, activationApproval, connection,
                 generation, promise);
         },
         Qt::QueuedConnection);
@@ -944,12 +1074,20 @@ void ScriptRuntime::cancelScope(const QString& sourceId, const QString& scope)
         Qt::QueuedConnection);
 }
 
-void ScriptRuntime::removeSource(const QString& sourceId)
+void ScriptRuntime::reserveStop(const QString& sourceId)
+{
+    QMetaObject::invokeMethod(
+        d->worker, [worker = d->worker, sourceId] { worker->reserveStop(sourceId); }, Qt::QueuedConnection);
+}
+
+void ScriptRuntime::removeSource(const QString& sourceId, bool signOut)
 {
     d->sourceGenerations.remove(sourceId);
-    d->serverClocks.remove(sourceId);
+    d->connections.remove(sourceId);
+    d->approvals.remove(sourceId);
     QMetaObject::invokeMethod(
-        d->worker, [worker = d->worker, sourceId] { worker->remove(sourceId); }, Qt::QueuedConnection);
+        d->worker, [worker = d->worker, sourceId, signOut] { worker->remove(sourceId, signOut); },
+        Qt::QueuedConnection);
 }
 
 int ScriptRuntime::inFlightOperations() const
@@ -959,8 +1097,14 @@ int ScriptRuntime::inFlightOperations() const
 
 qint64 ScriptRuntime::serverClockOffset(const QString& sourceId) const
 {
-    const auto clock = d->serverClocks.value(sourceId);
-    return clock ? clock->load() : 0;
+    const auto connection = d->connections.value(sourceId);
+    return connection ? connection->clockOffset.load() : 0;
+}
+
+bool ScriptRuntime::listening(const QString& sourceId) const
+{
+    const auto connection = d->connections.value(sourceId);
+    return connection && connection->listening;
 }
 
 } // namespace Spool

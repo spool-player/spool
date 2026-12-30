@@ -896,8 +896,11 @@ FocusScope {
         }
 
         Component.onCompleted: root.syncViewCurrentIndex()
-        onCurrentIndexChanged: if (!root.settlingQuietly && currentIndex >= 0 && currentIndex < count)
-                                   positionViewAtIndex(currentIndex, ListView.Contain)
+        onCurrentIndexChanged: {
+            // The view can follow a moved delegate before the row has settled.
+            if (!root.settlingQuietly && !cardTap.pressed && currentIndex >= 0 && currentIndex < count)
+                positionViewAtIndex(currentIndex, ListView.Contain)
+        }
 
         FastWheelHandler {
             id: wheelHandler

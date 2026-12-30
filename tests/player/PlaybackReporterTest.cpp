@@ -131,6 +131,156 @@ PlaybackSession session(const QString& id = QStringLiteral("movie"))
     return result;
 }
 
+// One that its server follows, also while it is paused.
+PlaybackSession openSession()
+{
+    auto result = session();
+    result.playSessionId = QStringLiteral("session");
+    return result;
+}
+
+PlaybackSession film()
+{
+    auto result = session();
+    result.itemType = QStringLiteral("Movie");
+    result.runtimeTicks = 3600 * qint64(10'000'000);
+    return result;
+}
+
+// Only a session on the server needs to hear that the pause goes on.
+void pausedWithoutASession()
+{
+    for (const bool open : { false, true }) {
+        ReportingSource source;
+        PlaybackReporter reporter(&source);
+        size_t reads = 0;
+        reporter.setCheckPlace([&](PastPlay play, bool) -> QCoro::Task<PlaybackPlace> {
+            ++reads;
+            co_return PlaybackPlace { play.known, true };
+        });
+        auto paused = film();
+        paused.playSessionId = open ? QStringLiteral("session") : QString();
+        reporter.start(paused, 1, 100, false);
+        const qint64 minute = 60 * qint64(10'000'000);
+        reporter.reportProgress(minute, true, 1, 100, false, QStringLiteral("pause"));
+        for (int i = 0; i < 6; ++i)
+            reporter.reportProgress(minute, true, 1, 100, false);
+        const size_t told = open ? 7 : 1;
+        require(source.calls.size() == 1 + told && reads == told, "an unchanged pause is told once without a session");
+        reporter.reportProgress(2 * minute, true, 1, 100, false, QStringLiteral("seek"));
+        reporter.reportProgress(2 * minute, false, 1, 100, false, QStringLiteral("unpause"));
+        reporter.reportProgress(3 * minute, false, 1, 100, false);
+        require(source.calls.size() == 4 + told, "a seek and playing on are told");
+    }
+}
+
+// The viewer goes on just as the session is closed for a newer play elsewhere.
+void goingOnWhileTheSessionCloses()
+{
+    constexpr qint64 minute = 60 * qint64(10'000'000);
+    for (const bool converted : { false, true }) {
+        ReportingSource source;
+        PlaybackReporter reporter(&source);
+        bool taken = false;
+        reporter.setCheckPlace([&](PastPlay play, bool) -> QCoro::Task<PlaybackPlace> {
+            co_return PlaybackPlace { { false, taken ? 5 * minute : *play.known.resumeTicks, {} }, !taken };
+        });
+        int closed = 0;
+        QObject::connect(&reporter, &PlaybackReporter::sessionClosed, &reporter, [&] { ++closed; });
+        auto playing = film();
+        playing.playSessionId = QStringLiteral("session");
+        playing.playMethod = converted ? QStringLiteral("Transcode") : QStringLiteral("DirectPlay");
+        playing.startTimeTicks = minute;
+        reporter.start(playing, 1, 100, false);
+        reporter.reportProgress(2 * minute, true, 1, 100, false, QStringLiteral("pause"));
+        taken = source.holdStop = true;
+        reporter.reportProgress(2 * minute, true, 1, 100, false);
+        const size_t stop = source.calls.size() - 1;
+        require(source.calls.at(stop)->kind == ReportingSource::Stop && closed == 1, "the player hears of the close");
+        reporter.reportProgress(2 * minute, false, 1, 100, false, QStringLiteral("unpause"));
+        source.release(stop);
+        if (converted) {
+            // The player opens a new conversion, and only that one is started.
+            source.holdStop = false;
+            reporter.stop(2 * minute, false, 1, false, QStringLiteral("restart"));
+            playing.playSessionId = QStringLiteral("next");
+            playing.report.transition = QStringLiteral("restart");
+            reporter.start(playing, 1, 100, false);
+        }
+        waitUntil([&] { return source.calls.size() > stop + 1; }, "the film goes on");
+        const auto& next = *source.calls.at(stop + 1);
+        require(next.kind == ReportingSource::Start && next.session.report.transition == QStringLiteral("restart")
+                && next.session.playSessionId == playing.playSessionId,
+            "as the same play, in the stream that is left");
+    }
+}
+
+// The jump lands at the starting place. While Start waits to retry,
+// another device plays on from there.
+void jumpBehindFailedStart()
+{
+    constexpr qint64 second = 10'000'000;
+    ReportingSource source;
+    source.holdStart = true;
+    PlaybackReporter reporter(&source);
+    auto playing = film();
+    playing.startTimeTicks = 100 * second;
+    playing.playSessionId = QStringLiteral("session");
+    reporter.start(playing, 1, 100, false);
+    source.release(0, true);
+    reporter.reportProgress(130 * second, true, 1, 100, false, QStringLiteral("pause"));
+    reporter.reportProgress(100 * second, true, 1, 100, false, QStringLiteral("seek"));
+    reporter.setCheckPlace([](PastPlay, bool newPause) -> QCoro::Task<PlaybackPlace> {
+        co_return PlaybackPlace { { false, 2000 * second, QStringLiteral("later") }, newPause };
+    });
+    reporter.stop(100 * second, false);
+    waitUntil([&] { return !reporter.holdsStop(playing.itemId); }, "the refused start settles");
+    require(source.calls.size() == 2 && source.calls.back()->failed && source.calls.back()->ticks == 2000 * second,
+        "the failed start cannot turn a stop into a new pause over the other play");
+}
+
+// The same film starts again behind a stop that fails.
+void restartBehindAFailingStop(bool retry)
+{
+    ReportingSource source;
+    PlaybackReporter reporter(&source);
+    std::vector<std::shared_ptr<QPromise<void>>> reads;
+    reporter.setCheckPlace([&](PastPlay play, bool) -> QCoro::Task<PlaybackPlace> {
+        const auto read = std::make_shared<QPromise<void>>();
+        read->start();
+        reads.push_back(read);
+        co_await read->future();
+        co_return PlaybackPlace { play.known, true };
+    });
+    int marks = 0;
+    QObject::connect(&reporter, &PlaybackReporter::watchedPersistenceRequested, [&] { ++marks; });
+    reporter.start(film(), 1, 100, false);
+    const auto place = film().runtimeTicks * 9 / 10;
+    if (!retry) {
+        reporter.reportProgress(place, true, 1, 100, false, QStringLiteral("pause"));
+        reads.at(0)->finish();
+        waitUntil([&] { return source.calls.size() == 2; }, "the pause arrives");
+    }
+    source.holdStop = true;
+    reporter.stop(place, false, 1, true);
+    if (retry) {
+        source.release(1, true);
+        waitUntil([&] { return reads.size() == 1; }, "the retry looks at the source");
+    }
+    const auto before = source.calls.size();
+    reporter.start(film(), 1, 100, false);
+    require(source.calls.size() == before, "the start waits for the stop");
+    reads.back()->finish();
+    waitUntil([&] { return source.calls.size() > before; }, "the source has answered");
+    if (!retry) {
+        require(source.calls.back()->kind == ReportingSource::Stop, "the first stop is still sent");
+        source.release(before, true);
+    }
+    require(source.calls.size() == before + (retry ? 1 : 2) && source.calls.back()->kind == ReportingSource::Start,
+        "the start does not wait for another attempt");
+    require(marks == 1, "the film stays watched");
+}
+
 void stopWithoutAStart()
 {
     ReportingSource source;
@@ -155,7 +305,7 @@ void cadenceAndImmediateUpdates()
     // when the previous report has drained, including pause and seek updates.
     reporter.reportProgress(10, false, 1.25, 42, true);
     reporter.reportProgress(20, true, 1.25, 30, false);
-    reporter.reportProgress(900, true, 1.5, 30, false);
+    reporter.reportProgress(900, true, 1.5, 30, false, QStringLiteral("seek"));
     require(source.calls.size() == 4 && source.calls[2]->paused && source.calls[3]->ticks == 900
             && source.calls[3]->rate == 1.5,
         "periodic, pause and seek updates report immediately");
@@ -624,7 +774,7 @@ void reasonsSurviveRetries()
     ReportingSource source;
     source.holdProgress = true;
     PlaybackReporter reporter(&source);
-    reporter.start(session(), 1, 100, false);
+    reporter.start(openSession(), 1, 100, false);
     require(source.calls[0]->session.report.deviceAtMs > 0, "a start carries this device's clock");
     reporter.reportProgress(1, true, 1, 100, false, QStringLiteral("pause"), true, 600);
     const auto first = source.calls[1]->session.report;
@@ -661,7 +811,7 @@ void reasonsSurviveWaiting()
     ReportingSource source;
     source.holdStart = true;
     PlaybackReporter reporter(&source);
-    reporter.start(session(), 1, 100, false);
+    reporter.start(openSession(), 1, 100, false);
     reporter.reportProgress(1, true, 1, 100, false, QStringLiteral("pause"));
     reporter.reportProgress(2, true, 1, 100, false);
     require(source.calls.size() == 1, "progress waits for the start");
@@ -735,6 +885,11 @@ SPOOL_TEST_MAIN("playback-reporter")
 {
     QCoreApplication app(argc, argv);
     stopWithoutAStart();
+    pausedWithoutASession();
+    goingOnWhileTheSessionCloses();
+    jumpBehindFailedStart();
+    restartBehindAFailingStop(false);
+    restartBehindAFailingStop(true);
     cadenceAndImmediateUpdates();
     startBarrierAndCoalescing();
     for (bool start : { false, true })

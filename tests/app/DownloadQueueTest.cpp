@@ -333,7 +333,7 @@ struct Source {
         QByteArray header = offset > 0
             ? "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " + QByteArray::number(offset) + '-'
                 + QByteArray::number(file.body.size() - 1) + '/' + QByteArray::number(file.body.size()) + "\r\n"
-            : "HTTP/1.1 200 OK\r\n";
+            : QByteArray("HTTP/1.1 200 OK\r\n");
         header += "Content-Type: video/mp4\r\nConnection: close\r\n";
         if (file.validator)
             header += "ETag: " + etag + "\r\n";

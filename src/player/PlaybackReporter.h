@@ -4,9 +4,11 @@
 #include "../provider/PlaybackSource.h"
 #include "../provider/UserItemStateSink.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QPromise>
 #include <QTimer>
 #include <QtTypes>
 
@@ -14,6 +16,11 @@
 #include <memory>
 
 namespace Spool {
+
+struct PlaybackPlace {
+    PastPlay::Known held;
+    bool current = false;
+};
 
 class PlaybackReporter final : public QObject {
     Q_OBJECT
@@ -40,9 +47,21 @@ public:
     bool setQueue(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
     quint64 stop(qint64 positionTicks, bool failed, double playbackRate = 1.0, bool watched = false,
         const QString& transition = {});
+    // At program exit a recent answer can stand in for another read.
+    void prepareForShutdown();
+    // The source is leaving. Hand it any last reports, including pending place checks.
+    void hurryStops(const std::function<bool(const QString&)>& leaves);
     // The system may end the app from here on without another word. A place the
     // source has yet to take is handed on through reached() until it has it.
     void keepPlace();
+    // A session giving way needs the source's position to close safely.
+    using CheckPlace = std::function<QCoro::Task<PlaybackPlace>(PastPlay, bool)>;
+    using AfterStop = std::function<QCoro::Task<void>(QString, qint64)>;
+    void setCheckPlace(CheckPlace check, AfterStop afterStop = {})
+    {
+        m_checkPlace = std::move(check);
+        m_afterStop = std::move(afterStop);
+    }
     // A stop report is on its way. One waiting to be retried does not count.
     bool stopInFlight() const;
     bool holdsStop(const QString& itemId) const
@@ -74,6 +93,8 @@ signals:
     void reached(const Spool::PastPlay& play, quint64 reportId, qint64 stopDeviceAtMs);
     // The source has the kept place, or a later one.
     void placeTaken(const QString& itemId);
+    // The session was closed for another play, and with it a conversion ends.
+    void sessionClosed();
     void started(const QString& itemId);
     // The source says the running session is over, and why.
     void endedBySource(const QVariantMap& issue);
@@ -107,7 +128,21 @@ private:
             return kept && startReported;
         }
         bool progressInFlight = false;
+        // A pause or jump waiting for its first attempt.
+        bool newPause = false;
+        std::optional<qint64> toldTicks;
+        // Another play took the place while paused. The local player stays open.
+        bool gaveWay = false;
+        // The pause whose place another play took.
+        qint64 takenAtMs = -1;
         bool stopPending = false;
+        QElapsedTimer checked;
+        std::shared_ptr<QPromise<PlaybackPlace>> stopReading;
+        bool recentlyChecked() const
+        {
+            return pausedAtMs && checked.isValid() && checked.elapsed() <= 15'000 && takenAtMs != pausedAtMs;
+        }
+        PlaybackSource::LastStop lastStop;
         bool stopFailed = false;
         bool watched = false;
         bool stopFinished = false;
@@ -121,16 +156,28 @@ private:
 
     void sendStart();
     void sendProgress();
+    QCoro::Task<PlaybackReply> tryProgress(ReportPtr report, PlaybackSession session, qint64 positionTicks, bool paused,
+        double playbackRate, int volume, bool muted);
+    static void setKnown(const ReportPtr& report, const PastPlay::Known& held);
+    QCoro::Task<PlaybackPlace> checkPlace(ReportPtr report, bool newPause);
+    // `pausedAtMs`: when the pause began that was compared.
+    QCoro::Task<void> giveWay(ReportPtr report, PlaybackPlace place, qint64 pausedAtMs);
     void sendStopIfReady(const ReportPtr& report);
     void sendStop(const ReportPtr& report, int attempt);
+    QCoro::Task<std::optional<PlaybackReply>> tryStop(ReportPtr report, int attempt);
+    PastPlay pastPlay(const Report& report) const;
     void finishStop(const ReportPtr& report);
     void noteReached(const ReportPtr& report, qint64 positionTicks, bool tick = false);
     void sayReached(const ReportPtr& report);
+    void yieldStop(const ReportPtr& report);
     void loseStop(const ReportPtr& report);
     void takeReply(const ReportPtr& report, const PlaybackReply& reply);
     bool contextCurrent(const ReportPtr& report) const;
 
     QPointer<PlaybackSource> m_api;
+    CheckPlace m_checkPlace;
+    AfterStop m_afterStop;
+    bool m_quitting = false;
     ReportPtr m_report;
     quint64 m_nextReportId = 0;
     // The latest outstanding stop for each scoped item.

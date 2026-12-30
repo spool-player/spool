@@ -255,8 +255,10 @@ bool SettingsSyncController::valueSupported(const QString& key, const QVariant& 
 
 bool SettingsSyncController::retainDocumentKey(const QString& key)
 {
+    // Leave existing output and consent entries untouched on the server.
+    // No local value for these keys can be imported, seeded or repaired.
     if (const auto *spec = findSettingSpec(key))
-        return spec->syncPolicy != SettingSyncPolicy::Never;
+        return spec->syncPolicy != SettingSyncPolicy::Never || deviceOutputOrConsent(key);
     // Unknown future settings survive round trips, but reserved stores are never
     // application settings even when a peer supplies them as document entries.
     for (const auto& prefix :
@@ -646,6 +648,13 @@ void SettingsSyncController::restoreLedger(const QString& serialized)
             continue;
         auto row = it.value().toMap();
         const auto intent = row.value(QStringLiteral("intent")).toMap();
+        const auto seen = row.value(QStringLiteral("seen")).toMap();
+        for (auto writer = seen.cbegin(); writer != seen.cend(); ++writer) {
+            if (!Doc::validNonce(writer.key()) || !Doc::validClock(writer.value().toString()))
+                throw std::runtime_error("invalid_local_writer_stamp");
+        }
+        if (row.contains(QStringLiteral("writer")) && !Doc::validNonce(row.value(QStringLiteral("writer")).toString()))
+            throw std::runtime_error("invalid_local_writer");
         if (row.contains(QStringLiteral("generation"))) {
             bool valid = false;
             row.value(QStringLiteral("generation")).toString().toULongLong(&valid);
@@ -672,7 +681,6 @@ void SettingsSyncController::resetKey(const QString& key)
     auto row = m_keys.value(key).toMap();
     row.remove(QStringLiteral("policyPaused"));
     row.insert(QStringLiteral("bootstrap"), true);
-    row.insert(QStringLiteral("rejoining"), true);
     m_keys.insert(key, row);
     m_conflicts.remove(key);
     m_deferred.remove(key);
@@ -884,8 +892,12 @@ void SettingsSyncController::resolveSettingConflicts(const QStringList& keys, bo
             row.remove(QStringLiteral("intent"));
         if (observed.clock.isEmpty())
             row.insert(QStringLiteral("nativeValue"), observed.value);
-        else
+        else {
+            auto seen = row.value(QStringLiteral("seen")).toMap();
+            seen.insert(observed.nonce, observed.clock);
+            row.insert(QStringLiteral("seen"), seen);
             m_replica.insert(key, observed);
+        }
         m_keys.insert(key, row);
     }
     if (before == m_conflicts.size())
@@ -902,21 +914,14 @@ bool SettingsSyncController::needsChoice(const QString& key, QVariantMap& row, c
     const auto local = intent.value(QStringLiteral("value"));
     const bool native = observed.clock.isEmpty();
     const auto previous = native ? row.value(QStringLiteral("nativeValue")) : m_replica.value(key).value;
-    // An edit during first sign-in still wins its in-flight read. A setting
-    // that sync left and rejoined has no such authority over an unseen account
-    // value, however often it is edited before the viewer answers.
-    bool changed = row.value(QStringLiteral("rejoining")).toBool();
-    if (previous.isValid())
-        changed = native ? previous != observed.value : Doc::compareStamps(observed, m_replica.value(key)) > 0;
-    if (!native && row.value(QStringLiteral("sent")).toMap() == entryMap(observed))
-        changed = false;
-    // A pending edit can deliberately return to the last observed value
-    // while an intervening upload is still awaiting its readback.
-    if (local == observed.value) {
+    // A reply can belong to our previous edit, even after a pause.
+    const bool ownWrite = native ? row.value(QStringLiteral("sentNative")) == observed.value
+                                 : row.value(QStringLiteral("sent")).toMap() == entryMap(observed);
+    if (local == observed.value || (!ownWrite && local == previous)) {
         row.remove(QStringLiteral("intent"));
         return false;
     }
-    if (!changed)
+    if (ownWrite || previous == observed.value)
         return false;
     if (!m_conflicts.contains(key) || m_conflicts.value(key).value != observed.value)
         m_conflictsDeferred = false;
@@ -1213,7 +1218,11 @@ void SettingsSyncController::setIntent(const QString& key, const QVariant& value
         { QStringLiteral("generation"), row.value(QStringLiteral("generation"), QStringLiteral("0")) },
         { QStringLiteral("provisional"), provisional } };
     if (!provisional && backend(key) == QStringLiteral("spool")) {
-        const auto entry = Doc::makeEntry(value, m_counter);
+        // The nonce names this key's writer for the life of its local ledger.
+        // Starting over gets a new nonce and may start counting from zero.
+        if (!row.contains(QStringLiteral("writer")))
+            row.insert(QStringLiteral("writer"), Doc::randomNonce());
+        const auto entry = Doc::makeEntry(value, m_counter, row.value(QStringLiteral("writer")).toString());
         m_counter = entry.clock;
         intent.insert(QStringLiteral("entry"), entryMap(entry));
     }
@@ -1222,16 +1231,26 @@ void SettingsSyncController::setIntent(const QString& key, const QVariant& value
     m_confirmed.remove(key);
 }
 
-QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values)
+QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values, const QVariantMap& previous)
 {
     ++m_pendingLocalCommits;
     if (m_loadFailed)
         return {};
+    const bool anotherViewer = !m_accountId.isEmpty() && m_registry->anotherViewerSelected(m_accountId);
     for (auto it = values.cbegin(); it != values.cend(); ++it) {
         const auto *spec = findSettingSpec(it.key());
         if (!spec || spec->syncPolicy == SettingSyncPolicy::Never)
             continue;
         auto row = m_keys.value(it.key()).toMap();
+        if (anotherViewer) {
+            // Bootstrap and the audio library also read the device value directly.
+            // Keep the owner's copy across edits and restarts until they return.
+            if (!row.contains(QStringLiteral("ownerValue")))
+                row.insert(QStringLiteral("ownerValue"), previous.value(it.key()));
+            m_keys.insert(it.key(), row);
+            continue;
+        }
+        row.remove(QStringLiteral("ownerValue"));
         row.insert(QStringLiteral("generation"), QString::number(keyGeneration(it.key()) + 1));
         m_keys.insert(it.key(), row);
         m_deferred.remove(it.key());
@@ -1358,6 +1377,20 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
     co_await m_settings->recoverUnfinishedApplications();
     if (!guard || !current(token))
         co_return;
+    QVariantMap restore;
+    for (auto it = m_keys.begin(); it != m_keys.end(); ++it) {
+        auto row = it.value().toMap();
+        const auto value = row.take(QStringLiteral("ownerValue"));
+        if (!value.isValid() || !keyEnabled(it.key(), value) || !valueSupported(it.key(), value))
+            continue;
+        restore.insert(it.key(), value);
+        it.value() = row;
+    }
+    if (!restore.isEmpty()) {
+        co_await m_settings->applyValues(restore, ChangeOrigin::RemoteSync, serializedLedger());
+        if (!guard || !current(token))
+            co_return;
+    }
     if (m_registry->hasCapability(m_accountId, Preferences)) {
         try {
             co_await nativeCycle(token);
@@ -1444,14 +1477,14 @@ QCoro::Task<void> SettingsSyncController::nativeCycle(Token token)
             m_replica.remove(key);
         }
         const bool bootstrap = row.value(QStringLiteral("bootstrap"), true).toBool();
-        if (bootstrap && observed.contains(field) && needsChoice(key, row, { observed.value(field), {}, {} }))
+        if (observed.contains(field) && needsChoice(key, row, { observed.value(field), {}, {} }))
             continue;
         if (observed.contains(field) && valueSupported(key, observed.value(field)))
             row.insert(QStringLiteral("nativeValue"), observed.value(field));
         else
             row.remove(QStringLiteral("nativeValue"));
         m_conflicts.remove(key);
-        row.remove(QStringLiteral("rejoining"));
+        row.remove(QStringLiteral("sentNative"));
         row.insert(QStringLiteral("bootstrap"), false);
         m_keys.insert(key, row);
         auto intent = row.value(QStringLiteral("intent")).toMap();
@@ -1496,6 +1529,27 @@ QCoro::Task<void> SettingsSyncController::nativeCycle(Token token)
     }
     if (writeValues.isEmpty())
         co_return;
+    // The provider writes a patch, with no conditional revision. Reconsider a
+    // changed snapshot on the next pass before sending any of these values.
+    const auto latest = co_await m_registry->callSource(m_accountId, QStringLiteral("preferencesRead"), {}, Scope);
+    if (!guard || !current(token))
+        co_return;
+    if (latest != response || m_pendingLocalCommits || m_controlWrites) {
+        m_requested = true;
+        co_return;
+    }
+    for (auto it = captured.cbegin(); it != captured.cend(); ++it) {
+        if (keyGeneration(it.key()) != it.value() || m_editing.contains(it.key())) {
+            m_requested = true;
+            co_return;
+        }
+    }
+    for (const auto& key : captured.keys()) {
+        auto row = m_keys.value(key).toMap();
+        row.insert(QStringLiteral("sentNative"),
+            writeValues.value(QString::fromLatin1(findSettingSpec(key)->nativePreference)));
+        m_keys.insert(key, row);
+    }
     co_await m_registry->callSource(
         m_accountId, QStringLiteral("preferencesWrite"), { { QStringLiteral("values"), writeValues } }, Scope);
     if (!guard || !current(token))
@@ -1513,11 +1567,14 @@ QCoro::Task<void> SettingsSyncController::nativeCycle(Token token)
             differed = true;
             continue;
         }
-        if (it.value() != keyGeneration(it.key()))
-            continue;
         auto row = m_keys.value(it.key()).toMap();
-        row.remove(QStringLiteral("intent"));
         row.insert(QStringLiteral("nativeValue"), actual.value(field));
+        row.remove(QStringLiteral("sentNative"));
+        if (it.value() != keyGeneration(it.key())) {
+            m_keys.insert(it.key(), row);
+            continue;
+        }
+        row.remove(QStringLiteral("intent"));
         m_keys.insert(it.key(), row);
         acknowledged.insert(it.key());
     }
@@ -1533,7 +1590,7 @@ QCoro::Task<void> SettingsSyncController::nativeCycle(Token token)
         throw std::runtime_error("native_preference_readback_differed");
 }
 
-void SettingsSyncController::observeDocument(const Entries& observed, const QMap<QString, quint64>& readGenerations)
+void SettingsSyncController::observeDocument(const Entries& observed)
 {
     m_counter = Doc::maximumClock(observed, m_counter);
     for (const auto& spec : settingSpecs()) {
@@ -1547,39 +1604,35 @@ void SettingsSyncController::observeDocument(const Entries& observed, const QMap
             row.insert(QStringLiteral("bootstrap"), true);
         }
         const bool bootstrap = row.value(QStringLiteral("bootstrap"), true).toBool();
-        if (bootstrap) {
-            if (observed.contains(key) && needsChoice(key, row, observed.value(key)))
+        if (observed.contains(key)) {
+            const auto entry = observed.value(key);
+            // A weak store can replay any earlier document from this writer.
+            const auto previous = m_replica.value(key);
+            auto seen = row.value(QStringLiteral("seen")).toMap();
+            const auto highest = seen.value(entry.nonce).toString();
+            if (!previous.clock.isEmpty() && Doc::compareStamps(previous, entry) != 0 && !highest.isEmpty()
+                && Doc::compareClocks(entry.clock, highest) <= 0)
                 continue;
+            if (needsChoice(key, row, entry))
+                continue;
+            seen.insert(entry.nonce, entry.clock);
+            row.insert(QStringLiteral("seen"), seen);
+            m_replica.insert(key, entry);
             row.remove(QStringLiteral("sent"));
-            row.remove(QStringLiteral("rejoining"));
-            m_conflicts.remove(key);
-            m_replica.remove(key);
-            if (observed.contains(key))
-                m_replica.insert(key, observed.value(key));
-            row.insert(QStringLiteral("bootstrap"), false);
-            m_keys.insert(key, row);
-            const auto intent = row.value(QStringLiteral("intent")).toMap();
-            if (!intent.isEmpty())
-                setIntent(key, intent.value(QStringLiteral("value")), false);
-            else if (!observed.contains(key) && valueSupported(key, m_settings->value(key)))
-                setIntent(key, m_settings->value(key), false);
-        } else {
-            if (observed.contains(key)
-                && (!m_replica.contains(key) || Doc::compareStamps(observed.value(key), m_replica.value(key)) > 0))
-                m_replica.insert(key, observed.value(key));
-            const auto intent = row.value(QStringLiteral("intent")).toMap();
-            if (intent.value(QStringLiteral("provisional")).toBool())
-                setIntent(key, intent.value(QStringLiteral("value")), false);
         }
-        // An explicit remote winner may outrank a previously committed local
-        // edit. It remains a retained maximum, not a new user commit/echo.
-        auto latest = m_keys.value(key).toMap();
-        const auto intent = latest.value(QStringLiteral("intent")).toMap();
-        if (intent.contains(QStringLiteral("entry")) && m_replica.contains(key) && readGenerations.contains(key)
-            && readGenerations.value(key) == keyGeneration(key)
-            && Doc::compareStamps(m_replica.value(key), mapEntry(intent.value(QStringLiteral("entry")).toMap())) > 0) {
-            latest.remove(QStringLiteral("intent"));
-            m_keys.insert(key, latest);
+        m_conflicts.remove(key);
+        row.insert(QStringLiteral("bootstrap"), false);
+        m_keys.insert(key, row);
+        const auto intent = row.value(QStringLiteral("intent")).toMap();
+        if (!intent.isEmpty()) {
+            // Stamp the chosen value above the account copy only after deciding.
+            const auto stamp = intent.value(QStringLiteral("entry")).toMap();
+            if (stamp.isEmpty()
+                || (observed.contains(key) && Doc::compareStamps(mapEntry(stamp), observed.value(key)) <= 0))
+                setIntent(key, intent.value(QStringLiteral("value")), false);
+        } else if (bootstrap && !observed.contains(key) && !m_replica.contains(key)
+            && valueSupported(key, m_settings->value(key))) {
+            setIntent(key, m_settings->value(key), false);
         }
     }
 }
@@ -1604,8 +1657,7 @@ SettingsSyncController::Entries SettingsSyncController::documentToWrite(const En
         // latest server read; it must never be repaired from a retained copy.
         if (entry.clock.isEmpty() || !keyEnabled(key, entry.value))
             continue;
-        if (!result.contains(key) || Doc::compareStamps(entry, result.value(key)) > 0)
-            result.insert(key, entry);
+        result.insert(key, entry);
     }
     return result;
 }
@@ -2008,9 +2060,6 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
     m_storageMaximum = maximum;
     m_storageConditional = conditional;
     m_storageDocuments = info.maximumDocuments;
-    QMap<QString, quint64> readGenerations;
-    for (const auto& spec : settingSpecs())
-        readGenerations.insert(QString::fromLatin1(spec.key), keyGeneration(QString::fromLatin1(spec.key)));
     auto response = co_await m_storage->read(m_accountId, DocumentId);
     if (!guard || !current(token))
         co_return;
@@ -2027,7 +2076,7 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
     auto observed = decode(response);
     bool accountAgrees = false;
     for (int attempt = 0; attempt != 2; ++attempt) {
-        observeDocument(observed, readGenerations);
+        observeDocument(observed);
         QVariantMap candidates;
         for (auto it = m_replica.cbegin(); it != m_replica.cend(); ++it)
             candidates.insert(it.key(), it->value);
@@ -2037,6 +2086,20 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
         if (m_pendingLocalCommits || m_controlWrites) {
             m_requested = true;
             co_return;
+        }
+        // Saving the local replica may take long enough for another device
+        // to finish syncing. Merge again without yielding before replacement.
+        if (Doc::encode(documentToWrite(observed), retainDocumentKey, maximum)
+            != Doc::encode(observed, retainDocumentKey, maximum)) {
+            response = co_await m_storage->read(m_accountId, DocumentId);
+            if (!guard || !current(token))
+                co_return;
+            if (m_pendingLocalCommits || m_controlWrites) {
+                m_requested = true;
+                co_return;
+            }
+            observed = decode(response);
+            observeDocument(observed);
         }
         const auto desired = documentToWrite(observed);
         const auto encoded = Doc::encode(desired, retainDocumentKey, maximum);
@@ -2077,11 +2140,10 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
             if (!guard || !current(token))
                 co_return;
             observed = decode(response);
-            readGenerations = captured;
         }
         // Always merge the readback before acknowledging. A lower or missing
         // weak-store readback is not permission to forget the local maximum.
-        observeDocument(observed, readGenerations);
+        observeDocument(observed);
         QSet<QString> acknowledged;
         for (auto it = captured.cbegin(); it != captured.cend(); ++it) {
             const auto entry = desired.constFind(it.key());

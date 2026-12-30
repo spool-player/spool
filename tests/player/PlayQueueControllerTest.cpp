@@ -1075,6 +1075,77 @@ SPOOL_TEST_MAIN("play-queue-controller")
     MovieItem watched = successor;
     watched.id = QStringLiteral("0123abcd:watched");
     watched.played = true;
+    require(episodicQueue.playNow({ completed, watched, laterSeason }, 0) && episodicQueue.advanceAfterCompletion()
+            && episodicQueue.currentItem().id == watched.id && episodicQueue.advanceAfterCompletion()
+            && episodicQueue.currentItem().id == laterSeason.id,
+        "even in a partly watched series a rewatch continues in order");
+    require(episodicQueue.playNow({ completed, successor, laterSeason }, 0), "three episodes start unwatched");
+    episodicQueue.applyUserState(successor.id, { .played = true });
+    require(episodicQueue.advanceAfterCompletion() && episodicQueue.currentItem().id == laterSeason.id,
+        "automatic playback skips a newly watched episode");
+    // The viewer fell asleep and goes back, in the credits of the last one.
+    for (const bool previous : { false, true }) {
+        MovieItem third = successor;
+        third.id = QStringLiteral("0123abcd:episode-3");
+        third.episodeNumber = 3;
+        require(episodicQueue.playNow({ completed, successor, third, laterSeason }, 0), "a season plays");
+        for (const auto& id : { completed.id, successor.id }) {
+            episodicQueue.applyUserState(id, { .played = true });
+            require(episodicQueue.advanceAfterCompletion(), "one after the other");
+        }
+        if (previous)
+            require(episodicQueue.previous() && episodicQueue.previous(), "back by Previous");
+        else
+            require(episodicQueue.playAt(0), "back from the list");
+        episodicQueue.applyUserState(third.id, { .played = true });
+        require(episodicQueue.advanceAfterCompletion() && episodicQueue.currentItem().id == successor.id
+                && episodicQueue.advanceAfterCompletion() && episodicQueue.currentItem().id == third.id,
+            "the episodes come again in order");
+        const auto watchThird = [&] {
+            episodicQueue.applyUserState(third.id, { .played = false });
+            episodicQueue.applyUserState(third.id, { .played = true });
+        };
+        require(episodicQueue.playAt(0) && episodicQueue.advanceAfterCompletion(), "once more from the first");
+        watchThird();
+        require(episodicQueue.advanceAfterCompletion() && episodicQueue.currentItem().id == laterSeason.id,
+            "one watched elsewhere since is still skipped");
+        require(episodicQueue.playAt(0), "and again");
+        watchThird();
+        require(episodicQueue.next() && episodicQueue.advanceAfterCompletion()
+                && episodicQueue.currentItem().id == third.id,
+            "but not after Next by hand");
+    }
+    {
+        QTemporaryDir directory;
+        DatabaseManager database;
+        require(database.initialize(directory.filePath("cache.sqlite")), "a queue database opens");
+        PlayQueueController before(nullptr);
+        before.setPersistenceDatabase(&database);
+        before.playNow({ completed, successor, laterSeason }, 0);
+        before.flushPersistence();
+        PlayQueueController after(nullptr);
+        after.setPersistenceDatabase(&database);
+        QCoro::waitFor(after.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            co_return PlayQueueController::ResolvedItems { { completed, successor, laterSeason }, false };
+        }));
+        after.applyUserState(successor.id, { .played = true });
+        require(after.advanceAfterCompletion() && after.currentItem().id == laterSeason.id,
+            "an episode watched since queue restoration is skipped");
+        PlayQueueController manual(nullptr);
+        manual.setPersistenceDatabase(&database);
+        require(manual.playNow({ completed, laterSeason, watched }, 0) && manual.moveItem(2, 1)
+                && manual.itemAt(manual.advanceIndex()).id == watched.id,
+            "a hand-ordered queue still offers the watched episode");
+        manual.flushPersistence();
+        PlayQueueController restored(nullptr);
+        restored.setPersistenceDatabase(&database);
+        QCoro::waitFor(
+            restored.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+                co_return PlayQueueController::ResolvedItems { { completed, watched, laterSeason }, false };
+            }));
+        require(restored.advanceAfterCompletion() && restored.currentItem().id == watched.id,
+            "the viewer's order still counts after a restart");
+    }
     require(episodicQueue.playNow({ laterSeason, otherViewer, watched, successor, completed }, 4),
         "manual queue order can differ from chronological Next Up");
     require(episodicQueue.nextUnplayedEpisode(completed).id == successor.id,
@@ -1103,6 +1174,11 @@ SPOOL_TEST_MAIN("play-queue-controller")
     MovieItem unavailable = successor;
     unavailable.id = QStringLiteral("0123abcd:missing");
     unavailable.itemType = QStringLiteral("Series");
+    episodicQueue.playNow(completed);
+    episodicQueue.enqueueEpisodeSuccessors(completed);
+    source.reply({ completed, watched, laterSeason });
+    require(episodicQueue.currentItem().id == watched.id, "new context retains a previously watched episode");
+
     const std::vector<MovieItem> context { completed, unavailable, successor };
     int lookups = 0;
     int ready = 0;

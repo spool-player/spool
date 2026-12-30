@@ -479,6 +479,15 @@ namespace {
         return account;
     }
 
+    bool replacesViewer(const ProviderAccount& candidate, const ProviderAccount& other)
+    {
+        if (other.id == candidate.id || other.module != candidate.module)
+            return false;
+        if (!candidate.activationFamily.isEmpty() && other.activationFamily == candidate.activationFamily)
+            return other.activationIdentity != candidate.activationIdentity;
+        return !candidate.group.isEmpty() && other.group == candidate.group;
+    }
+
     QString rowId(const QJsonValue& row)
     {
         return row.toObject().value(QStringLiteral("id")).toString();
@@ -1084,6 +1093,18 @@ QStringList ProviderRegistry::expectedAccountIds() const
     return ids;
 }
 
+bool ProviderRegistry::anotherViewerSelected(const QString& accountId) const
+{
+    // A selection still counts when its source could not load.
+    auto accounts = m_accounts;
+    for (const auto& row : m_unloadedAccounts)
+        accounts.push_back(fromJson(row));
+    const auto owner = std::ranges::find(accounts, accountId, &ProviderAccount::id);
+    return owner != accounts.end() && !owner->enabled && std::ranges::any_of(accounts, [&](const auto& other) {
+        return other.enabled && replacesViewer(other, *owner);
+    });
+}
+
 QVariantList ProviderRegistry::waitingAccounts() const
 {
     QVariantList rows;
@@ -1554,13 +1575,7 @@ void ProviderRegistry::commitSelection(const ProviderAccount& candidate)
     QStringList retired;
     QStringList revoked;
     for (auto& other : m_accounts) {
-        if (other.id == candidate.id || other.module != candidate.module)
-            continue;
-        const bool family
-            = !candidate.activationFamily.isEmpty() && other.activationFamily == candidate.activationFamily;
-        const bool conflict = family ? other.activationIdentity != candidate.activationIdentity
-                                     : !candidate.group.isEmpty() && other.group == candidate.group;
-        if (conflict) {
+        if (replacesViewer(candidate, other)) {
             if (other.enabled)
                 revoked.append(other.id);
             other.enabled = false;
@@ -1923,24 +1938,9 @@ void ProviderRegistry::stopPublished(const QString& sourceId, bool signOut)
         m_preparing.remove(state.accountId);
     cancelNetworkConsent(sourceId);
     if (ScriptRuntime *runtime = m_modules.value(state.module).runtime) {
-        // Detach immediately. Only after the local removal commits may the
-        // old instance end the server session, with a bounded lifetime.
-        if (signOut && state.provider) {
-            const auto finish = [runtime, id = state.runtimeId] { runtime->removeSource(id); };
-            auto *timeout = new QTimer(runtime);
-            timeout->setSingleShot(true);
-            connect(timeout, &QTimer::timeout, timeout, [timeout, finish] {
-                finish();
-                timeout->deleteLater();
-            });
-            timeout->start(3000);
-            Async::runScoped(
-                timeout, runtime->call(state.runtimeId, QStringLiteral("signOut")),
-                [timeout](QVariantMap) { timeout->start(0); },
-                [timeout](const std::exception_ptr&) { timeout->start(0); }, "provider sign out");
-        } else {
-            runtime->removeSource(state.runtimeId);
-        }
+        // Only after the local removal commits may the old instance end the
+        // server session.
+        runtime->removeSource(state.runtimeId, signOut && state.provider);
     }
     emit contextSourceStopped(sourceId);
     emit capabilitiesChanged(sourceId);
@@ -2241,6 +2241,13 @@ qint64 ProviderRegistry::serverClockOffset(const QString& accountId) const
     const auto state = m_running.value(accountId);
     const ScriptRuntime *runtime = m_modules.value(state.module).runtime;
     return runtime ? runtime->serverClockOffset(state.runtimeId) : 0;
+}
+
+bool ProviderRegistry::needsPolling(const QString& accountId) const
+{
+    const auto state = m_running.value(accountId);
+    const ScriptRuntime *runtime = m_modules.value(state.module).runtime;
+    return runtime && !runtime->listening(state.runtimeId);
 }
 
 void ProviderRegistry::rememberPlaybackOrigin(const QString& accountId, const QUrl& origin)
@@ -2684,6 +2691,8 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
         }
         throw;
     }
+    if (guard && scope == PlaybackPlaceScope && m_running.value(sourceId).generation != generation)
+        co_return std::move(*result);
     if (!guard || m_running.value(sourceId).generation != generation)
         throw std::runtime_error("source_changed");
     if (!capability.isEmpty()
@@ -2698,6 +2707,25 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
         transition(sourceId);
     }
     co_return std::move(*result);
+}
+
+std::function<QCoro::Task<void>(qint64, bool)> ProviderRegistry::reserveStop(const QString& sourceId, QVariantMap args)
+{
+    const auto state = m_running.value(sourceId);
+    QPointer<ScriptRuntime> runtime = m_modules.value(state.module).runtime;
+    if (!runtime || !state.provider || !hasCapability(sourceId, QStringLiteral("reporting")))
+        return {};
+    runtime->reserveStop(state.runtimeId);
+    return [runtime, id = state.runtimeId, args = std::move(args)](
+               qint64 ticks, bool failed) mutable -> QCoro::Task<void> {
+        if (!runtime)
+            throw std::runtime_error("source_changed");
+        args.insert(QStringLiteral("positionTicks"), QString::number(ticks));
+        args.insert(QStringLiteral("failed"), failed);
+        if (failed)
+            args.remove(QStringLiteral("transition"));
+        co_await runtime->call(id, QStringLiteral("report"), std::move(args), LastStopScope);
+    };
 }
 
 QCoro::Task<QVariantMap> ProviderRegistry::callSource(

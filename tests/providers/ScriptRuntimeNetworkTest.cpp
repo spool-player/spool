@@ -1,5 +1,6 @@
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "provider/LanProbe.h"
 #include "provider/ScriptBridge.h"
 #include "provider/ScriptRuntime.h"
@@ -9,15 +10,18 @@
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
+#include <QPointer>
 #include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTemporaryDir>
 #include <QTimer>
 
 #include <algorithm>
@@ -37,6 +41,122 @@ template <typename T> void rejects(QCoro::Task<T> task, const char *code)
         return;
     }
     require(false, "operation should reject");
+}
+
+// What a source was told before it left still reaches its server.
+void leavingSources()
+{
+    using namespace Spool;
+    QTemporaryDir directory;
+    QFile module(directory.filePath("leaving.mjs"));
+    require(module.open(QIODevice::WriteOnly) && module.write(R"JS(
+export function createSource(config, source) {
+    const ask = (host, what) => host.http(config.origin + '/' + config.name + '/' + what).then(() => ({}));
+    const poll = () => source.delay(10).then(() => ask(source, 'poll')).then(poll);
+    return {
+        begin() { poll(); return {}; },
+        read(args, host) { return ask(host, 'read'); },
+        report(args, host) { return ask(args.own ? source : host, args.event + '/' + args.itemId); },
+        signOut(args, host) { return ask(host, 'signOut'); }
+    };
+}
+)JS") > 0,
+        "the source is written");
+    module.close();
+    QTcpServer server;
+    require(server.listen(QHostAddress::LocalHost), "the server listens");
+    QStringList asked;
+    QSet<QString> holds;
+    QHash<QString, QPointer<QTcpSocket>> held;
+    const auto answer = [](QTcpSocket *socket) {
+        socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}");
+        socket->disconnectFromHost();
+    };
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        while (QTcpSocket *socket = server.nextPendingConnection()) {
+            QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                const QString what = QString::fromLatin1(socket->readAll().split(' ').value(1)).mid(1);
+                asked.append(what);
+                if (holds.contains(what))
+                    held.insert(what, socket);
+                else
+                    answer(socket);
+            });
+        }
+    });
+    const auto release = [&](const QString& what) {
+        require(held.value(what), "the request was not given up");
+        answer(held.take(what));
+    };
+    const auto wait
+        = [](const auto& predicate, const char *message) { require(SpoolTests::waitForEvent(predicate), message); };
+    const QUrl origin(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+    ScriptRuntime runtime(module.fileName(), {});
+    const auto add
+        = [&](const QString& name, const QString& token = {}, const std::shared_ptr<std::atomic_bool>& approval = {}) {
+              QCoro::waitFor(
+                  runtime.addSource(name, { { "origin", origin.toString() }, { "name", name }, { "token", token } },
+                      { origin }, {}, false, approval));
+          };
+    const auto tell = [&](const QString& name, const QString& event, const QString& item, bool own = false) {
+        return runtime.call(name, "report", { { "event", event }, { "itemId", item }, { "own", own } });
+    };
+
+    add("x");
+    add("y");
+    QCoro::waitFor(runtime.call("x", "begin"));
+    wait([&] { return asked.contains("x/poll"); }, "the source looks for changes by itself");
+    holds = { "x/progress/film", "x/stop/film", "x/read", "y/stop/film" };
+    auto progress = tell("x", "progress", "film");
+    auto stop = tell("x", "stop", "film");
+    auto read = runtime.call("x", "read");
+    auto other = tell("y", "stop", "film", true);
+    wait([&] { return held.size() == 3; }, "the server is asked");
+    runtime.removeSource("x", true);
+    runtime.removeSource("y", true);
+    rejects(std::move(read), "source_removed");
+    rejects(runtime.call("x", "read"), "source_unavailable");
+    SpoolTests::waitForEvent([] { return false; }, 100);
+    const auto polls = asked.count("x/poll");
+    SpoolTests::waitForEvent([] { return false; }, 200);
+    require(asked.count("x/poll") == polls, "a source that leaves looks no further");
+    require(!asked.contains("x/stop/film"), "a stop follows the report before it");
+    release("y/stop/film");
+    QCoro::waitFor(std::move(other));
+    wait([&] { return asked.contains("y/signOut"); }, "each source leaves by itself");
+    release("x/progress/film");
+    QCoro::waitFor(std::move(progress));
+    wait([&] { return held.contains("x/stop/film"); }, "then the stop goes");
+    require(!asked.contains("x/signOut"), "and the sign-out waits for it");
+    release("x/stop/film");
+    QCoro::waitFor(std::move(stop));
+    wait([&] { return asked.contains("x/signOut"); }, "the sign-out comes last");
+
+    // A locked source starts nothing, but it still says where playback stopped.
+    const auto approval = std::make_shared<std::atomic_bool>(true);
+    add("locked", {}, approval);
+    auto last = tell("locked", "stop", "film");
+    approval->store(false);
+    rejects(runtime.call("locked", "signOut"), "account_locked");
+    rejects(runtime.callMediaPage("locked", "items", {}, PlaybackPlaceScope), "account_locked");
+    runtime.removeSource("locked", true);
+    QCoro::waitFor(std::move(last));
+    wait([&] { return asked.contains("locked/signOut"); }, "the leaving source can sign out after the stop");
+
+    // The server gave the same token to the sign-in that came after.
+    add("old", "token");
+    holds = { "old/stop/film" };
+    last = tell("old", "stop", "film");
+    wait([&] { return held.contains("old/stop/film"); }, "the stop is on its way");
+    runtime.removeSource("old", true);
+    add("new", "token");
+    release("old/stop/film");
+    QCoro::waitFor(std::move(last));
+    QCoro::waitFor(runtime.call("new", "read"));
+    runtime.removeSource("new", true);
+    wait([&] { return asked.contains("new/signOut"); }, "the sign-in in use can end");
+    require(!asked.contains("old/signOut"), "but the old one does not end it");
 }
 
 void plexSessions()
@@ -691,5 +811,6 @@ SPOOL_TEST_MAIN("script-runtime-network")
     require(noInterfaces.value("exhausted").toBool() && noInterfaces.value("responses").toList().isEmpty(),
         "an empty target snapshot finishes without issuing a request");
     plexSessions();
+    leavingSources();
     return 0;
 }

@@ -55,9 +55,16 @@ struct AppControllerTestAccess {
         app.m_lastTick = { 1000, 1000 };
         app.checkForWake({ 3'601'000, steady + 1000 });
     }
+    static void foregroundTick(AppController& app)
+    {
+        ClockSample now;
+        app.m_lastTick = { now.wall - 30'000, now.steady - 30'000 };
+        app.checkForWake(now);
+    }
     static void ageHome(AppController& app, qint64 ms)
     {
         app.m_homeReadAtMs -= ms;
+        app.m_pageReadAtMs -= ms;
     }
     // How long until Home is read again by itself, or -1.
     static int homeDueIn(AppController& app)
@@ -2616,7 +2623,10 @@ void watchedWriteSurvivesRestart(bool update)
         f.update();
     else
         f.registry->restartAccount(f.account, { { "address", "another" } });
-    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the replacement account acknowledges the mark");
+    // An interrupted mark can now be pending in the durable outbox.
+    waitUntil(
+        [&] { return !f.app->itemState()->writesPending() && !f.stats().value("played").toStringList().isEmpty(); },
+        "the replacement account acknowledges the mark");
     require(f.stats().value("played").toStringList() == QStringList { "m1" } && !f.errorToasts,
         "the new source received the mark once");
 }
@@ -2673,7 +2683,11 @@ void switchProfiles()
             && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
         "playing as a second viewer leaves the first viewer's saved rows alone");
     f.registry->useAccount(f.account);
-    waitUntil([&] { return queue->count() == 2 && !f.app->itemState()->writesPending(); },
+    waitUntil(
+        [&] {
+            return queue->count() == 2 && !f.app->itemState()->writesPending()
+                && !f.stats().value("played").toStringList().isEmpty();
+        },
         "switching back restores only the first profile and finishes its pending write");
     require(queue->itemAt(1).id == f.scoped("m1") && f.stats().value("played").toStringList() == QStringList { "m1" },
         "the first profile receives its own watched mark once");
@@ -4047,8 +4061,86 @@ void specialQueues()
     require(f.queue() == QStringList({ "m2", "m4" }), "a deliberately played special stays among specials");
 }
 
+void replayEpisodes(bool fromSeries)
+{
+    Fixture f;
+    const auto media = f.enableAudio();
+    for (int i = 0; i < 3; ++i)
+        f.set(QStringLiteral("m%1").arg(i),
+            { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", i + 1 },
+                { "played", !fromSeries || i == 0 }, { "runtimeTicks", "600000000" } });
+    f.setMedia(media, { "m0", "m1", "m2" }, false);
+    f.app->settings()->setValue("playback/autoAdvanceEpisodes", true);
+    if (fromSeries)
+        f.app->playEpisodicContainer(f.scoped("show"));
+    else {
+        require(f.app->playQueue()->playNow(f.movies(3), 0), "the whole series is queued again");
+        f.app->playQueueItem(0);
+    }
+    const auto playing = [&](const QString& id) {
+        waitUntil([&] { return f.player->playbackItemId() == f.scoped(id) && f.player->playbackStarted(); },
+            "the chosen episode starts");
+    };
+    playing(fromSeries ? "m1" : "m0");
+    for (const auto& id : fromSeries ? QStringList { "m2" } : QStringList { "m1", "m2" }) {
+        f.player->seek(55);
+        waitUntil([&] { return f.app->upNextItem().id == f.scoped(id); }, "the next episode is offered in order");
+        f.app->playUpNext();
+        playing(id);
+    }
+    f.player->stop();
+}
+
+void watchedDuringPlayback(bool manual, bool watchedAgain = false)
+{
+    Fixture f;
+    const auto media = f.enableAudio();
+    for (int i = 0; i < 3; ++i)
+        f.set(QStringLiteral("m%1").arg(i),
+            { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", i + 1 },
+                { "runtimeTicks", "600000000" } });
+    f.setMedia(media, { "m0", "m1", "m2" }, false);
+    f.app->settings()->setValue("playback/autoAdvanceEpisodes", true);
+    auto *queue = f.app->playQueue();
+    require(queue->playNow(f.movies(3), 0, manual), "three episodes are queued");
+    f.app->playQueueItem(0);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the first episode starts");
+    f.set("m1", { { "played", true } });
+    f.player->seek(55);
+    waitUntil([&] { return !f.app->upNextItem().id.isEmpty(); }, "the next episode is offered");
+    const auto expected = f.scoped(manual ? "m1" : "m2");
+    require(f.app->upNextItem().id == expected && queue->itemAt(queue->advanceIndex()).id == expected,
+        "an episode watched elsewhere is skipped only in an automatic run");
+    if (!manual) {
+        f.hold("items:m1,m2");
+        f.player->setPaused(true);
+        waitUntil(
+            [&] { return !f.player->positionAdvancing() && f.app->upNextItem().id.isEmpty(); }, "the countdown pauses");
+        f.player->setPaused(false);
+        waitUntil([&] { return f.heldCalls("items:m1,m2") == 1; }, "the next episodes are checked again");
+        require(f.app->upNextItem().id == expected, "the offer stays while the source is answering");
+        if (watchedAgain)
+            f.set("m2", { { "played", true } });
+        f.release("items:m1,m2");
+        if (watchedAgain) {
+            waitUntil([&] { return queue->advanceIndex() < 0 && f.app->upNextItem().id.isEmpty(); },
+                "the answer withdraws the offer when both episodes have been watched");
+            f.player->stop();
+            return;
+        }
+    }
+    f.app->playUpNext();
+    waitUntil([&] { return f.player->playbackItemId() == expected; }, "the offered episode plays next");
+    f.player->stop();
+}
+
 void appBrowseAndQueue(QGuiApplication&)
 {
+    replayEpisodes(false);
+    replayEpisodes(true);
+    watchedDuringPlayback(false);
+    watchedDuringPlayback(false, true);
+    watchedDuringPlayback(true);
     {
         Fixture f;
         MovieGridModel model(nullptr);
@@ -4175,8 +4267,45 @@ void appBrowseAndQueue(QGuiApplication&)
     sourceHiddenFromHomeStillReconciles();
 }
 
+void missedPosition(bool returning)
+{
+    Fixture f;
+    using WindowSystem = QWindowSystemInterface;
+    WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+    auto *home = f.app->home();
+    waitUntil(
+        [&] { return !home->loading() && home->libraries()->rowCount() == 1 && home->latestLibraryRows().size() == 1; },
+        "the first Home load is complete");
+    f.position(100'000'000);
+    home->refreshPlaybackRows();
+    auto *rows = home->resumeItems();
+    waitUntil([&] { return rows->count() == 1 && rows->get(0).resumeTicks == 100'000'000 && !home->loading(); },
+        "the first place is on Home");
+    const auto before = f.stats();
+    f.position(450'000'000);
+    AppControllerTestAccess::ageHome(*f.app, returning ? 70'000 : 200'000);
+    if (returning) {
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationInactive);
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+    } else {
+        AppControllerTestAccess::foregroundTick(*f.app);
+        AppControllerTestAccess::foregroundTick(*f.app);
+    }
+    waitUntil([&] { return rows->count() == 1 && rows->get(0).resumeTicks == 450'000'000 && !home->loading(); },
+        "the position changed elsewhere without an event");
+    waitUntil([&] { return f.stats().value("reads").toInt() > before.value("reads").toInt() && !home->loading(); },
+        "resume requested");
+    const auto after = f.stats();
+    const auto delta = [&](const char *key) { return after.value(key).toInt() - before.value(key).toInt(); };
+    std::cout << "foreground " << returning << " reads " << delta("reads") << " Home calls " << delta("homeCalls")
+              << " listings " << delta("listings") << " item batches "
+              << f.asked().size() - before.value("asked").toList().size() << "\n";
+    require(delta("reads") == 1 && !delta("listings"), "one resume read, without listing the libraries");
+}
+
 void appSourceState(QGuiApplication&)
 {
+    missedPosition(false);
     {
         Fixture f;
         QCoro::waitFor(f.hub->fetchBrowsePage(BrowseDescriptor::playlist(f.scoped("list")), 0, 10, {}, std::nullopt));
@@ -4193,6 +4322,7 @@ void appSourceState(QGuiApplication&)
 
 void appStateRefresh(QGuiApplication&)
 {
+    missedPosition(true);
     {
         Fixture f;
         f.set("m0", { { "type", "Audio" }, { "resumeTicks", "300000000" } });

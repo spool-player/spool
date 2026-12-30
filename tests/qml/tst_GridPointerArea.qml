@@ -17,6 +17,8 @@ TestCase {
         id: grid
         anchors.fill: parent
         model: 400
+        highlight: Item {}
+        highlightMoveDuration: 0
         cellWidth: 100
         cellHeight: 150
         flickableDirection: Flickable.VerticalFlick
@@ -66,6 +68,38 @@ TestCase {
         const touch = touchEvent(grid)
         touch.press(0, grid, x, y).commit()
         touch.release(0, grid, x, y).commit()
+    }
+
+    ListModel {
+        id: entries
+    }
+
+    function test_tapWhileSelectionMoves() {
+        const original = grid.model
+        try {
+            for (let i = 0; i < 40; ++i)
+                entries.append({
+                                   movieId: String(i)
+                               })
+            grid.model = entries
+            grid.currentIndex = 1
+            grid.forceLayout()
+            tryVerify(() => grid.indexAt(50, 75) === 0)
+            verify(waitForRendering(grid))
+            const touch = touchEvent(grid)
+            touch.press(0, grid, 50, 75).commit()
+            verify(taps.pressed)
+            entries.move(1, 35, 1)
+            grid.forceLayout()
+            tryCompare(grid, "currentIndex", 35)
+            verify(waitForRendering(grid))
+            touch.release(0, grid, 50, 75).commit()
+            compare(activation.count, 1)
+            compare(activation.signalArguments[0][0], 0)
+        } finally {
+            grid.model = original
+            entries.clear()
+        }
     }
 
     function test_refreshUnderPress() {

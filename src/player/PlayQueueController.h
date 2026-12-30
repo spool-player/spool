@@ -148,6 +148,11 @@ public:
             && (m_orderIndex + 1 < static_cast<int>(m_order.size()) || m_repeatMode == QStringLiteral("RepeatAll"));
     }
     int nextIndex() const;
+    // Next by hand follows the queue exactly. Only an automatic series run
+    // passes over episodes already watched.
+    bool automaticEpisode(int index) const;
+    bool newlyWatched(int index) const;
+    int advanceIndex() const;
     bool canGoPrevious() const
     {
         return m_orderIndex > 0
@@ -250,12 +255,20 @@ private:
     // Parallel to m_entries. Provenance belongs to this queue, not to the
     // item, so it does not go on the shared MovieItem gadget.
     std::vector<bool> m_userQueued;
+    // A rewatch follows the original order. Only a change in this queue
+    // can take a later episode out of automatic advancement.
+    QSet<QString> m_newlyWatched;
+    // Whoever picks an episode wants the ones after it again.
+    void pickedByHand();
+    bool goTo(int index);
+    QSet<QString> m_leftByHand;
     QStringList m_reportingIds;
     void insertReportingIds(int first, int count);
     std::vector<int> m_order;
     quint64 m_listId = 1;
     int m_orderIndex = -1;
     bool m_shuffled = false;
+    bool m_orderedByHand = false;
     QString m_repeatMode = QStringLiteral("RepeatNone");
     quint64 m_successorGeneration = 0;
     QString m_successorItemId;

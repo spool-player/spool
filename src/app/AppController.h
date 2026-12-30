@@ -560,6 +560,7 @@ private:
     bool upNextEligible() const;
     void scheduleUpNextUpdate();
     void updateUpNext();
+    bool readingUpNext();
     void chooseUpNext(UpNextPolicy::Choice choice);
     QString containerOf(const MovieGridModel *model) const;
     bool modelIsOrderedList(MovieGridModel *model) const;
@@ -723,8 +724,11 @@ private:
     QTimer m_playbackTransitionTimer;
     PlaybackStopPolicy m_playbackStopPolicy;
     UpNextPolicy m_upNextPolicy;
+    QSet<QString> m_checkedEpisodes;
+    bool m_readingUpNext = false;
     UpNextPolicy::Countdown m_upNextCountdown;
     MovieItem m_upNextItem;
+    QString m_offeredEpisodeId;
     bool m_upNextUpdatePending = false;
     QElapsedTimer m_sleepTimerClock;
     ClockSample m_lastTick;
@@ -733,6 +737,7 @@ private:
     qint64 m_awaySinceMs = 0;
     // The same clock, for when the libraries and rows of Home were last asked for.
     qint64 m_homeReadAtMs = 0;
+    qint64 m_pageReadAtMs = 0;
     QTimer m_homeOutdated;
     bool m_homeWaitsForPlayer = false;
     bool homeIsOld() const;

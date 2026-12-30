@@ -871,6 +871,7 @@ TestCase {
     QtObject {
         id: menuSources
         signal itemActionsReady(int requestId, var actions, string problem)
+        signal downloadSupportReady(string id)
         signal capabilitySupportChanged(string accountId)
         function userItemStateAvailable() {
             return true

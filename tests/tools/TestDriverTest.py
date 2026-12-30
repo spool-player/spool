@@ -69,6 +69,7 @@ if os.name == "posix":
     assert runtime == pathlib.Path(os.environ["TMPDIR"])
     assert runtime.is_dir() and not runtime.stat().st_mode & 0o077
     assert len(bytes(runtime)) < 60
+    assert os.environ["PULSE_SERVER"] == f"unix:{runtime}/no-sound"
 if case == "slow":
     (root / "slow-started").write_text("started")
     time.sleep(0.3)

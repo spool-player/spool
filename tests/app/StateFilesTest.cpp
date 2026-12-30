@@ -14,6 +14,7 @@
 #include "cache/DatabaseManager.h"
 #include "cache/StateCopy.h"
 #include "common/FileLock.h"
+#include "common/PrivateFile.h"
 #include "common/StateFile.h"
 #include "diagnostics/Diagnostics.h"
 #include "media/MediaTypes.h"
@@ -607,7 +608,8 @@ void databaseSample(const QString& directory)
     hd.id = u"hd"_s;
     film.mediaSources = { MediaSourceInfo {}, hd };
     require(hub.pickedVersion(film) == 1, "saved version choices load");
-    for (const auto *name : { "play-outbox-1.json", "play-outbox-1-start.json", "play-outbox-1-song.json" }) {
+    for (const auto *name :
+        { "play-outbox-1.json", "play-outbox-1-start.json", "play-outbox-1-song.json", "play-outbox-1-marks.json" }) {
         database.saveSetting(PlayOutboxKey, QString::fromUtf8(sample(name)));
         PlayOutbox outbox(&database, &hub, nullptr);
         outbox.setHeld(true);
@@ -1496,9 +1498,8 @@ void noticeReplaced(const QString& directory, bool replace)
     Window second(directory);
     const auto path = first.database.removalNotice();
     if (replace) {
-        QSaveFile file(path);
-        require(file.open(QIODevice::WriteOnly) && file.write("replacement") > 0 && file.commit(),
-            "the notice is replaced atomically");
+        // On Windows the other window reading the notice can block one try.
+        require(savePrivateFile(path, "replacement"), "the notice is replaced atomically");
     } else {
         require(QFile::remove(path), "the notice is deleted");
         SpoolTests::waitUntil([&] { return QFile::exists(path); }, "a window recreates the missing notice");

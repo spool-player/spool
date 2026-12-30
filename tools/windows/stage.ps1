@@ -30,7 +30,7 @@ foreach ($fontName in @(
     --release --no-translations --no-system-d3d-compiler --no-system-dxc-compiler `
     --no-compiler-runtime --no-opengl-sw `
     --skip-plugin-types qmltooling,generic `
-    --include-plugins qwebp,qschannelbackend `
+    --include-plugins qjpeg,qsvg,qwebp,qschannelbackend `
     --exclude-plugins qopensslbackend,qsqlibase,qsqlmimer,qsqloci,qsqlodbc,qsqlpsql `
     --qmldir (Join-Path $root 'qml') (Join-Path $stageDir 'spool.exe')
 if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed.' }
@@ -77,9 +77,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $stageDir 'tls\qschannelbackend.dll'
     throw 'Qt Schannel support was not deployed.'
 }
 
-$webpPlugin = Join-Path $stageDir 'imageformats\qwebp.dll'
-if (-not (Test-Path -LiteralPath $webpPlugin)) {
-    throw 'Qt WebP support was not deployed. Reinstall the pinned Qt imageformats archives with tools\windows\install-qt.ps1 -Force.'
+foreach ($reader in @('jpeg', 'svg', 'webp')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $stageDir "imageformats\q$reader.dll"))) {
+        throw "Missing Qt image format plugin: $reader"
+    }
 }
 
 $mpvBin = Join-Path $env:SPOOL_MPV_ROOT 'bin'
@@ -214,6 +215,8 @@ $launchRoot = Join-Path $env:TEMP "spool-stage-launch-$PID 日本語"
 $env:LOCALAPPDATA = Join-Path $launchRoot 'data'
 $env:SPOOL_CACHE_HOME = Join-Path $launchRoot 'cache'
 $env:SPOOL_DIAGNOSTICS_DIR = Join-Path $launchRoot 'diagnostics'
+Remove-Item Env:QT_PLUGIN_PATH, Env:QML_IMPORT_PATH, Env:QML2_IMPORT_PATH -ErrorAction SilentlyContinue
+$env:QT_QUICK_CONTROLS_STYLE = 'MissingDesktopStyle'
 $launchProcess = Start-Process -FilePath (Join-Path $stageDir 'spool.exe') `
     -ArgumentList '--launch-test', '--data-dir', ('"{0}"' -f $launchRoot) -WorkingDirectory $stageDir -PassThru
 if (-not $launchProcess.WaitForExit(45000)) {

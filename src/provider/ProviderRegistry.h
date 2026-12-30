@@ -174,6 +174,7 @@ public:
     // Accounts whose source is meant to run: while it does not, what belongs to
     // them is unavailable, not gone.
     QStringList expectedAccountIds() const;
+    bool anotherViewerSelected(const QString& accountId) const;
     bool hasAccounts() const
     {
         return !m_accounts.empty();
@@ -223,6 +224,7 @@ public:
     Q_INVOKABLE void approveCapabilities(const QString& moduleId, const QStringList& names);
     Q_INVOKABLE void declineCapabilities(const QString& moduleId, const QStringList& names);
 
+    std::function<QCoro::Task<void>(qint64, bool)> reserveStop(const QString& sourceId, QVariantMap args);
     QCoro::Task<QVariantMap> callSource(
         QString sourceId, QString operation, QVariantMap arguments = {}, QString scope = {});
     QCoro::Task<ProviderMediaPage> callSourceMediaPage(
@@ -254,6 +256,7 @@ public:
     void resume();
     // The server's clock minus this device's, in ms, or zero.
     qint64 serverClockOffset(const QString& accountId) const;
+    bool needsPolling(const QString& accountId) const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
     QString deviceId() const
     {

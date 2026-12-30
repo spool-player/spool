@@ -18,6 +18,9 @@ class QWebSocket;
 
 namespace Spool {
 
+inline constexpr QLatin1StringView PlaybackPlaceScope("playback-place");
+inline constexpr QLatin1StringView LastStopScope("last-stop");
+
 // Preserve the stable rejection string for scripts and provider pages. The
 // optional detail is one of the host's fixed codes, never a reply or URL.
 struct LoginNetworkError final : std::runtime_error {
@@ -75,10 +78,13 @@ public:
     QCoro::Task<std::vector<LiveProgramme>> callGuide(
         QString sourceId, QString method, QVariantMap arguments = {}, QString scope = {});
     void cancelScope(const QString& sourceId, const QString& scope);
-    void removeSource(const QString& sourceId);
+    // Reports already called still finish, then the sign-out, for 3 s each.
+    void reserveStop(const QString& sourceId);
+    void removeSource(const QString& sourceId, bool signOut = false);
     int inFlightOperations() const;
     // The server's clock minus this device's, in ms. Zero until an answer says.
     qint64 serverClockOffset(const QString& sourceId) const;
+    bool listening(const QString& sourceId) const;
     // A supplied false token stages the grant without authorizing traffic.
     // The caller commits it only after rechecking its consent/generation barrier.
     // Dropping an uncommitted token never enables its origins.
