@@ -17,11 +17,14 @@ enum class HandOff {
     OpenHere,
     // The running app has it.
     Delivered,
-    // An app is running but did not take it. Never open a second player.
+    // An app is running but did not confirm receipt. Never open a second player.
     Unreachable,
     // The directory cannot be locked, so nobody can tell whether one runs.
     CannotLock,
 };
+
+// Discovery and the shell taking a request each get their own wait.
+inline constexpr std::chrono::milliseconds OpenHandOffWait { 30'000 };
 
 // `wait` covers an app that is still starting. With nothing to open this only
 // takes the lock if it is free.
