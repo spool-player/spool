@@ -1,4 +1,5 @@
 #include "providers/local/LocalProvider.h"
+#include "LocalLibraryFixture.h"
 #include "TestWait.h"
 #include "app/LocalThumbnail.h"
 #include "cache/DatabaseManager.h"
@@ -865,7 +866,7 @@ SPOOL_TEST_MAIN("local-provider")
     clearDownloadedProgressBeforeFirstPlay(false);
     clearDownloadedProgressBeforeFirstPlay(true);
     unchangedPositionIsNotWritten();
-    const QString fixtures = SpoolTests::fixturePath("tests/media/fixtures");
+    const QString fixtures = SpoolTests::localLibraryFixture(profile);
     LocalProvider provider(QStringLiteral("local-account"), { fixtures });
     bool scanned = false;
     QObject::connect(&provider, &Provider::contentChanged, &app, [&scanned] { scanned = true; });
