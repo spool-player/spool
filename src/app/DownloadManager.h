@@ -246,6 +246,7 @@ private:
     void lookForRoom();
     // Whether what has arrived is of no use for going on.
     static bool startsOver(const Job& job);
+    static bool converted(const Job& job);
     void writeFailed(const std::shared_ptr<Job>& job);
     std::shared_ptr<Job> nextQueued() const;
     bool waitsForWifi(const Job& job) const;
@@ -288,6 +289,11 @@ private:
     void checkLength(const std::shared_ptr<Job>& job);
     void consume(const std::shared_ptr<Job>& job);
     void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false);
+    // The account may not download: the rest of a batch none of which was
+    // allowed so far ends with this one.
+    void refuse(const std::shared_ptr<Job>& job, const QString& error);
+    // Whether another title of the batch has asked its source and has no answer yet.
+    bool undecided(const QString& batch, const QString& except = {}) const;
     void publish(const std::shared_ptr<Job>& job, bool retry = false);
     void moveIntoPlace(const std::shared_ptr<Job>& job, int attempt, bool retry);
     void reportFinished(const std::shared_ptr<Job>& job);
@@ -378,6 +384,8 @@ private:
     QSet<QString> m_asking;
     // The one download of a batch that may ask, and what it was told.
     QHash<QString, QString> m_askedBatches;
+    // Batches one title of which was refused while another still asks.
+    QSet<QString> m_refusedBatches;
     QHash<QString, QVariantMap> m_batchAnswers;
     static constexpr int maximumActiveDownloads = 2;
     static constexpr int maximumQuestions = 2;

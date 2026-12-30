@@ -734,6 +734,14 @@ namespace {
             || code == QStringLiteral("media_head_unsupported") || code == QStringLiteral("quality_unavailable")
             || code == QStringLiteral("download_quality_unavailable");
     }
+    // The account lacks the right, whatever the title.
+    bool mayNotDownload(const QString& code)
+    {
+        static const QSet<QString> codes { QStringLiteral("http_403"), QStringLiteral("download_forbidden"),
+            QStringLiteral("download_not_permitted"), QStringLiteral("download_permission_denied"),
+            QStringLiteral("download_transcode_forbidden"), QStringLiteral("download_transcode_not_permitted") };
+        return codes.contains(code);
+    }
     // The length of the file that is downloaded. Versions of one film differ,
     // and a part of one is shorter than the film, so an answer that names no
     // version leaves it open.
@@ -992,6 +1000,7 @@ QVariantList DownloadManager::jobs() const
                     : job->unavailable ? QStringLiteral("drive")
                                        : QString() },
             { QStringLiteral("elsewhere"), elsewhere(*job) },
+            { QStringLiteral("restarts"), startsOver(*job) && converted(*job) },
             { QStringLiteral("error"),
                 waiting == QStringLiteral("drive") ? driveNotice()
                     : job->gone                    ? tr("The file is no longer on this device.")
@@ -1422,6 +1431,8 @@ void DownloadManager::announceBatch(const Job& ended)
 {
     int done = 0;
     int failed = 0;
+    // They all failed for this one reason.
+    bool alike = !ended.error.isEmpty();
     for (const auto& job : m_jobs) {
         if (job->batch != ended.batch)
             continue;
@@ -1430,6 +1441,16 @@ void DownloadManager::announceBatch(const Job& ended)
             return;
         done += job->state == QStringLiteral("complete");
         failed += job->state == QStringLiteral("failed");
+        alike = alike && job->error == ended.error;
+    }
+    if (alike && failed > 1) {
+        const QString series = ended.batch.startsWith(QStringLiteral("list/"))
+            ? QString()
+            : ended.metadata.value(QStringLiteral("seriesName")).toString();
+        emit toastRequested(
+            series.isEmpty() ? tr("Download failed: %1").arg(ended.error) : tr("%1: %2").arg(series, ended.error),
+            true);
+        return;
     }
     if (ended.batch.startsWith(QStringLiteral("list/"))) {
         emit announced(
@@ -1673,7 +1694,8 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::nextQueued() const
         const auto job = m_jobs.value(id);
         if (!job || job->looking || m_checkingDrives.contains(job->destination)
             || m_folderChecks.contains(job->destination) || m_missingDrives.contains(job->destination)
-            || waitsForWifi(*job) || accountFor(*job) == Account::Starting || (job->wouldAsk && otherQuestions(*job)))
+            || waitsForWifi(*job) || accountFor(*job) == Account::Starting || (job->wouldAsk && otherQuestions(*job))
+            || (m_refusedBatches.contains(job->batch) && undecided(job->batch)))
             continue;
         const auto hold = m_holds.constFind(accountKey(job->itemId));
         if (hold == m_holds.cend())
@@ -1803,8 +1825,12 @@ void DownloadManager::startQueued(const QString& checkedFolder)
                     } else {
                         if (choiceRefused(detail))
                             job->answer.clear(); // Try again asks again.
-                        guard->finish(
-                            job, UserErrorFormatter::format(detail, UserErrorFormatter::Context::Download), true);
+                        const QString sentence
+                            = UserErrorFormatter::format(detail, UserErrorFormatter::Context::Download);
+                        if (mayNotDownload(detail))
+                            guard->refuse(job, sentence);
+                        else
+                            guard->finish(job, sentence, true);
                     }
                 });
         if (!guard)
@@ -2227,7 +2253,10 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         job->path = QDir(folder).filePath(filename);
         job->temporary = QDir(folder).filePath(partialName);
     }
+    const bool othersWaited = m_refusedBatches.remove(job->batch);
     transfer(job, std::move(plan));
+    if (guard && othersWaited)
+        startQueued();
 }
 QCoro::Task<void> DownloadManager::release(SourceHub *sources, DownloadPlan plan)
 {
@@ -2747,10 +2776,7 @@ void DownloadManager::stopForSpace(const std::shared_ptr<Job>& job, const QStrin
             if (!guard)
                 return;
             const auto other = m_jobs.value(id);
-            if (other && folderOf(*other) == folder
-                && (document
-                    || (other->total <= 0
-                        && other->option.value(QStringLiteral("mode")) == QStringLiteral("transcoded"))))
+            if (other && folderOf(*other) == folder && (document || (other->total <= 0 && converted(*other))))
                 pauseForSpace(other);
         }
     }
@@ -2905,6 +2931,43 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
         job->lastModified.clear();
     }
     reportFinished(job);
+}
+
+bool DownloadManager::undecided(const QString& batch, const QString& except) const
+{
+    return std::ranges::any_of(m_running, [&](const auto& id) {
+        const auto job = m_jobs.value(id);
+        return job && id != except && job->batch == batch && job->temporary.isEmpty() && !m_asking.contains(id);
+    });
+}
+void DownloadManager::refuse(const std::shared_ptr<Job>& job, const QString& error)
+{
+    const auto beside = [&](const auto& other) { return other != job && other->batch == job->batch; };
+    // Something on its way or here was allowed, and so was what only lacks a choice.
+    const bool allowed = std::ranges::any_of(m_jobs, [&](const auto& other) {
+        return beside(other)
+            && (other->state == QStringLiteral("complete") || !other->temporary.isEmpty()
+                || m_asking.contains(other->id));
+    });
+    // One that asked at the same time may still be allowed. The rest waits for its answer.
+    if (!job->batch.isEmpty() && !allowed && undecided(job->batch, job->id)) {
+        m_refusedBatches.insert(job->batch);
+    } else if (!job->batch.isEmpty() && !allowed) {
+        m_refusedBatches.remove(job->batch);
+        const QPointer<DownloadManager> guard(this);
+        for (const QString& id : QStringList(m_queue)) {
+            const auto other = m_jobs.value(id);
+            if (!other || !beside(other))
+                continue;
+            stop(other);
+            if (!guard)
+                return;
+            other->anyNetwork = false;
+            other->state = QStringLiteral("failed");
+            other->error = error;
+        }
+    }
+    finish(job, error, true);
 }
 
 bool DownloadManager::gather(const Job& job, bool untilPublished)
@@ -3113,6 +3176,10 @@ void DownloadManager::reportFinished(const std::shared_ptr<Job>& job)
 bool DownloadManager::startsOver(const Job& job)
 {
     return job.received > 0 && !job.readyToPublish && job.etag.isEmpty() && job.lastModified.isEmpty();
+}
+bool DownloadManager::converted(const Job& job)
+{
+    return job.option.value(QStringLiteral("mode")) == QStringLiteral("transcoded");
 }
 bool DownloadManager::pauseJob(const std::shared_ptr<Job>& job)
 {

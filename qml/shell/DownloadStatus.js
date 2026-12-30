@@ -71,6 +71,11 @@ function partial(job) {
     return unfinished(job) || ended(job) ? Number(job.received) || 0 : 0
 }
 
+// Said before a pause and while it lasts.
+function restartNotice() {
+    return qsTr("A converted download starts again from the beginning.")
+}
+
 const actions = {
     "signIn": { "label": QT_TR_NOOP("Sign in again"), "icon": "login" },
     "now": { "label": QT_TR_NOOP("Download now"), "icon": "download" },

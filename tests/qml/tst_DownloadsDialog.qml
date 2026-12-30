@@ -233,6 +233,30 @@ TestCase {
         verify(dialog.routeKey(Qt.Key_Tab, "press", false) === false)
     }
 
+    // What a conversion has so far is of no use after a pause.
+    function test_pausingAConversionIsAskedAbout() {
+        downloads.jobs = [job("job", "downloading", {
+                                  received: 4096,
+                                  restarts: true
+                              })]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        tryCompare(dialog, "selectedJobId", "job")
+        const pause = findChild(dialog, "pauseDownloadButton")
+        pause.clicked()
+        const question = findChild(dialog, "downloadsQuestion")
+        tryVerify(() => question.item)
+        compare(question.item.title, "Pause download?")
+        compare(question.item.message, "A converted download starts again from the beginning.")
+        compare(downloads.calls, [])
+        dialog.back()
+        tryVerify(() => !question.item)
+        tryCompare(pause, "activeFocus", true)
+        pause.clicked()
+        tryVerify(() => question.item)
+        question.item.accepted()
+        compare(downloads.calls, ["pause:job"])
+    }
+
     // Jobs finishing while a row is still incubating, then the dialog closing,
     // must not make the list cancel a row that no longer exists.
     function test_jobsEndingWhileRowsIncubate() {
@@ -303,6 +327,15 @@ TestCase {
                                  }),
                         status: usbNotice,
                         calls: []
+                    },
+                    {
+                        tag: "conversion paused",
+                        job: job("a", "paused", {
+                                     received: 4096,
+                                     restarts: true
+                                 }),
+                        status: "Paused · A converted download starts again from the beginning.",
+                        calls: ["resume:a"]
                     },
                     {
                         tag: "hidden USB drive paused",

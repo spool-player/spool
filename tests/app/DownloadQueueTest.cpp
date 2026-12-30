@@ -645,6 +645,15 @@ int lengthTest(int argc, char **argv)
         at.waitForState(*downloads, name, "complete");
         downloads->remove(at.row(*downloads, name));
     }
+    // It cannot go on where it was, and the row knows.
+    serve("paused", hour, 60);
+    at.files["paused"].holdAt = 4096;
+    at.start(*downloads, "paused", true);
+    waitUntil([&] { return at.field(*downloads, "paused", "received").toLongLong() > 0; }, "a conversion runs");
+    require(at.field(*downloads, "paused", "restarts").toBool(), "a conversion has no way back");
+    downloads->pause(at.row(*downloads, "paused"));
+    require(at.field(*downloads, "paused", "restarts").toBool(), "also while it is paused");
+    downloads->remove(at.row(*downloads, "paused"));
     // The header of the file knows better than the library, both ways.
     serve("promise", matroska(1500, 3600), -1);
     ends("promise", "failed");
@@ -801,10 +810,56 @@ int spaceTest(int argc, char **argv)
     }
     return 0;
 }
+
+// An account without the right to download: once is enough to know.
+int refusedTest(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    Source at;
+    QStringList season;
+    for (int episode = 1; episode <= 12; ++episode)
+        season.append("episode-" + QString::number(episode));
+    const QString sentence = "This server does not let this account download.";
+    int asked = 0;
+    QString allowed;
+    for (const auto& name : std::as_const(season)) {
+        at.answers[name] = [&, name](const QJsonObject&) -> QJsonObject {
+            ++asked;
+            if (name != allowed)
+                return { { "error", "download_permission_denied" } };
+            return at.plan(name);
+        };
+    }
+    auto downloads = at.manager("refused");
+    const auto count = [&](const char *state) {
+        return std::ranges::count_if(
+            season, [&](const auto& name) { return at.field(*downloads, name, "state") == state; });
+    };
+    at.toasts.clear();
+    at.startSeason(*downloads, season);
+    waitUntil([&] { return count("failed") == season.size(); }, "the season ends");
+    require(asked <= 2, "only what was under way asked the server");
+    for (const auto& name : std::as_const(season))
+        require(at.field(*downloads, name, "error") == sentence, "every row says why");
+    require(at.toasts.filter(sentence) == QStringList { "Orbital Watch: " + sentence }
+            && at.toasts.filter("failed").isEmpty(),
+        "and one message says it for all");
+    // An account that may download some of them: the others are still asked for.
+    allowed = "episode-1";
+    asked = 0;
+    downloads->retryAll();
+    waitUntil([&] { return count("complete") == 1; }, "the allowed one arrives");
+    const int before = asked;
+    downloads->retryAll();
+    waitUntil([&] { return count("failed") == season.size() - 1; }, "the others are refused");
+    require(asked - before == season.size() - 1, "each on its own");
+    return 0;
+}
 } // namespace
 
 [[maybe_unused]] const bool answersRegistered = SpoolTests::registerTest("download-answers", answersTest);
 [[maybe_unused]] const bool busyServerRegistered = SpoolTests::registerTest("download-busy-server", busyServerTest);
 [[maybe_unused]] const bool lengthRegistered = SpoolTests::registerTest("download-length", lengthTest);
 [[maybe_unused]] const bool spaceRegistered = SpoolTests::registerTest("download-space", spaceTest);
+[[maybe_unused]] const bool refusedRegistered = SpoolTests::registerTest("download-refused", refusedTest);
 [[maybe_unused]] const bool seasonsRegistered = SpoolTests::registerTest("download-seasons", seasonsTest);

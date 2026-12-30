@@ -24,8 +24,8 @@ OverlayDialog {
     property bool inputActive: true
     property bool choosingAgain: false
     property string selectedJobId: ""
-    // What is being asked about: "", "cancel", "delete", "remove", "cancelAll"
-    // or "removeEnded". The first three are about confirmedJob.
+    // What is being asked about: "", "pause", "cancel", "delete", "remove",
+    // "cancelAll" or "removeEnded". The first four are about confirmedJob.
     property string confirming: ""
     property var confirmedJob: ({})
     // The title whose actions are open, on a phone.
@@ -158,9 +158,11 @@ OverlayDialog {
     // One of DownloadStatus.offers.
     function act(action, job) {
         // What is lost for good is asked about, when there is anything.
-        if (action === "delete" || (action === "remove" && job.missing === "drive") || ((action === "cancel" || action === "remove")
-                                                                                        && DownloadStatus.partial(job)
-                                                                                        > 0))
+        if (action === "delete" || (action === "pause" && job.restarts) || (action === "remove" && job.missing
+                                                                            === "drive") || ((action === "cancel"
+                                                                                              || action === "remove")
+                                                                                             && DownloadStatus.partial(
+                                                                                                 job) > 0))
             confirm(action, job)
         else if (action === "signIn")
             root.signIn(job.accountId)
@@ -274,6 +276,8 @@ OverlayDialog {
         case "paused":
             if (job.error)
                 return conciseError(job.error)
+            if (job.restarts)
+                return qsTr("Paused · %1").arg(DownloadStatus.restartNotice())
             return Number(job.total) > 0 ? qsTr("Paused · %1 of %2").arg(received).arg(Format.bytes(job.total)) : qsTr(
                                                "Paused · %1 received").arg(received)
         case "preparing":
@@ -426,6 +430,7 @@ OverlayDialog {
             answerDestination(false)
         } else if (confirming) {
             const asked = {
+                "pause": pauseButton,
                 "cancel": cancelButton,
                 "delete": removeButton,
                 "remove": removeButton,
@@ -1000,6 +1005,7 @@ OverlayDialog {
             focusConfirm: destination
             title: ({
                         "destination": qsTr("Where should downloads go?"),
+                        "pause": qsTr("Pause download?"),
                         "cancel": qsTr("Cancel download?"),
                         "delete": qsTr("Delete downloaded file?"),
                         "remove": qsTr("Remove this download?"),
@@ -1009,6 +1015,8 @@ OverlayDialog {
             message: {
                 if (destination)
                     return qsTr("Use a folder only if other apps or a computer should open them too.")
+                if (question === "pause")
+                    return DownloadStatus.restartNotice()
                 if (listOnly)
                     return qsTr(
                                 "Only the list entry will be removed. The file will stay on the drive if it reconnects.")
@@ -1025,6 +1033,7 @@ OverlayDialog {
             }
             confirmText: ({
                               "destination": qsTr("Keep in Spool"),
+                              "pause": qsTr("Pause"),
                               "cancel": qsTr("Cancel download"),
                               "delete": qsTr("Delete file"),
                               "remove": qsTr("Remove"),
@@ -1033,9 +1042,10 @@ OverlayDialog {
                           })[question] || ""
             alternativeText: destination ? qsTr("Use a folder") : ""
             onAlternativeChosen: root.answerDestination(true)
-            cancelText: destination ? "" : question === "cancel" || question === "cancelAll" ? qsTr("Keep downloading") :
-                                                                                               qsTr("Cancel")
-            destructive: !destination
+            cancelText: destination ? "" : ["pause", "cancel", "cancelAll"].includes(question) ? qsTr(
+                                                                                                     "Keep downloading") :
+                                                                                                 qsTr("Cancel")
+            destructive: !destination && question !== "pause"
             onAccepted: {
                 if (destination) {
                     root.answerDestination(false)
@@ -1049,6 +1059,8 @@ OverlayDialog {
                     root.downloads.cancelAll()
                 else if (question === "removeEnded")
                     root.downloads.clearFinished(keepFiles)
+                else if (question === "pause")
+                    root.downloads.pause(id)
                 else if (question === "cancel")
                     root.downloads.cancel(id)
                 else
