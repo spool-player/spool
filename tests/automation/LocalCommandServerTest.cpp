@@ -907,7 +907,10 @@ SPOOL_TEST_MAIN("local-command-server")
     const QString descriptorPath = QDir(directory).filePath("command-unit.json");
 #ifdef Q_OS_UNIX
     {
-        // As on a full disk: files can be made, but nothing written to them.
+        // The file size limit applies to every thread. Let the database
+        // worker finish creating its files before simulating a full disk.
+        QCoro::waitFor(database.loadDeviceIdAsync());
+        require(database.unsavedReason().isEmpty(), "the command database can save before the disk fills");
         std::signal(SIGXFSZ, SIG_IGN);
         rlimit before {};
         getrlimit(RLIMIT_FSIZE, &before);
@@ -915,8 +918,8 @@ SPOOL_TEST_MAIN("local-command-server")
         setrlimit(RLIMIT_FSIZE, &none);
         const bool started = server.start("command-unit", &error);
         setrlimit(RLIMIT_FSIZE, &before);
-        require(!started && error.contains("could not be written"),
-            "a lock file that cannot be written is not another instance");
+        require(!started && error.contains("Cannot publish instance discovery"),
+            "an empty lock needs no write, but a full disk prevents publishing the descriptor");
     }
 #endif
     require(server.start("command-unit", &error), "real command server starts");

@@ -3,6 +3,7 @@
 #include <QFile>
 
 #include <atomic>
+#include <optional>
 
 namespace Spool {
 
@@ -28,12 +29,27 @@ public:
     static constexpr int Closing = -1;
     static inline std::atomic<int> closingLeftMs = 1000;
     State take(int waitMs = 0);
+    // Only for a name that no other process will ever ask for.
+    void remove();
 
 private:
     State tryNow();
 
     QFile m_file;
     bool m_mine = false;
+};
+
+// A lifetime lock. Keep the local claim even when the profile can lock:
+// a network volume may stop supporting locks between two launches.
+class InstanceLock {
+public:
+    explicit InstanceLock(const QString& path);
+    FileLock::State take(int waitMs = 0);
+    void remove();
+
+private:
+    std::optional<FileLock> m_local;
+    FileLock m_profile;
 };
 
 } // namespace Spool

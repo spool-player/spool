@@ -2495,10 +2495,19 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
         returning = co_await withConfigurations(std::move(returning));
     if (!guard)
         throw std::runtime_error("install_cancelled");
-    if (m_installRevisions.value(id) != revision || m_installDirectory != root || (admission && !admission()))
+    // Windows may yield between rename attempts. Recheck before each retry.
+    bool cancelled = false;
+    const auto admitted = [&] {
+        cancelled = !guard || m_installRevisions.value(id) != revision || m_installDirectory != root
+            || (admission && !admission());
+        return !cancelled;
+    };
+    if (!admitted())
         throw std::runtime_error("install_cancelled");
     QString error;
-    const auto directory = ProviderPackage::activate(*staged, &error);
+    const auto directory = co_await ProviderPackage::activate(*staged, &error, admitted);
+    if (cancelled)
+        throw std::runtime_error("install_cancelled");
     if (!directory)
         throw std::runtime_error(error.toStdString());
     const ScriptRuntime *before = m_modules.contains(id) ? m_modules[id].runtime : nullptr;

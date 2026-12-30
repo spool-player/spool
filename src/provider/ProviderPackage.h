@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QCoroTask>
 #include <QMap>
 #include <QString>
 #include <QStringList>
@@ -73,7 +74,7 @@ namespace ProviderPackage {
     private:
         friend std::shared_ptr<StagedPackage> stage(
             const ProviderPackageContents&, const QString&, QString *, const std::function<void(qint64, qint64)>&);
-        friend std::optional<QString> activate(StagedPackage&, QString *);
+        friend QCoro::Task<std::optional<QString>> activate(StagedPackage&, QString *, std::function<bool()>);
         StagedPackage(QString path, QString target, QString version)
             : m_path(std::move(path))
             , m_target(std::move(target))
@@ -86,7 +87,8 @@ namespace ProviderPackage {
     };
     std::shared_ptr<StagedPackage> stage(const ProviderPackageContents& package, const QString& root,
         QString *error = nullptr, const std::function<void(qint64, qint64)>& progress = {});
-    std::optional<QString> activate(StagedPackage& staged, QString *error = nullptr);
+    QCoro::Task<std::optional<QString>> activate(
+        StagedPackage& staged, QString *error = nullptr, std::function<bool()> admitted = {});
     // Writes <root>/<id>/<version>/ through a staging directory so a failed
     // install never leaves a half-written version behind. Returns the
     // version directory.

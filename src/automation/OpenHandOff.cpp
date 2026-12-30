@@ -1,12 +1,12 @@
 #include "OpenHandOff.h"
 
 #include "LocalControlProtocol.h"
+#include "common/FileLock.h"
 
 #include <QDir>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
-#include <QLockFile>
 #include <QThread>
 
 #ifdef Q_OS_WIN
@@ -32,10 +32,9 @@ namespace {
             if (descriptor.isEmpty() || descriptor.value(QStringLiteral("dataDirectory")).toString() != key)
                 continue;
             // A crash leaves the descriptor behind, but not its lock.
-            QLockFile instance(
+            InstanceLock instance(
                 registry.filePath(descriptor.value(QStringLiteral("instance")).toString() + QStringLiteral(".lock")));
-            instance.setStaleLockTime(0ms);
-            if (!instance.tryLock(0ms) && instance.error() == QLockFile::LockFailedError)
+            if (instance.take() == FileLock::State::Busy)
                 return descriptor;
         }
         return {};
@@ -60,12 +59,11 @@ namespace {
 
 } // namespace
 
-HandOff handOffOpenRequest(const QList<QUrl>& urls, const QString& dataDirectory, std::unique_ptr<QLockFile>& lock,
+HandOff handOffOpenRequest(const QList<QUrl>& urls, const QString& dataDirectory, std::unique_ptr<InstanceLock>& lock,
     std::chrono::milliseconds wait)
 {
     QDir().mkpath(dataDirectory);
-    auto candidate = std::make_unique<QLockFile>(QDir(dataDirectory).filePath(QStringLiteral("running.lock")));
-    candidate->setStaleLockTime(0ms);
+    auto candidate = std::make_unique<InstanceLock>(QDir(dataDirectory).filePath(QStringLiteral("running.lock")));
     QElapsedTimer clock;
     clock.start();
     while (true) {
@@ -84,17 +82,18 @@ HandOff handOffOpenRequest(const QList<QUrl>& urls, const QString& dataDirectory
             exchange->wait();
             if (reply != Reply::Gone)
                 return reply == Reply::Accepted ? HandOff::Delivered : HandOff::Unreachable;
-        } else if (candidate->tryLock(0ms)) {
+        } else if (const auto state = candidate->take(); state == FileLock::State::Mine) {
             lock = std::move(candidate);
             return HandOff::OpenHere;
         } else if (urls.isEmpty()) {
             // A second window was asked for, or the directory cannot hold a
             // lock; start-up reports an unusable data directory itself.
             return HandOff::OpenHere;
+        } else if (state == FileLock::State::Impossible) {
+            return HandOff::CannotLock;
         }
         if (clock.durationElapsed() >= wait)
-            return candidate->error() == QLockFile::LockFailedError || !app.isEmpty() ? HandOff::Unreachable
-                                                                                      : HandOff::CannotLock;
+            return HandOff::Unreachable;
         QThread::sleep(50ms);
     }
 }
