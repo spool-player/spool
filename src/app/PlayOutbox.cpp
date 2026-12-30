@@ -32,6 +32,7 @@ namespace {
     constexpr qint64 kEarliestMs = 1'767'225'600'000;
     constexpr int kRetryMs = 15 * 60 * 1000;
     constexpr int kRetryAfterFailureMs = 10'000;
+    constexpr QLatin1StringView kMarkFilesLock("/marking.lock");
 
     bool offline(const std::exception& error)
     {
@@ -167,6 +168,10 @@ std::shared_ptr<FileLock> PlayOutbox::lockMark(const QString& itemId)
     // Multiple presses in this window already go in order.
     if (auto held = m_markLocks.value(itemId).lock())
         return held;
+    // Startup must not unlink the file between opening it and taking the lock.
+    FileLock files(m_database->stateDirectory() + kMarkFilesLock);
+    if (files.take() == FileLock::State::Busy)
+        return {};
     auto lock = std::make_shared<FileLock>(lockPath(itemId, true));
     if (lock->take() == FileLock::State::Busy)
         return {};
@@ -300,6 +305,15 @@ void PlayOutbox::load(const QVariantMap& values)
         const QString path = state.filePath(name);
         if (FileLock(path).take() != FileLock::State::Busy)
             QFile::remove(path);
+    }
+    // Keep the check and removal together, one title at a time.
+    for (const QString& name : state.entryList({ QStringLiteral("marking-*") }, QDir::Files)) {
+        FileLock files(m_database->stateDirectory() + kMarkFilesLock);
+        if (files.take() != FileLock::State::Mine)
+            continue;
+        FileLock mark(state.filePath(name));
+        if (mark.take() == FileLock::State::Mine)
+            mark.remove();
     }
     const auto saved = QJsonDocument::fromJson(values.value(PlayOutboxKey).toString().toUtf8()).object();
     std::vector<Entry> entries;

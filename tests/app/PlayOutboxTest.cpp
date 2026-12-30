@@ -2024,23 +2024,28 @@ void interruptedRefused()
     require(sent == QStringList { "film", "odd" }, "the deleted title is never sent");
 }
 
-// Each streamed title has a lock file, which nothing else would ever remove.
+// Each streamed or marked title leaves a lock file.
 void lockFiles()
 {
     QTemporaryDir directory;
     Server server;
     const auto files = [&] { return QDir(directory.path()).entryList({ "playing-*" }, QDir::Files).size(); };
+    const auto marks = [&] { return QDir(directory.path()).entryList({ "marking-*" }, QDir::Files).size(); };
     Run first(directory, server);
     first.waitForSavedSignIn();
     first.outbox().setHeld(true);
+    std::shared_ptr<FileLock> mark;
     for (const QString id : { "m1", "m2", "m3" }) {
+        mark = first.outbox().lockMark(first.id(id));
         first.outbox().add(first.at(id, 30, now()), 1, true);
         if (id != "m3")
             first.outbox().remove(first.id(id));
     }
     require(files() == 3 && first.waiting() == QStringList { "m3" }, "three titles were played, one still is");
+    require(mark && marks() == 3, "three titles were marked, one still is");
     Run second(directory, server);
     waitUntil([&] { return files() == 1; }, "the next start keeps only the lock in use");
+    require(marks() == 1 && !second.outbox().lockMark(first.id("m3")), "only the busy mark lock survives startup");
     require(first.waiting() == QStringList { "m3" } && server.writes.isEmpty(), "and leaves that play alone");
 }
 
