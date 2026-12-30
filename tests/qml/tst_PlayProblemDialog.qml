@@ -39,6 +39,7 @@ TestCase {
 
     QtObject {
         id: app
+        signal playbackSourcesChanged
         property bool busy: false
         property string startingPlayItemId: ""
         property var playProblem: ({})
@@ -95,6 +96,7 @@ TestCase {
         signal alternatesChanged(var itemIds)
         signal sourceChoicesReady(int requestId, string itemId, var rows)
         signal itemActionsReady(int requestId, var actions, string problem)
+        signal downloadSupportReady(string id)
         signal capabilitySupportChanged(string accountId)
         property int requests: 0
         function alternatesOf() {
