@@ -20,6 +20,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 
 #include <memory>
 
@@ -44,30 +45,33 @@ SPOOL_TEST_MAIN("open-hand-off")
 
     OpenRequests requests;
     QList<QVariantList> received;
-    const auto intake
-        = QObject::connect(&requests, &OpenRequests::arrived, &app, [&] { received.append(requests.take()); });
+    const auto intake = QObject::connect(&requests, &OpenRequests::arrived, &app, [&] {
+        // The first window is still coming up. Its shell takes the files
+        // after the ordinary command deadline, while the server runs.
+        if (received.isEmpty())
+            QTimer::singleShot(LocalControl::RequestTimeoutMs + 1000, &app, [&] { received.append(requests.take()); });
+        else
+            received.append(requests.take());
+    });
     NativeAppWindow window(QStringLiteral("spool.open.unit"));
     LocalCommandServer server(nullptr, nullptr, &window, nullptr, nullptr, &requests);
 
     // A second launch is another process; here it is another thread, while the
     // running app keeps its event loop.
-    const auto runClient = [](QThread *thread, const std::function<void()>& meanwhile = {}) {
+    const auto runClient = [](QThread *thread) {
         QEventLoop loop;
         QObject::connect(thread, &QThread::finished, &loop, &QEventLoop::quit);
         thread->start();
-        if (meanwhile)
-            meanwhile();
         if (!thread->isFinished())
             loop.exec();
         thread->wait();
     };
-    const auto launch = [&](const QList<QUrl>& urls, const QString& directory, std::chrono::milliseconds wait,
-                            const std::function<void()>& meanwhile = {}) {
+    const auto launch = [&](const QList<QUrl>& urls, const QString& directory, std::chrono::milliseconds wait) {
         HandOff outcome = HandOff::Unreachable;
         std::unique_ptr<InstanceLock> lock;
         const std::unique_ptr<QThread> second(
             QThread::create([&] { outcome = handOffOpenRequest(urls, directory, lock, wait); }));
-        runClient(second.get(), meanwhile);
+        runClient(second.get());
         return outcome;
     };
     const auto settle = [&](qsizetype expected) {
@@ -116,9 +120,8 @@ SPOOL_TEST_MAIN("open-hand-off")
     QString error;
     const QDir registry(LocalControl::directory(&error));
     leaveLock(registry.filePath(QStringLiteral("open-unit.lock")), "2147483647\nspool\nprevious-host\n");
-    require(launch(film, data.path(), 10s, [&] { require(server.start("open-unit", &error), "command server starts"); })
-                == HandOff::Delivered
-            && settle(1) && received.last() == filmReceived,
+    QTimer::singleShot(200ms, &app, [&] { require(server.start("open-unit", &error), "command server starts"); });
+    require(launch(film, data.path(), 10s) == HandOff::Delivered && settle(1) && received.last() == filmReceived,
         "a launch while the app still starts waits for it, and its files arrive once and unchanged");
 
     QList<QUrl> many;

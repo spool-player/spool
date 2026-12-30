@@ -358,7 +358,7 @@ void LocalCommandServer::acceptSocket(QIODevice *socket)
         connect(tcp, &QTcpSocket::disconnected, this, disconnected);
     }
     QTimer::singleShot(LocalControl::RequestTimeoutMs, this, [this, socket = QPointer<QIODevice>(socket)] {
-        if (!socket || !m_connections.contains(socket))
+        if (!socket || !m_connections.contains(socket) || socket->property("waitingForOpen").toBool())
             return;
         reject(socket, socket->property("requestId").toString(), QStringLiteral("timeout"),
             QStringLiteral("Request did not complete before the server deadline"));
@@ -838,6 +838,10 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             invalid(QStringLiteral("Supply up to %1 encoded URLs").arg(OpenRequests::MaxWaiting));
             return;
         }
+        // The authenticated request is now in the batch. Its lifetime is
+        // tied to the sender, shell intake and shutdown, not the command
+        // timer: a timeout here would reject files we are about to open.
+        socket->setProperty("waitingForOpen", true);
         // The launch the viewer clicked owns the right to raise a window.
         const QByteArray activationToken = args.value(QStringLiteral("activationToken")).toString().toUtf8();
         if (!activationToken.isEmpty())
