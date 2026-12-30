@@ -101,9 +101,10 @@ export function createSource(configuration, host) {
         details(args) {
             const answer = {item: items[args.itemId]};
             // The closed sheet's answer comes only once the next sheet is asked for.
-            if (args.itemId === 'news')
+            if (configuration.live && args.itemId === 'news')
                 return nextSheet.then(function() { return answer; });
-            nextAsked();
+            if (args.itemId === 'film')
+                nextAsked();
             return answer;
         },
         channels() { return {items: [items.one, items.two], exhausted: true, total: 2}; },
