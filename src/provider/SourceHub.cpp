@@ -2971,6 +2971,8 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::glanceAtItems(QStringList itemIds
         account, QStringLiteral("items"), arguments, count, playback ? PlaybackPlaceScope : SingleTryScope);
     if (!guard)
         throw std::runtime_error("source_changed");
+    // The place of another title is no answer.
+    std::erase_if(page.items, [&](const MovieItem& item) { return !itemIds.contains(item.id); });
     for (MovieItem& item : page.items)
         item = scopedItem(std::move(item), account);
     co_return std::move(page.items);

@@ -208,6 +208,7 @@ public:
     QString holds; // what is answered only on release()
     QList<std::pair<QPointer<QTcpSocket>, QUrl>> held;
     QString leftOut; // the item its answers leave out
+    QString renamed; // the ID its answers give to every item
     std::function<void(const QString&)> onRequest; // before the answer: "item:m1"
     qint64 runtime = 60 * kSecond;
 
@@ -273,7 +274,7 @@ private:
                        .toJson(QJsonDocument::Compact);
         } else if (what == "item" && id != leftOut) {
             const Item item = items.value(id);
-            QJsonObject row { { "id", id }, { "title", "Film " + id },
+            QJsonObject row { { "id", renamed.isEmpty() ? id : renamed }, { "title", "Film " + id },
                 { "type",
                     id == "song"       ? "Audio"
                         : id == "book" ? "AudioBook"
@@ -3896,6 +3897,17 @@ void watchedSinceTheLastCheck()
         "and nothing was reported before the look");
 }
 
+void neverAsked()
+{
+    PausedFilm film;
+    film.open(true);
+    film.elsewhere(400);
+    film.longAgo();
+    film.server.renamed = "another";
+    film.press();
+    film.playsHere("the place of another title is no answer");
+}
+
 // Whatever the viewer, a remote, the other device and the server do, and in
 // whatever order: the server never ends up with an older place than the last
 // one chosen, and a film that plays is never silent.
@@ -4167,6 +4179,7 @@ void playOutboxPlaceQuestion(QGuiApplication&)
     playTakenBack(false);
     playTakenBack(true);
     watchedSinceTheLastCheck();
+    neverAsked();
     downloadedCopy(false, false);
     askedAtOnce(true);
     askedAtOnce(false);
