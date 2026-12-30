@@ -172,6 +172,7 @@ public:
     Q_INVOKABLE void chooseFolder();
     Q_INVOKABLE QString offlineItemId(const QString& id) const;
     // The items this file holds where it was downloaded from, the one chosen first.
+    QString finishedCopy(const QString& itemId) const;
     QStringList originItemIds(const QString& offlineItemId) const;
     Q_INVOKABLE QVariantMap statusFor(const QString& itemId, const QStringList& coveredItemIds = {}) const;
     Q_INVOKABLE void cancelAll();
@@ -183,6 +184,7 @@ signals:
     void enabledChanged();
     void openedChanged();
     void libraryChanged();
+    void downloadStateRead(const QString& id, bool played, qint64 resumeTicks);
     void pictureReady(const QString& id, const QString& path, bool backdrop);
     void toastRequested(const QString& message, bool isError);
     // News of downloads the viewer may want to look at.

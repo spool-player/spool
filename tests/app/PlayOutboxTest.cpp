@@ -273,7 +273,9 @@ export function createSource(config) {
         config.close();
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, root });
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
-        app->setDownloadOrigins([this](const QString& id) { return downloads->originItemIds(id); });
+        app->attachDownloads(downloads.get());
+        QObject::connect(
+            downloads.get(), &DownloadManager::downloadStateRead, offline.get(), &LocalProvider::setDownloadState);
         QObject::connect(
             app.get(), &AppController::toastMessage, [this](const QString&, bool isError) { errorToasts += isError; });
         QObject::connect(app.get(), &AppController::errorTextChanged,
@@ -444,6 +446,32 @@ void progressAcrossTransferHandoff()
         require(QCoro::waitFor(reopened.fetchItemDetails(SourceHub::rawId(id))).resumeTicks == 30 * kSecond,
             "the last position survives a changed file list and shutdown");
     }
+}
+
+void downloadedState()
+{
+    QTemporaryDir directory;
+    Server server;
+    QString origin;
+    {
+        Run run(directory, server);
+        origin = run.id("m1");
+    }
+    download(directory, { { origin } });
+    Run run(directory, server);
+    const QString film = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
+    const auto local = [&] { return QCoro::waitFor(run.hub->fetchItemDetails(film)); };
+    server.items["m1"].position = 20 * kSecond;
+    QCoro::waitFor(run.hub->fetchItemDetails(origin));
+    require(local().resumeTicks == 20 * kSecond, "the finished download takes the server position");
+    run.outbox().setHeld(true);
+    QCoro::waitFor(run.hub->setItemPlayed(film, true));
+    run.outbox().add({ origin, QDateTime::currentMSecsSinceEpoch(), 0, 60 * kSecond, true });
+    QCoro::waitFor(run.hub->fetchItemDetails(origin));
+    require(local().played && !local().resumeTicks, "an older answer cannot undo the waiting offline tick");
+    run.outbox().remove(origin);
+    QCoro::waitFor(run.hub->fetchItemDetails(origin));
+    require(!local().played && local().resumeTicks == 20 * kSecond, "the source takes over after delivery");
 }
 
 // What the server holds is worth one request as a download opens, not more: it
@@ -2235,6 +2263,7 @@ void playOutboxReconnect(QGuiApplication&)
 
 void playOutboxHistory(QGuiApplication&)
 {
+    downloadedState();
     refusedReads(false);
     datedPlays();
     sharedPlay();

@@ -46,6 +46,7 @@ namespace Spool {
 
 class ArtworkService;
 class Catalog;
+class DownloadManager;
 class GroupPlaybackController;
 class LibraryPrefetchController;
 class PlaybackSource;
@@ -120,11 +121,7 @@ public:
     {
         m_settingsSync = sync;
     }
-    // The items a download holds at the source it came from, the one chosen first.
-    void setDownloadOrigins(std::function<QStringList(const QString& itemId)> origins)
-    {
-        m_downloadOrigins = std::move(origins);
-    }
+    void attachDownloads(DownloadManager *downloads);
     void attachRemoteTargets(RemoteTargetsController *targets);
 
     WatchHistoryModel *watchHistory()
@@ -642,7 +639,7 @@ private:
     LibraryPrefetchController *m_prefetch = nullptr;
     UserItemStateController *m_itemState = nullptr;
     PlayOutbox *m_outbox = nullptr;
-    std::function<QStringList(const QString&)> m_downloadOrigins;
+    DownloadManager *m_downloads = nullptr;
     SearchController *m_search = nullptr;
     LibraryListModel m_libraries;
     bool m_librariesLoading = false;

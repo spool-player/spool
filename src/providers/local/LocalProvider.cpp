@@ -464,6 +464,17 @@ void LocalProvider::setDownloadedFiles(QVariantList files)
     rescan();
 }
 
+void LocalProvider::setDownloadState(const QString& id, bool played, qint64 resumeTicks)
+{
+    Record *entry = record(id);
+    if (!entry || (entry->item.played == played && entry->item.resumeTicks == resumeTicks))
+        return;
+    entry->item.played = played;
+    entry->item.resumeTicks = resumeTicks;
+    persistState(*entry);
+    updateGroups();
+}
+
 void LocalProvider::setDownloadPicture(const QString& id, const QString& path, bool backdrop)
 {
     auto& pair = m_latePictures[id];
@@ -1037,6 +1048,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         item.episodeNumberEnd = meta.value(QStringLiteral("episodeNumberEnd")).toInt();
         item.mediaFileId = meta.value(QStringLiteral("mediaFileId")).toString();
         item.runtimeTicks = meta.value(QStringLiteral("runtimeTicks")).toLongLong();
+        item.played = meta.value(QStringLiteral("played")).toBool();
         item.resumeTicks = meta.value(QStringLiteral("resumeTicks")).toLongLong();
         if (!keepsPlace(item.itemType, item.runtimeTicks, item.resumeTicks))
             item.resumeTicks = 0;
@@ -1130,6 +1142,8 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
             = StateFile::read(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
         auto state = file.status == StateFile::Status::Ready ? file.root : QJsonObject {};
         // An imported position is the baseline until a local edit (including zero) replaces it.
+        if (record.item.played && !state.contains(QStringLiteral("played")))
+            state.insert(QStringLiteral("played"), true);
         if (record.item.resumeTicks && !state.contains(QStringLiteral("resumeTicks")))
             state.insert(QStringLiteral("resumeTicks"), QString::number(record.item.resumeTicks));
         if (!state.isEmpty())

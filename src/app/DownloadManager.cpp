@@ -769,7 +769,7 @@ namespace {
             { QStringLiteral("episodeNumber"), item.episodeNumber },
             { QStringLiteral("episodeNumberEnd"), item.episodeNumberEnd },
             { QStringLiteral("artist"), item.albumArtist }, { QStringLiteral("mediaFileId"), item.mediaFileId },
-            { QStringLiteral("coveredItemIds"), itemCoveredIds(item) },
+            { QStringLiteral("coveredItemIds"), itemCoveredIds(item) }, { QStringLiteral("played"), item.played },
             { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) } };
     }
 
@@ -3923,6 +3923,14 @@ QString DownloadManager::offlineItemId(const QString& id) const
     const QString& canonical = job->canonicalPath;
     return SourceHub::scoped(QStringLiteral("spool-downloads"),
         QString::fromLatin1(QCryptographicHash::hash(canonical.toUtf8(), QCryptographicHash::Sha256).toHex()));
+}
+
+QString DownloadManager::finishedCopy(const QString& itemId) const
+{
+    const auto job = indexed(Key::Item, itemId, {}, [&](const Job& row) {
+        return row.itemId == itemId && row.state == QStringLiteral("complete") && !row.unavailable;
+    });
+    return job ? offlineItemId(job->id) : QString();
 }
 
 QStringList DownloadManager::originItemIds(const QString& offlineItemId) const

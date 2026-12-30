@@ -1391,7 +1391,9 @@ int main(int argc, char **argv)
     QObject::connect(controller.get(), &Spool::AppController::woke, &caches, &Spool::Http::ConnectionCaches::reset);
     if (!databaseInitError.isEmpty())
         controller->setStartupError(databaseInitError);
-    controller->setDownloadOrigins([&downloads](const QString& id) { return downloads.originItemIds(id); });
+    controller->attachDownloads(&downloads);
+    QObject::connect(&downloads, &Spool::DownloadManager::downloadStateRead, &offlineLibrary,
+        &Spool::LocalProvider::setDownloadState);
     // The support report's provider sections, read when the viewer opens the
     // export; cleared before the registry, store and settings go away.
     Spool::Diagnostics::Report::setSection(QStringLiteral("providers"), [&providers, &store] {

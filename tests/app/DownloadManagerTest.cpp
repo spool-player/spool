@@ -391,6 +391,8 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
     completes(film);
     LocalProvider local("spool-downloads", {}, nullptr, downloads->libraryFiles(), root.filePath("titled-state"));
     local.scan();
+    require(QCoro::waitFor(local.fetchItemDetails(SourceHub::rawId(downloads->offlineItemId(id(film))))).played,
+        "the offline film keeps its tick");
     const auto position = [&] {
         return QCoro::waitFor(local.fetchItemDetails(SourceHub::rawId(downloads->offlineItemId(id(film))))).resumeTicks;
     };
@@ -750,7 +752,7 @@ export function createSource(config, sourceHost) {
             if (args.itemId === 'queue-track')
                 return {item:{id:args.itemId,title:'Prelude for Rain',type:'Audio',albumArtist:'Klara Lin'}};
             const episode = args.itemId.indexOf('queue-show-') === 0;
-            return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:episode ? 'Episode' : 'Movie',seriesName:episode ? 'Orbital Watch' : '',runtimeTicks:'10000000'}};
+            return {item:{id:args.itemId,title:'Offline ' + args.itemId,played:args.itemId === 'resume-titled',type:episode ? 'Episode' : 'Movie',seriesName:episode ? 'Orbital Watch' : '',runtimeTicks:'10000000'}};
         },
         browse: function(args) {
             if (args.parentId === 'many')

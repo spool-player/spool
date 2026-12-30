@@ -1,6 +1,7 @@
 #include "AppController.h"
 
 #include "ArtworkService.h"
+#include "DownloadManager.h"
 
 #include "../common/AsyncTask.h"
 #include "../common/LentFile.h"
@@ -359,7 +360,7 @@ AppController::AppController(
     connect(player->reporter(), &PlaybackReporter::reached, m_outbox,
         [this](PastPlay play, quint64 reportId, qint64 stopDeviceAtMs) {
             // A download is reported to the library on this device only.
-            const QStringList origins = m_downloadOrigins ? m_downloadOrigins(play.itemId) : QStringList {};
+            const QStringList origins = m_downloads ? m_downloads->originItemIds(play.itemId) : QStringList {};
             if (origins.isEmpty() && reportId) {
                 // The mark belongs to the stop. A download has no such report
                 // at its origin, so it keeps the time the position last moved.
@@ -1740,6 +1741,18 @@ void AppController::syncLocalQueue()
         m_playQueue->playNow(items, std::max(0, currentIndex), true);
     else
         m_playQueue->clear();
+}
+
+void AppController::attachDownloads(DownloadManager *downloads)
+{
+    m_downloads = downloads;
+    connect(m_ledger, &ItemStateLedger::itemRead, this, [this](const MovieItem& item) {
+        const QString copy = m_downloads->finishedCopy(item.id);
+        if (copy.isEmpty() || copy == m_player->playbackItemId() || m_outbox->pending(item.id)
+            || !m_itemState->mayWritePlay(item.id))
+            return;
+        emit m_downloads->downloadStateRead(SourceHub::rawId(copy), item.played, item.resumeTicks);
+    });
 }
 
 void AppController::rememberLocalQueue()
@@ -3181,7 +3194,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     emit playbackSourcesChanged();
     m_historyPlaybackAccount = m_playingAccountId;
     m_historyPlaybackItem = playItem;
-    m_outbox->begin(m_downloadOrigins ? m_downloadOrigins(playItem.id) : QStringList {});
+    m_outbox->begin(m_downloads ? m_downloads->originItemIds(playItem.id) : QStringList {});
     if (keepDelays) {
         m_player->setFileAudioDelayMs(fileAudioDelayMs);
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))

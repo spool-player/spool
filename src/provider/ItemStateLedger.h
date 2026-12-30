@@ -138,6 +138,7 @@ public:
     void setOwnerLookup(std::function<QString(const QString& itemId)> ownerOf);
 
 signals:
+    void itemRead(const Spool::MovieItem& item) const;
     // Every follower already shows it.
     void changed(const QString& itemId, const Spool::UserState& state, bool local);
 
