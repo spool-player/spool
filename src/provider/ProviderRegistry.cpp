@@ -3386,8 +3386,13 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
     }
     const QString draftId = QStringLiteral("setup-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
     QList<QUrl> origins;
-    for (const QString& origin : owner->manifest.origins)
-        origins.append(QUrl(origin));
+    // A login draft needs fresh approval for plain HTTP, even when the
+    // installed package or a saved account already has that permission.
+    for (const QString& origin : owner->manifest.origins) {
+        const QUrl url(origin);
+        if (url.scheme() != QStringLiteral("http"))
+            origins.append(url);
+    }
     if (existingAccount) {
         for (const QUrl& origin : existingAccount->origins) {
             if (origin.scheme() != QStringLiteral("http") && !origins.contains(origin))

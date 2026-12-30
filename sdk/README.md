@@ -40,7 +40,9 @@ assets/            icon and anything else the screens show
 - A provider with a `login` screen needs an account; one without is added straight away.
 - `origins` are reachable by every account; `*` allows any HTTP(S) origin, and plays from any public
   HTTPS host (see `originGrants` for playback). Anything else an account reaches is what its login
-  screen allowed with `provider.allowOrigin(url)`.
+  screen allowed with `provider.allowOrigin(url)`. During login, call and await
+  `provider.allowOrigin(url)` before using HTTP or its WS equivalent, even for a declared origin or
+  `*`. Spool asks before allowing an unencrypted connection outside the home network.
 - `actions` appear in the item menu for the listed types and run through `runItemAction`.
 - Packages use `.szo` (Spool Zstandard Object): unchanged ustar compressed with zstd,
   at most 16 MiB, 512 files, 32 MiB expanded. Paths are relative, without hidden parts,

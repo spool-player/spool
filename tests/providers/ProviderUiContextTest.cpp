@@ -23,6 +23,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <source_location>
 
 namespace {
@@ -51,7 +52,9 @@ SPOOL_TEST_MAIN("provider-ui-context")
     DatabaseManager database;
     require(database.initialize(directory.filePath("cache.sqlite")), "durable source index opens");
     const QString installs = directory.filePath("providers");
-    require(ProviderPackage::install(ProviderFixture::package(), installs).has_value(), "fixture installs");
+    const auto package = ProviderFixture::withManifest(
+        ProviderFixture::package(), { { "origins", QJsonArray { "*", "http://public.test" } } });
+    require(ProviderPackage::install(package, installs).has_value(), "fixture installs");
     ProviderRegistry registry(&database);
     registry.setInstallDirectory(installs);
     registry.loadModules();
@@ -65,6 +68,16 @@ SPOOL_TEST_MAIN("provider-ui-context")
     require(privateLogin && !privateLogin->arguments().contains("setupAccount")
             && privateLogin->arguments().value("setupContext").toMap().value("accountId") == source,
         "login receives only approved nonsecret setup identity, never the retained account configuration");
+    // Neither a manifest entry nor its wildcard may authorize cleartext during login.
+    std::optional<bool> granted;
+    registry.allowSetupOrigin(privateLogin->sourceId(), QUrl("http://public.test"))
+        .then([&] { granted = true; }, [&](const std::exception&) { granted = false; });
+    waitFor([&] { return granted.has_value() || !registry.networkConsent().isEmpty(); });
+    require(!granted && registry.networkConsent().value("kind") == "signIn", "a manifest HTTP origin still asks");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), false);
+    waitFor([&] { return granted.has_value(); });
+    require(!*granted, "a manifest cannot override refusal");
+
     QTcpServer loginServer;
     require(loginServer.listen(QHostAddress::LocalHost), "login origin listener opens");
     int originHits = 0;
