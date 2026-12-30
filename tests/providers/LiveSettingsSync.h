@@ -4,6 +4,7 @@
 // server: live-jellyfin-settings-sync and live-emby-settings-sync run it.
 
 #include "LiveServerSession.h"
+#include "ProviderUnderTest.h"
 #include "app/AudioLibrarySync.h"
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
@@ -41,7 +42,9 @@ struct Device {
     {
         require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "database opens");
         registry = std::make_unique<ProviderRegistry>(&database);
-        registry->setInstallDirectory(directory.filePath(QStringLiteral("providers")));
+        const QString installs = directory.filePath(QStringLiteral("providers"));
+        SpoolTests::installProvidersUnderTest(database, installs);
+        registry->setInstallDirectory(installs);
         registry->setRuntimeEnvironment(
             { { "id", "spool-sync-" + name }, { "name", "Spool sync " + name }, { "app", "Spool" },
                 { "version", "0.0.0" }, { "platform", "linux" }, { "locale", "en" } },

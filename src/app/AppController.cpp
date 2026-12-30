@@ -889,7 +889,7 @@ AppController::AppController(
         });
     connect(m_player, &PlayerController::playbackLoadFailed, this,
         [this](const QString& itemId, qint64 positionTicks, const QString& message, bool retryableCodecFailure,
-            std::optional<bool> retryMute, bool paused, bool fileMissing) {
+            std::optional<bool> retryMute, bool paused, int httpStatus) {
             if (noteBrokenCopy(itemId, positionTicks, paused))
                 return;
             // A newer start took its place, on its way or failed since.
@@ -907,6 +907,15 @@ AppController::AppController(
                 m_retryPositionTicks = positionTicks;
             if (!m_activePlaybackLive)
                 prepareRetryAttempt(positionTicks);
+            // Emby answers 500 now and then when another stream has just been dropped.
+            if (httpStatus >= 500 && !syncPlayActive && !(m_attempt && m_attempt->askedAgain)) {
+                reconnectPlayback(PlaybackFailurePolicy::retryItem(m_activePlaybackItem, m_retryPositionTicks), paused,
+                    retryMute, false);
+                if (m_attempt)
+                    m_attempt->askedAgain = true;
+                return;
+            }
+            const bool fileMissing = httpStatus == 404 || httpStatus == 410;
             if (fileMissing && !m_activePlaybackLive && !m_remainingVersions.isEmpty()) {
                 auto item = m_activePlaybackItem;
                 item.resumeTicks = m_retryPositionTicks;
@@ -2702,7 +2711,7 @@ void AppController::reconnectPlayback(
         return reconnect();
     // Stop, Back or another play while it waits retires the attempt.
     const auto current = m_playbackLoadGeneration.current();
-    QTimer::singleShot(m_liveReconnects * 2000, this, [this, id = item.id, reconnect, current] {
+    QTimer::singleShot(live ? m_liveReconnects * 2000 : 1000, this, [this, id = item.id, reconnect, current] {
         if (!m_playbackLoadGeneration.isCurrent(current))
             return;
         if (m_activePlaybackItem.id != id || m_player->sessionActive() || inGroup()) {

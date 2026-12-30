@@ -223,7 +223,7 @@ void AppController::setStage(PlayAttempt::Stage stage)
         m_openingReplaced = false;
     else if (stage == PlayAttempt::Stage::Playing) {
         m_attempt->refusals.clear();
-        m_attempt->rejoining = false;
+        m_attempt->rejoining = m_attempt->askedAgain = false;
         setBusy(false);
     }
     if (playbackStarting() != starting || startingPlayItemId() != item)
@@ -269,7 +269,7 @@ bool AppController::beginAttempt(PlayAttempt attempt)
         return false;
     attempt.stage = PlayAttempt::Stage::LookingUp;
     attempt.grouped = false;
-    attempt.rejoining = false;
+    attempt.rejoining = attempt.askedAgain = false;
     attempt.destination = attempt.local ? std::nullopt : userPlayDestination();
     attempt.playedId = attempt.itemId;
     attempt.startTicks.reset();

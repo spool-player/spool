@@ -1271,6 +1271,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         live-jellyfin-settings-sync tests/providers/LiveJellyfinSettingsSyncTest.cpp
         live-emby tests/providers/LiveEmbyTest.cpp
         live-emby-settings-sync tests/providers/LiveEmbySettingsSyncTest.cpp
+        live-library tests/providers/LiveLibraryTest.cpp
     )
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND SPOOL_TESTS_providers
