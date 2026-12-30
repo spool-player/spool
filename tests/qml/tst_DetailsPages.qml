@@ -44,6 +44,7 @@ TestCase {
             return 0
         }
         property var versions: []
+        signal downloadSupportReady(string id)
         function downloadOptions() {
             return versions
         }

@@ -889,6 +889,21 @@ export function createSource(config, sourceHost) {
         require(questions == 2 && opened == 3, "unsafe links never reach the browser");
     }
 #endif
+    {
+        QObject context;
+        QSet<QString> answered;
+        QObject::connect(
+            &hub, &SourceHub::downloadSupportReady, &context, [&](const QString& id) { answered.insert(id); });
+        const auto song = hub.scoped(account, "track");
+        const auto refused = hub.scoped(account, "refused-download_unavailable");
+        const auto choice = hub.scoped(account, "picker-track");
+        for (const auto& id : { song, refused, choice })
+            require(hub.downloadOptions(id, "Audio").isEmpty(), "a song waits for the source's answer");
+        waitUntil([&] { return answered.size() == 3; }, "download support answers");
+        require(!hub.downloadOptions(song, "Audio").isEmpty() && hub.downloadOptions(refused, "Audio").isEmpty()
+                && !hub.downloadOptions(choice, "Audio").isEmpty(),
+            "only the source decides which songs it offers");
+    }
 #ifdef Q_OS_TVOS
     {
         // televisionFolders() has no removable storage on tvOS.

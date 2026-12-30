@@ -774,11 +774,46 @@ void SourceHub::answerBrowserDownload(bool accepted)
         open();
 }
 
-QVariantList SourceHub::downloadOptions(const QString& itemId) const
+QVariantList SourceHub::downloadOptions(const QString& itemId, const QString& kind)
 {
     const Provider *provider = owner(itemId);
     if (!provider || !accountEnabled(provider->id()) || !provider->capabilities().testFlag(Downloads))
         return {};
+    if (kind == QStringLiteral("Audio") || kind == QStringLiteral("AudioBook")) {
+        // Ask only for an original. Never start a conversion or open a picker to build a menu.
+        auto& support = m_entries[prefixOf(provider->id())].downloadSupport;
+        if (!support.contains(itemId)) {
+            if (support.size() >= 128)
+                support.clear();
+            support.insert(itemId, std::nullopt);
+            DownloadRequest request;
+            request.itemId = itemId;
+            request.ask = [] { return false; };
+            const auto ready = [this, itemId, source = QPointer(owner(itemId))](bool offered) {
+                if (!source || owner(itemId) != source)
+                    return;
+                m_entries[prefixOf(source->id())].downloadSupport.insert(itemId, offered);
+                emit downloadSupportReady(itemId);
+            };
+            Async::runScoped(
+                this, negotiateDownload(request, QStringLiteral("download-support")),
+                [this, ready](const DownloadPlan& plan) {
+                    if (!plan.cleanup.isEmpty())
+                        Async::runScoped(
+                            this, releaseDownload(plan.cleanup), [] { }, [](const std::exception_ptr&) { },
+                            "download support cleanup");
+                    ready(!plan.url.isEmpty());
+                },
+                [ready](const std::exception_ptr& error) {
+                    // A choice of editions is itself an offer.
+                    ready(exceptionMessage(error) == QStringLiteral("download_cancelled"));
+                },
+                "download support");
+            return {};
+        }
+        if (!support.value(itemId).value_or(false))
+            return {};
+    }
     QVariantList options { QVariantMap {
         { QStringLiteral("label"), tr("Original") }, { QStringLiteral("mode"), QStringLiteral("original") } } };
     if (provider->capabilities().testFlag(DownloadTranscode)) {

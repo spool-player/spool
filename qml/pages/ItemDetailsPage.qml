@@ -187,7 +187,7 @@ FocusScope {
     readonly property var downloadOptions: {
         void downloadSupportRevision
         return Downloads.supported && Downloads.enabled && item.movieId && (ItemTypes.isPlayable(item) || downloadsList)
-                ? Sources.downloadOptions(String(item.movieId)) : []
+                ? Sources.downloadOptions(String(item.movieId), String(item.itemType)) : []
     }
     readonly property bool showDownload: item.itemType !== "Series" && (DownloadStatus.phase(downloadJob) !== ""
                                                                         || downloadOptions.length > 0)
@@ -376,6 +376,10 @@ FocusScope {
                 if (root.overflowOpen && root.focusZone === "overflow")
                     root.focusOverflow(root.overflowIndex)
             })
+        }
+        function onDownloadSupportReady(id) {
+            if (id === root.item.movieId)
+                root.downloadSupportRevision += 1
         }
         function onCapabilitySupportChanged(accountId) {
             root.downloadSupportRevision += 1

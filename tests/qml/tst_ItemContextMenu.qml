@@ -84,12 +84,13 @@ TestCase {
         function cancelItemActions() {
             ++cancellations
         }
-        function downloadOptions(item) {
-            return canDownload ? [
-                                     {
-                                         id: "original"
-                                     }
-                                 ] : []
+        signal downloadSupportReady(string id)
+        function downloadOptions(item, kind) {
+            return canDownload && kind !== "Audio" ? [
+                                                         {
+                                                             id: "original"
+                                                         }
+                                                     ] : []
         }
         function canDownloadInBrowser(item) {
             return browserDownload
@@ -769,6 +770,19 @@ TestCase {
              })
         settle()
         compare(Boolean(option("browserDownload")), data.shown)
+    }
+
+    function test_videoOnlySource() {
+        downloads.supported = true
+        downloads.enabled = true
+        sources.canDownload = true
+        open({
+                 movieId: "song",
+                 itemType: "Audio",
+                 title: "Song"
+             })
+        settle()
+        verify(!option("download"))
     }
 
     function test_musicLists() {

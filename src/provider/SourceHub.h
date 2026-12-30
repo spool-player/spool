@@ -120,7 +120,7 @@ public:
     Q_INVOKABLE bool canDownloadInBrowser(const QString& itemId) const;
     Q_INVOKABLE void downloadInBrowser(const QString& itemId);
     Q_INVOKABLE void answerBrowserDownload(bool accepted);
-    Q_INVOKABLE QVariantList downloadOptions(const QString& itemId) const;
+    Q_INVOKABLE QVariantList downloadOptions(const QString& itemId, const QString& kind = {});
     bool downloadOriginAllowed(const QString& itemId, const QUrl& url) const;
     void cancelDownloadNegotiation(const QString& itemId, const QString& scope);
     bool ready() const override;
@@ -406,6 +406,7 @@ signals:
     void homeProvidersChanged();
     // An account answered again or stopped answering: which copies can play
     // may have changed.
+    void downloadSupportReady(const QString& itemId);
     void sourceRanksChanged();
     // Every account a saved Home may still name.
     void homeOwnersChanged(const QSet<QString>& owners);
@@ -432,6 +433,8 @@ private:
             QByteArray headers;
             QString revision;
         };
+        // An original can be refused even by a source that offers video downloads.
+        QHash<QString, std::optional<bool>> downloadSupport;
         QHash<QString, RemotePreview> remotePreviews; // by raw target ID
         QHash<QString, RemotePreview> playbackPreviews; // by scoped resource token
     };
