@@ -3052,7 +3052,7 @@ void ProviderRegistry::handleInterrupted(const QString& moduleId)
         }
     }
     transitionAll();
-    reportProblem(QStringLiteral("%1 stopped responding and was turned off").arg(module.manifest.name), true);
+    reportProblem(tr("%1 stopped responding and was turned off.").arg(module.manifest.name), true);
     emit modulesChanged();
     emit accountsChanged();
 }

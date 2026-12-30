@@ -694,7 +694,7 @@ KeyRouter {
                 toast.show(message, toast.actionDurationMs)
                 return
             }
-            toast.showAction(message, "What's new", function () {
+            toast.showAction(message, qsTr("What's new"), function () {
                 root.pushRoute("providerDetails", {
                                    "moduleId": detailsId
                                })
