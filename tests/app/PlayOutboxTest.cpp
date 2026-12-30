@@ -3224,6 +3224,35 @@ void pauseWhileAway(ResumeCheck check, bool jump, bool newerElsewhere = true)
             "the jump still wins over an older play elsewhere");
 }
 
+void clearedEarlyPause(bool restarted, bool stop)
+{
+    QTemporaryDir directory;
+    Server server;
+    server.runtime = 7200 * kSecond;
+    Run run(directory, server);
+    run.waitForStartup();
+    auto *reporter = run.player->reporter();
+    const auto film = openFilm(run, server);
+    reporter->start(film, 1, 100, false);
+    constexpr auto position = 600 * kSecond;
+    reporter->reportProgress(position, true, 1, 100, false, "pause");
+    waitUntil([&] { return server.items["film"].position == position && !run.hub->inFlightRequests(); },
+        "the early pause arrives");
+    reporter->reportProgress(position, true, 1, 100, false);
+    waitUntil([&] { return server.dates["progress:film"].size() == 2 && !run.hub->inFlightRequests(); },
+        "the source has confirmed the pause");
+    server.items["film"] = { 0, false, restarted ? now() + 2000 : 0 };
+    if (stop)
+        reporter->stop(position, false);
+    else
+        reporter->reportProgress(position, true, 1, 100, false);
+    waitUntil(
+        [&] { return !run.hub->inFlightRequests() && (!server.releases.empty() || server.items["film"].position); },
+        "the report after the other play settles");
+    require(server.releases == QList<qint64> { 0 } && !server.items["film"].position,
+        "a restart or clear elsewhere supersedes a confirmed early pause");
+}
+
 void quitWhilePaused()
 {
     QTemporaryDir directory;
@@ -3249,6 +3278,10 @@ void playOutboxShutdown(QGuiApplication& application)
         pauseWhileAway(check, true);
     }
     pauseWhileAway(ResumeCheck::Stop, true, false);
+    for (bool stop : { false, true }) {
+        clearedEarlyPause(true, stop);
+        clearedEarlyPause(false, stop);
+    }
     jumpWhilePaused(true);
     jumpWhilePaused(false);
     pausedNearStart(false);

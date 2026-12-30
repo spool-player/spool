@@ -288,8 +288,11 @@ QCoro::Task<PlaybackPlace> PlaybackReporter::checkPlace(ReportPtr report, bool n
         place = co_await read->future();
         // A pause can have arrived since the place we read before it.
         if (report->toldTicks && place->held.resumeTicks && !place->held.played.value_or(false)
-            && isSamePosition(*place->held.resumeTicks, *report->toldTicks))
+            && isSamePosition(*place->held.resumeTicks, *report->toldTicks)) {
             place->current = true;
+            if (*place->held.resumeTicks)
+                setKnown(report, place->held);
+        }
         if (place->current && pausedAtMs == report->pausedAtMs)
             report->checked.start();
         else
