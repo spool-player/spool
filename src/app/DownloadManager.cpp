@@ -2539,6 +2539,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         // before yielding to the rename check so it sees the collision.
         job->path = filename;
         job->temporary = document.toString(QUrl::FullyEncoded);
+        index(*job);
         auto capability = Async::background([document] { return AndroidDownloadStorage::canRename(document); });
         const bool canRename = co_await Async::deferred(std::move(capability));
         if (!guard || job->stopped || job->generation != generation) {
@@ -2553,8 +2554,8 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     } else {
         job->path = QDir(folder).filePath(filename);
         job->temporary = QDir(folder).filePath(partialName);
+        index(*job);
     }
-    index(*job);
     const bool othersWaited = m_refusedBatches.remove(job->batch);
     transfer(job, std::move(plan));
     if (guard && othersWaited)

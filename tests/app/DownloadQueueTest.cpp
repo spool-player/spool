@@ -142,9 +142,10 @@ struct Source {
 
     std::unique_ptr<DownloadManager> manager(const QString& name, DownloadManager::VolumeLookup volume = nullptr)
     {
+        // Mobile only accepts app storage or a picked folder. Give each list its own app storage.
+        qputenv("SPOOL_DATA_HOME", root.filePath(name).toUtf8());
         auto downloads = std::make_unique<DownloadManager>(
             hub.get(), root.filePath(name), &trust, nullptr, DownloadManager::localStorage(), nullptr, volume);
-        downloads->setDestination(QUrl::fromLocalFile(root.filePath(name + "-files")));
         QObject::connect(downloads.get(), &DownloadManager::toastRequested, &server,
             [this](const QString& message, bool) { toasts.append(message); });
         QObject::connect(downloads.get(), &DownloadManager::announced, &server,
@@ -472,7 +473,7 @@ int answersTest(int argc, char **argv)
         at.waitForState(*downloads, "gone", "paused");
         require(at.field(*downloads, "gone", "error") == sentence
                 && at.field(*downloads, "gone", "received").toLongLong() == 64
-                && partsIn(at.root.filePath("gone-files")) == 1,
+                && partsIn(downloads->destination()) == 1,
             "a closed question pauses the download with all it has");
         downloads->resume(at.row(*downloads, "gone"));
         at.question(3)->complete({ { "variantId", "a" } });
@@ -516,7 +517,7 @@ int answersTest(int argc, char **argv)
         at.question(2)->complete({ { "variantId", "a" } });
         waitUntil([&] { return at.field(*downloads, "crash", "waiting") == "server"; }, "the server goes away");
         require(savedRow(ledger).value("answer").toObject() == QJsonObject { { "variantId", "a" } }
-                && partsIn(ledger + "-files") == 1,
+                && partsIn(downloads->destination()) == 1,
             "the new choice is saved beside the old part");
         downloads.reset();
         *away = false;
@@ -935,7 +936,7 @@ int lengthTest(int argc, char **argv)
         const QString error = at.field(*downloads, name, "error").toString();
         require(error.startsWith("Incomplete: the server sent only 2") && error.endsWith(" of 60 minutes. Try again."),
             qPrintable(error));
-        require(downloads->libraryFiles().isEmpty() && partsIn(at.root.filePath("length-files")) == 0,
+        require(downloads->libraryFiles().isEmpty() && partsIn(downloads->destination()) == 0,
             "half a film is not offered offline");
         at.files[name].body = body;
         downloads->retry(at.row(*downloads, name));
@@ -988,7 +989,7 @@ int lengthTest(int argc, char **argv)
     // try ends at the same place, so that is how long it is, also after a restart.
     serve("library-is-wrong", hour, 90);
     ends("library-is-wrong", "failed");
-    require(partsIn(at.root.filePath("length-files")) == 1, "a whole file is not thrown away for that");
+    require(partsIn(downloads->destination()) == 1, "a whole file is not thrown away for that");
     downloads.reset();
     downloads = at.manager("length");
     downloads->retry(at.row(*downloads, "library-is-wrong"));
@@ -1130,8 +1131,9 @@ int spaceTest(int argc, char **argv)
         require(at.toasts.filter("Not enough space") == QStringList { "Not enough space for Title big. It is paused." },
             "a full drive is said once");
         // Another folder on another drive is not full.
-        downloads->setDestination(QUrl::fromLocalFile(at.root.filePath("roomy")));
-        waitUntil([&] { return !downloads->checkingDestination(); }, "the other drive is chosen");
+        qputenv("SPOOL_DATA_HOME", at.root.filePath("roomy").toUtf8());
+        downloads->resetDestination();
+        require(downloads->destination().contains("roomy"), "the other drive is chosen");
         sized("elsewhere", 10);
         at.start(*downloads, "elsewhere");
         at.waitForState(*downloads, "elsewhere", "complete");

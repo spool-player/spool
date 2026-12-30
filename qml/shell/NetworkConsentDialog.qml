@@ -4,6 +4,7 @@ import "../primitives"
 ConfirmationDialog {
     id: root
     required property var request
+    Component.onCompleted: Qt.inputMethod.hide()
     title: {
         const kind = root.request.kind
         if (kind === "signIn")
