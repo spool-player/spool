@@ -45,6 +45,8 @@ public:
     bool setQueue(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
     quint64 stop(qint64 positionTicks, bool failed, double playbackRate = 1.0, bool watched = false,
         const QString& transition = {});
+    // The source is about to go: a stop that waits for it is sent as it is.
+    void hurryStops(const std::function<bool(const QString&)>& leaves);
     // The system may end the app from here on without another word. A place the
     // source has yet to take is handed on through reached() until it has it.
     void keepPlace();
@@ -120,7 +122,12 @@ private:
         bool progressInFlight = false;
         // Another play took the place while paused. The local player stays open.
         bool gaveWay = false;
+        // The pause whose place another play took.
+        qint64 takenAtMs = 0;
         bool stopPending = false;
+        bool stopReading = false;
+        // Sent again while the first try still waits for its read.
+        bool stopTwice = false;
         bool stopFailed = false;
         bool watched = false;
         bool stopFinished = false;

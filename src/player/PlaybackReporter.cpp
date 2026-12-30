@@ -215,6 +215,20 @@ void PlaybackReporter::sendStopIfReady(const ReportPtr& report)
     sendStop(report, 1);
 }
 
+void PlaybackReporter::hurryStops(const std::function<bool(const QString&)>& leaves)
+{
+    for (const ReportPtr& report : m_stopTails.values()) {
+        if (!leaves(report->session.itemId) || (!report->stopPending && !report->stopReading))
+            continue;
+        // The close already on its way names the place of the other play.
+        if (report->pausedAtMs && report->takenAtMs == report->pausedAtMs)
+            report->gaveWay = true;
+        report->stopPending = false;
+        report->stopTwice = std::exchange(report->stopReading, false);
+        sendStop(report, 1);
+    }
+}
+
 bool PlaybackReporter::contextCurrent(const ReportPtr& report) const
 {
     return m_api && report->context && m_api->reportingContext(report->session.itemId) == report->context.data();
@@ -228,6 +242,7 @@ void PlaybackReporter::setKnown(const ReportPtr& report, const PastPlay::Known& 
 
 QCoro::Task<void> PlaybackReporter::giveWay(ReportPtr report, PlaybackPlace place, qint64 pausedAtMs)
 {
+    report->takenAtMs = pausedAtMs;
     // What moves here from now on starts from the other play.
     setKnown(report, place.held);
     // A silent session can time out and save its last heartbeat. End it
@@ -251,9 +266,11 @@ QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr re
     if ((attempt > 1 || report->pausedAtMs) && m_checkPlace && report->kept && !report->session.live
         && hasPlace(report->session, report->stopPositionTicks)) {
         const QPointer<PlaybackReporter> guard(this);
+        report->stopReading = true;
         const auto place = co_await m_checkPlace(pastPlay(*report), false);
         if (!guard || !contextCurrent(report))
             throw std::runtime_error("source_changed");
+        report->stopReading = false;
         if (!place.current) {
             co_await giveWay(report, place, report->pausedAtMs);
             co_return std::nullopt;
@@ -297,6 +314,10 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
             finishStop(report);
         },
         [this, report, attempt](const std::exception_ptr& error) {
+            // The other one settles it.
+            if (std::exchange(report->stopTwice, false))
+                return;
+            report->stopReading = false;
             if (!contextCurrent(report)) {
                 loseStop(report);
                 return;

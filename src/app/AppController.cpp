@@ -1166,6 +1166,7 @@ void AppController::followAccount(const AccountTransition& change)
             cancelSleepTimer();
             m_player->stopWithReason(QStringLiteral("account-identity-changed"));
         }
+        m_player->reporter()->hurryStops(owned);
         if (ownsPending) {
             m_activePlaybackItem = {};
             // Nothing is left to retry once its account is gone.

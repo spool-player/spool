@@ -2686,6 +2686,39 @@ void lastReportOfAnAccount(Leaves how, bool paused)
     require(how != Leaves::Removed || run.waiting().isEmpty(), "a removed account leaves nothing behind");
 }
 
+// Its stop would wait for something that no longer gets an answer.
+void lastReportBehind(const QString& what, bool stopped)
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    if (what == "start") {
+        run.waitForSavedSignIn();
+        server.holds = what;
+        run.watch(run.id("film"), 10);
+    } else {
+        startFilm(run, server);
+        if (stopped)
+            pauseFilm(run, server);
+        server.holds = what;
+        if (stopped)
+            run.player->stop();
+        else if (what == "item")
+            run.player->setPaused(true);
+        else
+            run.player->seek(20);
+    }
+    waitUntil([&] { return server.held.size() == 1; }, "the server is asked");
+    leave(run, server, Leaves::Off);
+    if (what != "item") {
+        SpoolTests::waitForEvent([] { return false; }, 200);
+        require(server.writes.isEmpty(), "the stop follows the report before it");
+        server.release();
+    }
+    waitUntil([&] { return server.writes == QStringList { "stop:film" }; }, "the stop arrives");
+    require(what != "item" || server.held.size() == 1, "without another question");
+}
+
 void lastReportUnanswered(bool quit)
 {
     QTemporaryDir directory;
@@ -2706,12 +2739,19 @@ void lastReportUnanswered(bool quit)
 }
 
 // The same viewer is back before the server took the last report.
-void backBeforeTheLastReport()
+void backBeforeTheLastReport(bool reading)
 {
     QTemporaryDir directory;
     Server server;
     Run run(directory, server);
     startFilm(run, server);
+    if (reading) {
+        pauseFilm(run, server);
+        server.holds = "item";
+        run.player->stop();
+        waitUntil([&] { return server.held.size() == 1; }, "the stop looks at the server first");
+        server.held.clear();
+    }
     server.holds = "stop";
     leave(run, server, Leaves::Off);
     waitUntil([&] { return server.held.size() == 1; }, "the stop is on its way");
@@ -2798,6 +2838,31 @@ void movedWhileGivingWay()
     }
 }
 
+// The account leaves while its session closes at the place of the other play.
+void leavingWhileGivingWay()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForSavedSignIn();
+    auto *reporter = run.player->reporter();
+    const auto film = openFilm(run, server);
+    reporter->start(film, 1, 100, false);
+    reporter->reportProgress(12 * kSecond, true, 1, 100, false, "pause");
+    waitUntil([&] { return server.items["film"].position == 12 * kSecond; }, "the pause arrives");
+    waitUntil([&] { return !run.hub->inFlightRequests(); }, "and is answered");
+    server.items["film"] = { 45 * kSecond };
+    server.holds = "release";
+    reporter->reportProgress(12 * kSecond, true, 1, 100, false);
+    waitUntil([&] { return server.held.size() == 1; }, "the session closes");
+    reporter->stop(12 * kSecond, false);
+    leave(run, server, Leaves::Off);
+    server.release();
+    waitUntil([&] { return !run.hub->inFlightRequests(); }, "the source is gone");
+    require(
+        server.releases == QList<qint64> { 45 * kSecond } && server.writes.isEmpty(), "the other play has the place");
+}
+
 // Its add-on is gone, but the source still keeps the place.
 void leftOutOfTheAnswer()
 {
@@ -2839,11 +2904,17 @@ void playOutboxShutdown(QGuiApplication& application)
         lastReportOfAnAccount(how, false);
         lastReportOfAnAccount(how, true);
     }
+    lastReportBehind("item", false);
+    lastReportBehind("item", true);
+    lastReportBehind("start", false);
+    lastReportBehind("progress", false);
     lastReportUnanswered(false);
     lastReportUnanswered(true);
-    backBeforeTheLastReport();
+    backBeforeTheLastReport(false);
     newerDuringTheStop();
     movedWhileGivingWay();
+    leavingWhileGivingWay();
+    backBeforeTheLastReport(true);
     leftOutOfTheAnswer();
     quitting(application);
     endedInBackground(application);
