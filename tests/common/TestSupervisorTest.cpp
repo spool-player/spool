@@ -240,6 +240,19 @@ SPOOL_TEST_MAIN("test-supervisor")
         }
 #endif
     }
+    const QString receiptPath = temporary.filePath(QStringLiteral("failure.json"));
+    QProcess failure;
+    failure.start(app.applicationFilePath(),
+        { QStringLiteral("--fixture-suite"), QStringLiteral("--child"), QStringLiteral("fixture-fail"),
+            QStringLiteral("--receipt"), receiptPath, QStringLiteral("--nonce"), QStringLiteral("test") });
+    require(failure.waitForFinished(10000) && failure.exitStatus() == QProcess::NormalExit
+            && failure.exitCode() == EXIT_FAILURE,
+        "failed requirement bypasses teardown and retains its exit code");
+    const auto receipt = journal(receiptPath);
+    require(receipt.value(QStringLiteral("status")) == QStringLiteral("failed")
+            && receipt.value(QStringLiteral("exitCode")).toInt() == EXIT_FAILURE
+            && receipt.value(QStringLiteral("nonce")) == QStringLiteral("test"),
+        "failed requirement writes the runner receipt before exiting");
     require(run(path) == 1, "normal failure and crash aggregate to failure");
     const auto first = journal(path);
     require(run(path, { QStringLiteral("--retry-failed") }) == 2, "retry without resume is rejected");
@@ -253,7 +266,7 @@ SPOOL_TEST_MAIN("test-supervisor")
     require(firstFailure.open(QIODevice::ReadOnly), "original failing selector retains its diagnostic output");
     const QByteArray firstFailureOutput = firstFailure.readAll();
     firstFailure.close();
-    require(firstFailureOutput.trimmed() == QByteArray("fixture-fail: deliberate failure"),
+    require(firstFailureOutput.trimmed() == QByteArray("spool-test-require: deliberate failure"),
         "original selector diagnostic identifies its deliberate failure");
     require(status(rows, QStringLiteral("fixture-crash")) == QStringLiteral("crashed"), "OS crash retained");
 #ifdef Q_OS_WIN
