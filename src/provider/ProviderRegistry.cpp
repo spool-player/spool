@@ -3105,6 +3105,9 @@ QVariantList ProviderRegistry::accounts() const
         const QString set = profileSet(account);
         const auto startup = m_startupChoices.value(set).toMap();
         list.append(QVariantMap { { QStringLiteral("id"), account.id }, { QStringLiteral("moduleId"), account.module },
+            { QStringLiteral("canChangeAddress"),
+                !address.isEmpty() && account.activationFamily.isEmpty() && !account.group.isEmpty()
+                    && account.configuration.value(QStringLiteral("serverId")).toString() == account.group },
             { QStringLiteral("address"), address }, { QStringLiteral("profileSet"), set },
             // One tile per person: an activation identity spans its servers.
             { QStringLiteral("profile"),
@@ -3350,6 +3353,7 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
             origins.cbegin(), origins.cend(), [](const QUrl& origin) { return grantedDomain(origin).isEmpty(); });
         setupContext = { { QStringLiteral("accountId"), accountId }, { QStringLiteral("purpose"), purpose },
             { QStringLiteral("serverId"), existingAccount->group },
+            { QStringLiteral("changeAddress"), sourcePhase(*existingAccount) == AccountPhase::Failed },
             { QStringLiteral("serverName"), existingAccount->detail },
             { QStringLiteral("serverOrigin"), server == origins.cend() ? QString() : server->toString() } };
         setupConfiguration = { { QStringLiteral("setupContext"), setupContext },

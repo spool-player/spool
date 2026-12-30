@@ -331,6 +331,11 @@ function moreActions(source) {
                          label: qsTr("Manage"),
                          value: "manage"
                      }]
+    if (source.state === "failed" && account && account.canChangeAddress)
+        actions.push({
+                         label: qsTr("Change address"),
+                         value: "reconnect"
+                     })
     if (running && account.hasSettings)
         actions.push({
                          label: qsTr("Account settings"),
@@ -364,6 +369,11 @@ function moreActions(source) {
 // One person's tile menu.
 function personActions(person) {
     const actions = []
+    if (person.state === "failed" && person.accounts[0].canChangeAddress)
+        actions.push({
+                         label: qsTr("Change address"),
+                         value: "reconnect"
+                     })
     if (person.state === "signIn")
         actions.push({
                          label: qsTr("Sign in again"),

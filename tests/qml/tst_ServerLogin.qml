@@ -281,6 +281,20 @@ TestCase {
         compare(provider.probes.length, 1)
     }
 
+    function test_reconnectChecksIdentityBeforeSignIn() {
+        provider.arguments = {
+            setupContext: {
+                purpose: "reconnect",
+                serverId: "original"
+            }
+        }
+        const view = startProbe(["https://fixture.invalid"])
+        tryCompare(view, "busy", false)
+        compare(view.step, "server")
+        verify(view.error.includes("different server"))
+        compare(provider.starts, 0)
+    }
+
     function test_homeAddresses() {
         for (const host of ["box", "box.lan", "box.local", "box.home", "box.internal", "192.168.1.7", "[fd00::1]"]) {
             const view = startProbe(["http://" + host])

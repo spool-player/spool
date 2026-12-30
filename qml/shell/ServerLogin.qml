@@ -354,6 +354,13 @@ FocusScope {
                                  return
                              }
                              tlsCandidate = ""
+                             const context = provider.arguments && provider.arguments.setupContext
+                             if (context && context.purpose === "reconnect" && context.serverId !== result.id) {
+                                 busy = false
+                                 error = qsTr(
+                                             "This address belongs to a different server. Enter the original server’s address.")
+                                 return
+                             }
                              server = result
                              busy = false
                              step = "account"
@@ -571,7 +578,10 @@ FocusScope {
             provider.request(setupContextOperation).then(result => {
                 if (!closed && result.server) {
                     address.text = String(result.server)
-                    connect(String(result.server))
+                    if (context.purpose === "reconnect" && context.changeAddress)
+                        address.focusRow()
+                    else
+                        connect(String(result.server))
                 }
             }, fail)
         } else {

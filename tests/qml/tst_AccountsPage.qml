@@ -514,6 +514,25 @@ TestCase {
         compare(focusedKey(), "card:set-a3")
     }
 
+    function test_changeFailedServerAddress() {
+        fixture.threeSources()
+        const rows = fixture.providers.accounts.slice()
+        rows[0] = Object.assign({}, rows[0], {
+                                    running: false,
+                                    connectionState: "failed",
+                                    canChangeAddress: true
+                                })
+        fixture.providers.accounts = rows
+        open()
+        mouseClick(control("moreButton:set-a1"))
+        tryVerify(menuOpen)
+        compare(menu().options[1], "Change address")
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => fixture.called("beginSetup").length > 0)
+        compare(fixture.called("beginSetup"), [["example.server", "a1", "reconnect"]])
+    }
+
     function test_moreMenuContentAndOrder() {
         twoPeople()
         open()
