@@ -943,6 +943,20 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
     co_return PlaybackPlace { { item.played, item.resumeTicks, item.datePlayed }, false };
 }
 
+QCoro::Task<PlaybackPlace> PlayOutbox::lookElsewhere(PastPlay play, QString origin)
+{
+    if (origin.isEmpty())
+        co_return co_await checkPlace(std::move(play), false);
+    play.itemId = origin;
+    const auto entry = entryOf(origin);
+    play.known = entry != m_entries.end() ? entry->play.known : m_before.value(origin);
+    const bool comparable = play.known.resumeTicks.has_value();
+    auto place = co_await checkPlace(std::move(play), false);
+    // Without a date or a place from before, nothing says which is newer.
+    place.current |= !comparable && place.held.datePlayed.isEmpty();
+    co_return place;
+}
+
 bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item, qint64 offset) const
 {
     const auto& play = entry.play;

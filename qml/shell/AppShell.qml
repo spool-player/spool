@@ -267,9 +267,9 @@ KeyRouter {
     readonly property bool layerInputOwned: startupFailurePending || choosingViewer || startupSplash.visible
                                             || updateDialog.open || tlsTrustPending || networkConsentPending
                                             || browserPrompt.active || remoteGroupConfirmationPending
-                                            || providerOverlay !== null || playProblemPending || Downloads.opened
-                                            || itemMenuOpen || mediaInfoVisible || pageInputOwned || (
-                                                videoSurface.active && videoSurface.modalInputActive) || openMenu.opened
+                                            || providerOverlay !== null || playProblemPending || placeQuestion.active
+                                            || Downloads.opened || itemMenuOpen || mediaInfoVisible || pageInputOwned
+                                            || (videoSurface.active && videoSurface.modalInputActive) || openMenu.opened
     // Something opened from another app plays over a form; a drop waits for it.
     readonly property bool formInputOwned: shortcutsHelpOpen || (!(fileDropDialog && fileDropDialog.openingFromOutside)
                                                                  && (textInputActive || setupRoute))
@@ -335,20 +335,22 @@ KeyRouter {
                                                                                                   ? openMenu :
                                                                                                     playProblemPending
                                                                                                     ? playProblemLoader.item :
-                                                                                                      remoteGroupConfirmationPending
-                                                                                                      ? remoteGroupConfirmationLoader.item :
-                                                                                                        providerOverlay
-                                                                                                        ? providerOverlayLoader.item :
-                                                                                                          Downloads.opened
-                                                                                                          ? downloadsDialogLoader.item :
-                                                                                                            itemMenuOpen
-                                                                                                            ? itemContextMenuLoader.item :
-                                                                                                              mediaInfoVisible
-                                                                                                              ? mediaInfoOverlayLoader.item :
-                                                                                                                playbackTarget
-                                                                                                                || providerReviewLoader.item
-                                                                                                                || conflictPrompt.item
-                                                                                                                || navigationTarget
+                                                                                                      placeQuestion.item
+                                                                                                      ? placeQuestion.item :
+                                                                                                        remoteGroupConfirmationPending
+                                                                                                        ? remoteGroupConfirmationLoader.item :
+                                                                                                          providerOverlay
+                                                                                                          ? providerOverlayLoader.item :
+                                                                                                            Downloads.opened
+                                                                                                            ? downloadsDialogLoader.item :
+                                                                                                              itemMenuOpen
+                                                                                                              ? itemContextMenuLoader.item :
+                                                                                                                mediaInfoVisible
+                                                                                                                ? mediaInfoOverlayLoader.item :
+                                                                                                                  playbackTarget
+                                                                                                                  || providerReviewLoader.item
+                                                                                                                  || conflictPrompt.item
+                                                                                                                  || navigationTarget
     // Back can start on the page or the busy panel and repeat over the
     // first picture. Only that burst belongs to the cancelled start.
     readonly property Timer startBack: Timer {
@@ -1260,9 +1262,8 @@ KeyRouter {
     function openPlaybackSetting(key) {
         if (conflictPrompt.active || textInputActive || updateDialog.open || tlsTrustPending || networkConsentPending
                 || providerInstallDialog.visible || remoteGroupConfirmationPending || providerOverlay
-                || playProblemPending || Downloads.opened || itemMenuOpen || mediaInfoVisible || (fileDropDialog
-                                                                                                  && fileDropDialog.opened)
-                || pageInputOwned)
+                || playProblemPending || placeQuestion.active || Downloads.opened || itemMenuOpen || mediaInfoVisible
+                || (fileDropDialog && fileDropDialog.opened) || pageInputOwned)
             return false
         return videoSurface.openPlaybackSetting(key)
     }
@@ -1308,6 +1309,8 @@ KeyRouter {
             App.dismissPlayProblem()
             return true
         }
+        if (placeQuestion.item)
+            return placeQuestion.item.back()
         if (remoteGroupConfirmationPending) {
             RemoteTargets.confirmLeaveGroup(false)
             return true
@@ -1559,7 +1562,7 @@ KeyRouter {
             return true
         }
         if (repeat || consentDialog || shortcutsHelpOpen || conflictPrompt.active || playProblemPending
-                || busyOverlayLoader.item?.cancellable)
+                || placeQuestion.active || busyOverlayLoader.item?.cancellable)
             return false
         const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)
         if (phase === "press") {
@@ -2016,6 +2019,20 @@ KeyRouter {
                         App.keepPlayForSignIn()
                     root.runPlayIssue(action, accountId)
                 }
+            }
+            onActiveChanged: if (!active && !root.overlayInputOwned)
+                                 Qt.callLater(root.focusContent)
+        }
+
+        PlaceQuestionPrompt {
+            id: placeQuestion
+            z: 61
+            player: root.player
+            onClosePlayer: {
+                if (root.playerExpanded)
+                    root.preparePlaybackBackNavigation(PlayQueue.currentIndex >= 0 ? PlayQueue.get(
+                                                                                         PlayQueue.currentIndex) : ({}))
+                root.player.stopWithReason("finished-elsewhere", true)
             }
             onActiveChanged: if (!active && !root.overlayInputOwned)
                                  Qt.callLater(root.focusContent)
