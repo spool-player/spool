@@ -1221,17 +1221,16 @@ QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values
     ++m_pendingLocalCommits;
     if (m_loadFailed)
         return {};
-    // A network outage leaves the viewer selected. A profile switch does not.
-    const auto& accounts = m_registry->accountList();
-    const auto viewer = std::ranges::find(accounts, m_accountId, &ProviderAccount::id);
-    if (viewer == accounts.end())
-        return {};
+    // Both lists include saved accounts whose source did not load. Until
+    // restore finds a switched-off row, edits belong to the selected viewer.
+    const bool switchedOff = !m_accountId.isEmpty() && !m_registry->expectedAccountIds().contains(m_accountId)
+        && m_registry->keptAccountIds().contains(m_accountId);
     for (auto it = values.cbegin(); it != values.cend(); ++it) {
         const auto *spec = findSettingSpec(it.key());
         if (!spec || spec->syncPolicy == SettingSyncPolicy::Never)
             continue;
         auto row = m_keys.value(it.key()).toMap();
-        if (!viewer->enabled) {
+        if (switchedOff) {
             // Bootstrap and the audio library also read the device value directly.
             // Keep the owner's copy across edits and restarts until they return.
             if (!row.contains(QStringLiteral("ownerValue")))
@@ -1249,6 +1248,8 @@ QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values
             m_libraryConfirmed = false;
             continue;
         }
+        if (m_accountId.isEmpty())
+            continue;
         const bool enabled = keyEnabled(it.key(), it.value());
         // A device-only font is an automatic policy change. Returning to a
         // portable font still takes the remote baseline unless explicitly excluded.

@@ -117,11 +117,14 @@ struct Replica {
         require(
             database.initialize(QDir(replicaDirectory).filePath("cache.sqlite"), std::move(copy)), "replica database");
         settings = std::make_unique<SettingsController>(&database, player, nullptr);
-        sync = std::make_unique<SettingsSyncController>(
-            settings.get(), &database, server.registry.get(), nullptr, deviceId);
+        attach(server.registry.get(), deviceId);
+        QCoro::waitFor(settings->loadLocalAsync());
+    }
+    void attach(ProviderRegistry *registry, const QByteArray& deviceId = {})
+    {
+        sync = std::make_unique<SettingsSyncController>(settings.get(), &database, registry, nullptr, deviceId);
         settings->attachSync(sync.get());
         QObject::connect(sync.get(), &SettingsSyncController::cycleFinished, [&] { ++cycles; });
-        QCoro::waitFor(settings->loadLocalAsync());
     }
     void load()
     {
@@ -302,18 +305,62 @@ void provisionalAndReadbackRaces()
         "document readback cannot erase a newer generation");
 }
 
+void editsWhileSourceUnloaded()
+{
+    Server server;
+    const auto account = server.add("waiting");
+    waitUntil([&] { return server.registry->accountSaved(account); }, "the account is saved");
+    ProviderRegistry waiting(&server.database);
+    Replica local(server, "local");
+    local.start();
+    Replica peer(server, "peer");
+    peer.start();
+
+    local.attach(&waiting);
+    local.load();
+    local.edit("theme/reducedMotion", true);
+    QCoro::waitFor(waiting.restore());
+    require(waiting.phase(account) == AccountPhase::Waiting && local.sync->status() == "unloaded",
+        "the selected account is kept without its source");
+    local.edit("theme/accent", "1");
+    local.edit("theme/technicalMetadata", "Hidden");
+    peer.edit("theme/accent", "2");
+    peer.cycle();
+
+    local.attach(server.registry.get());
+    local.load();
+    local.cycle();
+    const auto stats = server.stats(account);
+    require(
+        remoteValue(stats, "theme/technicalMetadata") == "Hidden" && remoteValue(stats, "theme/reducedMotion").toBool(),
+        "unopposed edits before and after registry restore reach the account when its source returns");
+    require(local.sync->settingConflicts().contains("theme/accent") && local.settings->value("theme/accent") == "1"
+            && remoteValue(stats, "theme/accent") == "2",
+        "an edit while the source is unloaded competes with the peer's edit");
+}
+
 void inactiveViewerEdits()
 {
     Server server;
+    ProviderRegistry waiting(&server.database);
     const auto account = server.add("primary", {}, true, "same");
     Replica first(server, "first");
     first.start();
     first.sync->setForeground(false);
     first.edit("theme/accent", "1");
-    server.add("other", {}, true, "same");
+    const auto other = server.add("other", {}, true, "same");
     first.edit("theme/accent", "0");
     first.edit("theme/accent", "2");
+    waitUntil([&] { return server.registry->accountSaved(other); }, "the viewer switch is saved");
+    QCoro::waitFor(waiting.restore());
+    first.attach(&waiting);
+    first.load();
+    require(waiting.phase(account) == AccountPhase::Waiting && !waiting.expectedAccountIds().contains(account),
+        "the unloaded sync viewer is still switched off");
     first.edit("theme/reducedMotion", true);
+    first.attach(server.registry.get());
+    first.sync->setForeground(false);
+    first.load();
     server.registry->useAccount(account);
     waitUntil([&] { return server.registry->sourceRunning(account); }, "sync viewer returns");
     first.sync->setForeground(true);
@@ -2085,6 +2132,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     outputStaysLocal();
     bootstrapAndChannels();
     provisionalAndReadbackRaces();
+    editsWhileSourceUnloaded();
     inactiveViewerEdits();
     competingEdits();
     staleReadBeforeWrite();
