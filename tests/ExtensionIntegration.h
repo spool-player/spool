@@ -62,17 +62,6 @@ public:
     {
         insert("visible", false);
     }
-    // What the viewer says about the place, as PlayerController takes it.
-    Q_INVOKABLE void answerPlaceQuestion(bool goThere)
-    {
-        insert("placeAnswer", goThere ? "there" : "here");
-        insert("placeQuestion", QVariantMap {});
-    }
-    Q_INVOKABLE void dismissPlaceQuestion()
-    {
-        insert("placeAnswer", "later");
-        insert("placeQuestion", QVariantMap {});
-    }
     // A folder of the list on screen, which takes that list's place.
     Q_INVOKABLE void playFromModel(QObject *, int)
     {
@@ -291,8 +280,6 @@ public:
         placeholders->insert("changingChannel", false);
         placeholders->insert("playbackStarting", false);
         placeholders->insert("playProblem", QVariantMap {});
-        placeholders->insert("placeQuestion", QVariantMap {});
-        placeholders->insert("placeAnswer", QString());
         placeholders->insert("pagesLeft", 0);
         placeholders->insert("menuItem", QVariantMap {});
         placeholders->insert("startingPlayItemId", QString());

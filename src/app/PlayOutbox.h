@@ -58,15 +58,7 @@ public:
     void keepMark(const QString& itemId, Mark mark, bool value, qint64 at);
     void clearMark(const QString& itemId, Mark mark);
     // A live retry must give way to the same changes as a saved stop.
-    QCoro::Task<PlaybackPlace> checkPlace(PastPlay play, bool newPause, bool once = false);
-    // The same for a title about to go on. A downloaded copy is looked up at
-    // its `origin`, which has not been told of this play yet. A server is asked
-    // once, and one known to be out of reach not at all for a copy that plays
-    // without it.
-    QCoro::Task<PlaybackPlace> lookElsewhere(PastPlay play, QString origin);
-    // The viewer has seen this place of a downloaded copy's `origin` and goes
-    // on. What is watched from here on follows it.
-    void follow(const QString& origin, const PastPlay::Known& held);
+    QCoro::Task<PlaybackPlace> checkPlace(PastPlay play, bool newPause);
     QCoro::Task<void> rememberStop(QString itemId, qint64 ticks);
     // Tells every source that can be asked now.
     void send();
@@ -120,7 +112,6 @@ private:
     UserItemStateController *m_itemState;
     // Before the download that plays, by item.
     QHash<QString, PastPlay::Known> m_before;
-    qint64 m_retryOpeningReadAt = 0;
     // Oldest first within an account, refused lookups moved to the back.
     std::vector<Entry> m_entries;
     // The same as this window last read or saved them. Another window's plays

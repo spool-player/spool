@@ -3379,16 +3379,9 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                 "saved movie did not report its advanced position after pause");
             // As a download opens, Spool asks its server once what it holds of the
             // title: without that, a play told later could undo a mark made on
-            // another device. Play after a pause asks once more, whether the
-            // title was watched on elsewhere meanwhile, and this film was
-            // resumed once. The pauses ask nothing, and nothing is tried again.
-            // The play itself needs no answer.
+            // another device. The play itself needs no answer.
             const int offlineRequests = fixture.authenticatedRequests - authenticatedBeforeOffline;
-            const bool onlyItsState = std::ranges::all_of(fixture.offlineRequests, [](const QString& request) {
-                return request.contains(QLatin1String("/Items?"))
-                    && request.contains(QLatin1String("&Ids=journey-movie&"));
-            });
-            if (offlineRequests < 1 || offlineRequests > 2 || !onlyItsState) {
+            if (offlineRequests != 1 || !fixture.offlineRequests.value(0).contains(QLatin1String("/Items?"))) {
                 throw std::runtime_error(
                     QStringLiteral("saved-media playback asked its unavailable provider for more than the item's state "
                                    "(total=%1, eventReconnect=%2, progress=%3, preferences=%4): %5")

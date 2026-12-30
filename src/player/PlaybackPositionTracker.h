@@ -28,11 +28,6 @@ public:
     void clear();
     // The viewer deliberately left at a settled landing, or the item ended.
     void accept();
-    // The viewer got this far on another device and goes on from there.
-    void confirm(double seconds)
-    {
-        m_confirmedSeconds = m_positionSeconds = clamp(seconds);
-    }
 
     double position() const;
     // The resume seed, last played position or a place chosen while paused.

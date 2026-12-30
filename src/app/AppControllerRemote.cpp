@@ -159,7 +159,7 @@ void AppController::groupOrLocalTogglePause()
     if (inGroup())
         m_group->requestTogglePause();
     else
-        m_player->togglePause(false);
+        m_player->togglePause();
 }
 
 QString AppController::queueEntryId(int index) const
@@ -209,7 +209,7 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
         playRemoteItems(accountId, command);
     } else if (name == QStringLiteral("pause") || name == QStringLiteral("unpause")) {
         const bool wantPaused = name == QStringLiteral("pause");
-        inGroup() ? m_group->requestPause(wantPaused) : m_player->setPaused(wantPaused, false);
+        inGroup() ? m_group->requestPause(wantPaused) : m_player->setPaused(wantPaused);
     } else if (name == QStringLiteral("playPause")) {
         groupOrLocalTogglePause();
     } else if (name == QStringLiteral("stop")) {

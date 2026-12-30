@@ -84,8 +84,6 @@ namespace {
     // ends a paused transcode after 60 s without word and the session after
     // five minutes.
     constexpr int kPausedReportMs = 10000;
-    // How long a question waits when Play did not come from this screen.
-    constexpr int kUnattendedQuestionMs = 20'000;
     // A pause lands a little after it was asked for. Positions this close are
     // the same pause.
     constexpr double kSamePauseSeconds = 0.5;
@@ -807,10 +805,6 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         notifyPlaybackStateChanged();
     });
     connect(&m_progressTimer, &QTimer::timeout, this, [this]() {
-        // Something other than an answer has let the film play on. A single
-        // "not paused" can be older than the pause, so it does not say that.
-        if (!m_paused && !pauseRequested())
-            dismissPlaceQuestion();
         // The pending read will report the frozen clock and checkpoint it.
         if (m_sessionActive && !(m_paused && m_pauseReportPending))
             sendProgressReport(m_paused, QStringLiteral("tick"));
@@ -837,19 +831,6 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     });
     connect(&m_reporter, &PlaybackReporter::stopAccepted, this, &PlayerController::playbackStopAccepted,
         Qt::QueuedConnection);
-    connect(&m_reporter, &PlaybackReporter::watchedElsewhere, this, [this](qint64 ticks) {
-        // Whoever has paused again since is asked at the next Play.
-        if (!pauseRequested()) {
-            if (!m_groupPlaybackActive && !jumping())
-                return askAboutPlace(ticks);
-            m_reporter.jumps();
-        }
-        playOnAfterLook();
-    });
-    connect(&m_reporter, &PlaybackReporter::nothingElsewhere, this, &PlayerController::playOnAfterLook);
-    m_placeTimer.setSingleShot(true);
-    m_placeTimer.setInterval(kUnattendedQuestionMs);
-    connect(&m_placeTimer, &QTimer::timeout, this, [this] { answerPlaceQuestion(false); });
     connect(&m_reporter, &PlaybackReporter::sessionClosed, this, &PlayerController::noteConversionEnded);
     connect(&m_reporter, &PlaybackReporter::endedBySource, this, [this](const QVariantMap& issue) {
         const QPointer<PlayerController> guard(this);
@@ -2193,8 +2174,6 @@ void PlayerController::playSession(
 
     const bool continuing = restart && !session.itemId.isEmpty() && m_session.itemId == session.itemId;
     const bool landed = readLanding();
-    if (!continuing)
-        dismissPlaceQuestion();
     if (!continuing && sampledPositionSeconds())
         m_positionTracker.accept();
     m_progressTimer.stop();
@@ -2383,7 +2362,7 @@ void PlayerController::playSession(
     m_seekable = false;
     m_seekDispatchReady = false;
     m_buffering = false;
-    m_seeking = m_mpvSeeking = m_seekReportPending = false;
+    m_seeking = m_mpvSeeking = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_initialSubtitleAdds = 0;
@@ -3096,18 +3075,14 @@ void PlayerController::setGroupPlaybackActive(bool active)
     if (m_groupPlaybackActive == active)
         return;
     m_groupPlaybackActive = active;
-    dismissPlaceQuestion();
     updateMediaSegment();
 }
 
-void PlayerController::togglePause(bool attended)
+void PlayerController::togglePause()
 {
     qInfo() << "player: toggle pause requested";
-    if (placeAsked(attended))
-        return;
-    // The answer of a look has to know at once which of the two was meant.
-    if ((!m_mpvLifecycle.handle() || m_conversionEnded || m_reporter.looking()) && m_sessionActive) {
-        requestPause(!pauseRequested());
+    if ((!m_mpvLifecycle.handle() || m_conversionEnded) && m_sessionActive) {
+        setPaused(!pauseRequested());
         return;
     }
     m_pauseCommandSerial = (m_pauseCommandSerial + 1) & kMpvReplySerialMask;
@@ -3138,106 +3113,7 @@ bool PlayerController::takeInterruptionResume(bool permitted, bool foreground)
     return resume;
 }
 
-void PlayerController::setPaused(bool paused, bool attended)
-{
-    if (paused)
-        dismissPlaceQuestion();
-    else if (placeAsked(attended))
-        return;
-    requestPause(paused);
-}
-
-// Every Play after a pause comes through here. True while it waits for an answer.
-bool PlayerController::placeAsked(bool attended)
-{
-    if (!m_sessionActive || !pauseRequested() || m_groupPlaybackActive)
-        return false;
-    m_placeAttended = attended && QGuiApplication::applicationState() == Qt::ApplicationActive;
-    if (!m_placeQuestion.isEmpty()) {
-        if (!m_placeAttended && !m_placeTimer.isActive())
-            m_placeTimer.start();
-        return true;
-    }
-    // Who has just sought has said where to go on.
-    if (jumping() || m_replacingConversion || m_reporter.looking())
-        return false;
-    // A jump that landed just as the film paused is older than the pause.
-    if (std::exchange(m_seekReportPending, false))
-        m_positionTracker.accept();
-    // The question was put away. Play answers it.
-    if (m_reporter.holding())
-        sendProgressReport(true, QStringLiteral("seek"));
-    else if (const auto ticks = m_reporter.lookElsewhere(playbackPositionTicks(m_positionTracker.confirmedPosition())))
-        askAboutPlace(*ticks);
-    return !m_placeQuestion.isEmpty();
-}
-
-// A place that is chosen but not reached or not told yet.
-bool PlayerController::jumping() const
-{
-    return m_seeking || m_positionTracker.seekInFlight()
-        || (m_seekReportPending
-            && (!m_positionTracker.hasPlaybackPosition() || m_positionTracker.hasConfirmedPosition()));
-}
-
-// Every jump the viewer asks for comes through here first.
-void PlayerController::leavePlace()
-{
-    dismissPlaceQuestion();
-    m_reporter.jumps();
-}
-
-void PlayerController::playOnAfterLook()
-{
-    // Until it does play, a new pause still belongs to the old one.
-    const bool paused = m_paused || pauseRequested();
-    if (paused)
-        m_reporter.takeBack();
-    replaceEndedConversion();
-    if (m_progressTimer.isActive() && !m_conversionEnded)
-        sendProgressReport(paused, paused ? QStringLiteral("pause") : QStringLiteral("unpause"));
-}
-
-void PlayerController::askAboutPlace(qint64 ticks)
-{
-    m_placeQuestion = { { QStringLiteral("seconds"), static_cast<double>(ticks) / 10'000'000.0 },
-        { QStringLiteral("hereSeconds"), m_positionTracker.position() }, { QStringLiteral("finished"), ticks == 0 } };
-    if (!m_placeAttended)
-        m_placeTimer.start();
-    if (!pauseRequested())
-        requestPause(true);
-    emit placeQuestionChanged();
-}
-
-void PlayerController::dismissPlaceQuestion()
-{
-    m_placeTimer.stop();
-    if (m_placeQuestion.isEmpty())
-        return;
-    m_placeQuestion.clear();
-    emit placeQuestionChanged();
-}
-
-void PlayerController::answerPlaceQuestion(bool goThere)
-{
-    if (m_placeQuestion.isEmpty())
-        return;
-    const double there = m_placeQuestion.value(QStringLiteral("seconds")).toDouble();
-    dismissPlaceQuestion();
-    if (goThere) {
-        // The old stream stays still until the one with that place is here.
-        if (!m_timeline.containsPosition(there))
-            noteConversionEnded();
-        m_positionTracker.confirm(there);
-    }
-    // From now on the chosen place is the newest, whatever comes next.
-    sendProgressReport(true, QStringLiteral("seek"));
-    if (goThere)
-        seek(there);
-    requestPause(false);
-}
-
-void PlayerController::requestPause(bool paused)
+void PlayerController::setPaused(bool paused)
 {
     if (!m_sessionActive)
         return;
@@ -3251,8 +3127,10 @@ void PlayerController::requestPause(bool paused)
     if (m_conversionEnded) {
         // The old stream stays still. The new one takes this over.
         m_pauseCommandState = QStringLiteral("queued");
-        if (wasPaused)
-            replaceEndedConversion();
+        if (wasPaused && !paused && !m_replacingConversion) {
+            m_replacingConversion = true;
+            emit playbackSeekOutsideStream(m_session.itemId, resumeTicks());
+        }
         return;
     }
     if (m_mpvLifecycle.handle()) {
@@ -3273,15 +3151,6 @@ void PlayerController::requestPause(bool paused)
         m_paused = paused;
         notifyPlaybackStateChanged();
     }
-}
-
-void PlayerController::replaceEndedConversion()
-{
-    // The look decides which place the one new stream begins at.
-    if (!m_conversionEnded || m_replacingConversion || pauseRequested() || m_reporter.looking())
-        return;
-    m_replacingConversion = true;
-    emit playbackSeekOutsideStream(m_session.itemId, resumeTicks());
 }
 
 // None of the pieces still to come exist any more, and mpv would skip them all
@@ -3933,7 +3802,6 @@ void PlayerController::stepChapter(int delta)
     // Where a chapter step lands is mpv's to say, so the position stands until
     // it says so -- but it is still a seek, and the samples on the way to it
     // belong to where playback was, not to where it is going.
-    leavePlace();
     m_segmentSeekFrom = m_positionTracker.position();
     m_positionTracker.beginBlindSeek(m_session.live || pauseRequested());
     setSegmentPrompt({});
@@ -4959,9 +4827,6 @@ void PlayerController::sendProgressReport(bool paused, const QString& reason)
     // freeze that clock at the last played place and keep the session alive.
     if (!paused && (m_seekReportPending || m_positionTracker.seekInFlight()))
         return;
-    // Behind a question, or paused again at once, the film takes a moment to
-    // stop. That is not a newer play.
-    paused |= m_reporter.paused() && (pauseRequested() || !m_placeQuestion.isEmpty());
     const double position = m_positionTracker.confirmedPosition();
     m_pausedReportSeconds = paused ? std::optional(position) : std::nullopt;
     m_reporter.reportProgress(playbackPositionTicks(position), paused, effectivePlaybackSpeed(), m_volume.load(),
@@ -5033,7 +4898,6 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     const bool wasSessionActive = m_sessionActive;
     qInfo() << "player: stopProgressReporting sessionActive=" << m_sessionActive << "visible=" << m_visible
             << "failed=" << failed << "reachedEnd=" << reachedEnd;
-    dismissPlaceQuestion();
     m_progressTimer.stop();
     m_playerStatsTimer.stop();
     m_uiPositionTimer.stop();
@@ -5215,7 +5079,6 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
         m_segmentSeekFrom.reset();
         return false;
     }
-    leavePlace();
     if (m_conversionEnded || !m_timeline.containsPosition(clampedTarget)) {
         m_segmentTracker.noteSeek(seekFrom, clampedTarget);
         m_segmentSeekFrom.reset();
@@ -6447,8 +6310,8 @@ void PlayerController::updateMediaSegment()
     std::optional<MediaSegmentTracker::Action> action;
     if (m_sessionActive && m_fileLoaded && m_seekDispatchReady && !m_seeking && !m_segmentSeekFrom
         && m_positionTracker.hasPlaybackPosition()) {
-        action = m_segmentTracker.action(m_positionTracker.position(), m_positionTracker.duration(),
-            !m_paused && !m_groupPlaybackActive && !m_reporter.holding());
+        action = m_segmentTracker.action(
+            m_positionTracker.position(), m_positionTracker.duration(), !m_paused && !m_groupPlaybackActive);
     }
     if (action && action->mode == MediaSegmentTracker::Mode::AutoSkip) {
         m_segmentTracker.dismiss(m_positionTracker.position(), m_positionTracker.duration());

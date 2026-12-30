@@ -135,7 +135,6 @@ PlayOutbox::PlayOutbox(
 void PlayOutbox::begin(const QStringList& itemIds)
 {
     m_before.clear();
-    m_retryOpeningReadAt = m_now() + kRetryAfterFailureMs;
     if (itemIds.isEmpty() || m_sources->offline())
         return;
     Async::runScoped(
@@ -911,7 +910,7 @@ bool PlayOutbox::mayTell(const PastPlay& play, Mark mark) const
            });
 }
 
-QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause, bool once)
+QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
 {
     const QPointer<PlayOutbox> guard(this);
     const QString account = m_sources->ownerOf(play.itemId);
@@ -919,7 +918,7 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause, 
     const QPointer<Provider> source = m_sources->source(account);
     const auto offset = m_sources->serverClockOffset(account);
     const QStringList ids { play.itemId };
-    const auto held = co_await m_sources->glanceAtItems(ids, !once);
+    const auto held = co_await m_sources->glanceAtItems(ids, true);
     if (!guard)
         co_return PlaybackPlace {};
     // Some sources leave out a title they cannot look up, though they keep its place.
@@ -942,31 +941,6 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause, 
         co_return PlaybackPlace { stateOf(item), true };
     // Preserve even a small offset the player would round to the beginning.
     co_return PlaybackPlace { { item.played, item.resumeTicks, item.datePlayed }, false };
-}
-
-QCoro::Task<PlaybackPlace> PlayOutbox::lookElsewhere(PastPlay play, QString origin)
-{
-    if (origin.isEmpty())
-        co_return co_await checkPlace(std::move(play), false, true);
-    // A quick pause and Play must not repeat the opening read while it
-    // is still pending or its source has just failed to answer.
-    const bool unanswered = !m_before.contains(origin) && m_now() < m_retryOpeningReadAt;
-    if (unanswered || m_sources->offline() || !m_sources->accountReachable(m_sources->ownerOf(origin)))
-        throw std::runtime_error("source_unavailable");
-    play.itemId = origin;
-    const auto entry = entryOf(origin);
-    play.known = entry != m_entries.end() ? entry->play.known : m_before.value(origin);
-    const bool comparable = play.known.resumeTicks.has_value();
-    auto place = co_await checkPlace(std::move(play), false, true);
-    // Without a date or a place from before, nothing says which is newer.
-    place.current |= !comparable && place.held.datePlayed.isEmpty();
-    co_return place;
-}
-
-void PlayOutbox::follow(const QString& origin, const PastPlay::Known& held)
-{
-    // Its next report takes it from here.
-    m_before.insert(origin, held);
 }
 
 bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item, qint64 offset) const

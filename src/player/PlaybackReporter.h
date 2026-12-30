@@ -62,41 +62,6 @@ public:
         m_checkPlace = std::move(check);
         m_afterStop = std::move(afterStop);
     }
-    // What the source of the paused title holds now.
-    using LookElsewhere = std::function<QCoro::Task<PlaybackPlace>(PastPlay)>;
-    void setLookElsewhere(LookElsewhere look)
-    {
-        m_lookElsewhere = std::move(look);
-    }
-    // Play after a pause holds the reports back until it is known where the
-    // title goes on. reportProgress(), which every report passes, ends the hold:
-    // with the first one of the film playing on once the look is over (5 s at
-    // most), or of a jump, as which a choice is reported too. No other path has
-    // to remember it. An answer or a pause older than the hold counts for nothing.
-    // If the source gives no answer, the film that plays on here counts as the
-    // newest place.
-    //
-    // Returns where another device has left the title, or 0 if it was watched to
-    // the end, when the last check found that just now. Else one check runs beside
-    // the playback, and watchedElsewhere() or nothingElsewhere() follows.
-    std::optional<qint64> lookElsewhere(qint64 hereTicks);
-    bool holding() const
-    {
-        return m_held != nullptr;
-    }
-    bool looking() const
-    {
-        return m_held && m_looking;
-    }
-    // Nothing has been reported as playing since the last pause.
-    bool paused() const
-    {
-        return m_report && m_report->pausedAtMs;
-    }
-    // The viewer jumps, so the answer is no longer needed.
-    void jumps();
-    // Paused again before the answer: as if Play had not been pressed.
-    void takeBack();
     // A stop report is on its way. One waiting to be retried does not count.
     bool stopInFlight() const;
     bool holdsStop(const QString& itemId) const
@@ -128,12 +93,6 @@ signals:
     void reached(const Spool::PastPlay& play, quint64 reportId, qint64 stopDeviceAtMs);
     // The source has the kept place, or a later one.
     void placeTaken(const QString& itemId);
-    // Where to go on from another device, or 0 if it was watched to the end.
-    void watchedElsewhere(qint64 ticks);
-    // The check beside the playback found nothing to ask about.
-    void nothingElsewhere();
-    // The viewer goes on, knowing what the source of the title held.
-    void wentOn(const QString& itemId, const Spool::PastPlay::Known& held);
     // The session was closed for another play, and with it a conversion ends.
     void sessionClosed();
     void started(const QString& itemId);
@@ -144,9 +103,6 @@ signals:
     void userStateReceived(const QString& itemId, const UserState& state, quint64 reportId);
 
 private:
-    friend struct PlayOutboxTestAccess;
-    friend struct PlaybackSourceSwitchTestAccess;
-    static constexpr qint64 kRecentMs = 15'000;
     struct Report {
         PlaybackSession session;
         QPointer<PlaybackSource> context;
@@ -174,8 +130,6 @@ private:
         bool progressInFlight = false;
         // A pause or jump waiting for its first attempt.
         bool newPause = false;
-        // That is a jump, or a choice, which no look may ask about again.
-        bool newJump = false;
         std::optional<qint64> toldTicks;
         // Another play took the place while paused. The local player stays open.
         bool gaveWay = false;
@@ -183,13 +137,10 @@ private:
         qint64 takenAtMs = -1;
         bool stopPending = false;
         QElapsedTimer checked;
-        // What a check of this pause found instead of its own place.
-        std::optional<PastPlay::Known> elsewhere;
-        QElapsedTimer foundElsewhere;
         std::shared_ptr<QPromise<PlaybackPlace>> stopReading;
         bool recentlyChecked() const
         {
-            return pausedAtMs && checked.isValid() && checked.elapsed() <= kRecentMs && takenAtMs != pausedAtMs;
+            return pausedAtMs && checked.isValid() && checked.elapsed() <= 15'000 && takenAtMs != pausedAtMs;
         }
         PlaybackSource::LastStop lastStop;
         bool stopFailed = false;
@@ -211,8 +162,6 @@ private:
     QCoro::Task<PlaybackPlace> checkPlace(ReportPtr report, bool newPause);
     // `pausedAtMs`: when the pause began that was compared.
     QCoro::Task<void> giveWay(ReportPtr report, PlaybackPlace place, qint64 pausedAtMs);
-    static std::optional<qint64> placeToAskAbout(qint64 hereTicks, const PastPlay::Known& held);
-    void findNothing();
     void sendStopIfReady(const ReportPtr& report);
     void sendStop(const ReportPtr& report, int attempt);
     QCoro::Task<std::optional<PlaybackReply>> tryStop(ReportPtr report, int attempt);
@@ -228,15 +177,6 @@ private:
     QPointer<PlaybackSource> m_api;
     CheckPlace m_checkPlace;
     AfterStop m_afterStop;
-    LookElsewhere m_lookElsewhere;
-    // The paused play whose place is not settled.
-    ReportPtr m_held;
-    // The paused play whose new stream has yet to begin. The pause goes on.
-    ReportPtr m_replaced;
-    bool m_looking = false;
-    bool m_jumps = false; // and that place has not been reported yet
-    quint64 m_looks = 0;
-    QTimer m_lookTimer;
     bool m_quitting = false;
     ReportPtr m_report;
     quint64 m_nextReportId = 0;
