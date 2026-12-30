@@ -1849,6 +1849,7 @@ void AppController::syncLocalQueue()
 void AppController::attachDownloads(DownloadManager *downloads)
 {
     m_downloads = downloads;
+    m_itemState->attachDownloads(downloads);
     connect(m_ledger, &ItemStateLedger::itemRead, this, [this](const MovieItem& item) {
         const QString copy = m_downloads->finishedCopy(item.id);
         if (copy.isEmpty() || (m_player->sessionActive() && copy == m_player->playbackItemId())

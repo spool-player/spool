@@ -503,6 +503,80 @@ void startsOffline()
     run.player->stop();
 }
 
+void markDownload(bool played, bool startOffline = false)
+{
+    QTemporaryDir directory;
+    Server server;
+    QString origin;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        origin = run.id("m1");
+    }
+    download(directory, { { origin } });
+    QString copy;
+    {
+        Run run(directory, server, startOffline);
+        run.waitForStartup();
+        run.outbox().setHeld(true);
+        copy = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
+        auto *state = run.app->itemState();
+        if (!played) {
+            QCoro::waitFor(run.hub->setItemPlayed(copy, true));
+            QCoro::waitFor(run.hub->setItemFavorite(copy, true));
+        }
+        server.away = true;
+        state->setPlayed(copy, played);
+        state->setFavorite(copy, played);
+        waitUntil([&] { return !state->writesPending(); }, "the offline marks settle locally");
+        const auto local = QCoro::waitFor(run.hub->fetchItemDetails(copy));
+        require(local.played == played && local.favorite == played, "the copy keeps both edits");
+        require(run.waiting() == QStringList { "m1", "m1" }, "both marks wait for the original title");
+        server.away = false;
+        server.items["m1"] = { 20 * kSecond, !played, 0, !played };
+        if (!startOffline)
+            QCoro::waitFor(run.hub->fetchItemDetails(origin));
+    }
+    Run next(directory, server, true);
+    next.outbox().setHeld(true);
+    const auto local = [&] { return QCoro::waitFor(next.hub->fetchItemDetails(copy)); };
+    const auto saved = local();
+    require(saved.played == played && saved.favorite == played && !saved.resumeTicks,
+        "an old source read cannot undo the edits on disk");
+    next.registry->networkChanged(true);
+    next.registry->useAccount(next.account);
+    waitUntil([&] { return next.hub->source(next.account); }, "the source returns");
+    QCoro::waitFor(next.hub->fetchItemDetails(origin));
+    const auto waiting = local();
+    require(waiting.played == played && waiting.favorite == played && !waiting.resumeTicks,
+        "the copy keeps the edits while they wait after restart");
+    next.outbox().setHeld(false);
+    next.backUntil([&] { return next.waiting().isEmpty(); }, "the marks arrive after restart");
+    const auto& item = server.items["m1"];
+    require(item.played == played && item.favorite == played && !item.position, "both edits reach the original title");
+    next.app->itemState()->setPlayed(copy, !played);
+    next.app->itemState()->setFavorite(copy, !played);
+    waitUntil([&] { return !next.app->itemState()->writesPending(); }, "the online edits settle");
+    require(item.played != played && item.favorite != played && next.waiting().isEmpty(),
+        "online marks on a copy go straight to its source");
+}
+
+void markOrphanDownload()
+{
+    QTemporaryDir directory;
+    Server server;
+    const auto origin = SourceHub::scoped("gone", "m1");
+    download(directory, { { origin } });
+    Run run(directory, server);
+    const auto copy = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
+    run.app->itemState()->setPlayed(copy, true);
+    run.app->itemState()->setFavorite(copy, true);
+    waitUntil([&] { return !run.app->itemState()->writesPending(); }, "the local marks settle");
+    const auto item = QCoro::waitFor(run.hub->fetchItemDetails(copy));
+    require(item.played && item.favorite && run.waiting().isEmpty() && server.writes.isEmpty() && !run.errorToasts,
+        "a download without its account keeps the marks here alone");
+}
+
 void downloadedState()
 {
     QTemporaryDir directory;
@@ -2500,6 +2574,10 @@ void markBeforeTheClock()
 
 void playOutboxHistory(QGuiApplication&)
 {
+    markDownload(true);
+    markDownload(false);
+    markDownload(true, true);
+    markOrphanDownload();
     disconnectedMarks();
     failingMark(500);
     failingMark(429);

@@ -3994,8 +3994,10 @@ QString DownloadManager::finishedCopy(const QString& itemId) const
 
 QStringList DownloadManager::originItemIds(const QString& offlineItemId) const
 {
+    if (!SourceHub::belongsTo(offlineItemId, QStringLiteral("spool-downloads")))
+        return {};
     for (const auto& id : m_order) {
-        if (!offlineItemId.isEmpty() && this->offlineItemId(id) == offlineItemId) {
+        if (this->offlineItemId(id) == offlineItemId) {
             const auto job = m_jobs.value(id);
             return withItem(job->itemId, job->metadata.value(QStringLiteral("coveredItemIds")).toStringList());
         }

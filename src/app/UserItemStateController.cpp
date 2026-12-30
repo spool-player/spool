@@ -4,6 +4,7 @@
 #include "../common/UserErrorFormatter.h"
 #include "../player/PlaybackReporter.h"
 #include "../provider/Catalog.h"
+#include "DownloadManager.h"
 #include "PlayOutbox.h"
 
 #include <QDateTime>
@@ -38,6 +39,11 @@ UserItemStateController::UserItemStateController(
 void UserItemStateController::setOutbox(PlayOutbox *outbox)
 {
     m_outbox = outbox;
+}
+
+void UserItemStateController::attachDownloads(DownloadManager *downloads)
+{
+    m_downloads = downloads;
 }
 
 void UserItemStateController::keep(const QString& itemId, const UserState& state)
@@ -631,15 +637,31 @@ void UserItemStateController::setMenuItem(const QVariant& item)
     }
 }
 
+QStringList UserItemStateController::markTargets(const QString& itemId, const QStringList& coveredItemIds) const
+{
+    const auto items = uniqueTargetIds(itemId, coveredItemIds);
+    if (!m_downloads)
+        return items;
+    // Keep the edit on the copy even after its account has gone.
+    auto targets = items;
+    for (const auto& id : items) {
+        for (const auto& origin : m_downloads->originItemIds(id)) {
+            if (!m_ledger->ownerOf(origin).isEmpty() && !targets.contains(origin))
+                targets.append(origin);
+        }
+    }
+    return targets;
+}
+
 void UserItemStateController::setFavorite(const QString& itemId, bool favorite)
 {
-    enqueueWrite(itemId, WriteKind::Favorite, favorite);
+    for (const auto& id : markTargets(itemId))
+        enqueueWrite(id, WriteKind::Favorite, favorite);
 }
 
 void UserItemStateController::setPlayed(const QString& itemId, bool played, const QStringList& coveredItemIds)
 {
-    const QStringList targetIds = uniqueTargetIds(itemId, coveredItemIds);
-    for (const QString& id : targetIds) {
+    for (const auto& id : markTargets(itemId, coveredItemIds)) {
         cancelPlaybackWatched(id);
         enqueueWrite(id, WriteKind::Played, played);
     }

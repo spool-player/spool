@@ -25,6 +25,7 @@
 namespace Spool {
 
 class Catalog;
+class DownloadManager;
 class FileLock;
 class PlaybackReporter;
 class PlayOutbox;
@@ -46,6 +47,7 @@ public:
     // It happened here, which outranks an answer asked for before it.
     void keep(const QString& itemId, const UserState& state);
     void setOutbox(PlayOutbox *outbox);
+    void attachDownloads(DownloadManager *downloads);
     void recordPlaybackStopped(const MovieItem& item, const QString& itemId, qint64 positionTicks, bool watched,
         const MovieItem& successor, quint64 reportId);
     // The reporter invokes this after draining the ending session's reports.
@@ -167,6 +169,7 @@ private:
     void resolveCoveredIds(const MovieItem& item, quint64 reportId);
     void releaseStop(quint64 reportId);
     bool writing(const QString& itemId) const;
+    QStringList markTargets(const QString& itemId, const QStringList& coveredItemIds = {}) const;
     void cancelPlaybackWatched(const QString& itemId);
     bool unsaved(const QString& itemId, quint64 acceptedStop = 0) const;
     void startAccountRefresh();
@@ -175,6 +178,7 @@ private:
     void refreshChanged();
 
     QPointer<PlayOutbox> m_outbox;
+    QPointer<DownloadManager> m_downloads;
     PlaybackReporter *m_reporter = nullptr;
     UserItemStateSink *m_api = nullptr;
     ItemStateLedger *m_ledger = nullptr;
