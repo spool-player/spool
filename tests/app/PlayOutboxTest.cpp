@@ -54,6 +54,10 @@ struct PlayOutboxTestAccess {
     {
         return box.m_entries.empty() && box.m_saved.empty();
     }
+    static bool paused(const PlaybackReporter& reporter)
+    {
+        return reporter.m_report && reporter.m_report->pausedAtMs;
+    }
     // As after a long pause.
     static void oldCheck(PlaybackReporter& reporter)
     {
@@ -656,13 +660,33 @@ void opensOffline()
     Run run(directory, server);
     const QString film = run.downloads->offlineItemId(run.downloads->statusFor(item).value("id").toString());
     server.refuses = { { "item", 503 } };
+    qint64 ms = 0;
+    PlayOutboxTestAccess::clock(run.outbox(), ms);
     int asked = 0;
     server.onRequest = [&](const QString& what) { asked += what == "item:m1"; };
     run.app->playItemId(film);
     waitUntil([&] { return asked > 0; }, "the server is asked as the download opens");
-    run.watchSome(film);
-    SpoolTests::waitForEvent([] { return false; }, 1500);
+    run.watch(film, 10);
+    const auto paused = [&] { return run.player->paused() && PlayOutboxTestAccess::paused(*run.player->reporter()); };
+    run.player->setPaused(true);
+    waitUntil(paused, "the copy is paused");
+    run.player->seek(30);
+    waitUntil(
+        [&] {
+            return paused() && run.player->sampledPositionSeconds().value_or(0) >= 29 && !run.player->seeking()
+                && !run.hub->inFlightRequests();
+        },
+        "the saved film pauses after the seek");
+    run.player->setPaused(false);
+    waitUntil([&] { return !run.player->paused() && !run.hub->inFlightRequests(); }, "the saved film resumes");
     require(asked == 1 && run.player->sessionActive(), "once, and not again while it plays");
+
+    run.player->setPaused(true);
+    waitUntil(paused, "the saved film pauses again");
+    ms += kMinuteMs;
+    server.refuses.clear();
+    run.player->setPaused(false);
+    waitUntil([&] { return asked > 1 && !run.hub->inFlightRequests(); }, "a later Play checks the source again");
 }
 
 void connectionDuringFilm(bool overrideLoss)
@@ -2664,7 +2688,6 @@ void playOutboxHistory(QGuiApplication&)
     unknownAccount();
     twoWindows();
     marksByHand();
-    opensOffline();
     season();
 }
 
@@ -3676,6 +3699,7 @@ void downloadedCopy(bool offline)
 
 void playOutboxPlaceQuestion(QGuiApplication&)
 {
+    opensOffline();
     askedAtOnce(true);
     askedAtOnce(false);
     askedOverThePicture(true, false);
