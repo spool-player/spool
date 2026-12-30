@@ -82,6 +82,8 @@ public:
     std::shared_ptr<QPromise<MovieItem>> pendingDetails;
     QHash<QString, std::shared_ptr<QPromise<std::vector<MovieItem>>>> pendingLatest;
     int completedHomeRequests = 0;
+    int longListPages = 0;
+    bool longListFails = false;
     bool signedIn() const override
     {
         return true;
@@ -93,11 +95,30 @@ public:
     }
 
     QCoro::Task<PagedMovieItems> fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
-        QVariantMap queryOptions, std::optional<QString>, QString = {}) override
+        QVariantMap queryOptions, std::optional<QString> cursor, QString = {}) override
     {
         Q_UNUSED(startIndex);
-        Q_UNUSED(limit);
         PagedMovieItems page;
+        if (descriptor.id == QStringLiteral("long-list")) {
+            ++longListPages;
+            if (cursor && longListFails)
+                throw std::runtime_error("network_error");
+            // A source gives at most 100 rows, whatever is asked for.
+            const int first = cursor ? cursor->toInt() : 0;
+            const int end = std::min(first + std::min(limit, 100), 250);
+            for (int row = first; row < end; ++row) {
+                MovieItem item;
+                item.id = QStringLiteral("long-%1").arg(row);
+                item.title = item.id;
+                item.itemType = descriptor.kind == BrowseKind::BoxSet ? "Movie" : "Audio";
+                page.items.push_back(std::move(item));
+            }
+            page.totalRecordCount = 250;
+            page.exhausted = end == 250;
+            if (!page.exhausted)
+                page.nextCursor = QString::number(end);
+            co_return page;
+        }
         if (descriptor.kind == BrowseKind::Playlist) {
             MovieItem item;
             item.id = QStringLiteral("playlist-movie-1");
@@ -950,6 +971,37 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(boxSetRow.id == QStringLiteral("boxset-child-1"),
         "box set child id was not populated from the browse response");
     require(boxSetRow.itemType == QStringLiteral("Movie"), "box set child type was not preserved");
+
+    for (const QString type : { QStringLiteral("BoxSet"), QStringLiteral("MusicAlbum") }) {
+        catalog.longListPages = 0;
+        controller.loadDetailRows("long-list", type, {}, {});
+        require(waitForDetailRowsIdle(controller, 1000), "a long list opens");
+        const auto *rows = controller.detailSeasons();
+        const auto total = [&] { return controller.property("detailContextTotal").toInt(); };
+        require(rows->rowCount() == 100 && total() == 250, "a long list opens with its first page and its real count");
+        controller.loadDetailRowsNear(20);
+        QCoreApplication::processEvents();
+        require(catalog.longListPages == 1, "the top of a list asks for nothing more");
+        int errors = 0;
+        const auto failed
+            = QObject::connect(&controller, &ContentModelController::errorOccurred, &controller, [&] { ++errors; });
+        catalog.longListFails = true;
+        controller.loadDetailRowsNear(80);
+        controller.loadDetailRowsNear(81);
+        waitUntil([&] { return errors == 1; }, "a page that fails is told");
+        catalog.longListFails = false;
+        QObject::disconnect(failed);
+        controller.loadDetailRowsNear(82);
+        waitUntil([&] { return rows->rowCount() == 200; }, "the second page follows near the end of the first");
+        controller.loadDetailRowsNear(199);
+        waitUntil([&] { return rows->rowCount() == 250; }, "the last page follows");
+        require(rows->get(249).id == "long-249" && total() == 250 && !controller.detailNextCursor(),
+            "every title is there once, in order");
+        const int asked = catalog.longListPages;
+        controller.loadDetailRowsNear(249);
+        QCoreApplication::processEvents();
+        require(catalog.longListPages == asked, "a list that is complete asks for nothing more");
+    }
 
     Spool::LibraryListModel libraries;
     HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
