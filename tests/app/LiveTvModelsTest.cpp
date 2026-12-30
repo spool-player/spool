@@ -1175,6 +1175,23 @@ void keysWhileALineupLoads()
 // Two quick presses over the end of the part that is there, the rest slower than a press settles.
 void stepsAcrossTheLoadedEnd()
 {
+    {
+        FakeLiveTv source;
+        addChannels(source, 250);
+        QStringList tuned;
+        ItemStateLedger ledger;
+        LiveTvController live(&source, &ledger, oneAccount(&tuned));
+        source.holdSecond = true;
+        live.notePlaying(channel("a:99", {}));
+        settle([&] { return live.channels()->count() == 100; }, 2000);
+        require(live.channelUp() && live.channelUp() && live.waitingForChannels(), "a step is held");
+        live.enterDigit(2, false);
+        require(!live.stepping() && !live.waitingForChannels(), "a digit abandons the held step");
+        source.second.finish();
+        live.enterDigit(3, false);
+        live.commitNumber();
+        require(tuned == QStringList { "23" }, "only the number is tuned");
+    }
     for (const bool fails : { false, true }) {
         FakeLiveTv source;
         addChannels(source, 250);

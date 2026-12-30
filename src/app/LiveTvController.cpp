@@ -698,9 +698,10 @@ void LiveTvController::enterDigit(int digit, bool focusOnly)
     m_focusOnly = focusOnly;
     if (digit < 0 || digit > 9 || m_pendingNumber.size() - m_pendingNumber.count(u'.') >= 5)
         return;
+    if (stepping())
+        cancelPending();
     m_pendingNumber.append(QChar(u'0' + digit));
     emit pendingNumberChanged();
-    dropPendingZap();
     m_numberTimer.start();
     updateWaiting();
     ensureLineup();
