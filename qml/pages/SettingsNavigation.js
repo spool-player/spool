@@ -21,6 +21,31 @@ function platformSupported(row, platform) {
     return true
 }
 
+function platformLabel(platform) {
+    switch (platform) {
+    case "desktop":
+        return qsTr("Computers, phones and tablets")
+    case "colourKeys":
+        return qsTr("webOS and Android TV")
+    case "webos":
+        return qsTr("webOS")
+    case "android":
+        return qsTr("Android")
+    case "Apple":
+        return qsTr("Apple devices")
+    case "macOS":
+        return qsTr("macOS")
+    }
+    return ""
+}
+
+function dependencyLabel(row, value) {
+    if (row.type === "toggle" || row.serverToggle)
+        return String(value) === "true" ? qsTr("On") : qsTr("Off")
+    const index = (row.choiceValues || []).indexOf(value)
+    return (row.choiceLabels || [])[index] || ""
+}
+
 function rowAvailable(row, platform, hdrPlayback, valueForKey) {
     if (!platformSupported(row, platform))
         return false

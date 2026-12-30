@@ -163,7 +163,7 @@ FocusScope {
 
     function availabilityReason(row) {
         if (!SettingsNavigation.platformSupported(row, Platform))
-            return qsTr("Unavailable on this device (%1 only)").arg(row.platform)
+            return qsTr("Available on %1").arg(SettingsNavigation.platformLabel(row.platform))
         if (row.key === "action/checkUpdates") {
             if (Providers.offline)
                 return qsTr("Go online to check for updates.")
@@ -178,10 +178,12 @@ FocusScope {
                                                          "key": row.dependsOnKey
                                                      })) !== String(row.dependsOnValue)) {
             const prerequisite = rowsByKey[row.dependsOnKey]
-            const toggle = prerequisite && prerequisite.type === "toggle"
-            return qsTr("Requires %1: %2. Open that setting to change it.").arg(prerequisite ? prerequisite.title :
-                                                                                               row.dependsOnKey).arg(
-                        !toggle ? row.dependsOnValue : row.dependsOnValue === "true" ? qsTr("On") : qsTr("Off"))
+            if (!prerequisite)
+                return qsTr("This setting is unavailable.")
+            const label = SettingsNavigation.dependencyLabel(prerequisite, row.dependsOnValue)
+            if (!label)
+                return qsTr("Change %1 to use this option.").arg(prerequisite.title)
+            return qsTr("Set %1 to %2 to use this option.").arg(prerequisite.title).arg(label)
         }
         if (!rowAvailable(row))
             return row.categoryId === "downloads" ? qsTr(
