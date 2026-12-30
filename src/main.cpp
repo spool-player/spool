@@ -991,6 +991,8 @@ int main(int argc, char **argv)
         qputenv("LC_CTYPE", QByteArrayLiteral("en_US.UTF-8"));
     }
 
+    // Basic is the only Quick Controls style shipped on every platform.
+    qputenv("QT_QUICK_CONTROLS_STYLE", QByteArrayLiteral("Basic"));
     if (!Spool::configurePlatformEnvironment(appRootPath))
         return 1;
     if (!qgetenv("QSG_RENDER_LOOP").isEmpty())
