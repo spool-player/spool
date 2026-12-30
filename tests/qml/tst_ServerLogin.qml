@@ -83,11 +83,39 @@ TestCase {
             }
             return Promise.reject("unexpected_operation")
         }
+        property var consent: null
         function allowOrigin(address) {
-            return Promise.resolve({})
+            if (address !== "http://fixture.invalid")
+                return Promise.resolve({})
+            return new Promise((resolve, reject) => consent = {
+                resolve: resolve,
+                reject: reject,
+                origin: address
+            })
         }
         function complete(account) {
             completions = completions.concat([account])
+        }
+    }
+
+    Loader {
+        id: prompt
+        anchors.fill: parent
+        active: !!provider.consent
+        z: 1
+        sourceComponent: NetworkConsentDialog {
+            request: ({
+                          kind: "signIn",
+                          origin: provider.consent ? provider.consent.origin : ""
+                      })
+            onAccepted: {
+                provider.consent.resolve({})
+                provider.consent = null
+            }
+            onDismissed: {
+                provider.consent.reject("cancelled")
+                provider.consent = null
+            }
         }
     }
 
@@ -119,6 +147,7 @@ TestCase {
     }
 
     function init() {
+        provider.consent = null
         provider.arguments = {}
         provider.candidates = ["https://fixture.invalid"]
         provider.probes = []
@@ -259,6 +288,16 @@ TestCase {
         compare(provider.probes, [secure, secure])
     }
 
+    function test_addressFocusAfterConsentFailure() {
+        const view = startProbe(["http://fixture.invalid"], ["network_error"])
+        tryVerify(() => !!prompt.item)
+        const go = findItem(prompt.item, item => item.text === "Go on without encryption" && item.clicked)
+        go.forceActiveFocus()
+        go.clicked()
+        tryCompare(view, "busy", false)
+        tryVerify(() => findItem(view, item => item.accessibleName === "Server address").activeFocus)
+    }
+
     function test_httpConsent_data() {
         return [
                     {
@@ -285,19 +324,20 @@ TestCase {
         const plain = "http://fixture.invalid"
         const view = data.fallback ? startProbe(["https://fixture.invalid", plain], ["network_error"]) : startProbe(
                                          [plain])
-        tryVerify(() => view.step !== "server" || !view.busy)
-        compare(view.step, "consent")
+        tryVerify(() => !!prompt.item)
+        compare(view.step, "server")
         compare(provider.probes.length, data.fallback ? 1 : 0)
         compare(provider.starts, 0)
         compare(provider.attempts, 0)
-        tryVerify(() => !!findItem(view, item => item.text === "Cancel" && item.activeFocus))
+        tryVerify(() => !!findItem(prompt.item, item => item.text === "Cancel" && item.activeFocus))
         if (data.fallback) {
-            view.activate()
+            prompt.item.activate()
+            tryCompare(view, "busy", false)
             compare(view.step, "server")
             compare(provider.probes.length, 1)
             return
         }
-        findItem(view, item => item.text === "Go on without encryption" && item.clicked).clicked()
+        findItem(prompt.item, item => item.text === "Go on without encryption" && item.clicked).clicked()
         tryCompare(view, "step", "account")
         compare(provider.probes.length, 1)
     }
@@ -313,6 +353,7 @@ TestCase {
         tryCompare(view, "busy", false)
         compare(view.step, "server")
         verify(view.error.includes("different server"))
+        verify(view.error.includes("remove this account and add it"))
         compare(provider.starts, 0)
     }
 

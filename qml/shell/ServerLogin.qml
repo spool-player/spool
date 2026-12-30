@@ -25,8 +25,6 @@ FocusScope {
     property bool alternateActive: false
     property string step: "server"
     property string tlsCandidate: ""
-    property string consentHost: ""
-    property var answerConsent
     property var trustController: typeof TlsTrust !== "undefined" ? TlsTrust : null
 
     Connections {
@@ -44,27 +42,7 @@ FocusScope {
     }
 
     function approveServer(candidate) {
-        const host = SignIn.unencryptedHost(candidate)
-        if (!host || host === consentHost)
-            return provider.allowOrigin(candidate)
-        consentHost = host
-        step = "consent"
-        Qt.callLater(() => {
-            if (step === "consent")
-                cancelConsent.forceActiveFocus()
-        })
-        return new Promise((resolve, reject) => {
-            answerConsent = accepted => {
-                answerConsent = null
-                step = "server"
-                if (accepted && !closed)
-                    resolve(provider.allowOrigin(candidate))
-                else {
-                    consentHost = ""
-                    reject("cancelled")
-                }
-            }
-        })
+        return provider.allowOrigin(candidate)
     }
     property var server: ({})
     property var servers: []
@@ -298,13 +276,14 @@ FocusScope {
     function fail(value) {
         busy = false
         error = errorMessages[value] || SignIn.errorMessage(value)
+        if (step === "server")
+            address.focusRow()
     }
     function connect(input) {
         if (busy || closed || !String(input).trim())
             return
         cancelLocalSearch()
         tlsCandidate = ""
-        consentHost = ""
         const stamp = ++generation
         busy = true
         error = ""
@@ -322,7 +301,8 @@ FocusScope {
                     return null
                 tlsCandidate = candidate.startsWith("https://") ? candidate : ""
                 return request("probe", {
-                                   server: candidate
+                                   server: candidate,
+                                   reportRedirect: true
                                }).catch(reason => {
                                    if (!current())
                                        return null
@@ -358,7 +338,7 @@ FocusScope {
                              if (context && context.purpose === "reconnect" && context.serverId !== result.id) {
                                  busy = false
                                  error = qsTr(
-                                             "This address belongs to a different server. Enter the original server’s address.")
+                                             "This address belongs to a different server. Enter the original server’s address. If the server was set up again, remove this account and add it once more.")
                                  return
                              }
                              server = result
@@ -534,10 +514,6 @@ FocusScope {
                 })
     }
     function back() {
-        if (step === "consent") {
-            answerConsent(false)
-            return true
-        }
         tlsCandidate = ""
         if (alternateActive) {
             alternateActive = false
@@ -620,7 +596,7 @@ FocusScope {
         id: viewport
         anchors.fill: parent
         anchors.bottomMargin: accountError.visible ? root.keyboardInset : 0
-        visible: !root.alternateActive || root.step === "consent"
+        visible: !root.alternateActive
         contentHeight: Math.max(height, column.implicitHeight + Metrics.pageMarginPx * 2)
         boundsBehavior: Flickable.StopAtBounds
         clip: true
@@ -634,9 +610,7 @@ FocusScope {
             // The page header already names the provider; this says what to do.
             AppText {
                 Layout.fillWidth: true
-                text: root.step === "consent" ? qsTr("Unencrypted connection") : root.step === "server" ? qsTr(
-                                                                                                              "Choose a server") :
-                                                                                                          qsTr("Sign in")
+                text: root.step === "server" ? qsTr("Choose a server") : qsTr("Sign in")
                 font.pixelSize: Metrics.scaled(40)
                 font.weight: Font.DemiBold
                 wrapMode: Text.WordWrap
@@ -644,29 +618,12 @@ FocusScope {
             AppText {
                 Layout.fillWidth: true
                 Layout.bottomMargin: Metrics.scaled(10)
-                text: root.step === "consent" ? qsTr(
-                                                    "Anyone on the network could read your sign-in details and what you watch on %1.").arg(
-                                                    root.consentHost) : root.step === "server" ? qsTr(
-                                                                                                     "Choose a server found on your network, or enter its address.") :
-                                                                                                 qsTr("Sign in with your %1 account.").arg(
-                                                                                                     root.serviceName
-                                                                                                     || qsTr("server"))
+                text: root.step === "server" ? qsTr("Choose a server found on your network, or enter its address.") :
+                                               qsTr("Sign in with your %1 account.").arg(root.serviceName || qsTr(
+                                                                                             "server"))
                 color: Theme.textSecondary
                 font.pixelSize: Metrics.scaled(20)
                 wrapMode: Text.WordWrap
-            }
-            ActionButton {
-                id: cancelConsent
-                Layout.fillWidth: true
-                visible: root.step === "consent"
-                text: qsTr("Cancel")
-                onClicked: root.back()
-            }
-            ActionButton {
-                Layout.fillWidth: true
-                visible: root.step === "consent"
-                text: qsTr("Go on without encryption")
-                onClicked: root.answerConsent(true)
             }
             Repeater {
                 model: root.step === "server" ? root.servers : []
@@ -897,7 +854,7 @@ FocusScope {
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredWidth: Metrics.scaled(24)
                 Layout.preferredHeight: Metrics.scaled(24)
-                running: root.busy && root.step !== "consent"
+                running: root.busy
                 visible: running
             }
         }
@@ -908,7 +865,6 @@ FocusScope {
     }
     Loader {
         anchors.fill: parent
-        visible: root.step !== "consent"
         active: root.alternateActive
         sourceComponent: root.alternateScreen
     }

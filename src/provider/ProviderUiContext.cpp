@@ -252,9 +252,11 @@ QJSValue ProviderUiContext::allowOrigin(const QString& url, const QJSValue& opti
     const quint64 id = ++m_next;
     m_pending.insert(id, pending);
     QPointer<ProviderUiContext> guard(this);
-    const auto denied = [guard, id](const std::exception&) {
+    const auto denied = [guard, id](const std::exception& error) {
+        const QString code
+            = qstrcmp(error.what(), "cancelled") == 0 ? QStringLiteral("cancelled") : QStringLiteral("origin_denied");
         if (guard)
-            guard->settle(id, { { QStringLiteral("error"), QStringLiteral("origin_denied") } }, false);
+            guard->settle(id, { { QStringLiteral("error"), code } }, false);
     };
     if (m_role == QStringLiteral("login")) {
         const QUrl origin

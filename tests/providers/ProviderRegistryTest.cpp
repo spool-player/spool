@@ -1433,6 +1433,32 @@ SPOOL_TEST_MAIN("provider-registry")
             denied = true;
         }
         require(denied, "setup may only reach HTTP(S) origins");
+        HomeNetwork::setLookup([](const QString& name, QObject *, auto found) {
+            QHostInfo info;
+            if (name == "mixed.lan")
+                info.setAddresses({ QHostAddress("192.168.1.1"), QHostAddress("203.0.113.5") });
+            else if (name != "unknown.lan")
+                info.setAddresses({ QHostAddress(name == "private.home" ? "192.168.1.1" : "203.0.113.5") });
+            found(info);
+        });
+        for (const auto *name :
+            { "public.test", "movies.home", "films", "unknown.lan", "movies.local", "mixed.lan", "private.home" }) {
+            const QUrl url("http://" + QString::fromLatin1(name));
+            std::optional<bool> allowed;
+            registry.allowSetupOrigin(probe->sourceId(), url)
+                .then([&] { allowed = true; }, [&](const std::exception&) { allowed = false; });
+            waitUntil([&] { return allowed.has_value() || !registry.networkConsent().isEmpty(); }, "setup checks HTTP");
+            if (url.host() == "private.home") {
+                require(allowed == true, "a home address confirmed by DNS needs no prompt");
+                continue;
+            }
+            require(!allowed && registry.networkConsent().value("origin") == url.toString(),
+                "a package cannot grant public or unresolved HTTP before the host asks");
+            registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), false);
+            waitUntil([&] { return allowed.has_value(); }, "denial settles setup");
+            require(!*allowed, "denial refuses the grant");
+        }
+        HomeNetwork::setLookup({});
         probe->close();
 
         alice = signIn(registry, QStringLiteral("alice"), QStringLiteral("server-1"),
@@ -2057,6 +2083,10 @@ export function createSource(config, sourceHost) {
         waitUntil([&] { return asked->settled; }, "a refused film settles");
     };
     // Finn's only server is a public add-on, entered at sign-in.
+    const auto approveSetup = QObject::connect(&registry, &ProviderRegistry::networkConsentChanged, [&] {
+        if (registry.networkConsent().value("kind") == "signIn")
+            answer(true);
+    });
     const QString finn = signIn(registry, "finn", "capability-f", "http://addon.outside.test:7000",
         QVariantMap {
             { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "finn-secret" } });
@@ -2102,6 +2132,7 @@ export function createSource(config, sourceHost) {
     const QString gwen = signIn(registry, "gwen", "capability-g", "http://nas.home.test:8096",
         QVariantMap {
             { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "gwen-secret" } });
+    QObject::disconnect(approveSetup);
     lookups.clear();
     const auto own = play(gwen, QStringLiteral("http://nas.home.test:8096/film.mp4"));
     require(own->settled && own->error.isEmpty() && lookups.isEmpty(),

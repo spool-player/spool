@@ -3389,7 +3389,7 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
         origins.append(QUrl(origin));
     if (existingAccount) {
         for (const QUrl& origin : existingAccount->origins) {
-            if (!origins.contains(origin))
+            if (origin.scheme() != QStringLiteral("http") && !origins.contains(origin))
                 origins.append(origin);
         }
     }
@@ -3441,16 +3441,30 @@ QCoro::Task<void> ProviderRegistry::allowSetupOrigin(QString draftId, QUrl url)
     cancelNetworkConsent(draftId);
     const quint64 generation = running->generation;
     const quint64 revision = running->networkRevision;
-    ScriptRuntime *runtime = m_modules.value(running->module).runtime;
+    QPointer<ProviderRegistry> guard(this);
+    const auto current = [&] {
+        return guard && m_running.value(draftId).generation == generation
+            && m_running.value(draftId).networkRevision == revision;
+    };
+    if (origin.scheme() == QStringLiteral("http")) {
+        auto location = HomeNetwork::locate(origin, HomeNetwork::Purpose::SignIn);
+        const auto place = co_await qCoro(location).result();
+        if (!current())
+            throw std::runtime_error("source_changed");
+        if (place != HomeNetwork::Place::Home
+            && !co_await requestNetworkConsent(draftId, {}, QStringLiteral("signIn"), origin))
+            throw std::runtime_error("cancelled");
+        if (!current())
+            throw std::runtime_error("source_changed");
+    }
+    ScriptRuntime *runtime = m_modules.value(m_running.value(draftId).module).runtime;
     if (!runtime)
         throw std::runtime_error("source_unavailable");
     // Keep provider-private link/member/session state in the same draft closure.
     // The grant remains unusable until this context survives the worker round trip.
     auto approval = std::make_shared<std::atomic_bool>(false);
-    QPointer<ProviderRegistry> guard(this);
     co_await runtime->grantOrigins(draftId, { origin }, approval);
-    if (!guard || m_running.value(draftId).generation != generation
-        || m_running.value(draftId).networkRevision != revision)
+    if (!current())
         throw std::runtime_error("source_changed");
     approval->store(true);
     if (!m_running[draftId].origins.contains(origin))
