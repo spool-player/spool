@@ -424,6 +424,8 @@ void everyPersistedSettingHasOneSyncClass()
 
 void syncPolicyRejectsUnsafeAndUnsupportedValues()
 {
+    require(QString::fromUtf8(requiredSpec("playback/rememberSeriesAudioTrack").description).contains("this device"),
+        QStringLiteral("the track switch explains where the selection stays"));
     const auto& font = requiredSpec(QStringLiteral("subtitles/font"));
     require(settingSyncPolicy(font, QStringLiteral("system:Example")) == SettingSyncPolicy::DeviceOptIn,
         QStringLiteral("installed font values must require explicit consent"));
