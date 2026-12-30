@@ -611,7 +611,8 @@ audit_image_formats
 
 # libxkbcommon and Xlib otherwise look in the build machine's store.
 mkdir -p "$APPDIR/usr/share/X11"
-cp -RL "$(dirname "$x11_lib")/../share/X11/locale" "$APPDIR/usr/share/X11/"
+# The store is read-only. Its modes would keep an extracted bundle from being deleted.
+cp -RL --no-preserve=mode "$(dirname "$x11_lib")/../share/X11/locale" "$APPDIR/usr/share/X11/"
 
 rm -f "$DWARFS_IMAGE" "$ARTIFACT_DIR/$OUTPUT.tmp"
 mkdwarfs \
