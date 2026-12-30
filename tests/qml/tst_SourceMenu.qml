@@ -136,6 +136,8 @@ TestCase {
         }
         function loadItemDetail() {
         }
+        function loadDetailRowsNear() {
+        }
         function loadDetailRows() {
         }
         function cancelDetailRequests() {

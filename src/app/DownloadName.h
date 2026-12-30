@@ -59,7 +59,7 @@ inline QStringList parts(
         const auto prefix = component(series, 40, std::max<qsizetype>(room / 2, room - 28));
         title = prefix + QLatin1Char(' ') + code + QLatin1Char(' ')
             + component(item.title, 28, room - prefix.toUtf8().size());
-    } else if (item.itemType == QStringLiteral("Audio")) {
+    } else if (item.itemType == QStringLiteral("Audio") || item.itemType == QStringLiteral("AudioBook")) {
         folders = { QStringLiteral("Music"), component(item.albumArtist, 40), component(item.album, 40) };
         if (item.episodeNumber > 0)
             title = number(item.episodeNumber) + QLatin1Char(' ');

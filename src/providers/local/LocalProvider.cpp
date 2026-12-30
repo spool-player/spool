@@ -69,6 +69,44 @@ namespace {
         return suffixes;
     }
 
+    // One word as typed or in a title, without accents or case. "Spider-Man"
+    // is found as "spider man" and as "spiderman", "S.W.A.T." only as "swat".
+    struct SearchWord {
+        QStringList parts;
+        QString whole;
+    };
+
+    std::vector<SearchWord> searchWords(const QString& text)
+    {
+        std::vector<SearchWord> words;
+        const QStringList typed = BrowseIndex::sortKey(text).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        for (const QString& token : typed) {
+            SearchWord word;
+            QString part;
+            for (const QChar character : token) {
+                if (character.isLetterOrNumber() || character.isMark() || character.isSurrogate()) {
+                    part += character;
+                } else if (character != u'\'' && character != u'\u2019' && !part.isEmpty()) {
+                    word.parts.push_back(std::exchange(part, {}));
+                }
+            }
+            if (!part.isEmpty())
+                word.parts.push_back(part);
+            word.whole = word.parts.join(QString());
+            if (!word.parts.isEmpty())
+                words.push_back(std::move(word));
+        }
+        return words;
+    }
+
+    bool matchesWord(const QString& text, const SearchWord& word)
+    {
+        const auto found = [&text](const QString& part) { return text.contains(part); };
+        return found(word.whole) || (std::ranges::all_of(word.parts, [](const QString& part) {
+            return part.size() > 1;
+        }) && std::ranges::all_of(word.parts, found));
+    }
+
     // Qt's POSIX collator has no numeric mode. Compare runs of digits by
     // magnitude so that both "2 Intro" and "Track 2" precede track 10.
     bool trackNameLess(QStringView a, QStringView b)
@@ -1078,9 +1116,16 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         result.records.push_back(std::move(group));
     std::sort(result.records.begin(), result.records.end(),
         [](const Record& left, const Record& right) { return titleLess(left.item, right.item); });
-    for (const Record& record : result.records) {
+    for (Record& record : result.records) {
         if (Async::driveStopping())
             return {};
+        QStringList words;
+        for (const SearchWord& word : searchWords(record.item.title)) {
+            words += word.parts;
+            if (word.parts.size() > 1)
+                words += word.whole;
+        }
+        record.searchText = words.join(QLatin1Char(' '));
         const StateFile file
             = StateFile::read(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
         auto state = file.status == StateFile::Status::Ready ? file.root : QJsonObject {};
@@ -1138,6 +1183,16 @@ std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QV
             std::reverse(selected.begin(), selected.end());
         return selected;
     }
+    if (sortBy == QLatin1String("Random")) {
+        // The same for every page of a visit, and another for the next.
+        const size_t seed = qHash(options.value(QStringLiteral("seed")).toString(), 0);
+        std::sort(selected.begin(), selected.end(), [seed](const Record *left, const Record *right) {
+            const size_t first = qHash(left->item.id, seed);
+            const size_t second = qHash(right->item.id, seed);
+            return first != second ? first < second : left->item.id < right->item.id;
+        });
+        return selected;
+    }
     const auto compare = [](const auto& left, const auto& right) { return (left > right) - (left < right); };
     std::sort(selected.begin(), selected.end(), [&](const Record *left, const Record *right) {
         int compared = 0;
@@ -1157,9 +1212,6 @@ std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QV
             compared = compare(left->item.criticRating, right->item.criticRating);
         else if (sortBy == QLatin1String("OfficialRating"))
             compared = compare(left->item.officialRating, right->item.officialRating);
-        else if (sortBy == QLatin1String("Random"))
-            // Stable across pages and refreshes; never reshuffle while paging.
-            compared = QString::compare(left->item.id, right->item.id);
         if (compared != 0)
             return descending ? compared > 0 : compared < 0;
         return descending ? titleLess(right->item, left->item) : titleLess(left->item, right->item);
@@ -1460,13 +1512,17 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItemsInScope(
 {
     if (!co_await ensureScanned())
         co_return {};
-    const QString term = searchTerm.trimmed();
+    const auto words = searchWords(searchTerm);
+    // Signs alone are no name to look for.
+    if (words.empty() && !searchTerm.trimmed().isEmpty())
+        co_return {};
     std::vector<MovieItem> matches;
     for (const Record& entry : m_records) {
         if (limit > 0 && static_cast<int>(matches.size()) >= limit)
             break;
-        if (types.accepts(entry.item.itemType)
-            && (term.isEmpty() || entry.item.title.contains(term, Qt::CaseInsensitive)))
+        // "Season 1" alone names nothing; its series and episodes are found.
+        if (types.accepts(entry.item.itemType) && entry.item.itemType != QLatin1String("Season")
+            && std::ranges::all_of(words, [&](const SearchWord& word) { return matchesWord(entry.searchText, word); }))
             matches.push_back(entry.item);
     }
     co_return matches;

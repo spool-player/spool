@@ -288,17 +288,24 @@ SPOOL_TEST_MAIN("test-supervisor")
     require(status(rows, QStringLiteral("fixture-pass-a")) == QStringLiteral("passed")
             && status(rows, QStringLiteral("fixture-pass-b")) == QStringLiteral("passed"),
         "noncrashing selectors continue and pass");
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
-    const auto dataHome = [&rows](const QString& name) {
+    const auto fixturePaths = [&rows](const QString& name) {
         QFile log(rows.value(name).toObject().value(QStringLiteral("log")).toString());
-        require(log.open(QIODevice::ReadOnly), "read fixture data directory");
-        const QString path = QFile::decodeName(log.readAll().trimmed());
+        require(log.open(QIODevice::ReadOnly), "read fixture directories");
+        const auto data = log.readLine().trimmed();
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+        const QString path = QFile::decodeName(data);
         require(!path.isEmpty() && !QFile::exists(path), "supervisor removed the selector data directory");
-        return path;
-    };
-    require(dataHome(QStringLiteral("fixture-pass-a")) != dataHome(QStringLiteral("fixture-pass-b")),
-        "each selector receives its own data directory");
 #endif
+        const QString settings = QString::fromUtf8(log.readLine().trimmed());
+        require(!settings.isEmpty() && !QFile::exists(settings), "supervisor removed the selector settings");
+        return std::pair { data, settings };
+    };
+    const auto [firstData, firstSettings] = fixturePaths(QStringLiteral("fixture-pass-a"));
+    const auto [secondData, secondSettings] = fixturePaths(QStringLiteral("fixture-pass-b"));
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    require(firstData != secondData, "each selector receives its own data directory");
+#endif
+    require(firstSettings != secondSettings, "each selector receives its own settings file");
     require(first.value(QStringLiteral("peakWorkers")).toInt() == 2, "two workers actually execute concurrently");
     struct Event {
         qint64 time;

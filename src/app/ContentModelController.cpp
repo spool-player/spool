@@ -1,6 +1,7 @@
 #include "ContentModelController.h"
 
 #include "../common/AsyncTask.h"
+#include "../diagnostics/Diagnostics.h"
 #include "../provider/ItemStateLedger.h"
 #include "LibraryPrefetchController.h"
 
@@ -16,6 +17,9 @@ namespace {
     const QString DetailItemScope = QStringLiteral("content-detail-item");
     const QString DetailRowsScope = QStringLiteral("content-detail-rows");
     const QString PersonScope = QStringLiteral("content-person");
+    constexpr int kListingPage = 100;
+    // Rows left when the next page is asked for: a held key covers them in the time a server takes.
+    constexpr int kListingLead = 30;
 }
 
 ContentModelController::ContentModelController(
@@ -60,6 +64,7 @@ QVariantList ContentModelController::personItemRows() const
         if (!section.model || section.model->rowCount() <= 0)
             continue;
         rows.push_back(QVariantMap {
+            { QStringLiteral("key"), section.key },
             { QStringLiteral("title"), section.title },
             { QStringLiteral("kind"), section.kind },
             { QStringLiteral("model"), QVariant::fromValue(static_cast<QObject *>(section.model.get())) },
@@ -72,7 +77,9 @@ void ContentModelController::clearDetailRows()
 {
     m_detailRowsKey.clear();
     m_episodePlayLabel.clear();
+    m_detailListing = {};
     m_detailNextCursor.reset();
+    m_detailContextTotal = 0;
     m_detailContextInitialIndex = 0;
     m_detailSeasons.clear();
     m_detailSeasonOptions.clear();
@@ -89,6 +96,7 @@ void ContentModelController::loadDetailRows(
         m_api->cancelRequests(DetailRowsScope);
     m_detailRowsPending = 0;
     m_detailRowsBusy = false;
+    m_detailPageBusy = false;
     m_detailRowsFailed = false;
 
     if (itemId.isEmpty() || !m_api || !m_api->signedIn()) {
@@ -192,29 +200,14 @@ void ContentModelController::loadDetailRows(
                 finishDetailRowLoad(generation);
             },
             contextFailed);
-    } else if (loadBoxSet) {
+    } else if (loadBoxSet || loadAlbum) {
+        m_detailListing = loadBoxSet ? BrowseDescriptor::boxSet(itemId) : BrowseDescriptor::folderChildren(itemId);
         Async::runLatest(
-            this, m_api->fetchBrowsePage(BrowseDescriptor::boxSet(itemId), 0, 200, {}, std::nullopt, DetailRowsScope),
+            this, m_api->fetchBrowsePage(m_detailListing, 0, kListingPage, {}, std::nullopt, DetailRowsScope),
             m_detailRowsGeneration, generation,
             [this, generation, itemId](const PagedMovieItems& page) {
-                qInfo() << "detail rows: box set children loaded" << itemId << page.items.size();
-                m_detailNextCursor = page.exhausted ? std::nullopt : page.nextCursor;
-                m_detailSeasons.setMovies(page.items);
-                m_prefetch->prefetchPosters(page.items);
-                emit detailRowsChanged();
-                finishDetailRowLoad(generation);
-            },
-            contextFailed);
-    } else if (loadAlbum) {
-        Async::runLatest(
-            this,
-            m_api->fetchBrowsePage(BrowseDescriptor::folderChildren(itemId), 0, 200, {}, std::nullopt, DetailRowsScope),
-            m_detailRowsGeneration, generation,
-            [this, generation, itemId](const PagedMovieItems& page) {
-                qInfo() << "detail rows: album tracks loaded" << itemId << page.items.size();
-                m_detailNextCursor = page.exhausted ? std::nullopt : page.nextCursor;
-                m_detailSeasons.setMovies(page.items);
-                emit detailRowsChanged();
+                qInfo() << "detail rows: listing loaded" << itemId << page.items.size();
+                setDetailPage(page, false);
                 finishDetailRowLoad(generation);
             },
             contextFailed);
@@ -267,6 +260,59 @@ void ContentModelController::loadDetailRows(
             qWarning("detail rows: similar fetch failed");
             finishDetailRowLoad(generation);
         });
+}
+
+void ContentModelController::setDetailPage(const PagedMovieItems& page, bool append)
+{
+    m_detailNextCursor = page.exhausted ? std::nullopt : page.nextCursor;
+    if (append)
+        m_detailSeasons.appendMovies(page.items);
+    else
+        m_detailSeasons.setMovies(page.items);
+    const int rows = m_detailSeasons.rowCount();
+    // One more than the rows in hand is what a source without a total amounts to.
+    m_detailContextTotal = !m_detailNextCursor ? rows : page.totalRecordCount > rows + 1 ? page.totalRecordCount : 0;
+    m_prefetch->prefetchPosters(page.items);
+    emit detailRowsChanged();
+}
+
+void ContentModelController::loadDetailRowsNear(int index)
+{
+    if (m_detailPageBusy || !m_detailNextCursor || index < m_detailSeasons.rowCount() - kListingLead)
+        return;
+    m_detailPageBusy = true;
+    Async::runLatest(
+        this,
+        m_api->fetchBrowsePage(
+            m_detailListing, m_detailSeasons.rowCount(), kListingPage, {}, m_detailNextCursor, DetailRowsScope),
+        m_detailRowsGeneration, m_detailRowsGeneration.current(),
+        [this](const PagedMovieItems& page) {
+            m_detailPageBusy = false;
+            m_detailRowsFailed = false;
+            // A cursor that stands still would ask for the same page for ever.
+            if (!page.exhausted && page.nextCursor == m_detailNextCursor) {
+                m_detailNextCursor.reset();
+                emit detailRowsChanged();
+            } else {
+                setDetailPage(page, true);
+            }
+        },
+        [this](const std::exception_ptr& error) {
+            m_detailPageBusy = false;
+            // Asked for again as the row moves on, but said once.
+            if (!std::exchange(m_detailRowsFailed, true))
+                emit errorOccurred(exceptionMessage(error));
+            emit detailRowsChanged();
+        });
+}
+
+bool ContentModelController::loadDetailRowsPast(int index)
+{
+    const int rows = m_detailSeasons.rowCount();
+    if (m_detailRowsFailed || !m_detailNextCursor || rows >= index + kListingPage)
+        return false;
+    loadDetailRowsNear(rows);
+    return true;
 }
 
 void ContentModelController::loadItemDetail(const QString& itemId)
@@ -360,8 +406,8 @@ void ContentModelController::loadPersonItems(const QString& personId)
         [this](const std::exception_ptr& error) {
             clearPersonItems();
             m_personItemsBusy = false;
+            m_personItemsError = Diagnostics::userError(exceptionMessage(error));
             emit personItemsChanged();
-            emit errorOccurred(exceptionMessage(error));
         });
 }
 
@@ -396,6 +442,7 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
     }
 
     struct SeasonGroup {
+        QString seriesId;
         QString seriesName;
         int seasonNumber = 0;
         std::vector<MovieItem> episodes;
@@ -431,7 +478,7 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
             std::sort(seasonEpisodes.begin(), seasonEpisodes.end(),
                 [](const MovieItem& left, const MovieItem& right) { return left.episodeNumber < right.episodeNumber; });
             const QString seriesName = !related.title.isEmpty() ? related.title : seasonEpisodes.front().seriesName;
-            seasonGroups.push_back(SeasonGroup { seriesName, seasonIt.key(), std::move(seasonEpisodes) });
+            seasonGroups.push_back(SeasonGroup { seriesId, seriesName, seasonIt.key(), std::move(seasonEpisodes) });
         }
     }
 
@@ -449,30 +496,34 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
         return nameOrder != 0 ? nameOrder < 0 : seasonOrder(left.seasonNumber) < seasonOrder(right.seasonNumber);
     });
 
-    auto appendSection = [this](QString title, QString kind, std::vector<MovieItem> items) {
+    auto appendSection = [this](QString key, QString title, QString kind, std::vector<MovieItem> items) {
         if (items.empty())
             return;
         auto model = std::make_unique<MovieGridModel>(ledger());
         model->setMovies(std::move(items));
         m_prefetch->prefetchPosters(model->movies());
-        m_personItemSections.push_back(PersonItemSection { std::move(title), std::move(kind), std::move(model) });
+        m_personItemSections.push_back(
+            PersonItemSection { std::move(key), std::move(title), std::move(kind), std::move(model) });
     };
 
-    appendSection(tr("Movies"), QStringLiteral("poster"), std::move(movies));
-    appendSection(tr("Shows"), QStringLiteral("poster"), std::move(shows));
+    appendSection(QStringLiteral("movies"), tr("Movies"), QStringLiteral("poster"), std::move(movies));
+    appendSection(QStringLiteral("shows"), tr("Shows"), QStringLiteral("poster"), std::move(shows));
     for (SeasonGroup& group : seasonGroups) {
         const QString seasonName = group.seasonNumber < 0 ? tr("Episodes")
             : group.seasonNumber > 0                      ? tr("Season %1").arg(group.seasonNumber)
                                                           : tr("Specials");
-        appendSection(QStringLiteral("%1 · %2").arg(group.seriesName, seasonName), QStringLiteral("landscape"),
+        appendSection(QStringLiteral("%1/%2").arg(group.seriesId).arg(group.seasonNumber),
+            QStringLiteral("%1 · %2").arg(group.seriesName, seasonName), QStringLiteral("landscape"),
             std::move(group.episodes));
     }
-    appendSection(tr("TV Episodes"), QStringLiteral("landscape"), std::move(ungroupedEpisodes));
+    appendSection(
+        QStringLiteral("episodes"), tr("TV Episodes"), QStringLiteral("landscape"), std::move(ungroupedEpisodes));
 }
 
 void ContentModelController::clearPersonItems()
 {
     m_personItemSections.clear();
+    m_personItemsError.clear();
 }
 
 void ContentModelController::prepareLinkedItem(const QString& itemId, const QString& title, const QString& itemType,
@@ -518,6 +569,7 @@ void ContentModelController::refreshItems(const QStringList& itemIds)
 void ContentModelController::cancelDetailRequests()
 {
     m_changedWhileLoading = false;
+    m_detailPageBusy = false;
     m_detailRowsGeneration.invalidate();
     m_detailItemGeneration.invalidate();
     if (m_api && (m_detailRowsBusy || !m_detailRowsKey.isEmpty()))

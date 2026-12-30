@@ -339,6 +339,8 @@ private:
     struct Origin {
         ArtworkConcurrency control;
         int inFlight = 0;
+        bool checking = false;
+        QList<std::pair<QString, qint64>> waitingForCheck;
         // Per open fetch, the most fetches open to this server at once
         // while it ran: what it shared the server with.
         QHash<int, int> peakOpen;
@@ -640,13 +642,30 @@ private:
         if (m_offline && !url.isLocalFile() && url.scheme() != QLatin1String("qrc"))
             online = false;
         else if (!online && !stored(url, headers)) {
-            const auto future = HomeNetwork::locate(url);
+            // The system answers one proxy question at a time. Keep the rest
+            // here so a scroll can cancel them before their deadlines start.
+            // A script can route two paths on this server differently.
+            const QString server = artworkOrigin(url);
+            Origin& origin = originFor(server);
+            if (origin.checking) {
+                origin.waitingForCheck.emplaceBack(key, fetch->startedNs);
+                return;
+            }
+            const auto future = HomeNetwork::locate(url, HomeNetwork::Purpose::Artwork);
             if (!future.isFinished()) {
+                origin.checking = true;
                 auto *watcher = new QFutureWatcher<HomeNetwork::Place>(this);
-                connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, key, started = fetch->startedNs] {
-                    watcher->deleteLater();
-                    resume(key, started);
-                });
+                connect(watcher, &QFutureWatcherBase::finished, this,
+                    [this, watcher, server, key, started = fetch->startedNs] {
+                        watcher->deleteLater();
+                        originFor(server).checking = false;
+                        resume(key, started);
+                        // A cancelled tile or a cache hit leaves the turn free.
+                        while (!originFor(server).checking && !originFor(server).waitingForCheck.isEmpty()) {
+                            const auto [next, since] = originFor(server).waitingForCheck.takeFirst();
+                            resume(next, since);
+                        }
+                    });
                 watcher->setFuture(future);
                 return;
             }

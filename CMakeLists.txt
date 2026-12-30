@@ -400,6 +400,7 @@ set(SPOOL_SHELL_SOURCES
     src/cache/StateCopy.cpp
     src/cache/StateCopy.h
     src/common/AsyncTask.h
+    src/common/Gathering.h
     src/common/ByteSize.cpp
     src/common/ByteSize.h
     src/common/LogRotation.h
@@ -1270,6 +1271,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         live-jellyfin-settings-sync tests/providers/LiveJellyfinSettingsSyncTest.cpp
         live-emby tests/providers/LiveEmbyTest.cpp
         live-emby-settings-sync tests/providers/LiveEmbySettingsSyncTest.cpp
+        live-library tests/providers/LiveLibraryTest.cpp
     )
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND SPOOL_TESTS_providers

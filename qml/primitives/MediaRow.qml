@@ -49,6 +49,19 @@ FocusScope {
     property var contextMenu: null
     property bool moveMode: false
     property bool publishingMove: false
+    // The title that holds the focus, for a change of the model to find it
+    // again: null until somebody has stood in this row.
+    property var place: null
+    property bool settling: false
+    property bool settlePending: false
+    property bool settlingQuietly: false
+    // How far the cards were pushed when the model began anew, until they are
+    // back there. Null while the view follows the focus.
+    property var heldOffset: null
+    // Nothing moves under a key or a finger that is down.
+    readonly property bool held: InputKeys.keyHeld || cardTap.pressed || listView.moving
+    onHeldChanged: if (!held && settlePending)
+                       settleInPlace()
     property bool dragActive: false
     property int dragSourceIndex: -1
     property int dragTargetIndex: -1
@@ -103,8 +116,6 @@ FocusScope {
         return Array.isArray(value) ? "list" : value.rowCount !== undefined ? "item" : "other"
     }
     function bindModel() {
-        const selected = ModelAccess.at(listView.model, currentIndex)
-        const selectedLibraryId = cardKind === "library" ? String(selected.libraryId || "") : ""
         const kind = modelKind(root.model)
         if (kind === boundModelKind) {
             listView.model = root.model
@@ -114,13 +125,121 @@ FocusScope {
             listView.model = root.model
             listView.reuseItems = true
         }
-        if (!publishingMove && selectedLibraryId.length > 0) {
-            const selectedIndex = libraryIndex(selectedLibraryId)
-            if (selectedIndex >= 0)
-                currentIndex = selectedIndex
-        }
+        settlingQuietly = false
+        heldOffset = null
+        settle()
         syncViewCurrentIndex()
         Qt.callLater(syncViewCurrentIndex)
+    }
+
+    function identity(item) {
+        const id = String(item.movieId || item.itemId || item.libraryId || item.id || "")
+        return id.length > 0 ? id + "\n" + String(item.playlistItemId || item.entryId || "") : ""
+    }
+
+    function rememberPlace() {
+        if (modelCount() <= 0)
+            return
+        settlePending = false
+        const item = itemAt(currentIndex)
+        place = {
+            "id": identity(item),
+            "series": String(item.seriesId || ""),
+            "next": identity(itemAt(currentIndex + 1)),
+            "trailing": trailingFocused
+        }
+    }
+
+    function startOver() {
+        place = heldOffset = null
+        settlePending = settlingQuietly = false
+        settling = true
+        currentIndex = modelCount() > 0 ? 0 : -1
+        settling = false
+    }
+
+    // Where the remembered title stands now. One that left the row gives way
+    // to the episode that follows it, or to the card that stood behind it.
+    // A title can be there twice, so the nearest one counts.
+    function settledIndex(index) {
+        if (place.trailing && hasTrailingAction)
+            return modelCount()
+        if (place.id.length <= 0)
+            return index
+        const total = modelCount()
+        let follower = -1
+        let neighbour = -1
+        for (let distance = 0; distance < total; ++distance) {
+            for (const row of distance ? [index - distance, index + distance] : [index]) {
+                if (row < 0 || row >= total)
+                    continue
+                const item = itemAt(row)
+                const id = identity(item)
+                if (id === place.id)
+                    return row
+                if (follower < 0 && place.series.length > 0 && String(item.seriesId || "") === place.series)
+                    follower = row
+                if (neighbour < 0 && id.length > 0 && id === place.next)
+                    neighbour = row
+            }
+        }
+        return follower >= 0 ? follower : neighbour >= 0 ? neighbour : index
+    }
+
+    // The model changed: keep the focus on its title.
+    function settle(quietly = false) {
+        if (publishingMove || (settlingQuietly && !quietly))
+            return
+        const total = modelCount()
+        const last = total > 0 ? total - 1 + (hasTrailingAction ? 1 : 0) : -1
+        const index = last < 0 ? -1 : Math.max(0, Math.min(currentIndex, last))
+        const follows = place !== null && last >= 0
+        settling = true
+        currentIndex = follows && !held ? settledIndex(Math.min(index, total - 1)) : index
+        settling = false
+        if (follows && !held)
+            rememberPlace()
+        else
+            settlePending = follows
+    }
+
+    function viewFollowsFocus() {
+        return keyboardFocusActive && focusVisible
+    }
+
+    // Only a remote or a keyboard has the view follow its focus. Otherwise
+    // the cards stay where they were pushed, once the view has taken the
+    // change in.
+    function settleInPlace() {
+        if (viewFollowsFocus()) {
+            settle()
+            Qt.callLater(syncViewCurrentIndex)
+            return
+        }
+        settlingQuietly = true
+        Qt.callLater(settleQuietly)
+    }
+
+    function settleQuietly() {
+        if (!settlingQuietly)
+            return
+        let contentX = listView.contentX
+        listView.forceLayout()
+        settle(true)
+        syncViewCurrentIndex()
+        if (heldOffset !== null)
+            contentX = boundedContentX(listView.originX + heldOffset)
+        if (listView.contentX !== contentX)
+            listView.contentX = contentX
+        heldOffset = null
+        settlingQuietly = false
+    }
+
+    function boundedContentX(contentX) {
+        const minimum = listView.originX - listView.leftMargin
+        const maximum = Math.max(minimum, listView.originX + listView.contentWidth - listView.width
+                                 + listView.rightMargin)
+        return Math.max(minimum, Math.min(maximum, contentX))
     }
 
     Component.onCompleted: {
@@ -139,7 +258,7 @@ FocusScope {
         if (count > 0 && headerButton.activeFocus)
             focusList()
         if (!publishingMove) {
-            currentIndex = count > 0 ? Math.max(0, Math.min(currentIndex, maxIndex)) : -1
+            settle()
             if (moveMode || dragActive)
                 finishMove()
         }
@@ -150,10 +269,14 @@ FocusScope {
             Qt.callLater(resetPresentation)
     }
     onHasTrailingActionChanged: {
-        currentIndex = count > 0 ? Math.max(0, Math.min(currentIndex, maxIndex)) : -1
+        settle()
         Qt.callLater(syncViewCurrentIndex)
     }
-    onCurrentIndexChanged: syncViewCurrentIndex()
+    onCurrentIndexChanged: {
+        if (!settling)
+            rememberPlace()
+        syncViewCurrentIndex()
+    }
     onReorderEnabledChanged: if (!reorderEnabled && (moveMode || dragActive))
                                  finishMove()
 
@@ -178,6 +301,9 @@ FocusScope {
         ignoreUnknownSignals: true
 
         function onModelAboutToBeReset() {
+            // A second change can come before the first has settled.
+            if (!root.viewFollowsFocus() && root.heldOffset === null)
+                root.heldOffset = listView.contentX - listView.originX
             // Cancel delegate incubation while its indexes still exist.
             listView.model = null
         }
@@ -186,9 +312,33 @@ FocusScope {
             listView.model = root.model
             if (!root.publishingMove) {
                 root.finishMove()
-                root.currentIndex = root.count > 0 ? Math.max(0, Math.min(root.currentIndex, root.maxIndex)) : -1
+                root.settlingQuietly = root.heldOffset !== null
+                if (root.settlingQuietly)
+                    Qt.callLater(root.settleQuietly)
+                else
+                    root.settle()
             }
             Qt.callLater(root.syncViewCurrentIndex)
+        }
+
+        function onRowsInserted() {
+            root.settleInPlace()
+        }
+
+        function onRowsRemoved() {
+            root.settleInPlace()
+        }
+
+        function onRowsMoved() {
+            root.settleInPlace()
+        }
+
+        function onLayoutChanged() {
+            root.settleInPlace()
+        }
+
+        function onDataChanged() {
+            root.settleInPlace()
         }
     }
 
@@ -207,7 +357,11 @@ FocusScope {
             return hasHeaderAction
         }
         currentIndex = Math.max(0, Math.min(currentIndex, maxIndex))
+        if (!settlePending)
+            rememberPlace()
         syncViewCurrentIndex()
+        if (keyboardFocusActive && focusVisible && !trailingFocused)
+            listView.positionViewAtIndex(currentIndex, ListView.Contain)
         InputKeys.focus(listView)
         return true
     }
@@ -302,6 +456,7 @@ FocusScope {
         if (index < 0 || index >= count)
             return
         currentIndex = index
+        rememberPlace()
         activated(index, itemAt(index))
     }
 
@@ -679,10 +834,7 @@ FocusScope {
             const direction = root.dragPointerX < edge ? -1 : root.dragPointerX > listView.width - edge ? 1 : 0
             if (!direction)
                 return
-            const minimum = listView.originX - listView.leftMargin
-            const maximum = Math.max(minimum, listView.originX + listView.contentWidth - listView.width
-                                     + listView.rightMargin)
-            listView.contentX = Math.max(minimum, Math.min(maximum, listView.contentX + direction * Metrics.scaled(14)))
+            listView.contentX = root.boundedContentX(listView.contentX + direction * Metrics.scaled(14))
             root.updateDrag(root.dragPointerX, root.dragPointerY)
         }
     }
@@ -744,8 +896,11 @@ FocusScope {
         }
 
         Component.onCompleted: root.syncViewCurrentIndex()
-        onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex < count)
-                                   positionViewAtIndex(currentIndex, ListView.Contain)
+        onCurrentIndexChanged: {
+            // The view can follow a moved delegate before the row has settled.
+            if (!root.settlingQuietly && !cardTap.pressed && currentIndex >= 0 && currentIndex < count)
+                positionViewAtIndex(currentIndex, ListView.Contain)
+        }
 
         FastWheelHandler {
             id: wheelHandler

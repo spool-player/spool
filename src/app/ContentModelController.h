@@ -35,7 +35,10 @@ class ContentModelController final : public QObject, public ItemStateFollower {
     Q_PROPERTY(bool detailItemBusy READ detailItemBusy NOTIFY detailItemChanged)
     Q_PROPERTY(QString episodePlayLabel MEMBER m_episodePlayLabel NOTIFY detailRowsChanged)
     Q_PROPERTY(int detailContextInitialIndex READ detailContextInitialIndex NOTIFY detailRowsChanged)
+    // How many titles the opened collection or album has, loaded or not. 0 while unknown.
+    Q_PROPERTY(int detailContextTotal MEMBER m_detailContextTotal NOTIFY detailRowsChanged)
     Q_PROPERTY(bool personItemsBusy READ personItemsBusy NOTIFY personItemsChanged)
+    Q_PROPERTY(QString personItemsError MEMBER m_personItemsError NOTIFY personItemsChanged)
 
 public:
     ContentModelController(
@@ -97,6 +100,11 @@ public:
 
     Q_INVOKABLE void loadDetailRows(
         const QString& itemId, const QString& itemType, const QString& seriesId = {}, const QString& seasonId = {});
+    // Row `index` of detailSeasons is on screen: loads the next page once that nears the last row.
+    Q_INVOKABLE void loadDetailRowsNear(int index);
+    // Reads on for a title that stood at `index`, up to a page past it. False
+    // when no more is to come.
+    Q_INVOKABLE bool loadDetailRowsPast(int index);
     Q_INVOKABLE void loadItemDetail(const QString& itemId);
     Q_INVOKABLE void loadPersonItems(const QString& personId);
     Q_INVOKABLE void cancelDetailRequests();
@@ -126,12 +134,15 @@ private:
     // A quiet refresh keeps what is on screen and says nothing when it fails.
     void fetchDetailItem(const QString& itemId, bool quiet);
     struct PersonItemSection {
+        // Names the row to the way back, whatever else comes and goes.
+        QString key;
         QString title;
         QString kind;
         std::unique_ptr<MovieGridModel> model;
     };
 
     void finishDetailRowLoad(RequestGeneration::Token generation);
+    void setDetailPage(const PagedMovieItems& page, bool append);
     void clearDetailRows();
     void setPersonCredits(PersonCredits credits);
     void clearPersonItems();
@@ -154,13 +165,19 @@ private:
     bool m_detailItemBusy = false;
     bool m_detailRowsBusy = false;
     bool m_changedWhileLoading = false;
+    // The collection or album in detailSeasons, and where its next page starts.
+    BrowseDescriptor m_detailListing;
     std::optional<QString> m_detailNextCursor;
+    bool m_detailPageBusy = false;
+    int m_detailContextTotal = 0;
     QString m_episodePlayLabel;
     int m_detailContextInitialIndex = 0;
     RequestGeneration m_detailRowsGeneration;
     RequestGeneration m_detailItemGeneration;
     int m_detailRowsPending = 0;
     bool m_personItemsBusy = false;
+    // Why a person's titles did not load, for the page to say.
+    QString m_personItemsError;
     RequestGeneration m_personItemsGeneration;
 };
 

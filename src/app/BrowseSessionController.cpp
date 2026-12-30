@@ -7,9 +7,12 @@
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QJsonDocument>
+#include <QRandomGenerator>
+#include <QSet>
 #include <QSettings>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <stdexcept>
 
 namespace Spool {
@@ -27,14 +30,21 @@ namespace {
     // again this many times, a second further apart each time.
     constexpr int kMaxFetchRetries = 3;
     constexpr int kRetryDelayMs = 1000;
-    // Guesses a type-to-seek makes before settling on the nearest row.
-    constexpr int kMaxSeekSteps = 10;
+    // Guesses a seek makes from the letters around it. After that it halves
+    // what is left each time, so the last step is out of reach.
+    constexpr int kGuessedSeekSteps = 4;
+    constexpr int kMaxSeekSteps = 20;
     // How long the grid gathers item changes before refreshing once.
     constexpr int kContentRefreshDelayMs = 500;
 
     bool supportsSparse(BrowseKind kind)
     {
         return kind == BrowseKind::Library || kind == BrowseKind::Genre || kind == BrowseKind::Studio;
+    }
+
+    QString newSeed()
+    {
+        return QString::number(QRandomGenerator::global()->generate(), 36);
     }
 
     QString itemSortName(const MovieItem& item)
@@ -70,6 +80,8 @@ BrowseSessionController::BrowseSessionController(
     // not queue a fetch for every block it passes.
     m_blockTimer.setSingleShot(true);
     connect(&m_blockTimer, &QTimer::timeout, this, &BrowseSessionController::pumpBlocks);
+    m_seekTimer.setSingleShot(true);
+    connect(&m_seekTimer, &QTimer::timeout, this, &BrowseSessionController::stepSeek);
     m_blockRetryTimer.setSingleShot(true);
     connect(&m_blockRetryTimer, &QTimer::timeout, this, [this] {
         if (m_blockRetryKey == m_cacheKey)
@@ -143,6 +155,19 @@ bool BrowseSessionController::alphabetical() const
         return false;
     const QString sortBy = m_query.value(QStringLiteral("sortBy")).toString();
     return sortBy.isEmpty() || sortBy == QLatin1String("SortName");
+}
+
+QString BrowseSessionController::seed() const
+{
+    return m_query.value(QStringLiteral("sortBy")).toString() == QLatin1String("Random") ? m_seed : QString();
+}
+
+QVariantMap BrowseSessionController::listingQuery() const
+{
+    QVariantMap query = m_query;
+    if (const QString order = seed(); !order.isEmpty())
+        query.insert(QStringLiteral("seed"), order);
+    return query;
 }
 
 void BrowseSessionController::noteAlphabetChanged()
@@ -381,7 +406,16 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
     const int lastRow = append ? m_items.rowCount() - 1 : -1;
     if (lastRow >= 0)
         rows.push_back(m_items.movieAt(lastRow));
-    rows.insert(rows.end(), page.items.cbegin(), page.items.cend());
+    if (append && !seed().isEmpty()) {
+        // A source that knows no order by name may draw anew for each page.
+        QSet<QString> shown;
+        for (const MovieItem& item : m_items.movies())
+            shown.insert(item.id);
+        std::ranges::copy_if(
+            page.items, std::back_inserter(rows), [&shown](const MovieItem& item) { return !shown.contains(item.id); });
+    } else {
+        rows.insert(rows.end(), page.items.cbegin(), page.items.cend());
+    }
     rows = m_ledger->joinEpisodes(std::move(rows));
     if (lastRow >= 0) {
         if (rows.front().coveredItemIds != m_items.movieAt(lastRow).coveredItemIds)
@@ -690,6 +724,7 @@ bool BrowseSessionController::seekPrefix(const QString& text)
     const QString key = BrowseIndex::sortKey(text);
     if (key.isEmpty() || m_items.rowCount() <= 0)
         return false;
+    m_seekTimer.stop();
     m_seekKey = key;
     m_seekSteps = 0;
     m_seekWaitingFor = -1;
@@ -698,9 +733,24 @@ bool BrowseSessionController::seekPrefix(const QString& text)
     return true;
 }
 
+bool BrowseSessionController::seekLetter(const QString& label)
+{
+    const int row = m_index.rowForLabel(label);
+    if (!alphabetical() || !m_items.isSparse() || m_index.exact() || row <= 0)
+        return false;
+    cancelSeek();
+    m_seekKey = BrowseIndex::sortKey(label);
+    emit seekingChanged();
+    emit seekMoved(row, false);
+    // Only the letter stepped to last is looked for.
+    m_seekTimer.start(m_items.isLoaded(row) ? 0 : kJumpSettleMs);
+    return true;
+}
+
 void BrowseSessionController::cancelSeek()
 {
-    const bool was = !m_seekKey.isEmpty();
+    m_seekTimer.stop();
+    const bool was = seeking();
     m_seekKey.clear();
     m_seekWaitingFor = -1;
     m_seekSteps = 0;
@@ -719,21 +769,38 @@ void BrowseSessionController::stepSeek()
     auto atOrAfter
         = [&](const QString& key) { return descending ? (key < target || key.startsWith(target)) : key >= target; };
 
-    // The tightest bracket the loaded rows give.
+    // The tightest bracket the loaded rows give. How a server orders accents
+    // and scripts is its own choice, so a row of another alphabet than the
+    // target tells by where it lies, not by its text.
+    const QString targetLabel = BrowseIndex::labelFor(target);
+    const auto [letterStart, letterEnd] = m_index.spanForLabel(targetLabel);
     int lo = -1;
     int hi = count;
     QString loKey;
     QString hiKey;
+    std::vector<std::pair<int, QString>> before;
     const auto& loaded = m_items.movies();
     for (int slot = 0; slot < static_cast<int>(loaded.size()); ++slot) {
         const int row = m_items.rowOfSlot(slot);
-        const QString key = BrowseIndex::sortKey(itemSortName(loaded[static_cast<size_t>(slot)]));
-        if (atOrAfter(key)) {
-            if (row < hi) {
-                hi = row;
-                hiKey = key;
-            }
-        } else if (row > lo) {
+        const QString name = itemSortName(loaded[static_cast<size_t>(slot)]).trimmed();
+        const QString key = BrowseIndex::sortKey(name);
+        const QString label = BrowseIndex::labelFor(name);
+        const bool accented = label != targetLabel && !key.isEmpty() && key.at(0) < u'\x80' && name.at(0) >= u'\x80';
+        bool after = atOrAfter(key);
+        if (accented || !BrowseIndex::sameAlphabet(label, targetLabel)) {
+            if (row >= letterStart && row < letterEnd)
+                continue;
+            after = row >= letterEnd;
+        }
+        if (!after) {
+            before.emplace_back(row, key);
+        } else if (row < hi) {
+            hi = row;
+            hiKey = key;
+        }
+    }
+    for (const auto& [row, key] : before) {
+        if (row > lo && row < hi) {
             lo = row;
             loKey = key;
         }
@@ -757,7 +824,6 @@ void BrowseSessionController::stepSeek()
     // Narrow by the letter's span, then interpolate on the key's characters.
     const double targetPosition = keyPosition(target);
     const double ascendingStart = keyPosition(target.left(1));
-    const auto [letterStart, letterEnd] = m_index.spanForLabel(BrowseIndex::labelFor(target));
     struct Bound {
         int row;
         double position;
@@ -775,6 +841,11 @@ void BrowseSessionController::stepSeek()
         share = std::clamp((targetPosition - low.position) / (high.position - low.position), 0.0, 1.0);
     if (target.size() == 1 && letterStart > lo && letterStart < hi)
         share = 0;
+    if (m_seekSteps > kGuessedSeekSteps) {
+        low.row = lo + 1;
+        high.row = hi;
+        share = 0.5;
+    }
     const int guess = std::clamp(
         static_cast<int>(std::lround(low.row + share * (high.row - low.row))), lo + 1, std::max(lo + 1, hi - 1));
     const int block = guess / m_blockSize * m_blockSize;
@@ -876,9 +947,10 @@ void BrowseSessionController::prefetchNextPage()
 }
 
 void BrowseSessionController::enterLibrary(
-    const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery)
+    const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery, const QString& seed)
 {
     clearBrowseIdentity();
+    m_seed = seed.isEmpty() ? newSeed() : seed;
     m_libraryId = library.id;
     m_libraryViewKey = libraryViewSettingsKey(accountId, library.id);
     m_libraryCollectionType = library.collectionType;
@@ -937,13 +1009,13 @@ bool BrowseSessionController::enterItem(const MovieItem& item)
 }
 
 void BrowseSessionController::enterNamedCollection(
-    const QString& viewKind, const QString& name, const QString& collectionType)
+    const QString& viewKind, const QString& name, const QString& collectionType, const QString& accountId)
 {
     clearBrowseIdentity();
     if (viewKind == QStringLiteral("genre"))
-        m_descriptor = BrowseDescriptor::genre(name, collectionType);
+        m_descriptor = BrowseDescriptor::genre(name, collectionType, accountId);
     else if (viewKind == QStringLiteral("studio"))
-        m_descriptor = BrowseDescriptor::studio(name);
+        m_descriptor = BrowseDescriptor::studio(name, accountId);
     else
         m_descriptor = {};
     m_libraryCollectionType = collectionType;
@@ -1034,6 +1106,7 @@ bool BrowseSessionController::setQuery(QVariantMap query)
     if (m_query == query)
         return false;
     m_query = std::move(query);
+    m_seed = newSeed();
     resetPaging();
     if (!m_libraryId.isEmpty()) {
         QSettings settings;
@@ -1102,6 +1175,7 @@ void BrowseSessionController::setFilterOptions(const QVariantMap& options)
 
 void BrowseSessionController::clearBrowseIdentity()
 {
+    ++m_visit;
     m_gridSearch.reset();
     resetPaging();
     m_libraryId.clear();

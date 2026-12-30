@@ -10,6 +10,41 @@ function entryIdFor(item) {
     return item ? String(item.playlistItemId || item.entryId || "") : ""
 }
 
+// Where a page was left, kept with its route as text: the row, the card's
+// position in it and its title.
+function placeKey(zone, index, item) {
+    return JSON.stringify([String(zone || ""), Math.max(0, Number(index) || 0), itemIdFor(item)])
+}
+
+function parsePlace(key) {
+    if (String(key || "").charAt(0) !== "[")
+        return null
+    try {
+        const parts = JSON.parse(key)
+        return {
+            zone: String(parts[0]),
+            index: Number(parts[1]) || 0,
+            id: String(parts[2] || "")
+        }
+    } catch (error) {
+        return null
+    }
+}
+
+// The row's card for a place, its own position first: a person can be in a
+// cast twice. -1 when the title is not there.
+function placeIndex(place, count, itemAt) {
+    if (place.id.length <= 0)
+        return -1
+    if (place.index < count && itemIdFor(itemAt(place.index)) === place.id)
+        return place.index
+    for (let i = 0; i < count; ++i) {
+        if (itemIdFor(itemAt(i)) === place.id)
+            return i
+    }
+    return -1
+}
+
 function itemTypeFor(item) {
     return item ? String(item.itemType || item.type || "") : ""
 }

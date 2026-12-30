@@ -557,6 +557,219 @@ TestCase {
         compare(openedContext.item.movieId, "aaaaaaaa:2")
     }
 
+    function movieRow(ids, focused) {
+        const router = createTemporaryObject(rowStackComponent, testCase, {
+                                                 width: 640,
+                                                 height: 240
+                                             })
+        const entries = createTemporaryObject(libraryOwnerComponent, testCase)
+        ids.forEach(id => entries.append(movieEntry(id)))
+        router.stack.sections = [
+                    {
+                        key: "row",
+                        model: entries
+                    }
+                ]
+        tryVerify(() => router.stack.rowAt(0) !== null)
+        const row = router.stack.rowAt(0)
+        if (focused >= 0) {
+            verify(router.stack.focusPreferred("row"))
+            row.currentIndex = focused
+        }
+        return {
+            router,
+            row,
+            entries
+        }
+    }
+
+    // "id", or "id/series" for an episode.
+    function movieEntry(id) {
+        const parts = id.split("/")
+        return {
+            movieId: parts[0],
+            seriesId: parts[1] || "",
+            title: parts[0]
+        }
+    }
+
+    function test_focusFollowsItsTitle_data() {
+        return [
+                    {
+                        tag: "to the front",
+                        before: ["a", "b", "c", "d", "e"],
+                        after: ["d", "a", "b", "c", "e"],
+                        focused: 3,
+                        expected: 0
+                    },
+                    {
+                        tag: "pushed along",
+                        before: ["a", "b", "c"],
+                        after: ["x", "a", "b", "c"],
+                        focused: 0,
+                        expected: 1
+                    },
+                    {
+                        tag: "gone, the next card takes its place",
+                        before: ["a", "b", "c", "d"],
+                        after: ["x", "a", "b", "d"],
+                        focused: 2,
+                        expected: 3
+                    },
+                    {
+                        tag: "gone from the end",
+                        before: ["a", "b", "c"],
+                        after: ["a", "b"],
+                        focused: 2,
+                        expected: 1
+                    },
+                    {
+                        tag: "the next episode",
+                        before: ["a/A", "b1/B", "c/C"],
+                        after: ["b2/B", "a/A", "c/C"],
+                        focused: 1,
+                        expected: 0
+                    },
+                    {
+                        tag: "twice, the first",
+                        before: ["a", "b", "c", "a"],
+                        after: ["x", "a", "b", "c", "a"],
+                        focused: 0,
+                        expected: 1
+                    },
+                    {
+                        tag: "twice, the second",
+                        before: ["a", "b", "c", "a"],
+                        after: ["x", "a", "b", "c", "a"],
+                        focused: 3,
+                        expected: 4
+                    },
+                    {
+                        tag: "never visited",
+                        before: ["a", "b"],
+                        after: ["x", "a", "b"],
+                        focused: -1,
+                        expected: 0
+                    }
+                ]
+    }
+
+    function test_focusFollowsItsTitle(data) {
+        const fixture = movieRow(data.before, data.focused)
+        fixture.router.stack.sections = [
+                    {
+                        key: "row",
+                        model: data.after.map(movieEntry)
+                    }
+                ]
+        tryCompare(fixture.row, "currentIndex", data.expected)
+        tryVerify(() => fixture.row.currentCard()?.cardItem.movieId === data.after[data.expected].split("/")[0])
+    }
+
+    function test_focusFollowsThroughAnEmptyRow() {
+        const fixture = movieRow(["a", "b", "c"], 2)
+        fixture.entries.clear()
+        tryCompare(fixture.row, "currentIndex", -1)
+        const refilled = ["c", "a"]
+        refilled.forEach(id => fixture.entries.append(movieEntry(id)))
+        tryCompare(fixture.row, "currentIndex", 0)
+        compare(fixture.row.itemAt(fixture.row.currentIndex).movieId, "c")
+    }
+
+    // A held OK must not open what slides under it, and the focus waits.
+    function test_focusWaitsForTheKey() {
+        const fixture = movieRow(["a", "b", "c", "d"], 2)
+        const opened = []
+        fixture.router.stack.activated.connect((section, index, item) => opened.push(item.movieId))
+        fixture.router.pressAccept(Qt.Key_Return, false)
+        fixture.entries.move(2, 0, 1)
+        wait(0)
+        compare(fixture.row.currentIndex, 2)
+        fixture.router.releaseAccept(Qt.Key_Return, false)
+        compare(opened, [])
+        tryCompare(fixture.row, "currentIndex", 0)
+        fixture.router.pressAccept(Qt.Key_Return, false)
+        fixture.router.releaseAccept(Qt.Key_Return, false)
+        compare(opened, ["c"])
+    }
+
+    function test_focusWaitsForTheFinger_data() {
+        return [
+                    {
+                        tag: "mouse",
+                        touch: false
+                    },
+                    {
+                        tag: "touch",
+                        touch: true
+                    }
+                ]
+    }
+
+    function test_focusWaitsForTheFinger(data) {
+        const fixture = movieRow(["a", "b", "c", "d"], 1)
+        fixture.router.width = 440
+        const opened = []
+        fixture.router.stack.activated.connect((section, index, item) => opened.push(item.movieId))
+        verify(waitForPolish(fixture.row.Window.window))
+        const area = findChild(fixture.row, "mediaRowPointerArea")
+        const view = area.parent
+        tryVerify(() => view.indexAt(view.contentX + 40, view.contentY + 24) === 0)
+        const touch = data.touch ? touchEvent(area) : null
+        if (touch)
+            touch.press(0, area, 40, 24).commit()
+        else
+            mousePress(area, 40, 24)
+        verify(area.pressed)
+        fixture.entries.move(1, 3, 1)
+        // Let the view follow the moved delegate before the release.
+        view.forceLayout()
+        wait(0)
+        compare(fixture.row.currentIndex, 1)
+        if (touch)
+            touch.release(0, area, 40, 24).commit()
+        else
+            mouseRelease(area, 40, 24)
+        tryCompare(fixture.row, "currentIndex", 0)
+        compare(fixture.row.itemAt(0).movieId, "a")
+        compare(opened, ["a"])
+    }
+
+    // Under a finger the row stays where it was pushed.
+    function test_touchedRowIsNotScrolledByAChange() {
+        const fixture = movieRow(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"], 0)
+        const view = findChild(fixture.row, "mediaRowPointerArea").parent
+        fixture.row.keyboardFocusActive = false
+        view.forceLayout()
+        view.contentX = view.originX + 500
+        verify(waitForPolish(fixture.row.Window.window))
+        const scrolled = view.contentX
+        fixture.entries.move(0, 1, 1)
+        tryCompare(fixture.row, "currentIndex", 1)
+        wait(50)
+        fuzzyCompare(view.contentX, scrolled, 1)
+    }
+
+    function test_rowThatVanishesGivesWayToTheOneBelow() {
+        const fixture = movieRow(["a"], 0)
+        const stack = fixture.router.stack
+        const lists = [fixture.entries, createTemporaryObject(libraryOwnerComponent, testCase), createTemporaryObject(
+                           libraryOwnerComponent, testCase)]
+        lists[1].append(movieEntry("b"))
+        lists[2].append(movieEntry("c"))
+        stack.sections = lists.map((model, index) => ({
+            key: "row" + index,
+            model
+        }))
+        fixture.router.height = 1400
+        tryVerify(() => stack.rowAt(2) !== null)
+        verify(stack.focusSection(1))
+        lists[1].clear()
+        tryCompare(stack, "currentSection", 2)
+        lists[2].clear()
+        tryCompare(stack, "currentSection", 0)
+    }
+
     function test_inactiveRowDoesNotClaimReaderFocus() {
         libraryRow.focusList()
         tryVerify(() => libraryRow.currentCard() && libraryRow.currentCard().Accessible.focused)

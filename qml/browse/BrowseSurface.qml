@@ -238,6 +238,8 @@ FocusScope {
             emptyDetail: root.showingDestinations ? qsTr("Your libraries have not loaded yet.") : ""
             focus: true
 
+            onLastVisibleIndexChanged: if (root.level.kind === "children")
+                                           Content.loadDetailRowsNear(lastVisibleIndex)
             onEdgeUp: root.dismissed()
             onActivated: (index, item) => root.open(index, item)
             onActionTriggered: (index, item, action) => root.actionTriggered(item, action)

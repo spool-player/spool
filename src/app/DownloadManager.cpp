@@ -648,7 +648,7 @@ namespace {
         QStringList parts;
         if (item.itemType == QStringLiteral("Episode"))
             parts = { alone ? text("seriesName") : QString(), itemEpisodeCode(item), title };
-        else if (item.itemType == QStringLiteral("Audio"))
+        else if (item.itemType == QStringLiteral("Audio") || item.itemType == QStringLiteral("AudioBook"))
             parts = { text("artist"), title };
         else if (item.itemType == QStringLiteral("Movie") && number("year") > 0)
             parts = { QStringLiteral("%1 (%2)").arg(title).arg(number("year")) };
@@ -717,7 +717,7 @@ namespace {
         QStringLiteral("mov"), QStringLiteral("avi"), QStringLiteral("m4v"), QStringLiteral("ts"),
         QStringLiteral("mpg"), QStringLiteral("mpeg"), QStringLiteral("wmv"), QStringLiteral("mp3"),
         QStringLiteral("flac"), QStringLiteral("ogg"), QStringLiteral("opus"), QStringLiteral("m4a"),
-        QStringLiteral("wav"), QStringLiteral("aac") };
+        QStringLiteral("m4b"), QStringLiteral("wav"), QStringLiteral("aac") };
 
     // Only a disposable, private cache can lose its list independently of
     // its files. Keep anything we cannot attribute to an absent job.
@@ -2016,6 +2016,9 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             finish(job, tr("Could not create a file in the selected folder. Choose it again to restore access."));
             co_return;
         }
+        // Another job may already have listed this folder. Reserve the name
+        // before yielding to the rename check so it sees the collision.
+        job->path = filename;
         job->temporary = document.toString(QUrl::FullyEncoded);
         auto capability = Async::background([document] { return AndroidDownloadStorage::canRename(document); });
         const bool canRename = co_await Async::deferred(std::move(capability));
@@ -2028,7 +2031,6 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             finish(job, tr("This folder can’t rename finished downloads. Choose another folder."));
             co_return;
         }
-        job->path = filename;
     } else {
         job->path = QDir(folder).filePath(filename);
         job->temporary = QDir(folder).filePath(partialName);

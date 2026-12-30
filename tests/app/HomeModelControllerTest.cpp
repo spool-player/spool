@@ -77,8 +77,11 @@ public:
     std::vector<MovieItem> next { movie(QStringLiteral("n0")), movie(QStringLiteral("n1")) };
     QHash<QString, std::vector<MovieItem>> latest;
     std::shared_ptr<QPromise<std::vector<MovieItem>>> pendingResume;
+    std::shared_ptr<QPromise<std::vector<MovieItem>>> pendingNext;
     QHash<QString, std::shared_ptr<QPromise<std::vector<MovieItem>>>> pendingLatest;
     std::shared_ptr<QPromise<PagedMovieItems>> pendingBrowse;
+    std::shared_ptr<QPromise<void>> pendingLibraries;
+    bool failLibraries = false;
 
     QString id() const override
     {
@@ -137,6 +140,12 @@ public:
         ++nextRequests;
         if (failNext)
             throw std::runtime_error("fixture next failure");
+        if (const auto pending = std::exchange(pendingNext, nullptr)) {
+            auto future = pending->future();
+            auto rows = co_await qCoro(future).takeResult();
+            emit contentChanged({});
+            co_return rows;
+        }
         co_return std::vector<MovieItem>(next);
     }
     QCoro::Task<std::vector<MovieItem>> fetchLatestItems(QString parent, int) override
@@ -196,6 +205,10 @@ public:
     }
     QCoro::Task<std::vector<LibraryItem>> fetchLibraries() override
     {
+        if (const auto pending = std::exchange(pendingLibraries, nullptr))
+            co_await qCoro(pending->future()).waitForFinished();
+        if (failLibraries)
+            throw std::runtime_error("offline");
         co_return std::vector<LibraryItem> { library(QStringLiteral("lib")) };
     }
     QCoro::Task<QVariantMap> fetchLibraryFilterOptions(QString, QString) override
@@ -339,7 +352,11 @@ void testMergeAndScope(const QString& path)
         QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(reader));
         return reader.resumeItems()->count();
     };
+    const auto settled = [](const HomeModelController& read) {
+        SpoolTests::waitUntil([&read] { return !read.loading(); }, "Home is read");
+    };
     writer.refresh(libraries);
+    settled(writer);
     require(savedCount() == 6, "a merged Home is saved");
     for (auto *source : sources) {
         auto *catalog = static_cast<HomeCatalog *>(source);
@@ -347,23 +364,27 @@ void testMergeAndScope(const QString& path)
         catalog->next.clear();
         catalog->latest.clear();
     }
-    writer.reset();
     betaSource->failResume = true;
-    writer.refresh(libraries);
-    require(savedCount() == 6, "one failed account cannot replace the saved Home with empty shelves");
-    require(writer.failedRows().value("resumeItems").toStringList() == QStringList { beta },
+    HomeModelController cold(nullptr, &hub, &ledger, &prefetch, libraryModel);
+    cold.refresh(libraries);
+    require(cold.failedRows().value("resumeItems").toStringList() == QStringList { beta },
         "the hub returns an empty feed and the identity of its failed account");
+    // Without a word from the account its rows stay, and only those.
+    writer.reset();
+    writer.refresh(libraries);
+    settled(writer);
+    require(savedCount() == 2, "one failed account's rows stay in the saved Home");
     writer.refreshPlaybackRows();
-    require(savedCount() == 6, "a failed playback feed also preserves the saved Home");
+    require(savedCount() == 2, "a failed playback feed also preserves them");
     betaSource->failResume = false;
     betaSource->available = false;
     writer.invalidate();
     writer.refresh(libraries);
-    require(savedCount() == 6, "an account still starting cannot erase the saved Home");
+    require(savedCount() == 2, "an account still starting cannot erase its rows");
     betaSource->available = true;
     writer.invalidate();
     writer.publishLibraries(libraries, { beta });
-    require(savedCount() == 6, "empty shelves cannot erase Home while a library listing is missing");
+    require(savedCount() == 2, "nor can an empty answer while its library listing is missing");
     writer.publishLibraries(libraries, { QStringLiteral("signed-out") });
     require(savedCount() == 0 && writer.latestLibraryRows().isEmpty(),
         "an empty Home is saved once every account it asks answers, whatever the others do");
@@ -431,10 +452,16 @@ void testLockedRemoval(const QString& path)
             hub.addSource(&downloads);
             QCoro::waitFor(registry.restore());
         }
+
+        void read()
+        {
+            home.publishLibraries(QCoro::waitFor(hub.fetchLibraries()), {});
+            SpoolTests::waitUntil([this] { return !home.loading(); }, "Home is read");
+        }
     };
     {
         Session session(database, QStringLiteral("home.first"));
-        session.home.refresh(QCoro::waitFor(session.hub.fetchLibraries()));
+        session.read();
         require(session.home.resumeItems()->count() == 2, "the first viewer's Home is shown and saved");
         database.flush();
     }
@@ -465,7 +492,7 @@ void testLockedRemoval(const QString& path)
         QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(reader));
         require(reader.resumeItems()->count() == 0 && reader.nextUpItems()->count() == 0,
             "a viewer whose ID starts alike is not shown the removed viewer's titles");
-        session.home.refresh(QCoro::waitFor(session.hub.fetchLibraries()));
+        session.read();
         // Earlier builds saved Home under the short IDs, which cannot say whose it is.
         database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), HomeModelController::kHomePayloadSchemaVersion,
             payload(library(SourceHub::scoped(stays, "lib")), movie(SourceHub::scoped(stays, "unknown"))));
@@ -483,6 +510,317 @@ void testLockedRemoval(const QString& path)
     }
     other = {};
     QSqlDatabase::removeDatabase(QStringLiteral("cache-holder"));
+}
+
+// Two accounts with a library each, either of which can be late or fail.
+struct TwoAccounts {
+    explicit TwoAccounts(const QString& path)
+        : registry((require(database.initialize(path), "two accounts' database opens"), &database))
+        , hub((addModule(), &registry))
+        , prefetch(&hub, hub.itemStates())
+    {
+        hub.setPlaybackActive(true); // Prevent unrelated background speed probes.
+        QCoro::waitFor(registry.restore());
+        late = add(QStringLiteral("a"));
+        healthy = add(QStringLiteral("b"));
+        for (Provider *source : hub.sources())
+            everything.append(hub.scoped(source->id(), "lib"));
+    }
+
+    void addModule()
+    {
+        manifest.id = manifest.name = QStringLiteral("home.late");
+        manifest.version = QStringLiteral("1.0.0");
+        registry.addNativeModule(manifest, [](const QString& id, const QVariantMap&, QObject *parent) {
+            auto *source = new HomeCatalog(id, parent);
+            source->latest.insert(QStringLiteral("lib"), { movie(QStringLiteral("latest")) });
+            return source;
+        });
+    }
+
+    HomeCatalog *add(const QString& key)
+    {
+        const QString id
+            = registry.finishSetup({}, { { "module", manifest.id }, { "account", key }, { "label", key } });
+        registry.useAccount(id);
+        return static_cast<HomeCatalog *>(hub.source(id));
+    }
+
+    std::unique_ptr<HomeModelController> home()
+    {
+        return std::make_unique<HomeModelController>(&database, &hub, hub.itemStates(), &prefetch, libraries);
+    }
+
+    // As AppController reads the libraries and hands them on.
+    void read(HomeModelController& home)
+    {
+        home.setLibrariesLoading(true);
+        const auto show = [&home](const SourceHub::LibraryListing& listing, bool complete) {
+            home.publishLibraries(listing.libraries, listing.unansweredAccounts(), complete);
+        };
+        hub.fetchLibraryListing({}, {}, [show](const auto& listing) { show(listing, false); })
+            .then([show](const SourceHub::LibraryListing& listing) { show(listing, true); });
+    }
+
+    std::shared_ptr<QPromise<void>> holdLibraries(HomeCatalog *source)
+    {
+        source->pendingLibraries = std::make_shared<QPromise<void>>();
+        source->pendingLibraries->start();
+        return source->pendingLibraries;
+    }
+
+    std::unique_ptr<HomeModelController> saved()
+    {
+        auto reader = home();
+        QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(*reader));
+        return reader;
+    }
+
+    static QStringList rows(const HomeModelController& home)
+    {
+        QStringList ids;
+        for (const QVariant& row : home.latestLibraryRows())
+            ids.append(row.toMap().value("libraryId").toString());
+        return ids;
+    }
+
+    static bool shows(MovieGridModel *row, const QString& id)
+    {
+        return std::any_of(
+            row->movies().cbegin(), row->movies().cend(), [&](const MovieItem& item) { return item.id == id; });
+    }
+
+    DatabaseManager database;
+    ProviderManifest manifest;
+    ProviderRegistry registry;
+    SourceHub hub;
+    LibraryPrefetchController prefetch;
+    LibraryListModel libraries;
+    HomeCatalog *late = nullptr;
+    HomeCatalog *healthy = nullptr;
+    QStringList everything;
+};
+
+// The first reading of a session, when nothing but the saved Home knows a late
+// account's rows, and the very first one, when nothing does.
+void testLateAccountAtTheStart(const QString& path)
+{
+    TwoAccounts f(path);
+    const auto rows = &TwoAccounts::rows;
+    const auto savedRows = [&f] { return f.saved()->latestLibraryRows().size(); };
+    const auto firstHome = f.home();
+    auto& first = *firstHome;
+    auto held = f.holdLibraries(f.late);
+    f.read(first);
+    SpoolTests::waitUntil(
+        [&] {
+            return rows(first) == QStringList { f.hub.scoped(f.healthy->id(), "lib") }
+            && !first.nextUpItems()->movies().empty();
+        },
+        "a first start shows the account that answers, with its other rows");
+    require(first.loading(), "and waits for the late one");
+    require(savedRows() == 0, "but does not save a Home without it");
+    held->finish();
+    SpoolTests::waitUntil([&] { return !first.loading(); }, "the late account answers");
+    require(rows(first) == f.everything && savedRows() == 2, "it takes its place, and Home is saved whole");
+
+    const auto nextHome = f.home();
+    auto& next = *nextHome;
+    QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(next));
+    require(rows(next) == f.everything, "a later start opens with the saved Home");
+    held = f.holdLibraries(f.late);
+    f.healthy->latest.insert(QStringLiteral("lib"), { movie(QStringLiteral("newer")) });
+    f.read(next);
+    SpoolTests::waitUntil(
+        [&] {
+            return rowModel(next.latestLibraryRows()[f.everything.indexOf(f.hub.scoped(f.healthy->id(), "lib"))])
+                       ->get(0)
+                       .id
+                == f.hub.scoped(f.healthy->id(), "newer");
+        },
+        "the healthy account's news shows");
+    require(next.loading() && rows(next) == f.everything, "beside the late account's saved row, where it was");
+    require(savedRows() == 2, "which stays in the saved Home");
+    held->finish();
+    SpoolTests::waitUntil([&] { return !next.loading(); }, "the late account answers again");
+    require(rows(next) == f.everything && savedRows() == 2, "and nothing has moved");
+}
+
+// Only what holds every row of the saved Home may take its place.
+void testIncompleteHomeKeepsTheSaved(const QString& path)
+{
+    TwoAccounts f(path);
+    const auto wholeSaved = [&f](const char *message) {
+        const auto saved = f.saved();
+        require(f.rows(*saved) == f.everything && saved->resumeItems()->count() == 4, message);
+    };
+    const auto read = [&f](HomeModelController& home) {
+        f.read(home);
+        SpoolTests::waitUntil([&] { return !home.loading(); }, "Home is read");
+    };
+    const auto complete = f.home();
+    read(*complete);
+    wholeSaved("a complete Home is saved");
+
+    const auto healthyRow = f.everything.indexOf(f.hub.scoped(f.healthy->id(), "lib"));
+    const auto news = [&](const HomeModelController& home, const QString& id) {
+        return rowModel(home.latestLibraryRows()[healthyRow])->get(0).id == f.hub.scoped(f.healthy->id(), id);
+    };
+    const auto publish = [&f](const QString& id) { f.healthy->latest.insert(QStringLiteral("lib"), { movie(id) }); };
+
+    // A Home that never read the saved one itself takes over its rows.
+    f.late->failLibraries = f.late->failResume = f.late->failNext = true;
+    publish(QStringLiteral("first"));
+    const auto restarted = f.home();
+    read(*restarted);
+    require(f.rows(*restarted) == f.everything && restarted->resumeItems()->count() == 4,
+        "the account that does not answer keeps its rows");
+    wholeSaved("in the saved Home as well");
+    require(news(*f.saved(), QStringLiteral("first")), "beside the news of the one that does");
+
+    // Another listing begins while the first reading waits for a feed.
+    const auto feed = gate();
+    f.healthy->pendingResume = feed;
+    restarted->invalidate();
+    f.read(*restarted);
+    SpoolTests::waitUntil([&] { return !f.healthy->pendingResume; }, "Continue Watching is asked for");
+    const auto held = f.holdLibraries(f.late);
+    f.read(*restarted);
+    release(*f.healthy, feed, { movie("r0"), movie("r1") });
+    require(restarted->loading() && f.rows(*restarted) == f.everything, "its rows stay while it is asked again");
+    held->finish();
+    SpoolTests::waitUntil([&] { return !restarted->loading(); }, "it fails again");
+    require(f.rows(*restarted) == f.everything, "and after that");
+    wholeSaved("nor does the saved Home lose them");
+
+    // Offline, Home shows only what is on the device.
+    f.registry.networkChanged(false);
+    require(restarted->resumeItems()->count() == 0, "without a network nothing of theirs shows");
+    f.registry.networkChanged(true);
+    read(*restarted);
+    require(f.rows(*restarted) == f.everything && restarted->resumeItems()->count() == 4,
+        "with one again it is back, though its account does not answer");
+
+    // Its libraries are listed, only their rows cannot be read.
+    f.late->failLibraries = f.late->failResume = f.late->failNext = false;
+    f.late->failLatest = true;
+    publish(QStringLiteral("second"));
+    const auto withoutLatest = f.home();
+    read(*withoutLatest);
+    wholeSaved("a row that cannot be read stays saved");
+    require(news(*f.saved(), QStringLiteral("second")), "with the news of the others");
+    const int asked = f.late->latestRequests;
+    read(*withoutLatest);
+    require(f.late->latestRequests > asked, "and is asked for again on the next visit");
+
+    f.late->failLatest = false;
+    f.late->latest.clear();
+    f.late->resume.clear();
+    f.late->next.clear();
+    read(*withoutLatest);
+    require(f.saved()->resumeItems()->count() == 2 && f.rows(*f.saved()).size() == 1, "until its account answers");
+}
+
+// Continue Watching and Next Up do not wait for each other.
+void testLateFeedHoldsNoOther(const QString& path)
+{
+    TwoAccounts f(path);
+    const auto home = f.home();
+    f.read(*home);
+    SpoolTests::waitUntil([&] { return !home->loading(); }, "Home is read");
+    for (const bool whole : { true, false }) {
+        const QString id = whole ? QStringLiteral("whole") : QStringLiteral("rows");
+        const auto pending = std::make_shared<QPromise<std::vector<MovieItem>>>();
+        pending->start();
+        f.late->pendingResume = pending;
+        f.late->next = f.healthy->next = { movie(id) };
+        if (whole) {
+            home->invalidate();
+            f.read(*home);
+        } else {
+            home->refreshPlaybackRows();
+        }
+        SpoolTests::waitUntil([&] { return f.shows(home->nextUpItems(), f.hub.scoped(f.late->id(), id)); },
+            "Next Up shows while Continue Watching is late");
+        require(!pending->future().isFinished(), "which is still on its way");
+        pending->addResult({ movie(id) });
+        pending->finish();
+        SpoolTests::waitUntil(
+            [&] { return f.shows(home->resumeItems(), f.hub.scoped(f.late->id(), id)); }, "and shows when it is there");
+        SpoolTests::waitUntil([&] { return !home->loading(); }, "Home settles");
+    }
+}
+
+// What comes next is known here before the server lists it. Only an answer from
+// that server about Next Up can end it.
+void testSuccessorWaitsForItsServer(const QString& path)
+{
+    TwoAccounts f(path);
+    const auto home = f.home();
+    const auto read = [&] {
+        home->refreshPlaybackRows();
+        SpoolTests::waitUntil([&] { return !f.late->pendingNext; }, "Next Up is asked for");
+    };
+    f.read(*home);
+    SpoolTests::waitUntil([&] { return !home->loading(); }, "Home is read");
+    auto watched = movie(f.hub.scoped(f.late->id(), "watched"), QStringLiteral("Episode"));
+    watched.seriesId = f.hub.scoped(f.late->id(), "series");
+    auto successor = watched;
+    successor.id = f.hub.scoped(f.late->id(), "successor");
+    successor.resumeTicks = 0;
+    home->advanceNextUp(watched, successor);
+    const auto listed = [&] { return f.shows(home->nextUpItems(), successor.id); };
+
+    auto next = gate();
+    f.late->pendingNext = next;
+    f.healthy->resume = { movie("other") };
+    read();
+    SpoolTests::waitUntil([&] { return f.shows(home->resumeItems(), f.hub.scoped(f.healthy->id(), "other")); },
+        "Continue Watching shows while Next Up is late");
+    require(listed(), "the next episode is there");
+    release(*f.late, next, { movie("n0") });
+    require(listed(), "and stays when the server does not list it yet");
+
+    f.late->failNext = true;
+    next = gate();
+    f.healthy->pendingNext = next;
+    home->refreshPlaybackRows();
+    SpoolTests::waitUntil([&] { return !f.healthy->pendingNext; }, "the other server is asked too");
+    release(*f.healthy, next, { movie("n0") });
+    f.late->failNext = false;
+    next = gate();
+    f.late->pendingNext = next;
+    read();
+    release(*f.late, next, { movie("n0") });
+    require(listed(), "another server's answer does not end it either");
+
+    auto later = movie("later", QStringLiteral("Episode"));
+    later.seriesId = QStringLiteral("series");
+    next = gate();
+    f.late->pendingNext = next;
+    read();
+    release(*f.late, next, { later });
+    require(
+        !listed() && f.shows(home->nextUpItems(), f.hub.scoped(f.late->id(), "later")), "its server's own answer does");
+}
+
+// A listing that a later one has overtaken says nothing about who can be reached.
+void testOvertakenListing(const QString& path)
+{
+    TwoAccounts f(path);
+    const auto held = f.holdLibraries(f.late);
+    f.healthy->failLibraries = true;
+    bool ended = false;
+    f.hub.fetchLibraryListing().then([&ended](const SourceHub::LibraryListing&) { ended = true; });
+    f.healthy->failLibraries = false;
+    const auto listing = QCoro::waitFor(f.hub.fetchLibraryListing());
+    require(listing.complete() && !ended, "a later listing hears from everyone");
+    int changes = 0;
+    QObject::connect(&f.hub, &SourceHub::sourceRanksChanged, &f.hub, [&changes] { ++changes; });
+    held->finish();
+    SpoolTests::waitUntil([&] { return ended; }, "the first listing ends");
+    QCoreApplication::processEvents();
+    require(changes == 0, "and does not count its old failure against a server that answers");
 }
 
 void testAllDownloads(const QString& path)
@@ -617,7 +955,7 @@ void testDiskCache(const QString& path)
     {
         HomeModelController writer(&database, &catalog, &ledger, &prefetch, libraries);
         writer.refresh({ shelf });
-        require(!writer.loading(), "network home publishes before writing warm payload");
+        SpoolTests::waitUntil([&] { return !writer.loading(); }, "network home publishes");
     }
     // A queued read fences the worker's preceding cache write.
     QCoro::waitFor(database.loadSettingAsync("cache-write-barrier"));
@@ -642,6 +980,7 @@ void testDiskCache(const QString& path)
     catalog.resume = { movie("fresh-network") };
     racing.refresh({ shelf });
     QCoro::waitFor(std::move(hydration));
+    SpoolTests::waitUntil([&] { return !racing.loading(); }, "the network answers after the disk");
     require(racing.resumeItems()->count() == 1 && racing.resumeItems()->get(0).id == "fresh-network",
         "late disk hydration cannot overwrite published network results");
     catalog.resume = { movie("r0"), movie("r1") };
@@ -650,18 +989,17 @@ void testDiskCache(const QString& path)
     require(!restored.loading() && restored.resumeItems()->count() == 2 && restored.nextUpItems()->count() == 2
             && restored.latestLibraryRows().size() == 1,
         "complete provider failure retains disk-hydrated shelves");
-    restored.reset();
-    restored.refresh({ shelf });
-    require(!restored.loading() && restored.resumeItems()->count() == 0 && restored.nextUpItems()->count() == 0
-            && restored.latestLibraryRows().isEmpty(),
+    HomeModelController cold(nullptr, &catalog, &ledger, &prefetch, libraries);
+    cold.refresh({ shelf });
+    require(!cold.loading() && cold.resumeItems()->count() == 0 && cold.nextUpItems()->count() == 0
+            && cold.latestLibraryRows().isEmpty(),
         "a single server outage does not repeat errors for every library");
-    require(
-        restored.failedRows().keys() == QStringList { "resumeItems" }, "one retry stays at the first unavailable row");
+    require(cold.failedRows().keys() == QStringList { "resumeItems" }, "one retry stays at the first unavailable row");
     catalog.failResume = catalog.failNext = catalog.failLatest = false;
-    restored.refresh({ shelf });
-    require(!restored.loading() && restored.resumeItems()->count() == 2 && restored.latestLibraryRows().size() == 1,
+    cold.refresh({ shelf });
+    require(!cold.loading() && cold.resumeItems()->count() == 2 && cold.latestLibraryRows().size() == 1,
         "complete failure remains retryable for the same inventory");
-    require(restored.failedRows().isEmpty(), "successful retry clears the failure");
+    require(cold.failedRows().isEmpty(), "successful retry clears the failure");
 }
 
 void testPlaybackReconciliation()
@@ -934,6 +1272,11 @@ SPOOL_TEST_MAIN("home-model-controller")
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", temporary.filePath("credentials").toUtf8());
     testMergeAndScope(temporary.filePath("home.sqlite"));
     testLockedRemoval(temporary.filePath("locked/home.sqlite"));
+    testLateAccountAtTheStart(temporary.filePath("late.sqlite"));
+    testIncompleteHomeKeepsTheSaved(temporary.filePath("incomplete.sqlite"));
+    testLateFeedHoldsNoOther(temporary.filePath("feeds.sqlite"));
+    testSuccessorWaitsForItsServer(temporary.filePath("successor.sqlite"));
+    testOvertakenListing(temporary.filePath("overtaken.sqlite"));
     testAllDownloads(temporary.filePath("downloads.sqlite"));
     testCacheAndFailures();
     testSupersededRequests();

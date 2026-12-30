@@ -1,4 +1,5 @@
 #include "LiveServerSession.h"
+#include "ProviderUnderTest.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
@@ -97,7 +98,9 @@ SPOOL_TEST_MAIN("live-jellyfin-tv")
     DatabaseManager database;
     require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "database opens");
     ProviderRegistry registry(&database);
-    registry.setInstallDirectory(directory.filePath(QStringLiteral("providers")));
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    SpoolTests::installProvidersUnderTest(database, installs);
+    registry.setInstallDirectory(installs);
     registry.setRuntimeEnvironment(
         { { "id", "spool-live-tv-test" }, { "name", "Spool live TV test" }, { "app", "Spool" }, { "version", "0.0.0" },
             { "platform", "linux" }, { "locale", "en" } },

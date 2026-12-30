@@ -141,6 +141,7 @@ public:
         return !id.isEmpty() && id == scoped(accountId, rawId(id));
     }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
+    QString accountOf(const BrowseDescriptor& descriptor) const;
     // Whose remembered tracks an episode uses; invalid for anything else.
     SeriesTrackScope seriesTrackScope(const MovieItem& item) const;
     // accountOf(), and the saved account while its source is away. Empty when
@@ -174,22 +175,33 @@ public:
     void setTrackPreferences(std::function<SubtitlePreferences()> preferences);
     // Home has its own query scope; it never changes enabled accounts or
     // the sources used by browsing, search, playback and remote control.
+    struct HomeRow {
+        std::vector<MovieItem> items;
+        // Accounts that have not answered; the items they had are among these.
+        QSet<QString> unanswered = {};
+    };
     struct HomeQuery {
         QStringList hiddenModuleIds; // Empty means every currently authorized browsing source.
         std::vector<MovieItem> previous = {};
-        std::shared_ptr<QSet<QString>> failedAccounts = {};
+        // Told the row as it stands while an account is late with its part.
+        std::function<void(HomeRow)> partial = {};
+        // Accounts the last library listing went without.
+        QSet<QString> unlisted = {};
     };
     QVariantList homeProviderChoices() const;
     QVariantMap homeProviderStatus(const QStringList& hiddenModuleIds) const;
     bool containsHomeItem(const HomeQuery& query, const QString& scopedId) const;
-    // Whether every account behind homeScopeKey() answers. Accounts Home does
-    // not ask (signed out, locked, source missing) have no part in that key.
-    bool homeAccountsReady(const HomeQuery& query, const QSet<QString>& unanswered) const;
+    // Whether an account that has nothing to show can be believed: it is
+    // connected and has listed its libraries.
+    bool homeAccountReady(const QString& accountId, const QSet<QString>& unlisted) const;
+    // Whether that is true of every account behind homeScopeKey(). Accounts Home
+    // does not ask (signed out, locked, source missing) have no part in that key.
+    bool homeAccountsReady(const HomeQuery& query) const;
     // Names those accounts in full: a saved Home must never open for another
     // viewer whose scoped IDs start the same.
     QString homeScopeKey(const HomeQuery& query) const;
-    QCoro::Task<std::vector<MovieItem>> fetchHomeResumeItems(HomeQuery query, int limit = 24);
-    QCoro::Task<std::vector<MovieItem>> fetchHomeNextUpEpisodes(HomeQuery query, int limit = 24);
+    QCoro::Task<HomeRow> fetchHomeResumeItems(HomeQuery query, int limit = 24);
+    QCoro::Task<HomeRow> fetchHomeNextUpEpisodes(HomeQuery query, int limit = 24);
     void setVideoPreviewsEnabled(bool enabled);
 
     // Menu policy is fetched only on opening; results are tied to this request.
@@ -242,7 +254,8 @@ public:
     int inFlightRequests() const;
 
     // Keep an account's last libraries until it answers, and confirm a
-    // transition to no libraries with a second successful reading.
+    // transition to no libraries with a second successful reading. While an
+    // account is late, `partial` is told what the others have.
     struct LibraryListing {
         std::vector<LibraryItem> libraries;
         QStringList unavailableAccounts;
@@ -256,8 +269,8 @@ public:
             return unavailableAccounts.isEmpty() && unconfirmedEmptyAccounts.isEmpty();
         }
     };
-    QCoro::Task<LibraryListing> fetchLibraryListing(
-        std::vector<LibraryItem> previous = {}, QSet<QString> confirmEmpty = {});
+    QCoro::Task<LibraryListing> fetchLibraryListing(std::vector<LibraryItem> previous = {},
+        QSet<QString> confirmEmpty = {}, std::function<void(const LibraryListing&)> partial = {});
 
     enum class ItemLookupFailure {
         Transient,
@@ -446,6 +459,10 @@ private:
     QVariantList choiceRows(const QStringList& ids) const;
     QCoro::Task<void> runSearch(std::shared_ptr<SearchRun> run, QString searchTerm);
     QCoro::Task<void> searchOne(std::shared_ptr<SearchRun> run, size_t slot, QString searchTerm, SearchTypes types);
+    // The credits of one of `person` on another account, scoped: whoever has
+    // exactly that name in one of `titles` there. Nothing when nobody has.
+    QCoro::Task<PersonCredits> fetchCreditsElsewhere(
+        QString accountId, QString person, std::vector<MovieItem> titles, QString scope);
     Provider *owner(const QString& scopedId) const;
     QVariantList baselineItemActions(const QString& itemId, const QString& itemType) const;
     QCoro::Task<QVariantList> fetchItemActions(
@@ -464,7 +481,7 @@ private:
 
     std::vector<Provider *> homeSources(const HomeQuery& query) const;
     void updateHomeAccounts();
-    template <typename Fetch> QCoro::Task<std::vector<MovieItem>> gatherHome(HomeQuery query, Fetch fetch, int limit);
+    template <typename Fetch> QCoro::Task<HomeRow> gatherHome(HomeQuery query, Fetch fetch, int limit);
     ProviderRegistry *m_registry;
     std::function<bool(const QUrl&)> m_openBrowser;
     std::function<void()> m_pendingBrowserDownload;
@@ -507,7 +524,6 @@ private:
     bool m_playbackActive = false;
     bool m_metered = false;
     int m_transfers = 0;
-    QString m_lastDetailsAccount;
     QHash<QString, QStringList> m_alternates; // by every member's scoped ID
     QHash<QString, SourceCandidate> m_sourceDetails; // file facts by scoped ID
     QSet<QString> m_sourceDetailsFailed;

@@ -56,6 +56,7 @@ TestCase {
     QtObject {
         id: browse
         readonly property var items: rows
+        readonly property int visit: Number(App.visit || 0)
         property bool showing: false
         property bool loadingMore: true
         property string libraryCollectionType: "movies"
@@ -65,6 +66,7 @@ TestCase {
         property int filterActiveCount: 0
         property bool hasMore: false
         signal pagingChanged
+        signal reloadRequested
         signal seekMoved(int row, bool settled)
         signal changed
         function prefetchPageForIndex() {
@@ -96,6 +98,8 @@ TestCase {
             return null
         }
         function loadItemDetail() {
+        }
+        function loadDetailRowsNear() {
         }
         function loadDetailRows() {
         }
@@ -189,6 +193,7 @@ TestCase {
         App.playbackStarting = false
         PlayQueue.currentEntry = {}
         App.playbackTransition = false
+        App.visit = 0
         Spool.Platform.touchscreen = false
         if (Providers === accounts.providers) {
             wait(0)
@@ -302,6 +307,7 @@ TestCase {
                 content.personItemRows = [
                             {
                                 model: rows,
+                                key: "movies",
                                 title: "Films",
                                 kind: "poster"
                             }
@@ -765,6 +771,48 @@ TestCase {
         }
     }
 
+    // Opened from the grid, a folder is a place of its own with the list it
+    // is in behind it.
+    function test_backLeavesAFolderForTheListItIsIn() {
+        App.visit = 1
+        const shell = openHome()
+        const page = openPage(shell, "libraryGrid")
+        for (let row = 0; row < 4; ++row)
+            rows.append({
+                            movieId: "fixture:folder" + row,
+                            itemType: "Folder",
+                            item: {
+                                movieId: "fixture:folder" + row,
+                                title: "Folder " + row,
+                                itemType: "Folder"
+                            },
+                            loaded: true
+                        })
+        browse.loadingMore = false
+        const grid = findChild(page, "libraryResultsGrid")
+        const open = row => {
+            tryVerify(() => grid.currentIndex === 0 && grid.currentItem && grid.currentItem.activeFocus)
+            for (let step = 0; step < row; ++step)
+                keyClick(Qt.Key_Right)
+            tryVerify(() => grid.currentIndex === row && grid.currentItem && grid.currentItem.activeFocus)
+            keyClick(Qt.Key_Return)
+        }
+        open(2)
+        compare(App.visit, 2)
+        open(1)
+        compare(App.visit, 3)
+        tryCompare(grid, "currentIndex", 0)
+        for (const [visit, row] of [[2, 1], [1, 2]]) {
+            keyClick(Qt.Key_Back)
+            compare(shell.route, "libraryGrid")
+            compare(App.browsed, visit, "Back shows the list the folder is in")
+            tryVerify(() => grid.currentIndex === row && grid.currentItem && grid.currentItem.activeFocus, 5000,
+            "on that folder")
+        }
+        keyClick(Qt.Key_Back)
+        tryCompare(shell, "chromeRoute", "home")
+    }
+
     function minimizeFromGrid() {
         const shell = openHome()
         const stack = findChild(shell, "shellRouteStack")
@@ -948,6 +996,30 @@ TestCase {
         shell.dispatch(direction(Qt.Key_Down), "release")
         keyClick(Qt.Key_Up)
         checkFocus(shell.activePage, "Up returns immediately")
+    }
+
+    function test_pageIsLeftWithItsPlace() {
+        const shell = openHome()
+        const page = openPage(shell, "personDetails")
+        content.personItemRows = [
+                    {
+                        model: [
+                            {
+                                movieId: "fixture:film",
+                                itemType: "Movie"
+                            }
+                        ],
+                        key: "movies",
+                        title: "Films",
+                        kind: "poster"
+                    }
+                ]
+        content.personItemsBusy = false
+        tryVerify(() => page.currentMediaItem().movieId === "fixture:film")
+        shell.pushRoute("search")
+        shell.popRoute("home")
+        compare(shell.route, "personDetails")
+        compare(JSON.parse(shell.routeArgs.rowKey), ["movies", 0, "fixture:film"])
     }
 
     function test_tvWaitForDetails() {

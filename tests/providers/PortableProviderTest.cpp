@@ -191,6 +191,24 @@ SPOOL_TEST_MAIN("portable-provider")
     require(block.items.size() == 3 && block.items[0].id == "100" && block.items[1].id == "101"
             && block.items[2].id == "102" && block.nextCursor == "more" && block.seekable,
         "a jump follows short pages to fill exactly the requested positions");
+    const auto lastArguments = [&] {
+        return QCoro::waitFor(provider->call("state")).value("calls").toList().last().toMap().value("args").toMap();
+    };
+    QVariantMap drawn = window("1", "opaque");
+    const QVariantMap random { { "sortBy", "Random" }, { "seed", "visit" }, { "genres", QStringList { "Drama" } } };
+    configure("browse", { { "result", drawn } });
+    require(!QCoro::waitFor(provider->fetchBrowsePage(browse, 0, 1, random, {})).seekable,
+        "random rows have no numbers while the source does not say which order they are in");
+    require(lastArguments().value("seed") == "visit" && !lastArguments().value("filters").toMap().contains("seed"),
+        "the order is named beside the sort, not among the filters");
+    drawn.insert("seed", "visit");
+    configure("browse", { { "result", drawn } });
+    require(QCoro::waitFor(provider->fetchBrowsePage(browse, 0, 1, random, {})).seekable,
+        "a source that keeps the order named can be asked for any row of it");
+    QCoro::waitFor(provider->fetchBrowsePage(BrowseDescriptor::boxSet("box"), 0, 1, {}, {}));
+    require(lastArguments().value("parentType") == "BoxSet" && lastArguments().value("parentId") == "box"
+            && !lastArguments().contains("sortBy"),
+        "a collection is asked for as one, in no order of ours");
     configure("browse", { { "result", page({}, false) } });
     rejects(provider->fetchBrowsePage(browse, 100, 3, {}, {}), "invalid_pagination");
     rejects(provider->fetchBrowsePage(browse, 0, 3, {}, {}), "invalid_pagination");

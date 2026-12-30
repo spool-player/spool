@@ -22,7 +22,6 @@ UserItemStateController::UserItemStateController(
     m_refreshTimer.setInterval(500);
     connect(&m_refreshTimer, &QTimer::timeout, this, &UserItemStateController::refreshChanged);
     m_staleTimer.setSingleShot(true);
-    m_staleTimer.setInterval(5000);
     connect(&m_staleTimer, &QTimer::timeout, this, &UserItemStateController::startAccountRefresh);
     if (m_reporter) {
         connect(m_reporter, &PlaybackReporter::userStateReceived, this, &UserItemStateController::applySourceState);
@@ -52,6 +51,8 @@ namespace {
     // A source can announce our own write, and accept it, before its lists
     // show it.
     constexpr int kSourceSettleMs = 2000;
+    // Accounts that reconnect within this time are asked together.
+    constexpr int kGatherAccountsMs = 2000;
 
     // The rest of a larger change goes with the next one. The page that lists
     // that many fetches itself again.
@@ -276,8 +277,10 @@ void UserItemStateController::refreshFromSource()
 void UserItemStateController::refreshAccount(const QString& accountId)
 {
     m_staleAccounts.insert(accountId);
+    // Sources come back together once the network does, and lose it again
+    // together. The next accounts wait longer each time, until it is quiet.
     if (!m_staleTimer.isActive())
-        startAccountRefresh();
+        m_staleTimer.start(kGatherAccountsMs);
 }
 
 void UserItemStateController::notePlaybackRowsChanged()
@@ -288,10 +291,13 @@ void UserItemStateController::notePlaybackRowsChanged()
 
 void UserItemStateController::startAccountRefresh()
 {
-    if (m_staleAccounts.isEmpty())
+    if (m_staleAccounts.isEmpty()) {
+        m_stalePauseMs = kStalePauseMs;
         return;
+    }
     m_changedAccounts.unite(std::exchange(m_staleAccounts, {}));
-    m_staleTimer.start();
+    m_staleTimer.start(m_stalePauseMs);
+    m_stalePauseMs = std::min(m_stalePauseMs * 2, 60'000);
     scheduleRefresh();
 }
 
@@ -444,6 +450,8 @@ void UserItemStateController::refreshChanged()
         return;
     const bool all = std::exchange(m_allChanged, false);
     const bool rows = std::exchange(m_rowsChanged, false);
+    if (all)
+        m_staleAccounts.clear(); // This asks them as well.
     const auto accounts = std::exchange(m_changedAccounts, {});
     const auto changed = std::exchange(m_waitingChanges, {});
     const auto mustWait

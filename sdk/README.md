@@ -567,6 +567,12 @@ of thousands of titles never has to be walked from the top. Optional
 it the letter rail is exact, without it Spool estimates and corrects itself as
 rows arrive.
 
+With `sortBy: 'Random'` Spool sends a `seed`, the same for every page of a
+visit and new at the next. A source that answers every page in the one order a
+seed names, each title once, returns that `seed` on its pages; only then does
+`seekable` count, else Spool walks the listing by cursor and drops the titles
+it has already shown.
+
 Since Spool 0.13 a short opening page continues by cursor. Spool fills later
 blocks by cursor before treating them as loaded. Omit `seekable` if filtering
 breaks the link between a title and its offset.

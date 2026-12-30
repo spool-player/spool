@@ -95,6 +95,8 @@ TestCase {
         id: content
         property bool detailRowsBusy: false
         property var detailSeasons: null
+        function loadDetailRowsNear() {
+        }
         function loadDetailRows() {
         }
     }

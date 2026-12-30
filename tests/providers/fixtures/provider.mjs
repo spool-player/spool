@@ -163,7 +163,9 @@ export function createSource(config, sourceHost) {
         browse: paginated,
         seasons: paginated,
         episodes: paginated,
-        personItems: paginated,
+        personItems: function(args) {
+            return config.credits ? {items: config.credits[args.personId] || [], exhausted: true} : paginated(args);
+        },
         resume: function(args) { ++homeFeeds.resume; return paginated(args); },
         nextUp: function(args) { ++homeFeeds.nextUp; return paginated(args); },
         batchStats: function() {
@@ -179,6 +181,8 @@ export function createSource(config, sourceHost) {
             const result = {item: item(args.itemId)};
             if (config.variants && config.variants[args.itemId])
                 result.item.variants = config.variants[args.itemId];
+            if (config.people)
+                result.item.people = config.people[args.itemId] || [];
             const delay = config.delayedReads ? 20 : (config.detailsDelays || {})[args.itemId];
             return delay ? host.delay(delay).then(function() { return result; }) : result;
         },

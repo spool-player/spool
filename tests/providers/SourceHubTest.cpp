@@ -1,4 +1,5 @@
 #include "provider/SourceHub.h"
+#include "LocalLibraryFixture.h"
 #include "ProviderFixture.h"
 #include "SearchFixture.h"
 #include "TestMain.h"
@@ -65,6 +66,61 @@ SPOOL_TEST_MAIN("source-hub")
         require(fallback(), "Downloads alone cannot count as a server answering");
         fixture.add("Other", "Kitchen", { { "libraries", QVariantList {} } });
         require(!fallback(), "one server answering restores the usual Home");
+    }
+    {
+        // A person's page has what every server knows of them, each title once.
+        SpoolTests::SearchFixture fixture;
+        const auto film = [](const char *id, const char *title, const char *imdb) {
+            return QVariantMap { { "id", id }, { "title", title }, { "type", "Movie" }, { "year", 2020 },
+                { "externalIds", QVariantMap { { "Imdb", imdb } } } };
+        };
+        const auto episode = [](const char *id, const char *show, int number) {
+            return QVariantMap { { "id", id }, { "title", id }, { "type", "Episode" },
+                { "seriesId", QString::fromLatin1(show) + "-id" }, { "seriesName", show }, { "seasonNumber", 1 },
+                { "episodeNumber", number } };
+        };
+        const auto person = [](const char *id, const char *name) {
+            return QVariantList { QVariantMap { { "id", id }, { "name", name }, { "type", "Actor" } } };
+        };
+        const auto study = fixture.add("Viewer", "Study",
+            { { "credits",
+                  QVariantMap { { "ada",
+                      QVariantList { film("shared", "Shared", "tt1"), film("mine", "Mine", "tt2"),
+                          episode("e1", "Rain", 1),
+                          QVariantMap { { "id", "hail" }, { "title", "Hail" }, { "type", "Series" } } } } } },
+                { "people", QVariantMap { { "shared", person("ada", "Ada Lin") } } } });
+        const auto kitchen = fixture.add("Second", "Kitchen",
+            { { "searchItems", QVariantList { film("other", "Shared", "tt9"), film("copy", "Shared", "tt1") } },
+                { "credits",
+                    QVariantMap { { "7",
+                        QVariantList { film("copy", "Shared", "tt1"), film("theirs", "Theirs", "tt3"),
+                            episode("e2", "Rain", 1), episode("e3", "Snow", 1), episode("e4", "Hail", 1) } } } },
+                { "people",
+                    QVariantMap { { "other", person("8", "Ada Lin") }, { "copy", person("7", "Ada Lin") } } } });
+        // The same name in another title, and another name in the same one, are other people.
+        const auto namesake = fixture.add("Third", "Attic",
+            { { "searchItems", QVariantList { film("copy", "Shared", "tt5") } },
+                { "credits", QVariantMap { { "9", QVariantList { film("wrong", "Wrong", "tt6") } } } },
+                { "people", QVariantMap { { "copy", person("9", "Ada Lin") } } } });
+        const auto stranger = fixture.add("Fourth", "Cellar",
+            { { "searchItems", QVariantList { film("copy", "Shared", "tt1") } },
+                { "credits", QVariantMap { { "9", QVariantList { film("wrong", "Wrong", "tt6") } } } },
+                { "people", QVariantMap { { "copy", person("9", "Ada Linn") } } } });
+        const auto credits = QCoro::waitFor(fixture.hub.fetchItemsByPerson(fixture.hub.scoped(study, "ada")));
+        QStringList ids;
+        for (const auto& item : credits.items)
+            ids += item.id;
+        ids.sort();
+        QStringList expected { fixture.hub.scoped(study, "shared"), fixture.hub.scoped(study, "mine"),
+            fixture.hub.scoped(study, "e1"), fixture.hub.scoped(study, "hail"), fixture.hub.scoped(kitchen, "theirs"),
+            fixture.hub.scoped(kitchen, "e3") };
+        expected.sort();
+        require(ids == expected, "the person's titles of both servers, and of nobody else");
+        require(fixture.hub.alternatesOf(fixture.hub.scoped(study, "shared")).size() == 2,
+            "a title on both servers offers both copies");
+        fixture.fail(kitchen, "network_error");
+        require(QCoro::waitFor(fixture.hub.fetchItemsByPerson(fixture.hub.scoped(study, "ada"))).items.size() == 4,
+            "a server that fails takes nothing from the page");
     }
     {
         SpoolTests::SearchFixture fixture;
@@ -476,7 +532,7 @@ SPOOL_TEST_MAIN("source-hub")
     local.id = QStringLiteral("spool.local");
     local.name = QStringLiteral("Local files");
     local.version = QStringLiteral("1.0.0");
-    const QString fixtures = SpoolTests::fixturePath("tests/media/fixtures");
+    const QString fixtures = SpoolTests::localLibraryFixture(directory);
     registry.addNativeModule(local, [fixtures](const QString& id, const QVariantMap&, QObject *parent) {
         return new LocalProvider(id, { fixtures }, parent);
     });
@@ -1554,9 +1610,9 @@ SPOOL_TEST_MAIN("source-hub")
         };
         const QVariantMap beforeFeeds = excludedFeeds();
         const SourceHub::HomeQuery selected { QStringList { QStringLiteral("fixture.other") } };
-        for (const auto& items : { QCoro::waitFor(homeHub.fetchHomeResumeItems(selected, 1)),
+        for (const auto& row : { QCoro::waitFor(homeHub.fetchHomeResumeItems(selected, 1)),
                  QCoro::waitFor(homeHub.fetchHomeNextUpEpisodes(selected, 1)) }) {
-            require(items.size() == 1 && homeHub.accountOf(items.front().id) != otherAccount,
+            require(row.items.size() == 1 && homeHub.accountOf(row.items.front().id) != otherAccount,
                 "selected-provider feeds fill their limit from selected accounts, before aggregation");
         }
         require(excludedFeeds() == beforeFeeds && homeHub.sources().size() == 3
@@ -1650,7 +1706,7 @@ SPOOL_TEST_MAIN("source-hub")
                     == otherAccount,
             "the Home library projection follows the authorized fallback scope");
         require(!homeHub.containsHomeItem(selected, homeHub.scoped(retainedAccount, QStringLiteral("0")))
-                && QCoro::waitFor(homeHub.fetchHomeResumeItems(selected, 1)).empty()
+                && QCoro::waitFor(homeHub.fetchHomeResumeItems(selected, 1)).items.empty()
                 && !hasAccount(home.resumeItems(), retainedAccount) && !home.providerScopeMessage().isEmpty(),
             "auth-withdrawn accounts are excluded before Home query limits and visible cards");
         homeRegistry.setAccountEnabled(retainedAccount, false);

@@ -80,8 +80,11 @@ public:
     QHash<QString, MovieItem> current;
     std::shared_ptr<QPromise<std::vector<MovieItem>>> pendingResume;
     std::shared_ptr<QPromise<MovieItem>> pendingDetails;
+    bool personFails = false;
     QHash<QString, std::shared_ptr<QPromise<std::vector<MovieItem>>>> pendingLatest;
     int completedHomeRequests = 0;
+    int longListPages = 0;
+    bool longListFails = false;
     bool signedIn() const override
     {
         return true;
@@ -93,11 +96,30 @@ public:
     }
 
     QCoro::Task<PagedMovieItems> fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
-        QVariantMap queryOptions, std::optional<QString>, QString = {}) override
+        QVariantMap queryOptions, std::optional<QString> cursor, QString = {}) override
     {
         Q_UNUSED(startIndex);
-        Q_UNUSED(limit);
         PagedMovieItems page;
+        if (descriptor.id == QStringLiteral("long-list")) {
+            ++longListPages;
+            if (cursor && longListFails)
+                throw std::runtime_error("network_error");
+            // A source gives at most 100 rows, whatever is asked for.
+            const int first = cursor ? cursor->toInt() : 0;
+            const int end = std::min(first + std::min(limit, 100), 250);
+            for (int row = first; row < end; ++row) {
+                MovieItem item;
+                item.id = QStringLiteral("long-%1").arg(row);
+                item.title = item.id;
+                item.itemType = descriptor.kind == BrowseKind::BoxSet ? "Movie" : "Audio";
+                page.items.push_back(std::move(item));
+            }
+            page.totalRecordCount = 250;
+            page.exhausted = end == 250;
+            if (!page.exhausted)
+                page.nextCursor = QString::number(end);
+            co_return page;
+        }
         if (descriptor.kind == BrowseKind::Playlist) {
             MovieItem item;
             item.id = QStringLiteral("playlist-movie-1");
@@ -277,6 +299,8 @@ public:
     {
         Q_UNUSED(personId);
         Q_UNUSED(maximumItems);
+        if (personFails)
+            throw std::runtime_error("offline");
         PersonCredits credits;
         credits.items.reserve(207);
         for (int i = 0; i < 200; ++i) {
@@ -551,6 +575,22 @@ void follow(Spool::UserItemStateController& state, HomeModelController& home, Co
         &content, &ContentModelController::loadedDuringChange, &state, &UserItemStateController::noteSourceChanges);
 }
 
+void aStoppedBookIsContinued()
+{
+    TestCatalog catalog;
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
+    Spool::LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+    MovieItem book;
+    book.id = QStringLiteral("account01:book");
+    book.itemType = QStringLiteral("AudioBook");
+    book.runtimeTicks = 30'000'000'000;
+    home.notePlaybackStopped(book, 6'000'000'000, false, {});
+    require(home.resumeItems()->count() == 1 && home.resumeItems()->get(0).id == book.id,
+        "a book stopped half way is on Home at once");
+}
+
 // What this session recorded for an item outranks the source only until the
 // source reports a change to it. Another device's progress has to reach Home
 // and the open details page, and resume from the right place.
@@ -802,7 +842,13 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(searchEpisode.subtitle() == QStringLiteral("S02:E07"),
         "episode search result did not expose its season and episode label");
 
+    catalog.personFails = true;
+    require(waitForPersonRows(controller, 1000), "a person's page that fails ends its wait");
+    require(controller.personItemRows().isEmpty() && !controller.property("personItemsError").toString().isEmpty(),
+        "and says why it is empty");
+    catalog.personFails = false;
     require(waitForPersonRows(controller, 1000), "person credits did not finish loading");
+    require(controller.property("personItemsError").toString().isEmpty(), "trying again clears the error");
     const QVariantList personRows = controller.personItemRows();
     require(personRows.size() == 5, "person credits did not produce movies, shows, and guest-season rows");
     require(personRows.at(0).toMap().value(QStringLiteral("title")).toString() == QStringLiteral("Movies"),
@@ -822,6 +868,10 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(personRows.at(3).toMap().value("title") == "Guest Show · Episodes"
             && personRows.at(4).toMap().value("title") == "Guest Show · Specials",
         "unnumbered guest episodes follow numbered seasons and precede specials");
+    QSet<QString> rowKeys;
+    for (const QVariant& row : personRows)
+        rowKeys.insert(row.toMap().value(QStringLiteral("key")).toString());
+    require(rowKeys.size() == 5 && !rowKeys.contains(QString()), "every row has a key of its own");
     require(guestSeason && guestSeason->rowCount() == 2, "guest season did not retain its matching episodes");
 
     PagedMovieItems playlistPage;
@@ -950,6 +1000,53 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(boxSetRow.id == QStringLiteral("boxset-child-1"),
         "box set child id was not populated from the browse response");
     require(boxSetRow.itemType == QStringLiteral("Movie"), "box set child type was not preserved");
+
+    for (const QString type : { QStringLiteral("BoxSet"), QStringLiteral("MusicAlbum") }) {
+        catalog.longListPages = 0;
+        controller.loadDetailRows("long-list", type, {}, {});
+        require(waitForDetailRowsIdle(controller, 1000), "a long list opens");
+        const auto *rows = controller.detailSeasons();
+        const auto total = [&] { return controller.property("detailContextTotal").toInt(); };
+        require(rows->rowCount() == 100 && total() == 250, "a long list opens with its first page and its real count");
+        controller.loadDetailRowsNear(20);
+        QCoreApplication::processEvents();
+        require(catalog.longListPages == 1, "the top of a list asks for nothing more");
+        int errors = 0;
+        const auto failed
+            = QObject::connect(&controller, &ContentModelController::errorOccurred, &controller, [&] { ++errors; });
+        catalog.longListFails = true;
+        controller.loadDetailRowsNear(80);
+        controller.loadDetailRowsNear(81);
+        waitUntil([&] { return errors == 1; }, "a page that fails is told");
+        catalog.longListFails = false;
+        QObject::disconnect(failed);
+        controller.loadDetailRowsNear(82);
+        waitUntil([&] { return rows->rowCount() == 200; }, "the second page follows near the end of the first");
+        controller.loadDetailRowsNear(199);
+        waitUntil([&] { return rows->rowCount() == 250; }, "the last page follows");
+        require(rows->get(249).id == "long-249" && total() == 250 && !controller.detailNextCursor(),
+            "every title is there once, in order");
+        const int asked = catalog.longListPages;
+        controller.loadDetailRowsNear(249);
+        QCoreApplication::processEvents();
+        require(catalog.longListPages == asked, "a list that is complete asks for nothing more");
+
+        controller.loadDetailRows({}, {}, {}, {});
+        controller.loadDetailRows("long-list", type, {}, {});
+        require(waitForDetailRowsIdle(controller, 1000), "the long list opens again");
+        require(controller.loadDetailRowsPast(20), "a title that moved is looked for");
+        waitUntil([&] { return rows->rowCount() == 200; }, "on the next page");
+        require(!controller.loadDetailRowsPast(20), "and no further than that");
+        catalog.longListFails = true;
+        int told = 0;
+        const auto changed
+            = QObject::connect(&controller, &ContentModelController::detailRowsChanged, &controller, [&] { ++told; });
+        require(controller.loadDetailRowsPast(150), "one from further on is looked for longer");
+        waitUntil([&] { return told > 0; }, "a page that fails says so");
+        require(!controller.loadDetailRowsPast(150), "and ends it");
+        catalog.longListFails = false;
+        QObject::disconnect(changed);
+    }
 
     Spool::LibraryListModel libraries;
     HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
@@ -1427,6 +1524,7 @@ SPOOL_TEST_MAIN("content-model-controller")
             "resume shelf must deduplicate split episode items sharing mediaFileId");
     }
 
+    aStoppedBookIsContinued();
     sourceChangesReplaceLocalState();
     changesDuringDetailLoad();
     splitRefresh(true);

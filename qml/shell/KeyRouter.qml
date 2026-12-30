@@ -42,6 +42,10 @@ FocusScope {
     property var backspaceBack: null
     property int typeAheadKey: 0
     property int pressedDirectionKey: 0
+    readonly property bool keyHeld: armedKey !== 0 || pressedDirectionKey !== 0
+    onKeyHeldChanged: InputKeys.keyHeld = keyHeld
+    Component.onDestruction: if (keyHeld)
+                                 InputKeys.keyHeld = false
 
     // Auto-repeat is a courtesy, not a guarantee, and every hold in the app is
     // built on it: a row that scrolls, a seek that runs, a slider that steps

@@ -17,6 +17,7 @@ Item {
     }
     // The cell under a resting finger, for it to show its press; -1 for none.
     readonly property int pressedIndex: tap.showPressed ? tap.pressedIndex : -1
+    readonly property bool pressed: tap.pressed
     signal activated(int index, int button)
     signal contextRequested(int index)
     signal contextGestureEnded
@@ -26,6 +27,15 @@ Item {
     width: view.width
     height: view.height
     z: 3
+
+    // A model move can take the current item off screen. Following its
+    // highlight would scroll another card under the finger before release.
+    Binding {
+        target: root.view
+        property: "highlightFollowsCurrentItem"
+        value: false
+        when: root.pressed
+    }
 
     TouchTapHandler {
         id: tap
