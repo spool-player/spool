@@ -1114,6 +1114,20 @@ int refusedTest(int argc, char **argv)
     downloads->retryAll();
     waitUntil([&] { return count("failed") == season.size() - 1; }, "the others are refused");
     require(asked - before == season.size() - 1, "each on its own");
+    // What may only be about one title ends no other.
+    const QList<std::pair<QString, QJsonObject>> single { { "status", { { "status", 403 } } },
+        { "item", { { "error", "download_not_permitted" } } } };
+    for (const auto& [name, answer] : single) {
+        const QStringList titles { name + "-1", name + "-2", name + "-3", name + "-4" };
+        for (const auto& title : { titles[0], titles[1] })
+            at.answers[title] = [answer](const QJsonObject&) { return answer; };
+        auto queue = at.manager("single-" + name);
+        at.startSeason(*queue, titles);
+        for (const auto& title : { titles[2], titles[3] })
+            at.waitForState(*queue, title, "complete");
+        for (const auto& title : { titles[0], titles[1] })
+            at.waitForState(*queue, title, "failed");
+    }
     return 0;
 }
 } // namespace

@@ -772,12 +772,12 @@ namespace {
             || code == QStringLiteral("media_head_unsupported") || code == QStringLiteral("quality_unavailable")
             || code == QStringLiteral("download_quality_unavailable");
     }
-    // The account lacks the right, whatever the title.
+    // The account lacks the right, whatever the title. A plain 403 and
+    // download_not_permitted can also be about one title.
     bool mayNotDownload(const QString& code)
     {
-        static const QSet<QString> codes { QStringLiteral("http_403"), QStringLiteral("download_forbidden"),
-            QStringLiteral("download_not_permitted"), QStringLiteral("download_permission_denied"),
-            QStringLiteral("download_transcode_forbidden"), QStringLiteral("download_transcode_not_permitted") };
+        static const QSet<QString> codes { QStringLiteral("download_forbidden"),
+            QStringLiteral("download_permission_denied"), QStringLiteral("download_transcode_forbidden") };
         return codes.contains(code);
     }
     // The length of the file that is downloaded. Versions of one film differ,
