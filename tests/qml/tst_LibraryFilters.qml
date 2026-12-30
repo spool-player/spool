@@ -28,7 +28,9 @@ TestCase {
     QtObject {
         id: app
         function browsePlace() {
-            return {}
+            return {
+                browseSeed: Browse.query.sortBy === "Random" ? "shuffled" : ""
+            }
         }
     }
     QtObject {
@@ -230,6 +232,51 @@ TestCase {
         tryVerify(() => grid.currentItem && grid.currentItem.item.title === "Movie 130")
         tryVerify(() => grid.currentItem.y >= grid.contentY && grid.currentItem.y + grid.currentItem.height
                         <= grid.contentY + grid.height + 1, 5000, "the row is on screen")
+    }
+
+    function test_randomOrderSavedWithoutLeavingTheGrid() {
+        ArtworkFixture.install("App", app)
+        ArtworkFixture.install("Router", router)
+        const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0)
+        browse.setSort("SortName", "Ascending")
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        const page = createTemporaryObject(component, testCase, {
+                                               width: testCase.width,
+                                               height: testCase.height,
+                                               shell: {
+                                                   route: "libraryGrid",
+                                                   routeArgs: {}
+                                               }
+                                           })
+        router.kept = {}
+        page.activateSortEntry({
+                                   value: "Random"
+                               })
+        tryVerify(() => router.kept.browseSeed === "shuffled")
+    }
+
+    function test_flickSavedWithoutLeavingTheGrid() {
+        const page = openPagedList(180, 130)
+        page.shell = {
+            route: "libraryGrid",
+            routeArgs: {}
+        }
+        const grid = findChild(page, "libraryResultsGrid")
+        router.kept = {}
+        grid.currentIndex = 0
+        tryVerify(() => router.kept.focusIndex === 0)
+        page.beginPointerNavigation(null)
+        grid.positionViewAtIndex(130, GridView.Center)
+        tryVerify(() => grid.topLeftVisibleIndex() > 60)
+        tryVerify(() => router.kept.focusIndex === grid.topLeftVisibleIndex())
+        const place = router.kept.focusIndex
+        page.visible = false
+        const restored = openPagedList(180, 0)
+        restored.returnToPlace(place)
+        const again = findChild(restored, "libraryResultsGrid")
+        while (again.count <= place)
+            answerPage()
+        tryCompare(again, "currentIndex", place)
     }
 
     function test_placeOfAPointer_data() {

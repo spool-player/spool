@@ -307,6 +307,7 @@ FocusScope {
             return
         scrolledAway = !grid.selectionInView()
         savedIndex = scrolledAway ? row : grid.currentIndex
+        checkpointRoute()
     }
 
     function rememberPlace() {
@@ -1102,6 +1103,12 @@ FocusScope {
                 grid.restoreIndex()
             }
         }
+        // Changing the sort or filters can give the same row a new random
+        // order. Save it now, while this visit is still on screen.
+        function onReloadRequested() {
+            if (root.visible && root.shell && root.shell.route === "libraryGrid")
+                Router.checkpoint(App.browsePlace())
+        }
         function onSeekMoved(row, settled) {
             root.jumpToRow(row)
         }
@@ -1797,6 +1804,7 @@ FocusScope {
                     onScrolled: root.beginPointerNavigation(gridWheelHandler)
                     flickable: grid
                 }
+                onMovementEnded: root.followPointer()
                 onDraggingChanged: if (dragging)
                                        root.beginPointerNavigation(null)
                 LetterScrollBar {

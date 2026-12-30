@@ -66,6 +66,7 @@ TestCase {
         property int filterActiveCount: 0
         property bool hasMore: false
         signal pagingChanged
+        signal reloadRequested
         signal seekMoved(int row, bool settled)
         signal changed
         function prefetchPageForIndex() {

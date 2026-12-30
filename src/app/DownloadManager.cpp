@@ -2016,6 +2016,9 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             finish(job, tr("Could not create a file in the selected folder. Choose it again to restore access."));
             co_return;
         }
+        // Another job may already have listed this folder. Reserve the name
+        // before yielding to the rename check so it sees the collision.
+        job->path = filename;
         job->temporary = document.toString(QUrl::FullyEncoded);
         auto capability = Async::background([document] { return AndroidDownloadStorage::canRename(document); });
         const bool canRename = co_await Async::deferred(std::move(capability));
@@ -2028,7 +2031,6 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             finish(job, tr("This folder can’t rename finished downloads. Choose another folder."));
             co_return;
         }
-        job->path = filename;
     } else {
         job->path = QDir(folder).filePath(filename);
         job->temporary = QDir(folder).filePath(partialName);

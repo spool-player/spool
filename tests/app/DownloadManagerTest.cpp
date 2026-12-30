@@ -758,6 +758,8 @@ export function createSource(config, sourceHost) {
                 return {item:{id:args.itemId,title:'Fallen Garden',type:'Movie',year:2003}};
             if (args.itemId === 'queue-track')
                 return {item:{id:args.itemId,title:'Prelude for Rain',type:'Audio',albumArtist:'Klara Lin'}};
+            if (args.itemId.startsWith('resume-chapter-'))
+                return {item:{id:args.itemId,title:'Chapter One',type:'AudioBook'}};
             if (args.itemId === 'queue-book')
                 return {item:{id:args.itemId,title:'The Long Tide',type:'AudioBook',albumArtist:'Ada Penn'}};
             const episode = args.itemId.indexOf('queue-show-') === 0;
@@ -1552,6 +1554,22 @@ export function createSource(config, sourceHost) {
             waitUntil(
                 [&] { return stateOf(item) == "complete" || stateOf(item) == "failed"; }, "document transfer ends");
         };
+        folder("books");
+        const auto firstBook = beginDocument("resume-chapter-one");
+        const auto secondBook = beginDocument("resume-chapter-two");
+        ended(firstBook);
+        ended(secondBook);
+        require(stateOf(firstBook) == "complete" && stateOf(secondBook) == "complete",
+            "two concurrent chapters both finish in the picked folder");
+        const auto firstPath = manifestRow(idFor(firstBook)).value("path").toString();
+        const auto secondPath = manifestRow(idFor(secondBook)).value("path").toString();
+        require(firstPath != secondPath && readFile(firstPath) == media && readFile(secondPath) == media,
+            "same-named chapters without album data have separate documents");
+        downloads.reset();
+        downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
+        require(completedBytes(firstBook) == media && completedBytes(secondBook) == media,
+            "both chapters survive restart and removing one leaves the other intact");
+
         folder("external");
         const QString external = beginDocument("resume-external");
         ended(external);
