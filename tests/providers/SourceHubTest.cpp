@@ -1,4 +1,5 @@
 #include "provider/SourceHub.h"
+#include "LocalLibraryFixture.h"
 #include "ProviderFixture.h"
 #include "SearchFixture.h"
 #include "TestMain.h"
@@ -531,7 +532,7 @@ SPOOL_TEST_MAIN("source-hub")
     local.id = QStringLiteral("spool.local");
     local.name = QStringLiteral("Local files");
     local.version = QStringLiteral("1.0.0");
-    const QString fixtures = SpoolTests::fixturePath("tests/media/fixtures");
+    const QString fixtures = SpoolTests::localLibraryFixture(directory);
     registry.addNativeModule(local, [fixtures](const QString& id, const QVariantMap&, QObject *parent) {
         return new LocalProvider(id, { fixtures }, parent);
     });
