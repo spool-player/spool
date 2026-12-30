@@ -214,6 +214,8 @@ $launchRoot = Join-Path $env:TEMP "spool-stage-launch-$PID 日本語"
 $env:LOCALAPPDATA = Join-Path $launchRoot 'data'
 $env:SPOOL_CACHE_HOME = Join-Path $launchRoot 'cache'
 $env:SPOOL_DIAGNOSTICS_DIR = Join-Path $launchRoot 'diagnostics'
+Remove-Item Env:QT_PLUGIN_PATH, Env:QML_IMPORT_PATH, Env:QML2_IMPORT_PATH -ErrorAction SilentlyContinue
+$env:QT_QUICK_CONTROLS_STYLE = 'MissingDesktopStyle'
 $launchProcess = Start-Process -FilePath (Join-Path $stageDir 'spool.exe') `
     -ArgumentList '--launch-test', '--data-dir', ('"{0}"' -f $launchRoot) -WorkingDirectory $stageDir -PassThru
 if (-not $launchProcess.WaitForExit(45000)) {

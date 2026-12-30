@@ -98,6 +98,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkInformation>
 #include <QPointer>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlError>
@@ -706,6 +707,53 @@ void logQmlWarnings(const QList<QQmlError>& warnings)
 }
 
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+// The shell loads pages on demand. A rendered first frame alone cannot tell
+// us whether a deployment dropped a plugin needed by a later page.
+bool checkDesktopQml(QQmlEngine *engine)
+{
+    int count = 0;
+    for (const auto& root : { QStringLiteral(":/qt/qml/Spool/qml"), QStringLiteral(":/startup") }) {
+        QDirIterator files(root, { QStringLiteral("*.qml") }, QDir::Files, QDirIterator::Subdirectories);
+        if (!files.hasNext()) {
+            logLine("launch test: no QML in %s", qPrintable(root));
+            return false;
+        }
+        while (files.hasNext()) {
+            const QUrl url(QStringLiteral("qrc") + files.next());
+            QQmlComponent component(engine, url);
+            if (!component.isReady()) {
+                logLine("launch test: failed to load %s", qPrintable(url.toString()));
+                logQmlWarnings(component.errors());
+                return false;
+            }
+            ++count;
+        }
+    }
+
+    QQmlComponent page(engine);
+    page.setData(R"(
+        import QtQuick
+        import QtQuick.Controls
+        import QtQuick.Layouts
+        import QtQuick.Dialogs
+        import QtQml
+        import QtQml.Models
+        import Spool
+        ColumnLayout {
+            required property var provider
+            Button {}
+            FileDialog {}
+        }
+    )",
+        QUrl(QStringLiteral("qrc:/ProviderPage.qml")));
+    if (!page.isReady()) {
+        logQmlWarnings(page.errors());
+        return false;
+    }
+    logLine("launch test: loaded %d QML components and a provider page", count);
+    return true;
+}
+
 QIcon applicationIcon(bool playerSelected)
 {
     const QString variant = playerSelected ? QStringLiteral("spool-film") : QStringLiteral("spool");
@@ -1963,6 +2011,13 @@ int main(int argc, char **argv)
                             app.exit(1);
                             return;
                         }
+#if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+                        if (!checkDesktopQml(window.engine())) {
+                            writeLaunchTestMarker(cachePath, launchTestNonce, "qml_failed", false);
+                            app.exit(1);
+                            return;
+                        }
+#endif
                         writeLaunchTestMarker(cachePath, launchTestNonce, "rendered", true);
                         logLine("launch test: application UI rendered");
                         Spool::Diagnostics::setInstanceState(QStringLiteral("launch_test_rendered"));
