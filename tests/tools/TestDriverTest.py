@@ -30,9 +30,58 @@ def setUpModule():
     unittest.addModuleCleanup(environment.stop)
     os.environ.pop("SPOOL_TEST_RESUME", None)
     os.environ.pop("SPOOL_TEST_RETRY_FAILED", None)
+    os.environ.pop("SPOOL_TEST_RETRY_CRASHES", None)
 
 
 class TestPhaseDriver(unittest.TestCase):
+    def test_retry_only_failed_tests_serially_before_the_next_phase(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory)
+            (build / "spool-device-tests.json").touch()  # no host display for this fixture
+            workload = build / "workload.py"
+            workload.write_text('''import json, os, pathlib, sys
+name = sys.argv[1]
+retry = os.environ["SPOOL_TEST_RETRY_FAILED"] == "1"
+with open("runs", "a") as runs:
+    print(name, int(retry), file=runs)
+if retry:
+    assert os.environ["SPOOL_TEST_RESUME"] == os.environ["SPOOL_TEST_WORKERS"] == "1"
+    assert os.environ["SPOOL_TEST_RETRY_CRASHES"] == "1"
+if name == "traditional-native":
+    pathlib.Path("traditional-results.json").write_text(json.dumps({"results": {
+        "already-passed": {"status": "passed"}, "flaky": {"status": "passed" if retry else "failed"}
+    }}))
+    sys.exit(0 if retry else 1)
+if name == "gui":
+    sys.exit(1 if not retry or pathlib.Path("persistent").exists() else 0)
+''', encoding="utf-8")
+            tests = []
+            for name, phase in (("pass", "traditional"), ("traditional-native", "traditional"), ("gui", "e2e")):
+                tests.extend([f'add_test({name} [[{sys.executable}]] [[{workload}]] {name})',
+                              f'set_tests_properties({name} PROPERTIES LABELS {phase})'])
+            (build / "CTestTestfile.cmake").write_text("\n".join(tests), encoding="utf-8")
+            summary = build / "summary"
+            for expected in (0, 1):
+                if expected:
+                    (build / "persistent").touch()
+                (build / "runs").write_text("")
+                summary.write_text("")
+                result = subprocess.run([sys.executable, str(ROOT / "tools/run-tests.py"), "--build-dir", directory,
+                                         "--workers", "3", "--retry-once"], timeout=30, text=True,
+                                        env=dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)),
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                self.assertEqual(result.returncode, expected, result.stdout)
+                runs = (build / "runs").read_text().splitlines()
+                self.assertCountEqual(runs[:2], ["pass 0", "traditional-native 0"])
+                self.assertEqual(runs[2:], ["traditional-native 1", "gui 0", "gui 1"])
+                warnings = "\n".join(line for line in result.stdout.splitlines() if line.startswith("::warning::"))
+                for report in (warnings, summary.read_text()):
+                    self.assertIn("flaky", report)
+                    self.assertIn("gui", report)
+                    self.assertNotIn("already-passed", report)
+                for phase in ("traditional", "e2e"):
+                    self.assertTrue((build / f"Testing/Temporary/LastTest-{phase}.log").is_file())
+
     def test_native_default_is_independent_of_ctest_budget(self):
         driver = runpy.run_path(str(ROOT / "tools/run-tests.py"))
         with tempfile.TemporaryDirectory() as directory:

@@ -8,8 +8,8 @@
 // Use --list, --child SELECTOR, or --run-all --workers N --results FILE. Mobile
 // hosts, which cannot fork, may run --batch A,B,... --batch-dir DIR --nonce N:
 // one process, a fresh application and restored process state per selector.
-// Resume retains genuine crashes without rerunning them. An interrupted running
-// attempt remains distinct and is rerun on resume; every attempt keeps its log.
+// Resume retains genuine crashes unless the driver requests a one-off retry.
+// Interrupted attempts run again on resume. Each attempt keeps its log.
 // Each selector owns an isolated process tree, reclaimed at timeout or teardown.
 //
 // Write a test exactly as a standalone program, but name its entry point with

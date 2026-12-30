@@ -38,6 +38,7 @@ void startSupervisor(QProcess& process, const QString& path, const QStringList& 
     environment.remove(QStringLiteral("XDG_DATA_HOME"));
     environment.insert(QStringLiteral("SPOOL_TEST_RESUME"), QStringLiteral("0"));
     environment.insert(QStringLiteral("SPOOL_TEST_RETRY_FAILED"), QStringLiteral("0"));
+    environment.remove(QStringLiteral("SPOOL_TEST_RETRY_CRASHES"));
     environment.insert(QStringLiteral("SPOOL_TEST_FIXTURE_TREE"), tree);
     process.setProcessEnvironment(environment);
     QStringList arguments { QStringLiteral("--run-all"), QStringLiteral("--fixture-suite"), QStringLiteral("--results"),
