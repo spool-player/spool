@@ -147,6 +147,21 @@ TestCase {
         function loadDetailRowsNear(index) {
             nearestRow = Math.max(nearestRow, index)
         }
+        // The rest of a long collection, a page each time somebody asks.
+        property var laterPages: []
+        property int pagesAsked: 0
+        function loadDetailRowsPast(index) {
+            if (laterPages.length === 0)
+                return false
+            ++pagesAsked
+            return true
+        }
+        function answerPage() {
+            const ids = laterPages[0]
+            laterPages = laterPages.slice(1)
+            ids.forEach(id => seasonsModel.append(testCase.card(id, "Movie")))
+            detailRowsChanged()
+        }
         function loadDetailRows() {
         }
         function cancelDetailRequests() {
@@ -849,6 +864,69 @@ TestCase {
         content.detailRowsChanged()
         wait(0)
         compare(page.focusZone, "actions")
+    }
+
+    function test_backReadsOnToTheCardThatLedAway_data() {
+        return [
+                    {
+                        tag: "to its page",
+                        moves: ""
+                    },
+                    {
+                        tag: "until a key",
+                        moves: "key"
+                    },
+                    {
+                        tag: "until a finger",
+                        moves: "finger"
+                    },
+                    {
+                        tag: "to the end",
+                        moves: "",
+                        gone: true
+                    }
+                ]
+    }
+    function test_backReadsOnToTheCardThatLedAway(data) {
+        const pages = [["a", "b", "c"], ["d", "e", "f"], data.gone ? ["g"] : ["g", "h", "i"]]
+        clearTitle()
+        openDetails(answerTitle("film", pages[0].concat(pages[1], ["g", "h", "i"]), "context"))
+        tryVerify(() => page.contextRow && page.contextRow.count === 9)
+        page.focusNamedZone("context")
+        page.contextRow.currentIndex = 7
+        shellFixture.pushRoute("itemDetails", titleArgs("other", "context"))
+        clearTitle()
+        wait(0)
+        answerTitle("other", ["x"], "context")
+        clearTitle()
+        content.laterPages = pages.slice(1)
+        content.pagesAsked = 0
+        shellFixture.pop()
+        wait(0)
+        answerTitle("film", pages[0], "context")
+        tryVerify(() => content.pagesAsked > 0, 5000, "the next page is asked for")
+        verify(page.focusZone !== "context", "no other card stands in for it")
+        content.answerPage()
+        wait(50)
+        const asked = content.pagesAsked
+        verify(asked > 1, "and the one after")
+        if (data.moves === "key")
+            press(page, Qt.Key_Right)
+        else if (data.moves === "finger") {
+            const touch = touchEvent(page.contextRow)
+            touch.press(0, page.contextRow, 300, page.contextRow.height / 2).commit()
+            for (let x = 280; x >= 100; x -= 20)
+                touch.move(0, page.contextRow, x, page.contextRow.height / 2).commit()
+            touch.release(0, page.contextRow, 100, page.contextRow.height / 2).commit()
+        }
+        content.answerPage()
+        if (data.moves) {
+            wait(100)
+            compare(content.pagesAsked, asked)
+            verify(page.focusZone !== "context", "somebody who has moved on is left there")
+        } else {
+            checkPlace("context", data.gone ? 6 : 7, "Back finds the card")
+        }
     }
 
     function test_theSameTitleTwiceKeepsTwoPlaces() {

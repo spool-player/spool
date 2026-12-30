@@ -102,6 +102,9 @@ public:
         const QString& itemId, const QString& itemType, const QString& seriesId = {}, const QString& seasonId = {});
     // Row `index` of detailSeasons is on screen: loads the next page once that nears the last row.
     Q_INVOKABLE void loadDetailRowsNear(int index);
+    // Reads on for a title that stood at `index`, up to a page past it. False
+    // when no more is to come.
+    Q_INVOKABLE bool loadDetailRowsPast(int index);
     Q_INVOKABLE void loadItemDetail(const QString& itemId);
     Q_INVOKABLE void loadPersonItems(const QString& personId);
     Q_INVOKABLE void cancelDetailRequests();

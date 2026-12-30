@@ -1014,6 +1014,22 @@ SPOOL_TEST_MAIN("content-model-controller")
         controller.loadDetailRowsNear(249);
         QCoreApplication::processEvents();
         require(catalog.longListPages == asked, "a list that is complete asks for nothing more");
+
+        controller.loadDetailRows({}, {}, {}, {});
+        controller.loadDetailRows("long-list", type, {}, {});
+        require(waitForDetailRowsIdle(controller, 1000), "the long list opens again");
+        require(controller.loadDetailRowsPast(20), "a title that moved is looked for");
+        waitUntil([&] { return rows->rowCount() == 200; }, "on the next page");
+        require(!controller.loadDetailRowsPast(20), "and no further than that");
+        catalog.longListFails = true;
+        int told = 0;
+        const auto changed
+            = QObject::connect(&controller, &ContentModelController::detailRowsChanged, &controller, [&] { ++told; });
+        require(controller.loadDetailRowsPast(150), "one from further on is looked for longer");
+        waitUntil([&] { return told > 0; }, "a page that fails says so");
+        require(!controller.loadDetailRowsPast(150), "and ends it");
+        catalog.longListFails = false;
+        QObject::disconnect(changed);
     }
 
     Spool::LibraryListModel libraries;

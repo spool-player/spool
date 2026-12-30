@@ -290,17 +290,29 @@ void ContentModelController::loadDetailRowsNear(int index)
             m_detailPageBusy = false;
             m_detailRowsFailed = false;
             // A cursor that stands still would ask for the same page for ever.
-            if (!page.exhausted && page.nextCursor == m_detailNextCursor)
+            if (!page.exhausted && page.nextCursor == m_detailNextCursor) {
                 m_detailNextCursor.reset();
-            else
+                emit detailRowsChanged();
+            } else {
                 setDetailPage(page, true);
+            }
         },
         [this](const std::exception_ptr& error) {
             m_detailPageBusy = false;
             // Asked for again as the row moves on, but said once.
             if (!std::exchange(m_detailRowsFailed, true))
                 emit errorOccurred(exceptionMessage(error));
+            emit detailRowsChanged();
         });
+}
+
+bool ContentModelController::loadDetailRowsPast(int index)
+{
+    const int rows = m_detailSeasons.rowCount();
+    if (m_detailRowsFailed || !m_detailNextCursor || rows >= index + kListingPage)
+        return false;
+    loadDetailRowsNear(rows);
+    return true;
 }
 
 void ContentModelController::loadItemDetail(const QString& itemId)

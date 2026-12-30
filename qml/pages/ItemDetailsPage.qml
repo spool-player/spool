@@ -1006,6 +1006,9 @@ FocusScope {
         const count = ModelAccess.count(model)
         const settled = detailsSettled && !loadingDetailRows
         let index = RoutePolicy.placeIndex(returnRow, count, row => ModelAccess.at(model, row))
+        // It can be on a later page of a long collection.
+        if (index < 0 && settled && zone === "context" && Content.loadDetailRowsPast(returnRow.index))
+            return
         if (index < 0 && settled && count > 0)
             index = Math.min(returnRow.index, count - 1)
         const row = index >= 0 ? zoneTarget(zone) : null
@@ -2910,6 +2913,8 @@ FocusScope {
                             if (activeFocus)
                                 root.focusZone = "context"
                         }
+                        onHeldChanged: if (held)
+                                           root.returnRow = null
                         onPointerSelected: root.focusZone = "context"
                         onActivated: index => root.openContextItem(index)
                     }
