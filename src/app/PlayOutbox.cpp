@@ -910,7 +910,7 @@ bool PlayOutbox::mayTell(const PastPlay& play, Mark mark) const
            });
 }
 
-QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
+QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause, bool once)
 {
     const QPointer<PlayOutbox> guard(this);
     const QString account = m_sources->ownerOf(play.itemId);
@@ -918,7 +918,7 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
     const QPointer<Provider> source = m_sources->source(account);
     const auto offset = m_sources->serverClockOffset(account);
     const QStringList ids { play.itemId };
-    const auto held = co_await m_sources->glanceAtItems(ids, true);
+    const auto held = co_await m_sources->glanceAtItems(ids, !once);
     if (!guard)
         co_return PlaybackPlace {};
     // Some sources leave out a title they cannot look up, though they keep its place.
@@ -946,12 +946,14 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
 QCoro::Task<PlaybackPlace> PlayOutbox::lookElsewhere(PastPlay play, QString origin)
 {
     if (origin.isEmpty())
-        co_return co_await checkPlace(std::move(play), false);
+        co_return co_await checkPlace(std::move(play), false, true);
+    if (m_sources->offline() || !m_sources->accountReachable(m_sources->ownerOf(origin)))
+        throw std::runtime_error("source_unavailable");
     play.itemId = origin;
     const auto entry = entryOf(origin);
     play.known = entry != m_entries.end() ? entry->play.known : m_before.value(origin);
     const bool comparable = play.known.resumeTicks.has_value();
-    auto place = co_await checkPlace(std::move(play), false);
+    auto place = co_await checkPlace(std::move(play), false, true);
     // Without a date or a place from before, nothing says which is newer.
     place.current |= !comparable && place.held.datePlayed.isEmpty();
     co_return place;

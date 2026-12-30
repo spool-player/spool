@@ -3792,12 +3792,26 @@ void downloadedCopy(bool offline, bool dated = true)
     film.elsewhere(90);
     film.server.items["film"].dated = dated;
     film.longAgo();
-    film.server.away = offline;
+    int tries = 0; // requests to its source
+    film.server.onRequest = [&](const QString&) { ++tries; };
+    if (offline)
+        film.server.refuses["item"] = 503;
     film.press();
     if (offline) {
-        waitUntil([&] { return !run.player->paused() && !run.hub->inFlightRequests(); }, "the copy plays offline");
-        require(!film.asked(), "without a question");
+        const auto plays = [&] { return !run.player->paused() && !run.hub->inFlightRequests(); };
+        waitUntil(plays, "the copy plays offline");
+        require(!film.asked() && tries == 1, "without a question, after a single try");
+        run.player->setPaused(true);
+        waitUntil([&] { return run.player->paused() && !run.hub->inFlightRequests(); }, "it is paused again");
+        require(tries == 1, "a pause tries nothing");
+        QCoro::waitFor(run.hub->fetchItemsByIds({ film.id }));
+        require(!run.hub->accountReachable(run.account), "its source is known to be out of reach");
+        tries = 0;
+        film.press();
+        waitUntil(plays, "the copy goes on");
+        require(tries == 0, "and that source is not tried");
         run.player->stop();
+        film.server.onRequest = {};
         return;
     }
     waitUntil([&] { return film.asked(); }, "the copy asks too");

@@ -58,9 +58,11 @@ public:
     void keepMark(const QString& itemId, Mark mark, bool value, qint64 at);
     void clearMark(const QString& itemId, Mark mark);
     // A live retry must give way to the same changes as a saved stop.
-    QCoro::Task<PlaybackPlace> checkPlace(PastPlay play, bool newPause);
+    QCoro::Task<PlaybackPlace> checkPlace(PastPlay play, bool newPause, bool once = false);
     // The same for a title about to go on. A downloaded copy is looked up at
-    // its `origin`, which has not been told of this play yet.
+    // its `origin`, which has not been told of this play yet. A server is asked
+    // once, and one known to be out of reach not at all for a copy that plays
+    // without it.
     QCoro::Task<PlaybackPlace> lookElsewhere(PastPlay play, QString origin);
     // The viewer has seen this place of a downloaded copy's `origin` and goes
     // on. What is watched from here on follows it.
