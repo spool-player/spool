@@ -321,7 +321,7 @@ struct Source {
             files.insert(name, { film });
         const File file = files.value(name);
         const QByteArray etag = '"' + (file.tag.isEmpty() ? QByteArray::number(qHash(file.body)) : file.tag) + '"';
-        qint64 offset = 0;
+        qint64& offset = offsets[name] = 0;
         for (const auto& line : request.split('\n')) {
             if (line.toLower().startsWith("range: bytes=") && file.validator && request.contains(etag))
                 offset = line.mid(13).split('-').front().toLongLong();
@@ -372,6 +372,8 @@ struct Source {
     QSet<QString> later;
     QHash<QString, QPointer<QTcpSocket>> parked;
     QHash<QString, int> fetched;
+    // Where the last answer for a file began.
+    QHash<QString, qint64> offsets;
     // How often the server refuses the sign-in in a file's address.
     QHash<QString, int> refusals;
     QList<QPointer<ProviderUiContext>> questions;
@@ -474,9 +476,11 @@ int answersTest(int argc, char **argv)
         require(downloaded(*downloads) == at.film, "the other version is whole, not mixed with the first");
     }
     // Spool ends after another version was chosen and before the old part is
-    // gone. This server calls both versions the same.
-    {
+    // gone. This server calls both versions the same, and an older list does
+    // not say which one the part is of.
+    for (const bool marked : { true, false }) {
         at.questions.clear();
+        at.files.clear();
         const auto there = std::make_shared<QStringList>(QStringList { "a", "b" });
         const auto away = std::make_shared<bool>(false);
         at.answers["crash"] = [away, answer = versions(at, "crash", there)](const QJsonObject& args) {
@@ -484,24 +488,57 @@ int answersTest(int argc, char **argv)
         };
         at.files["crash-a"] = { at.film, true, true, -1, "same" };
         at.files["crash-b"] = { at.otherFilm('b'), true, true, 64, "same" };
-        auto downloads = at.manager("crash");
+        auto downloads = at.manager(marked ? "crash" : "crash-unmarked");
         at.start(*downloads, "crash");
         at.question(1)->complete({ { "variantId", "b" } });
         waitUntil([&] { return at.field(*downloads, "crash", "received").toLongLong() == 64; }, "a part arrives");
         downloads->pause(at.row(*downloads, "crash"));
+        const QString ledger = at.root.filePath(marked ? "crash" : "crash-unmarked");
+        require(!savedRow(ledger).value("partOf").toString().isEmpty(), "the list says what the part is of");
+        if (!marked) {
+            downloads.reset();
+            auto list = QJsonDocument::fromJson(read(ledger + "/downloads.json")).object();
+            auto row = list.value("jobs").toArray().first().toObject();
+            row.remove("partOf");
+            list.insert("jobs", QJsonArray { row });
+            QFile file(ledger + "/downloads.json");
+            require(file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(list).toJson()) > 0, "an older list");
+            file.close();
+            downloads = at.manager("crash-unmarked");
+        }
         *there = { "a" };
         *away = true;
         downloads->resume(at.row(*downloads, "crash"));
         at.question(2)->complete({ { "variantId", "a" } });
         waitUntil([&] { return at.field(*downloads, "crash", "waiting") == "server"; }, "the server goes away");
-        require(savedRow(at.root.filePath("crash")).value("answer").toObject() == QJsonObject { { "variantId", "a" } }
-                && partsIn(at.root.filePath("crash-files")) == 1,
+        require(savedRow(ledger).value("answer").toObject() == QJsonObject { { "variantId", "a" } }
+                && partsIn(ledger + "-files") == 1,
             "the new choice is saved beside the old part");
         downloads.reset();
         *away = false;
-        downloads = at.manager("crash");
+        downloads = at.manager(marked ? "crash" : "crash-unmarked");
         at.waitForState(*downloads, "crash", "complete");
         require(downloaded(*downloads) == at.film, "nothing of the old version is left in the new one");
+    }
+    // What else an answer holds may change. The file it names is the same.
+    {
+        at.questions.clear();
+        const auto there = std::make_shared<QStringList>(QStringList { "a", "b" });
+        at.answers["more"] = versions(at, "more", there);
+        at.files["more-b"] = { at.otherFilm('b'), true, true, 64 };
+        auto downloads = at.manager("more");
+        at.start(*downloads, "more");
+        at.question(1)->complete({ { "variantId", "b" }, { "origin", "https://media.example" } });
+        waitUntil([&] { return at.field(*downloads, "more", "received").toLongLong() == 64; }, "a part arrives");
+        downloads.reset();
+        downloads = at.manager("more");
+        // A link is not saved, so the source asks again.
+        at.question(2)->complete({ { "variantId", "b" }, { "label", "Version b" } });
+        waitUntil([&] { return at.fetched["more-b"] == 2; }, "the same version goes on");
+        require(at.offsets["more-b"] == 64, "after the part that is there");
+        at.release("more-b");
+        at.waitForState(*downloads, "more", "complete");
+        require(downloaded(*downloads) == at.otherFilm('b'), "and is whole");
     }
     // Spool ends with a whole file that the saved list still calls unfinished.
     for (const bool validator : { true, false }) {

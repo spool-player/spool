@@ -343,7 +343,9 @@ The host keeps the answer with the download and sends it again after a pause, a 
 connection or a restart, if the question had `variants` or says `lasting: true`. Say
 that only of IDs that still name the same file in a new list. A saved answer holds only strings
 of up to 512 characters without a scheme or a query, numbers, `true` and `false`; with anything
-else in it Spool asks again after a restart. Fail with
+else in it Spool asks again after a restart. Name the file in `variantId`, `partId`, `stream` or `file`:
+while those stay the same Spool goes on with the part it has, whatever else the answer holds.
+Without any of them the whole answer has to stay the same. Fail with
 `selected_variant_unavailable` when the file is gone: the host tells the viewer and asks again.
 A season asks at most once. The host takes the first of a question's `variants` for each
 episode; for any other question it sends the first episode's lasting answer to the

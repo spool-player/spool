@@ -847,10 +847,18 @@ namespace {
         }
         return !answer.isEmpty();
     }
-    // Tells two choices apart in the list without writing down what was chosen.
+    // Tells two files apart in the list without writing down what was chosen.
+    // The other fields of an answer may change while it still means that file.
     QString choiceMark(const QVariantMap& choice)
     {
-        const auto text = QJsonDocument(QJsonObject::fromVariantMap(choice)).toJson(QJsonDocument::Compact);
+        QVariantMap file;
+        for (const auto& name : { QStringLiteral("variantId"), QStringLiteral("partId"), QStringLiteral("stream"),
+                 QStringLiteral("file") }) {
+            if (const auto value = choice.value(name); !value.isNull())
+                file.insert(name, value);
+        }
+        const auto text
+            = QJsonDocument(QJsonObject::fromVariantMap(file.isEmpty() ? choice : file)).toJson(QJsonDocument::Compact);
         return QString::fromLatin1(QCryptographicHash::hash(text, QCryptographicHash::Sha256).first(16).toHex());
     }
     QString choiceGoneNotice()
@@ -2264,6 +2272,9 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         job->chosen.insert(answer);
     };
     choose(job->answer);
+    // What a part came from has to be known before another answer takes its place.
+    if (!job->temporary.isEmpty() && job->partOf.isEmpty())
+        job->partOf = choiceMark(job->chosen);
     request.answered = [guard, job, generation, choose](const QVariantMap& answer, bool lasting) {
         if (!guard || job->stopped || job->generation != generation)
             return;
