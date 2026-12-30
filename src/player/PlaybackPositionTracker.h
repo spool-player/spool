@@ -31,7 +31,7 @@ public:
     // The viewer got this far on another device and goes on from there.
     void confirm(double seconds)
     {
-        m_confirmedSeconds = clamp(seconds);
+        m_confirmedSeconds = m_positionSeconds = clamp(seconds);
     }
 
     double position() const;

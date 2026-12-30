@@ -74,6 +74,10 @@ struct PlayOutboxTestAccess {
     {
         reporter.findNothing();
     }
+    static bool recentlyChecked(const PlaybackReporter& reporter)
+    {
+        return reporter.m_report && reporter.m_report->recentlyChecked();
+    }
     static QTimer& lookTimer(PlaybackReporter& reporter)
     {
         return reporter.m_lookTimer;
@@ -86,10 +90,12 @@ struct PlayOutboxTestAccess {
     {
         return player.jumping();
     }
-    // A jump that landed as the film paused is told once the film plays or is left.
+    // A jump that landed as the film paused, or in a new stream that is still
+    // paused, is told once the film plays or is left.
     static bool jumpUntold(const PlayerController& player)
     {
-        return player.m_seekReportPending;
+        const auto& at = player.m_positionTracker;
+        return player.m_seekReportPending || qAbs(at.confirmedPosition() - at.position()) > 1;
     }
     // mpv has done all it was asked, and what it said has arrived.
     static void catchUp(PlayerController& player)
@@ -98,6 +104,32 @@ struct PlayOutboxTestAccess {
             player.catchUp(5000);
             QCoreApplication::sendPostedEvents();
         }
+    }
+    // An intro begins here, and is skipped by itself.
+    static void introHere(PlayerController& player)
+    {
+        MediaSegment intro;
+        intro.id = "intro";
+        intro.type = "Intro";
+        intro.startTicks = qMax<qint64>(0, playbackPositionTicks(player.positionSeconds() - 2));
+        intro.endTicks = intro.startTicks + playbackPositionTicks(20);
+        player.m_segmentTracker.reset();
+        player.m_segmentTracker.setSegments({ intro });
+        player.m_segmentTracker.setAutoSkip(true, false);
+    }
+    static bool landed(const PlayerController& player)
+    {
+        return player.m_positionTracker.hasPlaybackPosition();
+    }
+    // The stream that plays is open, and its reports have begun.
+    static bool opened(const PlayerController& player)
+    {
+        return player.m_progressTimer.isActive() && !player.m_conversionEnded;
+    }
+    // mpv reports where the film is.
+    static void sample(PlayerController& player)
+    {
+        player.updateMediaSegment();
     }
     static void tick(PlayerController& player)
     {
@@ -108,7 +140,7 @@ struct PlayOutboxTestAccess {
     {
         const auto& reporter = player.m_reporter;
         const auto& report = reporter.m_report;
-        return report && !player.m_pauseReportPending
+        return report && report->begun && !reporter.stopInFlight() && !player.m_pauseReportPending
             && !(player.m_seekReportPending && player.m_positionTracker.hasConfirmedPosition()) && report->pausedAtMs
             && !report->newPause && !report->progressInFlight && !report->startInFlight && !reporter.m_progressPending;
     }
@@ -133,6 +165,7 @@ struct PlayOutboxTestAccess {
         add(player.m_positionTracker.hasConfirmedPosition(), "confirmed");
         add(player.m_progressTimer.isActive(), "timer");
         add(player.sessionActive(), "active");
+        add(player.conversionEnded(), "conversion-ended");
         add(reporter.holding(), "held");
         add(reporter.looking(), "looking");
         add(reporter.m_progressPending, "pending");
@@ -3524,6 +3557,9 @@ public:
     QStringList told; // what the server was told, without its answers
     int questions = 0; // one that nobody sees answers itself
     bool chapters = false; // one a minute
+    int intro = 0; // where one of 20 s begins
+    bool converts = false; // the server ends the stream with the session
+    PlaybackSession playing;
 
     // With a session its server hears that the pause goes on.
     void open(bool session, const QString& type = "Movie")
@@ -3561,6 +3597,17 @@ public:
         film.mediaStreams = { sound };
         film.startTimeTicks = from * kSecond;
         film.playSessionId = session ? "session" : "";
+        if (converts)
+            film.playMethod = "Transcode";
+        if (intro) {
+            MediaSegment segment;
+            segment.id = "intro";
+            segment.type = "Intro";
+            segment.startTicks = intro * kSecond;
+            segment.endTicks = (intro + 20) * kSecond;
+            film.segments = { segment };
+        }
+        playing = film;
         run->player->play(film);
         waitUntil(
             [&] {
@@ -3914,6 +3961,81 @@ void watchedSinceTheLastCheck()
         "and nothing was reported before the look");
 }
 
+// The pause found nothing, then another device went on, and Spool is closed
+// while Play is still looking.
+void quitWhileLooking()
+{
+    PausedFilm film;
+    film.open(true);
+    film.elsewhere(400);
+    film.server.holds = "item";
+    film.press();
+    waitUntil([&] { return film.server.held.size() == 1; }, "Play is looking");
+    film.server.release();
+    film.run->quit();
+    film.run.emplace(film.directory, film.server);
+    film.run->backUntil([&] { return film.run->waiting().isEmpty(); }, "nothing is left to tell");
+    require(film.server.items["film"].position == 400 * kSecond, "the check before that Play says nothing about now");
+}
+
+// The quality changes again before the first new stream has begun.
+void changedTwiceWhilePaused()
+{
+    PausedFilm film;
+    film.converts = true;
+    film.open(false);
+    film.elsewhere(400);
+    film.longAgo();
+    film.run->player->play(film.playing, false, true);
+    film.run->player->play(film.playing, false, true);
+    waitUntil([&] { return PlayOutboxTestAccess::opened(*film.run->player) && !film.run->hub->inFlightRequests(); },
+        "the second one opens");
+    require(film.run->player->paused() && film.server.items["film"].position == 400 * kSecond,
+        "and neither says that the pause is newer");
+    film.press();
+    waitUntil([&] { return film.asked(); }, "Play asks");
+    film.leaves();
+    require(film.server.items["film"].position == 400 * kSecond, "and the newer place is still there");
+}
+
+// Some sources have their answer before Play is even done.
+void answeredWithinPlay()
+{
+    PausedFilm film;
+    film.open(true);
+    film.elsewhere(400);
+    film.run->player->reporter()->setLookElsewhere([](PastPlay) -> QCoro::Task<PlaybackPlace> {
+        co_return PlaybackPlace { { false, 400 * kSecond, {} }, false };
+    });
+    film.press();
+    waitUntil([&] { return film.asked(); }, "Play asks all the same");
+    film.leaves();
+    require(film.server.items["film"].position == 400 * kSecond, "and the newer place is still there");
+}
+
+// The film takes a moment to stop behind the question. No skip may answer it.
+void skipBehindTheQuestion()
+{
+    PausedFilm film;
+    film.intro = 100;
+    film.open(true);
+    film.elsewhere(400);
+    film.longAgo();
+    film.server.holds = "item";
+    film.press();
+    waitUntil([&] { return film.server.held.size() == 1 && film.run->player->sampledPositionSeconds() > 101; },
+        "the film plays into the intro while Play is looking");
+    film.run->player->setAutoSkipSegments(true, false);
+    QObject::connect(film.run->player.get(), &PlayerController::placeQuestionChanged, film.run->player.get(),
+        [&] { PlayOutboxTestAccess::sample(*film.run->player); });
+    film.server.release();
+    waitUntil([&] { return film.questions > 0; }, "Play asks");
+    SpoolTests::turn(100);
+    require(film.asked(), "and goes on asking");
+    film.leaves();
+    require(film.server.items["film"].position == 400 * kSecond, "the newer place is still there");
+}
+
 void neverAsked()
 {
     for (const QString type : { "MusicVideo", "Audio", "Trailer" }) {
@@ -3963,7 +4085,10 @@ void placeOrders(int orders, quint32 seed)
     qint64 other = 0; // where the other device is, once it has moved
     bool there = false; // that is the newest place
     bool unsure = false; // a jump has not landed yet
+    bool unplayed = false; // Play found nothing, but no frame has played since
     bool mayMiss = false; // the look cannot have found it
+    bool justChecked = false; // quitting then has no time to check again
+    std::optional<qint64> opening; // where a new stream is to begin, or -1 for wherever the film is by then
     int questions = 0;
     int moves = 0;
     const auto position = [&] { return server.items["film"].position; };
@@ -3972,7 +4097,7 @@ void placeOrders(int orders, quint32 seed)
     const auto isHere = [&](double seconds) { return qAbs(position() / double(kSecond) - seconds) < 4; };
     // Here is newest from now on.
     const auto chosen = [&] {
-        there = false;
+        there = unplayed = false;
         // The other device was given the time it takes to be the newer one.
         auto& at = server.items["film"].playedAtMs;
         at = qMin(at, now() - 5000);
@@ -3980,26 +4105,42 @@ void placeOrders(int orders, quint32 seed)
     const auto watchLooks = [&] {
         Access::lookTimer(reporter()).setInterval(600'000);
         Access::placeTimer(player()).setInterval(600'000);
-        QObject::connect(
-            &player(), &PlayerController::placeQuestionChanged, [&] { steps += film.asked() ? "asks" : "closes"; });
+        QObject::connect(&player(), &PlayerController::placeQuestionChanged, [&] {
+            steps += film.asked() ? "asks" : "closes";
+            Access::sample(player());
+        });
+        QObject::connect(&player(), &PlayerController::playbackSeekOutsideStream,
+            [&](const QString&, qint64 ticks) { opening = ticks; });
         QObject::connect(&reporter(), &PlaybackReporter::nothingElsewhere, [&] {
             check(!there || mayMiss, "the look finds the other place");
             steps += "nothing";
             if (!player().pauseRequested())
                 chosen();
             // Paused again before its first frame, the film has not gone on.
-            unsure |= player().paused();
+            unplayed = player().paused();
+            unsure |= unplayed;
         });
     };
     watchLooks();
+    // As the app does once the server has a new stream.
+    const auto opens = [&] {
+        if (!opening)
+            return;
+        steps += "opens";
+        const auto from = std::exchange(opening, std::nullopt);
+        film.playing.startTimeTicks = *from < 0 ? playbackPositionTicks(player().positionSeconds()) : *from;
+        player().play(film.playing, false, true, *from >= 0 && player().pauseRequested());
+    };
     const auto idle = [&] {
         server.away = false;
         server.release();
         wait(
             [&] {
+                opens();
                 Access::retryReports(reporter());
                 Access::catchUp(player());
-                return !film.run->hub->inFlightRequests() && !reporter().looking() && !Access::jumping(player())
+                return !opening && (Access::opened(player()) || (player().paused() && player().conversionEnded()))
+                    && !film.run->hub->inFlightRequests() && !reporter().looking() && !Access::jumping(player())
                     && player().paused() == player().pauseRequested();
             },
             "everything is answered");
@@ -4008,6 +4149,7 @@ void placeOrders(int orders, quint32 seed)
     };
     const auto pressed = [&](bool toggles, bool attended) {
         const bool plays = player().pauseRequested();
+        justChecked &= !plays;
         const bool putAway
             = plays && !film.asked() && reporter().holding() && !reporter().looking() && !Access::jumping(player());
         toggles ? player().togglePause(attended) : player().setPaused(false, attended);
@@ -4017,7 +4159,7 @@ void placeOrders(int orders, quint32 seed)
     for (int order = 0; order < orders; ++order) {
         before = std::exchange(steps, {});
         for (int step = 3 + below(8); step > 0; --step) {
-            int what = below(16);
+            int what = below(20);
             // Most of what can go wrong needs a question, and an answer.
             if (film.asked() && below(2))
                 what = 8 + below(3);
@@ -4026,7 +4168,7 @@ void placeOrders(int orders, quint32 seed)
             else if (!there && player().paused() && below(2))
                 what = 15;
             else if (reporter().looking() && below(2))
-                what = below(2) ? 13 : below(16);
+                what = below(2) ? 13 : below(20);
             switch (what) {
             case 0:
             case 1:
@@ -4107,7 +4249,7 @@ void placeOrders(int orders, quint32 seed)
                 Access::catchUp(player());
                 // Two devices that both play are no question of order.
                 if (player().paused() && player().pauseRequested() && !Access::jumping(player())
-                    && Access::told(player()) && !reporter().looking()) {
+                    && opening.value_or(-1) < 0 && Access::told(player()) && !reporter().looking()) {
                     do {
                         other = 20 + below(480);
                     } while (qAbs(other - player().positionSeconds()) < 65 || qAbs(other - position() / kSecond) < 65
@@ -4116,10 +4258,31 @@ void placeOrders(int orders, quint32 seed)
                     server.items["film"] = { other * kSecond, false, now() + kMinuteMs, false, bool(below(2)) };
                     there = true;
                     ++moves;
-                    Access::forgetCheck(reporter());
+                    // Without a heartbeat since, the pause may just have been checked.
+                    justChecked = below(2);
+                    if (!justChecked)
+                        Access::forgetCheck(reporter());
                     if (below(2))
                         Access::tick(player());
                 }
+                break;
+            case 16:
+                steps += "quality";
+                if (!opening)
+                    opening = -1;
+                break;
+            case 17:
+                opens();
+                break;
+            case 18:
+            case 19:
+                // One that does skip is a jump, though nobody chose it.
+                if (player().positionSeconds() > 460)
+                    break;
+                steps += "intro";
+                Access::introHere(player());
+                Access::sample(player());
+                unsure |= Access::jumping(player());
                 break;
             }
             for (int turns = below(4); turns > 0; --turns)
@@ -4137,6 +4300,7 @@ void placeOrders(int orders, quint32 seed)
                 check(!there, "a film that plays on has been chosen");
                 wait(
                     [&] {
+                        opens();
                         if (!film.run->hub->inFlightRequests())
                             Access::tick(player());
                         return player().paused() || isHere(player().positionSeconds());
@@ -4144,19 +4308,27 @@ void placeOrders(int orders, quint32 seed)
                     "a film that plays is never silent");
             } else if (there) {
                 check(position() == other * kSecond, "the newer place is still there");
-            } else if (!Access::jumpUntold(player())) {
-                wait([&] { return isHere(player().positionSeconds()); }, "the place that was chosen is told");
+            } else if (!Access::jumpUntold(player()) && !player().conversionEnded()) {
+                // To a session that is closed it is told only on leaving.
+                wait(
+                    [&] {
+                        return isHere(player().positionSeconds()) || player().conversionEnded()
+                            || (unplayed && position() == other * kSecond);
+                    },
+                    "the place that was chosen is told");
             }
             continue;
         }
-        if (end == 0)
-            Access::forgetCheck(reporter());
+        const bool tooLate
+            = end == 0 && justChecked && (Access::recentlyChecked(reporter()) || reporter().stopInFlight());
+        unsure |= tooLate || Access::jumping(player()) || (Access::jumpUntold(player()) && !Access::landed(player()));
         if (there && reporter().looking())
             steps += "looking";
         const double left = player().positionSeconds();
         steps += QStringLiteral("at %1").arg(left);
         // Closing the app leaves out a jump that was not seen to play.
         unsure |= end == 0 && Access::jumpUntold(player());
+        opening.reset();
         server.away = false;
         server.release();
         if (end == 0) {
@@ -4175,12 +4347,13 @@ void placeOrders(int orders, quint32 seed)
                 },
                 "the player is left");
         }
-        if (there)
+        if (there && !tooLate)
             check(position() == other * kSecond, "leaving keeps the newer place");
         else if (!unsure)
-            check(isHere(left), "leaving keeps the chosen place");
-        there = unsure = mayMiss = false;
+            check(isHere(left) || (unplayed && position() == other * kSecond), "leaving keeps the chosen place");
+        there = unsure = unplayed = mayMiss = justChecked = false;
         server.items["film"].dated = true;
+        film.converts = below(2);
         film.play(below(4), "Movie", qMax<qint64>(position() / kSecond, 1));
         waitUntil([&] { return !film.run->hub->inFlightRequests(); }, "the next play is known");
     }
@@ -4200,6 +4373,10 @@ void playOutboxPlaceOrders(QGuiApplication&)
 
 void playOutboxPlaceQuestion(QGuiApplication&)
 {
+    quitWhileLooking();
+    changedTwiceWhilePaused();
+    answeredWithinPlay();
+    skipBehindTheQuestion();
     chapterAfterBack(false);
     chapterAfterBack(true);
     pauseOvertakenByPlay();

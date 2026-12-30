@@ -6448,7 +6448,7 @@ void PlayerController::updateMediaSegment()
     if (m_sessionActive && m_fileLoaded && m_seekDispatchReady && !m_seeking && !m_segmentSeekFrom
         && m_positionTracker.hasPlaybackPosition()) {
         action = m_segmentTracker.action(m_positionTracker.position(), m_positionTracker.duration(),
-            !m_paused && !m_groupPlaybackActive && !m_reporter.looking());
+            !m_paused && !m_groupPlaybackActive && !m_reporter.holding());
     }
     if (action && action->mode == MediaSegmentTracker::Mode::AutoSkip) {
         m_segmentTracker.dismiss(m_positionTracker.position(), m_positionTracker.duration());

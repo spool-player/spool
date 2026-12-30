@@ -73,6 +73,8 @@ public:
     // with the first one of the film playing on once the look is over (5 s at
     // most), or of a jump, as which a choice is reported too. No other path has
     // to remember it. An answer or a pause older than the hold counts for nothing.
+    // If the source gives no answer, the film that plays on here counts as the
+    // newest place.
     //
     // Returns where another device has left the title, or 0 if it was watched to
     // the end, when the last check found that just now. Else one check runs beside

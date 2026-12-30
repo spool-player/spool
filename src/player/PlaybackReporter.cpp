@@ -184,6 +184,7 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     m_pendingDetails.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     m_report->newPause = paused && (!m_report->pausedAtMs || reason == QStringLiteral("seek") || m_report->newPause);
     if (!paused || m_report->newPause) {
+        m_jumps = false;
         m_report->checked.invalidate();
         m_report->elsewhere.reset();
         m_report->takenAtMs = -1;
@@ -308,6 +309,7 @@ QCoro::Task<PlaybackPlace> PlaybackReporter::checkPlace(ReportPtr report, bool n
 {
     const QPointer<PlaybackReporter> guard(this);
     const auto pausedAtMs = report->pausedAtMs;
+    const auto looks = m_looks;
     const auto play = pastPlay(*report);
     if (m_quitting && report->recentlyChecked())
         co_return PlaybackPlace { play.known, true };
@@ -338,7 +340,7 @@ QCoro::Task<PlaybackPlace> PlaybackReporter::checkPlace(ReportPtr report, bool n
             if (*place->held.resumeTicks)
                 setKnown(report, place->held);
         }
-        if (place->current && pausedAtMs == report->pausedAtMs)
+        if (place->current && pausedAtMs == report->pausedAtMs && looks == m_looks)
             report->checked.start();
         else
             report->checked.invalidate();
@@ -395,6 +397,9 @@ void PlaybackReporter::setKnown(const ReportPtr& report, const PastPlay::Known& 
 QCoro::Task<void> PlaybackReporter::giveWay(ReportPtr report, PlaybackPlace place, qint64 pausedAtMs)
 {
     report->takenAtMs = pausedAtMs;
+    // A jump from before is not the newest place either.
+    if (report == m_report)
+        m_jumps = false;
     // A silent session can time out and save its last heartbeat. End it
     // without credit. A timeline may save the offset even on failure.
     const QPointer<PlaybackReporter> guard(this);
@@ -415,7 +420,7 @@ QCoro::Task<void> PlaybackReporter::giveWay(ReportPtr report, PlaybackPlace plac
 
 QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr report, int attempt)
 {
-    if (report->gaveWay)
+    if (report->gaveWay && !report->newPause)
         co_return std::nullopt;
     if ((attempt > 1 || report->pausedAtMs) && m_checkPlace && report->kept && !report->session.live
         && hasPlace(report->session, report->stopPositionTicks)) {
@@ -522,7 +527,8 @@ void PlaybackReporter::noteReached(const ReportPtr& report, qint64 positionTicks
 void PlaybackReporter::sayReached(const ReportPtr& report)
 {
     const auto& session = report->session;
-    if (report->gaveWay)
+    // A choice made since is the newest place, whether or not it is told yet.
+    if (report->gaveWay && !report->newPause)
         return;
     const bool place = hasPlace(session, std::max(report->movedToTicks, report->stopPositionTicks));
     // Songs have only a completion, dated at the end, never a place.
@@ -637,45 +643,51 @@ std::optional<qint64> PlaybackReporter::lookElsewhere(qint64 hereTicks)
     m_held = paused;
     m_looking = true;
     m_lookTimer.start();
-    const auto waiting = [this, look = m_looks] { return m_held && m_looking && look == m_looks; };
-    Async::runScoped(
-        this, m_lookElsewhere(pastPlay(*paused)),
-        [this, paused, waiting, hereTicks](const PlaybackPlace& place) {
-            if (!waiting())
-                return;
-            // After giving way the last known place is already the other one.
-            const bool taken = !place.current || paused->takenAtMs == paused->pausedAtMs;
-            paused->elsewhere = taken ? std::optional(place.held) : std::nullopt;
-            paused->foundElsewhere.start();
-            const auto ticks = taken ? placeToAskAbout(hereTicks, place.held) : std::nullopt;
-            if (!ticks)
-                return findNothing();
-            m_looking = false;
-            const QPointer<PlaybackReporter> guard(this);
-            emit watchedElsewhere(*ticks);
-            // As a paused heartbeat would, let go of the session. One that has
-            // not begun is only marked, and closed if the viewer leaves.
-            const auto open = guard && m_held == paused && !m_jumps ? m_report : nullptr;
-            if (!open || !open->kept)
-                return;
-            open->takenAtMs = open->pausedAtMs;
-            if (open->gaveWay || !open->startReported || open->progressInFlight)
-                return;
-            open->progressInFlight = true;
-            const auto done = [this, open] {
-                open->progressInFlight = false;
-                sendStopIfReady(open);
-                sendProgress();
-            };
-            Async::runScoped(
-                this, giveWay(open, place, open->pausedAtMs), done, [done](const std::exception_ptr&) { done(); },
-                "giving way to another device");
-        },
-        [this, waiting](const std::exception_ptr&) {
-            if (waiting())
-                findNothing();
-        },
-        "place on another device");
+    const auto waiting = [this, looks = m_looks] { return m_held && m_looking && looks == m_looks; };
+    // An answer that is there at once must not come before Play itself.
+    const auto look = [this, paused, waiting, hereTicks] {
+        if (!waiting())
+            return;
+        Async::runScoped(
+            this, m_lookElsewhere(pastPlay(*paused)),
+            [this, paused, waiting, hereTicks](const PlaybackPlace& place) {
+                if (!waiting())
+                    return;
+                // After giving way the last known place is already the other one.
+                const bool taken = !place.current || paused->takenAtMs == paused->pausedAtMs;
+                paused->elsewhere = taken ? std::optional(place.held) : std::nullopt;
+                paused->foundElsewhere.start();
+                const auto ticks = taken ? placeToAskAbout(hereTicks, place.held) : std::nullopt;
+                if (!ticks)
+                    return findNothing();
+                m_looking = false;
+                const QPointer<PlaybackReporter> guard(this);
+                emit watchedElsewhere(*ticks);
+                // As a paused heartbeat would, let go of the session. One that has
+                // not begun is only marked, and closed if the viewer leaves.
+                const auto open = guard && m_held == paused && !m_jumps ? m_report : nullptr;
+                if (!open || !open->kept)
+                    return;
+                open->takenAtMs = open->pausedAtMs;
+                if (open->gaveWay || !open->startReported || open->progressInFlight)
+                    return;
+                open->progressInFlight = true;
+                const auto done = [this, open] {
+                    open->progressInFlight = false;
+                    sendStopIfReady(open);
+                    sendProgress();
+                };
+                Async::runScoped(
+                    this, giveWay(open, place, open->pausedAtMs), done, [done](const std::exception_ptr&) { done(); },
+                    "giving way to another device");
+            },
+            [this, waiting](const std::exception_ptr&) {
+                if (waiting())
+                    findNothing();
+            },
+            "place on another device");
+    };
+    QMetaObject::invokeMethod(this, look, Qt::QueuedConnection);
     return std::nullopt;
 }
 
