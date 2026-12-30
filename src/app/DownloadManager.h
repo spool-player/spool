@@ -70,7 +70,7 @@ public:
         qint64 total;
         qsizetype waiting;
     };
-    std::optional<Transfer> activeTransfer() const;
+    std::optional<Transfer> activeTransfer(int *waiting = nullptr) const;
     void pauseAll();
     // Steady clock, or -1 when no running transfer has written a byte.
     qint64 lastTransferProgressMs() const;

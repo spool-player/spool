@@ -38,6 +38,7 @@ public final class DownloadService extends Service {
     private static Notification latest;
     private static Notification pendingStart;
     private static boolean attached;
+    private static boolean stoppedNotice;
     private static boolean requested;
     private static boolean running;
     private static Runnable publish;
@@ -100,13 +101,18 @@ public final class DownloadService extends Service {
         main.post(() -> {
             Context app = context.getApplicationContext();
             NotificationManager manager = app.getSystemService(NotificationManager.class);
-            if (!attached) {
+            if (!attached || (stoppedNotice && (title != null || waiting == 0))) {
+                stoppedNotice = false;
                 attached = true;
                 manager.cancel(STOPPED);
             }
             if (title == null) {
                 if (latest == null)
                     return;
+                if (!visible && waiting > 0) {
+                    interrupted(app);
+                    stoppedNotice = true;
+                }
                 if (Build.VERSION.SDK_INT < 34 && requested && !running)
                     pendingStart = latest;
                 latest = null;

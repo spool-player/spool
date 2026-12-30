@@ -439,6 +439,8 @@ int answersTest(int argc, char **argv)
         auto *question = at.question(1);
         waitUntil(
             [&] { return at.field(*downloads, "film", "waiting") == "choice"; }, "the row says what it waits for");
+        int waiting = -1;
+        require(!downloads->activeTransfer(&waiting) && waiting == 0, "a question is not a stopped download");
         question->complete({ { "variantId", "b" } });
         const auto arrived = [&] { return at.field(*downloads, "film", "received").toLongLong() == 64; };
         waitUntil(arrived, "the chosen version arrives");
@@ -702,10 +704,15 @@ int seasonsTest(int argc, char **argv)
     {
         const QStringList names { "first", "second", "third" };
         auto downloads = at.manager("background");
+        downloads->setAllowMobileData(false);
+        downloads->setMetered(true);
         for (const auto& name : names) {
             at.files[name] = { at.film, true, true, 64 };
             at.start(*downloads, name);
         }
+        int pending = 0;
+        require(!downloads->activeTransfer(&pending) && pending == 3, "all three wait for Wi-Fi");
+        downloads->setMetered(false);
         waitUntil(
             [&] {
                 return at.field(*downloads, "first", "received").toLongLong() == 64
@@ -719,7 +726,9 @@ int seasonsTest(int argc, char **argv)
         downloads->pauseAll();
         for (const auto& name : names)
             at.waitForState(*downloads, name, "paused");
-        require(!downloads->activeTransfer() && !at.fetched["third"], "pause leaves no active transfer");
+        int waiting = -1;
+        require(!downloads->activeTransfer(&waiting) && waiting == 0 && !at.fetched["third"],
+            "pause leaves no active transfer");
         downloads.reset();
         downloads = at.manager("background");
         for (const auto& name : names) {
@@ -914,7 +923,9 @@ int busyServerTest(int argc, char **argv)
         require(at.asked("download", "named") == 1 && at.asked("details", "after") == 0
                 && at.field(*downloads, "after", "waiting") == "server",
             "neither an answer nor a new network ends the pause");
-        require(!downloads->activeTransfer(), "a long retry releases protection");
+        int pending = 0;
+        require(!downloads->activeTransfer(&pending) && pending == 2,
+            "a long retry releases protection with two titles waiting");
         require(pause()->remainingTime() > 500'000, "it lasts as long as the server said");
         at.later.remove("named");
         pause()->start(0);

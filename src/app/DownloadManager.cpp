@@ -3199,8 +3199,10 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
     }
     reportProgress();
 }
-std::optional<DownloadManager::Transfer> DownloadManager::activeTransfer() const
+std::optional<DownloadManager::Transfer> DownloadManager::activeTransfer(int *waiting) const
 {
+    if (waiting)
+        *waiting = 0;
     // Keep the last progress visible across the handoff to the next file,
     // including the move into its final folder and a short, scheduled retry.
     const auto progress = [&](const Job& job) {
@@ -3229,6 +3231,8 @@ std::optional<DownloadManager::Transfer> DownloadManager::activeTransfer() const
         const auto wait = waitingFor(*job);
         if (wait.isEmpty())
             return keep(*job);
+        if (waiting)
+            ++*waiting;
         if (wait != QStringLiteral("server") && wait != QStringLiteral("network"))
             continue;
         const auto account = accountKey(job->itemId);

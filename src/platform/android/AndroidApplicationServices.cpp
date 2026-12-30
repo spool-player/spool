@@ -28,12 +28,13 @@ namespace {
         const QJniObject activity = QNativeInterface::QAndroidApplication::context();
         if (!downloads || !activity.isValid())
             return;
-        const auto transfer = downloads->activeTransfer();
+        int waiting = 0;
+        const auto transfer = downloads->activeTransfer(&waiting);
         const auto title = QJniObject::fromString(transfer ? transfer->title : QString());
         QJniObject::callStaticMethod<void>("com/sachk/spool/DownloadService", "update",
             "(Landroid/content/Context;Ljava/lang/String;JJIZ)V", activity.object<jobject>(),
             transfer ? title.object<jstring>() : nullptr, jlong(transfer ? transfer->received : 0),
-            jlong(transfer ? transfer->total : 0), jint(transfer ? transfer->waiting : 0),
+            jlong(transfer ? transfer->total : 0), jint(transfer ? transfer->waiting : waiting),
             jboolean(qGuiApp->applicationState() == Qt::ApplicationActive));
     }
 
