@@ -696,6 +696,25 @@ void testLateFeedHoldsNoOther(const QString& path)
     }
 }
 
+// A listing that a later one has overtaken says nothing about who can be reached.
+void testOvertakenListing(const QString& path)
+{
+    TwoAccounts f(path);
+    const auto held = f.holdLibraries(f.late);
+    f.healthy->failLibraries = true;
+    bool ended = false;
+    f.hub.fetchLibraryListing().then([&ended](const SourceHub::LibraryListing&) { ended = true; });
+    f.healthy->failLibraries = false;
+    const auto listing = QCoro::waitFor(f.hub.fetchLibraryListing());
+    require(listing.complete() && !ended, "a later listing hears from everyone");
+    int changes = 0;
+    QObject::connect(&f.hub, &SourceHub::sourceRanksChanged, &f.hub, [&changes] { ++changes; });
+    held->finish();
+    SpoolTests::waitUntil([&] { return ended; }, "the first listing ends");
+    QCoreApplication::processEvents();
+    require(changes == 0, "and does not count its old failure against a server that answers");
+}
+
 void testAllDownloads(const QString& path)
 {
     DatabaseManager database;
@@ -1137,6 +1156,7 @@ SPOOL_TEST_MAIN("home-model-controller")
     testLateAccountAtTheStart(temporary.filePath("late.sqlite"));
     testIncompleteHomeKeepsTheSaved(temporary.filePath("incomplete.sqlite"));
     testLateFeedHoldsNoOther(temporary.filePath("feeds.sqlite"));
+    testOvertakenListing(temporary.filePath("overtaken.sqlite"));
     testAllDownloads(temporary.filePath("downloads.sqlite"));
     testCacheAndFailures();
     testSupersededRequests();

@@ -2530,6 +2530,9 @@ QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing(
     libraries->stop();
     if (!guard)
         co_return LibraryListing {};
+    // A later listing knows better who can be reached.
+    if (generation != m_listingGeneration)
+        co_return listed();
 
     bool downloads = false;
     QStringList recovered;
@@ -2550,11 +2553,9 @@ QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing(
         }
     }
     const LibraryListing listing = listed();
-    if (generation == m_listingGeneration) {
-        m_hasDownloads = downloads;
-        m_failedListings = listing.unavailableAccounts;
-        emit serversUnavailableChanged();
-    }
+    m_hasDownloads = downloads;
+    m_failedListings = listing.unavailableAccounts;
+    emit serversUnavailableChanged();
     for (const QString& accountId : std::as_const(recovered)) {
         if (guard)
             emit sourceAvailable(accountId);
