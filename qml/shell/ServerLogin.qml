@@ -326,6 +326,12 @@ FocusScope {
                                }).catch(reason => {
                                    if (!current())
                                        return null
+                                   if (["http_301", "http_302", "http_307", "http_308"].includes(reason))
+                                       return {
+                                           redirect: ""
+                                       }
+                                   if (reason === "http_401" || reason === "http_403")
+                                       throw reason
                                    if (reason === "tls_error")
                                        throw reason
                                    tlsCandidate = ""
@@ -341,6 +347,12 @@ FocusScope {
                          }).then(result => attempt(result.servers, 0)).then(result => {
                              if (!current() || !result)
                                  return
+                             if (result.redirect !== undefined) {
+                                 error = SignIn.redirectMessage(tlsCandidate || input, result.redirect)
+                                 tlsCandidate = ""
+                                 busy = false
+                                 return
+                             }
                              tlsCandidate = ""
                              server = result
                              busy = false
@@ -355,7 +367,11 @@ FocusScope {
                          }, reason => {
                              if (!current())
                                  return
-                             if (reason === "cancelled") {
+                             if (reason === "http_401" || reason === "http_403") {
+                                 tlsCandidate = ""
+                                 busy = false
+                                 error = qsTr("Something in front of the server requires its own sign-in.")
+                             } else if (reason === "cancelled") {
                                  busy = false
                                  address.focusRow()
                              } else

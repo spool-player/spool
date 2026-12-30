@@ -32,6 +32,17 @@ public:
         return host;
     }
 
+    Q_INVOKABLE QString redirectMessage(const QUrl& from, const QUrl& location) const
+    {
+        const auto target = from.resolved(location);
+        if (!location.isEmpty() && target.isValid() && !target.host().isEmpty()
+            && (target.scheme() == QStringLiteral("https") || target.scheme() == QStringLiteral("http")))
+            return tr("This address redirects to %1. Enter the server’s final address.")
+                .arg(target.toString(
+                    QUrl::RemoveUserInfo | QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment));
+        return tr("This address redirects elsewhere. Enter the final address shown in your browser.");
+    }
+
     Q_INVOKABLE QString errorMessage(const QString& code) const
     {
         if (code == QStringLiteral("http_401") || code == QStringLiteral("invalid_credentials"))
