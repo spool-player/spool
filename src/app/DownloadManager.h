@@ -306,8 +306,13 @@ private:
     // Runs until this window owns the transfers and its last change is saved.
     QTimer *m_tryAgain;
     QTimer *m_saveTimer;
-    // Complete parts that get their name after the next save.
-    QList<std::shared_ptr<Job>> m_finishedParts;
+    // Complete parts that get their name after the next save that succeeds.
+    struct FinishedPart {
+        std::shared_ptr<Job> job;
+        int attempt = 0;
+        bool retry = false;
+    };
+    QList<FinishedPart> m_finishedParts;
     bool m_arriving = false;
     QJsonObject m_saved;
     QJsonObject m_mounts;
@@ -318,6 +323,8 @@ private:
     QSet<QString> m_folderChecks;
     // The last save has to wait for another window.
     bool m_busy = false;
+    // The list is there and could not be written. The next save may work.
+    bool m_saveFailed = false;
     QString m_destination;
     bool m_television = false;
     bool m_answered = false;

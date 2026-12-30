@@ -575,8 +575,7 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     m_tryAgain = new QTimer(this);
     m_tryAgain->setSingleShot(true);
     connect(m_tryAgain, &QTimer::timeout, this, [this] {
-        if (list() != m_saved)
-            persist();
+        flush();
         ownsTransfers();
     });
     if (!ownsTransfers())
@@ -2593,12 +2592,16 @@ void DownloadManager::flush()
     if (m_finishedParts.isEmpty() && list() == m_saved)
         return;
     persist();
-    if (m_busy) {
-        m_saveTimer->start(200);
+    // Without the save the parts wait: m_tryAgain comes back here. A list that
+    // cannot be read knows nothing about them, now or later.
+    if (m_saveFailed && !m_finishedParts.isEmpty()) {
+        notifyChanged();
         return;
     }
-    for (const auto& job : std::exchange(m_finishedParts, {}))
-        moveIntoPlace(job, 0, false);
+    if (m_busy)
+        return;
+    for (const auto& part : std::exchange(m_finishedParts, {}))
+        moveIntoPlace(part.job, part.attempt, part.retry);
 }
 
 void DownloadManager::publish(const std::shared_ptr<Job>& job, bool retry)
@@ -2607,14 +2610,9 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, bool retry)
         return;
     job->state = QStringLiteral("downloading");
     job->error.clear();
-    if (retry) {
-        persist();
-        moveIntoPlace(job, 0, true);
-        return;
-    }
     // Only a list that names both the part and the file finds it again after a crash.
-    m_finishedParts.append(job);
-    if (!gather(*job))
+    m_finishedParts.append({ job, 0, retry });
+    if (retry || !gather(*job))
         flush();
 }
 
@@ -2693,8 +2691,8 @@ void DownloadManager::moveIntoPlace(const std::shared_ptr<Job>& job, int attempt
 #endif
             job->path = QDir(folder).filePath(DownloadName::collision(
                 target.completeBaseName(), job->id.mid(12 * attempt, 12), target.suffix(), windowsLength));
-            persist();
-            moveIntoPlace(job, attempt + 1, retry);
+            m_finishedParts.append({ job, attempt + 1, retry });
+            flush();
             return;
         }
         if (result.restart) {
@@ -3239,6 +3237,7 @@ bool DownloadManager::persist(int waitMs)
         m_tryAgain->start(3000);
         return false;
     };
+    m_saveFailed = false;
     StateFile saved;
     if (lockedNotice().isEmpty())
         saved = openList(waitMs);
@@ -3271,8 +3270,10 @@ bool DownloadManager::persist(int waitMs)
                 saved.root.value(jobs).toArray(), m_saved.value(jobs).toArray(), now.value(jobs).toArray()));
         root.insert(QStringLiteral("version"), listVersion);
     }
-    if (!saved.save(root))
+    if (!saved.save(root)) {
+        m_saveFailed = true;
         return keep();
+    }
     m_saved = now;
     for (const auto& job : std::as_const(m_jobs))
         job->versioned = !job->etag.isEmpty() || !job->lastModified.isEmpty();
