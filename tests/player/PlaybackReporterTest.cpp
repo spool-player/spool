@@ -131,12 +131,47 @@ PlaybackSession session(const QString& id = QStringLiteral("movie"))
     return result;
 }
 
+// One that its server follows, also while it is paused.
+PlaybackSession openSession()
+{
+    auto result = session();
+    result.playSessionId = QStringLiteral("session");
+    return result;
+}
+
 PlaybackSession film()
 {
     auto result = session();
     result.itemType = QStringLiteral("Movie");
     result.runtimeTicks = 3600 * qint64(10'000'000);
     return result;
+}
+
+// Only a session on the server needs to hear that the pause goes on.
+void pausedWithoutASession()
+{
+    for (const bool open : { false, true }) {
+        ReportingSource source;
+        PlaybackReporter reporter(&source);
+        size_t reads = 0;
+        reporter.setCheckPlace([&](PastPlay play, bool) -> QCoro::Task<PlaybackPlace> {
+            ++reads;
+            co_return PlaybackPlace { play.known, true };
+        });
+        auto paused = film();
+        paused.playSessionId = open ? QStringLiteral("session") : QString();
+        reporter.start(paused, 1, 100, false);
+        const qint64 minute = 60 * qint64(10'000'000);
+        reporter.reportProgress(minute, true, 1, 100, false, QStringLiteral("pause"));
+        for (int i = 0; i < 6; ++i)
+            reporter.reportProgress(minute, true, 1, 100, false);
+        const size_t told = open ? 7 : 1;
+        require(source.calls.size() == 1 + told && reads == told, "an unchanged pause is told once without a session");
+        reporter.reportProgress(2 * minute, true, 1, 100, false, QStringLiteral("seek"));
+        reporter.reportProgress(2 * minute, false, 1, 100, false, QStringLiteral("unpause"));
+        reporter.reportProgress(3 * minute, false, 1, 100, false);
+        require(source.calls.size() == 4 + told, "a seek and playing on are told");
+    }
 }
 
 // The same film starts again behind a stop that fails.
@@ -205,7 +240,7 @@ void cadenceAndImmediateUpdates()
     // when the previous report has drained, including pause and seek updates.
     reporter.reportProgress(10, false, 1.25, 42, true);
     reporter.reportProgress(20, true, 1.25, 30, false);
-    reporter.reportProgress(900, true, 1.5, 30, false);
+    reporter.reportProgress(900, true, 1.5, 30, false, QStringLiteral("seek"));
     require(source.calls.size() == 4 && source.calls[2]->paused && source.calls[3]->ticks == 900
             && source.calls[3]->rate == 1.5,
         "periodic, pause and seek updates report immediately");
@@ -674,7 +709,7 @@ void reasonsSurviveRetries()
     ReportingSource source;
     source.holdProgress = true;
     PlaybackReporter reporter(&source);
-    reporter.start(session(), 1, 100, false);
+    reporter.start(openSession(), 1, 100, false);
     require(source.calls[0]->session.report.deviceAtMs > 0, "a start carries this device's clock");
     reporter.reportProgress(1, true, 1, 100, false, QStringLiteral("pause"), true, 600);
     const auto first = source.calls[1]->session.report;
@@ -711,7 +746,7 @@ void reasonsSurviveWaiting()
     ReportingSource source;
     source.holdStart = true;
     PlaybackReporter reporter(&source);
-    reporter.start(session(), 1, 100, false);
+    reporter.start(openSession(), 1, 100, false);
     reporter.reportProgress(1, true, 1, 100, false, QStringLiteral("pause"));
     reporter.reportProgress(2, true, 1, 100, false);
     require(source.calls.size() == 1, "progress waits for the start");
@@ -785,6 +820,7 @@ SPOOL_TEST_MAIN("playback-reporter")
 {
     QCoreApplication app(argc, argv);
     stopWithoutAStart();
+    pausedWithoutASession();
     restartBehindAFailingStop(false);
     restartBehindAFailingStop(true);
     cadenceAndImmediateUpdates();

@@ -129,6 +129,11 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
 
     if (m_report->gaveWay && paused && reason != QStringLiteral("seek") && !m_newPause)
         return;
+    // Without a session nobody waits for a heartbeat.
+    const auto& session = m_report->session;
+    if (paused && reason == kTick && m_report->pausedAtMs && !session.live && session.playSessionId.isEmpty()
+        && isSamePosition(positionTicks, m_report->movedToTicks))
+        return;
 
     // A fresh snapshot supersedes the retry, even if it is another pause.
     m_progressRetryTimer.stop();

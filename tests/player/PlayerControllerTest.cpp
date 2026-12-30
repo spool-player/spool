@@ -1903,7 +1903,10 @@ void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindo
     require(std::abs(source.stopped - landed) < 0.1, "stop keeps a landed seek");
     player.teardownMpv();
 
-    player.play(media, true);
+    // Only a session on the server hears the ticks of a pause.
+    PlaybackSession followed = media;
+    followed.playSessionId = QStringLiteral("session");
+    player.play(followed, true);
     waitUntil([&] { return player.sampledPositionSeconds().has_value(); }, "second start settles");
     begin();
     const double confirmed = *player.sampledPositionSeconds();
