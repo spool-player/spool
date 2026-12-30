@@ -73,7 +73,7 @@ namespace {
         model.setMovies(items);
     }
 
-    std::vector<MovieItem> groupLatestItems(const LibraryItem& library, std::vector<MovieItem> items)
+    std::vector<MovieItem> groupFeedItems(const LibraryItem& library, std::vector<MovieItem> items)
     {
         if (library.collectionType == QStringLiteral("music")) {
             QSet<QString> emittedAlbums;
@@ -367,6 +367,7 @@ void HomeModelController::updateProviderScope()
         return;
     }
     m_providerAccountScopeKey = accountScopeKey;
+    m_holdsSaved = false;
     // Invalidate before publishing the new scope so no stale cards are visible
     // in the new selection, even while old provider requests are still pending.
     invalidate([this](const QString& id) { return includesItem(id); });
@@ -376,20 +377,46 @@ void HomeModelController::updateProviderScope()
         refresh(m_allLibraries);
 }
 
-QCoro::Task<std::vector<MovieItem>> HomeModelController::fetchResumeItems(
-    std::shared_ptr<QSet<QString>> failed, std::function<void(std::vector<MovieItem>)> partial)
+QCoro::Task<HomeModelController::PlaybackFeeds> HomeModelController::fetchPlaybackFeeds(
+    std::function<bool()> current, std::shared_ptr<const ItemStateRead> read)
 {
-    return m_sources ? m_sources->fetchHomeResumeItems({ m_homeQuery.hiddenModuleIds, m_resumeItems.movies(),
-                           std::move(failed), std::move(partial), knownLate() })
-                     : m_api->fetchResumeItems();
-}
-
-QCoro::Task<std::vector<MovieItem>> HomeModelController::fetchNextUpEpisodes(
-    std::shared_ptr<QSet<QString>> failed, std::function<void(std::vector<MovieItem>)> partial)
-{
-    return m_sources ? m_sources->fetchHomeNextUpEpisodes({ m_homeQuery.hiddenModuleIds, m_nextUpItems.movies(),
-                           std::move(failed), std::move(partial), knownLate() })
-                     : m_api->fetchNextUpEpisodes();
+    const auto resumeFailed = std::make_shared<QSet<QString>>();
+    const auto nextUpFailed = std::make_shared<QSet<QString>>();
+    const auto rows = std::make_shared<FeedItems>(2);
+    const auto show = [this, current, read](size_t feed, std::vector<MovieItem> items) {
+        if (current())
+            showPlaybackRows(feed == 0 ? &items : nullptr, feed == 1 ? &items : nullptr, read.get());
+    };
+    const SourceHub::HomeQuery resumeQuery { m_homeQuery.hiddenModuleIds, m_resumeItems.movies(), resumeFailed,
+        [show](std::vector<MovieItem> items) { show(0, std::move(items)); }, knownLate() };
+    const SourceHub::HomeQuery nextUpQuery { m_homeQuery.hiddenModuleIds, m_nextUpItems.movies(), nextUpFailed,
+        [show](std::vector<MovieItem> items) { show(1, std::move(items)); }, knownLate() };
+    auto resumeTask = FeedItems::receive(
+        rows, 0, m_sources ? m_sources->fetchHomeResumeItems(resumeQuery) : m_api->fetchResumeItems());
+    auto nextUpTask = FeedItems::receive(
+        rows, 1, m_sources ? m_sources->fetchHomeNextUpEpisodes(nextUpQuery) : m_api->fetchNextUpEpisodes());
+    FeedItems::tellLate(rows, this, lateMs(), [show, rows = std::weak_ptr(rows)] {
+        const auto feeds = rows.lock();
+        for (size_t feed = 0; feeds && !feeds->complete() && feed < 2; ++feed) {
+            const auto& answer = feeds->answers()[feed];
+            if (answer.arrived && !answer.error)
+                show(feed, answer.value);
+        }
+    });
+    co_await resumeTask;
+    co_await nextUpTask;
+    rows->stop();
+    PlaybackFeeds feeds { {}, {}, *resumeFailed, *nextUpFailed };
+    const auto& answers = rows->answers();
+    if (!answers[0].error)
+        feeds.resume = answers[0].value;
+    else
+        feeds.resumeFailed.insert(QString());
+    if (!answers[1].error)
+        feeds.nextUp = answers[1].value;
+    else
+        feeds.nextUpFailed.insert(QString());
+    co_return feeds;
 }
 
 QVariantList HomeModelController::latestLibraryRows() const
@@ -478,6 +505,7 @@ QCoro::Task<void> HomeModelController::loadCachedPayloadAsync()
         || !m_cacheGeneration.isCurrent(cacheGeneration) || m_networkResultsPublished || key != payloadCacheKey()
         || m_loaded)
         co_return;
+    m_holdsSaved = true;
     if (applyCachedPayload(payload, &read))
         qInfo("home: warm payload cache applied");
 }
@@ -496,16 +524,19 @@ bool HomeModelController::saveCachedPayload(bool feedsComplete)
     // shelf and account can establish that the saved Home really is empty.
     const bool empty = payload.value("resumeItems").toArray().isEmpty()
         && payload.value("nextUpItems").toArray().isEmpty() && payload.value("latestRows").toArray().isEmpty();
-    if (empty
-        && (!feedsComplete || !m_latestComplete || !m_unansweredLibraryAccounts
-            || (m_sources && !m_sources->homeAccountsReady(m_homeQuery, *m_unansweredLibraryAccounts))))
+    const bool complete = feedsComplete && m_latestComplete && m_unansweredLibraryAccounts
+        && (!m_sources || m_sources->homeAccountsReady(m_homeQuery, *m_unansweredLibraryAccounts));
+    if (empty && !complete)
         return false;
-    // A copy without a late account's rows would open that way next time.
+    // What is still on its way comes with the save that follows it.
     m_saveOwed = loading();
     if (m_saveOwed)
         return true;
+    // Neither may a copy without an account's rows take the place of one that
+    // has them, when the saved Home was never read into this one.
+    m_holdsSaved = m_holdsSaved || complete;
     const QString key = payloadCacheKey();
-    if (!key.isEmpty())
+    if (!key.isEmpty() && m_holdsSaved)
         m_database->saveHomePayload(key, kHomePayloadSchemaVersion, payload);
     return true;
 }
@@ -622,75 +653,36 @@ QCoro::Task<void> HomeModelController::refreshAsync(
 
     // While an account is late, the rows show what the others have.
     const auto current = [this, guard, generation] { return guard && m_generation.isCurrent(generation); };
-    const auto playbackCurrent = [this, current, playbackGeneration] {
-        return current() && m_playbackRowsGeneration.isCurrent(playbackGeneration);
-    };
-    auto failed = std::make_shared<QSet<QString>>();
-    auto resumeTask = fetchResumeItems(failed, [this, playbackCurrent, read](std::vector<MovieItem> rows) {
-        if (playbackCurrent())
-            showPlaybackRows(&rows, nullptr, read.get());
-    });
-    auto nextFailed = std::make_shared<QSet<QString>>();
-    auto nextUpTask = fetchNextUpEpisodes(nextFailed, [this, playbackCurrent, read](std::vector<MovieItem> rows) {
-        if (playbackCurrent())
-            showPlaybackRows(nullptr, &rows, read.get());
-    });
-    const auto latest = std::make_shared<LatestItems>(latestLibraries.size());
+    auto feedsTask = fetchPlaybackFeeds(
+        [this, current, playbackGeneration] {
+            return current() && m_playbackRowsGeneration.isCurrent(playbackGeneration);
+        },
+        read);
+    const auto latest = std::make_shared<FeedItems>(latestLibraries.size());
     std::vector<QCoro::Task<void>> latestTasks;
     latestTasks.reserve(latestLibraries.size());
     for (size_t index = 0; index < latestLibraries.size(); ++index)
-        latestTasks.push_back(LatestItems::receive(latest, index, fetchLatestLibraryItems(latestLibraries[index])));
-    LatestItems::tellLate(latest, this, knownLate() ? Async::kKnownLateMs : Async::kLateMs,
-        [this, current, latestLibraries, latest = std::weak_ptr(latest), read] {
-            if (const auto rows = latest.lock(); rows && current() && m_refreshInFlight)
-                showLatestSoFar(latestLibraries, *rows, read.get());
-        });
+        latestTasks.push_back(FeedItems::receive(latest, index, fetchLatestLibraryItems(latestLibraries[index])));
+    FeedItems::tellLate(latest, this, lateMs(), [this, current, latestLibraries, latest = std::weak_ptr(latest), read] {
+        if (const auto rows = latest.lock(); rows && current() && m_refreshInFlight)
+            showLatestSoFar(latestLibraries, *rows, read.get());
+    });
 
-    bool complete = true;
-    bool resumeLoaded = false;
-    std::vector<MovieItem> resumeItems;
-    try {
-        resumeItems = co_await resumeTask;
-        resumeLoaded = true;
-        qInfo() << "home: resume items" << resumeItems.size();
-    } catch (const std::exception&) {
-        complete = false;
-        failed->insert(QString());
+    PlaybackFeeds feeds = co_await feedsTask;
+    if (!guard || !m_generation.isCurrent(generation))
+        co_return;
+    bool complete = feeds.resume && feeds.nextUp;
+    if (feeds.resume)
+        qInfo() << "home: resume items" << feeds.resume->size();
+    else
         qWarning() << "home: resume fetch failed";
-    }
-    if (!guard || !m_generation.isCurrent(generation))
-        co_return;
-
-    bool nextUpLoaded = false;
-    std::vector<MovieItem> nextUpItems;
-    try {
-        nextUpItems = co_await nextUpTask;
-        nextUpLoaded = true;
-        qInfo() << "home: next-up items" << nextUpItems.size();
-    } catch (const std::exception&) {
-        complete = false;
-        nextFailed->insert(QString());
+    if (feeds.nextUp)
+        qInfo() << "home: next-up items" << feeds.nextUp->size();
+    else
         qWarning() << "home: next-up fetch failed";
-    }
-    if (!guard || !m_generation.isCurrent(generation))
-        co_return;
-
-    if (resumeLoaded || nextUpLoaded) {
-        m_networkResultsPublished = true;
-        m_cacheGeneration.invalidate();
-    }
-    // A failed shelf is not an empty shelf: retain its warm rows.
-    if (!resumeLoaded)
-        resumeItems = m_resumeItems.movies();
-    if (!nextUpLoaded)
-        nextUpItems = m_nextUpItems.movies();
-    if (m_playbackRowsGeneration.isCurrent(playbackGeneration)) {
-        reconcilePlaybackRows(resumeItems, nextUpItems, read.get());
-        if (resumeLoaded)
-            m_resumeItems.setMovies(resumeItems);
-        if (nextUpLoaded)
-            m_nextUpItems.setMovies(nextUpItems);
-    }
+    // A failed shelf is not an empty shelf: its warm rows stay.
+    if ((feeds.resume || feeds.nextUp) && m_playbackRowsGeneration.isCurrent(playbackGeneration))
+        showPlaybackRows(feeds.resume ? &*feeds.resume : nullptr, feeds.nextUp ? &*feeds.nextUp : nullptr, read.get());
 
     std::vector<PendingLatestLibrarySection> latestSections;
     latestSections.reserve(latestLibraries.size());
@@ -735,9 +727,9 @@ QCoro::Task<void> HomeModelController::refreshAsync(
     if (!m_libraries.rowCount() && m_unansweredLibraryAccounts)
         offer(QStringLiteral("libraries"), *m_unansweredLibraryAccounts);
     if (!m_resumeItems.rowCount())
-        offer(QStringLiteral("resumeItems"), *failed);
+        offer(QStringLiteral("resumeItems"), feeds.resumeFailed);
     if (!m_nextUpItems.rowCount())
-        offer(QStringLiteral("nextUpItems"), *nextFailed);
+        offer(QStringLiteral("nextUpItems"), feeds.nextUpFailed);
 
     // A pending disk read can finish between failed shelf requests. Resolve
     // fallbacks only after all awaits so those newly available rows survive.
@@ -757,7 +749,7 @@ QCoro::Task<void> HomeModelController::refreshAsync(
     keepUnansweredRows(latestSections);
     m_refreshInFlight = false;
     m_settled = true;
-    m_failedAccounts = *failed + *nextFailed;
+    m_failedAccounts = feeds.resumeFailed + feeds.nextUpFailed;
     // A failed shelf must remain retryable and must not persist a partial
     // result as durable truth.
     m_latestComplete = failedLatestOrders.empty();
@@ -767,8 +759,7 @@ QCoro::Task<void> HomeModelController::refreshAsync(
     m_failedRows = std::move(failures);
     const bool latestRowsChanged = updateLatestLibraryRows(std::move(latestSections), read.get());
     m_loaded = complete
-        && saveCachedPayload(
-            failed->isEmpty() && nextFailed->isEmpty() && m_playbackRowsGeneration.isCurrent(playbackGeneration));
+        && saveCachedPayload(m_failedAccounts.isEmpty() && m_playbackRowsGeneration.isCurrent(playbackGeneration));
     emit loadingChanged();
 
     m_prefetch->prefetchPosters(m_resumeItems.movies(), 0, 12, LibraryPrefetchController::ImageKind::Landscape);
@@ -803,7 +794,7 @@ QCoro::Task<std::vector<MovieItem>> HomeModelController::fetchLatestLibraryItems
             co_return std::vector<MovieItem> {};
         std::erase_if(rawItems, [this](const MovieItem& item) { return !includesItem(item.id); });
         const int rawCount = static_cast<int>(rawItems.size());
-        std::vector<MovieItem> groupedItems = groupLatestItems(library, std::move(rawItems));
+        std::vector<MovieItem> groupedItems = groupFeedItems(library, std::move(rawItems));
         qInfo() << "home: latest fill raw=" << rawCount << "grouped=" << groupedItems.size() << "limit=" << limit;
         if (groupedItems.size() >= kTargetItems) {
             groupedItems.resize(kTargetItems);
@@ -996,22 +987,13 @@ QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneratio
 {
     const QPointer<HomeModelController> guard(this);
     const auto read = std::make_shared<const ItemStateRead>(m_ledger);
-    const auto current = [this, guard, generation] { return guard && m_playbackRowsGeneration.isCurrent(generation); };
-    auto failed = std::make_shared<QSet<QString>>();
-    auto resumeTask = fetchResumeItems(failed, [this, current, read](std::vector<MovieItem> rows) {
-        if (current())
-            showPlaybackRows(&rows, nullptr, read.get());
-    });
-    auto nextUpTask = fetchNextUpEpisodes(failed, [this, current, read](std::vector<MovieItem> rows) {
-        if (current())
-            showPlaybackRows(nullptr, &rows, read.get());
-    });
-    auto resume = co_await resumeTask;
-    auto nextUp = co_await nextUpTask;
+    PlaybackFeeds feeds = co_await fetchPlaybackFeeds(
+        [this, guard, generation] { return guard && m_playbackRowsGeneration.isCurrent(generation); }, read);
     if (!guard || !m_playbackRowsGeneration.isCurrent(generation))
         co_return;
-    showPlaybackRows(&resume, &nextUp, read.get());
-    saveCachedPayload(failed->isEmpty());
+    m_failedAccounts = feeds.resumeFailed + feeds.nextUpFailed;
+    showPlaybackRows(feeds.resume ? &*feeds.resume : nullptr, feeds.nextUp ? &*feeds.nextUp : nullptr, read.get());
+    saveCachedPayload(m_failedAccounts.isEmpty());
     m_prefetch->prefetchPosters(m_nextUpItems.movies(), 0, 12, LibraryPrefetchController::ImageKind::Landscape);
 }
 
@@ -1078,6 +1060,7 @@ void HomeModelController::reset()
     m_resumeItems.clear();
     m_nextUpItems.clear();
     m_settled = false;
+    m_holdsSaved = false;
     m_failedAccounts.clear();
     m_recentLibraryIds.clear();
     m_latestLibrarySections.clear();
@@ -1089,7 +1072,7 @@ void HomeModelController::reset()
 }
 
 void HomeModelController::showLatestSoFar(
-    const std::vector<LibraryItem>& libraries, const LatestItems& latest, const ItemStateRead *read)
+    const std::vector<LibraryItem>& libraries, const FeedItems& latest, const ItemStateRead *read)
 {
     std::vector<PendingLatestLibrarySection> sections;
     bool news = false;

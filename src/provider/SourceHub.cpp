@@ -1300,7 +1300,8 @@ bool SourceHub::homeAccountsReady(const HomeQuery& query, const QSet<QString>& u
     const auto asked = homeSources(query);
     return std::all_of(asked.cbegin(), asked.cend(), [&](const Provider *provider) {
         return provider->ready() && !unanswered.contains(provider->id())
-            && m_accountConnectionStates.value(provider->id()) == QStringLiteral("active");
+            && (onDevice(provider->id())
+                || m_accountConnectionStates.value(provider->id()) == QStringLiteral("active"));
     });
 }
 

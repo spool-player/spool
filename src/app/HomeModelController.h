@@ -166,16 +166,19 @@ private:
     QCoro::Task<std::vector<MovieItem>> fetchLatestLibraryItems(LibraryItem library);
     bool updateLatestLibraryRows(
         std::vector<PendingLatestLibrarySection> sections, const ItemStateRead *read = nullptr);
-    using LatestItems = Async::Gathering<std::vector<MovieItem>>;
+    using FeedItems = Async::Gathering<std::vector<MovieItem>>;
     // The rows as they stand while some have yet to answer.
-    void showLatestSoFar(
-        const std::vector<LibraryItem>& libraries, const LatestItems& latest, const ItemStateRead *read);
+    void showLatestSoFar(const std::vector<LibraryItem>& libraries, const FeedItems& latest, const ItemStateRead *read);
     // Adds the rows of accounts that have not listed their libraries.
     void keepUnansweredRows(std::vector<PendingLatestLibrarySection>& sections) const;
     bool answeredSince(const QSet<QString>& unansweredAccounts) const;
     bool knownLate() const
     {
         return m_unansweredLibraryAccounts && !m_unansweredLibraryAccounts->isEmpty();
+    }
+    int lateMs() const
+    {
+        return knownLate() ? Async::kKnownLateMs : Async::kLateMs;
     }
     QJsonObject shownPayload() const;
     friend struct HomeModelControllerTestAccess;
@@ -192,10 +195,16 @@ private:
     void updateProviderScope();
     void setHiddenProviderIds(QStringList moduleIds);
     void storeHiddenProviderIds(const QStringList& moduleIds);
-    QCoro::Task<std::vector<MovieItem>> fetchResumeItems(
-        std::shared_ptr<QSet<QString>> failed, std::function<void(std::vector<MovieItem>)> partial);
-    QCoro::Task<std::vector<MovieItem>> fetchNextUpEpisodes(
-        std::shared_ptr<QSet<QString>> failed, std::function<void(std::vector<MovieItem>)> partial);
+    // Continue Watching and Next Up, each shown while the other or an account
+    // is late, for as long as `current` holds.
+    struct PlaybackFeeds {
+        std::optional<std::vector<MovieItem>> resume;
+        std::optional<std::vector<MovieItem>> nextUp;
+        QSet<QString> resumeFailed;
+        QSet<QString> nextUpFailed;
+    };
+    QCoro::Task<PlaybackFeeds> fetchPlaybackFeeds(
+        std::function<bool()> current, std::shared_ptr<const ItemStateRead> read);
     DatabaseManager *m_database = nullptr;
     Catalog *m_api = nullptr;
     ItemStateLedger *m_ledger = nullptr;
@@ -229,6 +238,9 @@ private:
     bool m_settled = false;
     // Home is saved once nothing it shows is still on its way.
     bool m_saveOwed = false;
+    // Every row of the saved Home is in this one: it was read, or everyone has
+    // answered since.
+    bool m_holdsSaved = false;
     // Whose rows the last reading went without.
     QSet<QString> m_failedAccounts;
     bool m_networkResultsPublished = false;
