@@ -1808,6 +1808,7 @@ void quitting(QGuiApplication& application)
         waitUntil([&] { return run.waiting().isEmpty(); }, "and is not told twice");
         // While the reporter tries again, nobody else tells the server.
         server.refuses = { { "stop", 503 } };
+        server.items["m3"] = { 10 * kSecond }; // The position watchSome starts from.
         run.watchSome(run.id("m3"));
         run.player->stop();
         emit application.applicationStateChanged(Qt::ApplicationHidden);
@@ -2259,8 +2260,31 @@ void playOutboxHistory(QGuiApplication&)
     season();
 }
 
+void retryAfterAnotherPlay()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    auto *reporter = run.player->reporter();
+    PlaybackSession film;
+    film.itemId = run.id("film");
+    film.itemType = "Movie";
+    film.runtimeTicks = server.runtime;
+    server.refuses["stop"] = 503;
+    reporter->start(film, 1, 100, false);
+    reporter->stop(12 * kSecond, false);
+    waitUntil([&] { return !reporter->stopInFlight(); }, "the stop is waiting to retry");
+    server.refuses.clear();
+    server.items["film"] = { 45 * kSecond };
+    waitUntil([&] { return !reporter->holdsStop(film.itemId); }, "the retry settles");
+    require(server.items["film"].position == 45 * kSecond && server.writes == QStringList { "stop:film" },
+        "retrying a refused stop cannot rewind a second device");
+    waitUntil([&] { return run.waiting().isEmpty(); }, "the superseded stop also leaves the outbox");
+}
+
 void playOutboxShutdown(QGuiApplication& application)
 {
+    retryAfterAnotherPlay();
     quitting(application);
     endedInBackground(application);
 }

@@ -648,6 +648,15 @@ bool PlayOutbox::mayTell(const PastPlay& play) const
            });
 }
 
+QCoro::Task<bool> PlayOutbox::mayReport(PastPlay play)
+{
+    const QPointer<PlayOutbox> guard(this);
+    const QString account = m_sources->ownerOf(play.itemId);
+    const QStringList ids { play.itemId };
+    const auto held = co_await m_sources->fetchSourceItems(ids);
+    co_return guard && !held.empty() && leadsOver({ account, play }, held.front());
+}
+
 bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
 {
     const auto& play = entry.play;

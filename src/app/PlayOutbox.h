@@ -42,6 +42,8 @@ public:
     // A checkpoint belongs to a running stream until its stop replaces it.
     void add(PastPlay play, quint64 reportId = 0, bool checkpoint = false);
     void remove(const QString& itemId);
+    // A live retry must give way to the same changes as a saved stop.
+    QCoro::Task<bool> mayReport(PastPlay play);
     // Tells every source that can be asked now.
     void send();
     // Nothing is sent while something plays, whose own play may still be here.

@@ -211,6 +211,21 @@ bool PlaybackReporter::contextCurrent(const ReportPtr& report) const
     return m_api && report->context && m_api->reportingContext(report->session.itemId) == report->context.data();
 }
 
+QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr report, int attempt)
+{
+    if (attempt > 1 && m_checkPlace && report->kept && !report->session.live
+        && hasPlace(report->session, report->stopPositionTicks)) {
+        const QPointer<PlaybackReporter> guard(this);
+        const bool current = co_await m_checkPlace(pastPlay(*report));
+        if (!guard || !contextCurrent(report))
+            throw std::runtime_error("source_changed");
+        if (!current || !report->waiting.isEmpty())
+            co_return std::nullopt;
+    }
+    co_return co_await m_api->reportPlaybackStopped(
+        report->session, report->stopPositionTicks, report->stopFailed, report->stopPlaybackRate);
+}
+
 void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
 {
     if (report->stopFinished)
@@ -221,11 +236,17 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
         return;
     }
     Async::runScoped(
-        this,
-        m_api->reportPlaybackStopped(
-            report->session, report->stopPositionTicks, report->stopFailed, report->stopPlaybackRate),
-        [this, report](const PlaybackReply& reply) {
-            takeReply(report, reply);
+        this, tryStop(report, attempt),
+        [this, report](const std::optional<PlaybackReply>& reply) {
+            if (!reply) {
+                // No follow-up watched write may undo the other play either.
+                report->stopFailed = true;
+                if (m_stopTails.value(report->session.itemId) == report)
+                    emit placeTaken(report->session.itemId);
+                loseStop(report);
+                return;
+            }
+            takeReply(report, *reply);
             report->stopTold = true;
             if (report->kept)
                 emit stopAccepted(report->id);
@@ -239,7 +260,13 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
             qWarning() << "player: playback stop report attempt" << attempt << "failed:" << exceptionMessage(error);
             emit reportFailed(QStringLiteral("playback stop"), exceptionMessage(error));
             if (report->ended || !report->waiting.isEmpty() || attempt >= kMaxStopReportAttempts) {
-                finishStop(report);
+                if (attempt > 1 && report->watched && m_checkPlace) {
+                    // Even the read may have failed. Leave the mark to the outbox.
+                    report->stopFailed = true;
+                    loseStop(report);
+                } else {
+                    finishStop(report);
+                }
                 return;
             }
             report->stopRetryWaiting = true;
@@ -284,11 +311,17 @@ void PlaybackReporter::sayReached(const ReportPtr& report)
     }
     if (session.live || !place || (!report->movedAtMs && !report->watched))
         return;
-    emit reached({ session.itemId, report->movedAtMs, report->movedToTicks, lengthOf(session), report->watched,
-                     { report->known.played, report->known.resumeTicks, session.datePlayed, report->stopTold,
-                         report->stopTold ? QDateTime::currentMSecsSinceEpoch() : 0 },
-                     report->startDelivered() },
-        report->kept ? report->id : 0, report->active ? 0 : session.report.deviceAtMs);
+    emit reached(pastPlay(*report), report->kept ? report->id : 0, report->active ? 0 : session.report.deviceAtMs);
+}
+
+PastPlay PlaybackReporter::pastPlay(const Report& report) const
+{
+    const auto& session = report.session;
+    return { session.itemId, report.movedAtMs ? report.movedAtMs : session.report.deviceAtMs, report.movedToTicks,
+        lengthOf(session), report.watched,
+        { report.known.played, report.known.resumeTicks, session.datePlayed, report.stopTold,
+            report.stopTold ? QDateTime::currentMSecsSinceEpoch() : 0 },
+        report.startDelivered() };
 }
 
 void PlaybackReporter::loseStop(const ReportPtr& report)

@@ -43,6 +43,11 @@ public:
     // The system may end the app from here on without another word. A place the
     // source has yet to take is handed on through reached() until it has it.
     void keepPlace();
+    using CheckPlace = std::function<QCoro::Task<bool>(PastPlay)>;
+    void setCheckPlace(CheckPlace check)
+    {
+        m_checkPlace = std::move(check);
+    }
     // A stop report is on its way. One waiting to be retried does not count.
     bool stopInFlight() const;
     bool holdsStop(const QString& itemId) const
@@ -123,6 +128,8 @@ private:
     void sendProgress();
     void sendStopIfReady(const ReportPtr& report);
     void sendStop(const ReportPtr& report, int attempt);
+    QCoro::Task<std::optional<PlaybackReply>> tryStop(ReportPtr report, int attempt);
+    PastPlay pastPlay(const Report& report) const;
     void finishStop(const ReportPtr& report);
     void noteReached(const ReportPtr& report, qint64 positionTicks, bool tick = false);
     void sayReached(const ReportPtr& report);
@@ -131,6 +138,7 @@ private:
     bool contextCurrent(const ReportPtr& report) const;
 
     QPointer<PlaybackSource> m_api;
+    CheckPlace m_checkPlace;
     ReportPtr m_report;
     quint64 m_nextReportId = 0;
     // The latest outstanding stop for each scoped item.
