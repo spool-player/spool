@@ -155,10 +155,12 @@ struct Source {
     // The same name again signs that account in again.
     QString addAccount(const QString& name, const QString& at = {})
     {
+        const QPointer<Provider> before = hub->source(account);
         const QString added = registry->finishSetup({},
             { { "module", "fixture.test" }, { "account", name }, { "label", name },
                 { "configuration", QVariantMap { { "origin", at.isEmpty() ? origin : at } } } });
-        waitUntil([&] { return registry->sourceRunning(added); }, "the account runs");
+        waitUntil([&] { return registry->sourceRunning(added) && (added != account || hub->source(added) != before); },
+            "the account runs, with a new source");
         return added;
     }
     QString id(const QString& name) const
@@ -316,7 +318,7 @@ struct Source {
         ++fetched[name];
         if (refusals.value(name) > 0) {
             --refusals[name];
-            return send(socket, { { "status", 401 } });
+            return send(socket, refusal);
         }
         if (!files.contains(name))
             files.insert(name, { film });
@@ -375,8 +377,9 @@ struct Source {
     QHash<QString, int> fetched;
     // Where the last answer for a file began.
     QHash<QString, qint64> offsets;
-    // How often the server refuses the sign-in in a file's address.
+    // How often the server refuses a file, and what it says then.
     QHash<QString, int> refusals;
+    QJsonObject refusal { { "status", 401 } };
     QList<QPointer<ProviderUiContext>> questions;
     QStringList toasts;
 };
@@ -1431,6 +1434,23 @@ int accountsTest(int argc, char **argv)
         at.waitForState(*downloads, "never", "failed");
         require(at.fetched["never"] == 2 && at.field(*downloads, "never", "error").toString().startsWith("Sign in"),
             "a file that is always refused says so after one fresh address");
+    }
+    // A second try is due when its account has another address.
+    {
+        at.refusal = { { "status", 503 }, { "retryAfter", "5" } };
+        at.refusals["before"] = 100;
+        at.answers["moved"] = [&](const QJsonObject&) { return at.plan("before"); };
+        auto downloads = at.manager("moved");
+        at.start(*downloads, "moved");
+        const auto retry = [&] { return downloads->findChild<QTimer *>("retry"); };
+        waitUntil([&] { return retry() != nullptr; }, "the server asks for a moment");
+        retry()->stop();
+        at.answers["moved"] = [&](const QJsonObject&) { return at.plan("after"); };
+        at.addAccount("queue");
+        retry()->start(0);
+        at.waitForState(*downloads, "moved", "complete");
+        require(at.fetched["before"] == 1 && at.fetched["after"] == 1, "the new address is asked for, not the old one");
+        at.refusal = { { "status", 401 } };
     }
     // The viewer decides about a certificate: once for all that waits.
     for (const bool trusted : { false, true }) {

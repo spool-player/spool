@@ -179,6 +179,8 @@ struct DownloadManager::Job {
     QByteArray lastModified;
     QByteArray prefix;
     DownloadPlan plan;
+    // The source that gave the plan. Another one knows another address or sign-in.
+    QPointer<Provider> planner;
     QFile file;
     QPointer<QNetworkReply> reply;
     QPointer<QTimer> retryTimer;
@@ -2286,6 +2288,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     DownloadPlan plan;
     for (bool negotiated = false; !negotiated;) {
         try {
+            job->planner = sources->source(sources->accountOf(job->itemId));
             plan = co_await sources->negotiateDownload(request, job->id);
             negotiated = true;
         } catch (const std::exception& error) {
@@ -2641,6 +2644,13 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
 void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request)
 {
     const QPointer<DownloadManager> guard(this);
+    // This may be a later try, and its account may have changed meanwhile.
+    if (!job->planner || !m_sources || job->planner != m_sources->source(m_sources->accountOf(job->itemId))) {
+        requeue(job);
+        if (guard)
+            startSoon();
+        return;
+    }
     const int generation = job->generation;
     // Until the list on disk names the part, and no version of the file unless
     // the part is of that one, Spool could end and lose or mix what arrives.
@@ -2723,6 +2733,7 @@ void DownloadManager::transferEnded(const std::shared_ptr<Job>& job)
         reply->deleteLater();
         job->total = job->plan.size;
         auto *timer = new QTimer(this);
+        timer->setObjectName(QStringLiteral("retry"));
         job->retryTimer = timer;
         timer->setSingleShot(true);
         connect(timer, &QTimer::timeout, this, [this, job, generation, request, timer] {
