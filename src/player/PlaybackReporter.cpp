@@ -370,7 +370,8 @@ QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr re
         const QPointer<PlaybackReporter> guard(this);
         // If even the start failed, no progress went out. Compare against
         // the original place before overwriting a play that arrived since.
-        const auto place = co_await checkPlace(report, report->startDelivered() && report->newPause);
+        const bool newPause = std::exchange(report->newPause, false);
+        const auto place = co_await checkPlace(report, report->startDelivered() && newPause);
         if (report->stopFinished)
             co_return std::nullopt;
         if (!guard || !contextCurrent(report))
@@ -385,7 +386,6 @@ QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr re
             co_return std::nullopt;
         }
     }
-    report->newPause = false;
     const QPointer<PlaybackReporter> guard(this);
     auto reply = co_await m_api->reportPlaybackStopped(
         report->session, report->stopPositionTicks, report->stopFailed, report->stopPlaybackRate);
@@ -590,7 +590,8 @@ void PlaybackReporter::sendStart()
 QCoro::Task<PlaybackReply> PlaybackReporter::tryProgress(ReportPtr report, PlaybackSession session,
     qint64 positionTicks, bool paused, double playbackRate, int volume, bool muted)
 {
-    const bool newPause = report->newPause;
+    // A retry can be older than another play, even when the first read failed.
+    const bool newPause = std::exchange(report->newPause, false);
     const qint64 pausedAtMs = report->pausedAtMs;
     if (paused && m_checkPlace && report->kept && !session.live && hasPlace(session, positionTicks)) {
         const QPointer<PlaybackReporter> guard(this);
@@ -607,7 +608,6 @@ QCoro::Task<PlaybackReply> PlaybackReporter::tryProgress(ReportPtr report, Playb
         if (report != m_report || m_progressPending)
             co_return PlaybackReply {};
     }
-    report->newPause = false;
     auto reply = co_await m_api->reportPlaybackProgress(session, positionTicks, paused, playbackRate, volume, muted);
     report->toldTicks = positionTicks;
     co_return reply;

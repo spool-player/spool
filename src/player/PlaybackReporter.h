@@ -128,7 +128,7 @@ private:
             return kept && startReported;
         }
         bool progressInFlight = false;
-        // A pause or jump the source has yet to hear about.
+        // A pause or jump waiting for its first attempt.
         bool newPause = false;
         std::optional<qint64> toldTicks;
         // Another play took the place while paused. The local player stays open.

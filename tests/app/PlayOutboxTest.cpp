@@ -3182,6 +3182,48 @@ void pausedNearStart(bool jumped)
         "dropping the first few seconds does not end the session");
 }
 
+enum class ResumeCheck { Retry, Heartbeat, Stop };
+
+void pauseWhileAway(ResumeCheck check, bool jump, bool newerElsewhere = true)
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForStartup();
+    auto *reporter = run.player->reporter();
+    const auto film = openFilm(run, server);
+    reporter->start(film, 1, 100, false);
+    reporter->reportProgress(12 * kSecond, false, 1, 100, false);
+    waitUntil([&] { return server.items["film"].position == 12 * kSecond && !run.hub->inFlightRequests(); },
+        "the film plays");
+    server.away = true;
+    reporter->reportProgress(13 * kSecond, true, 1, 100, false, "pause");
+    waitUntil([&] { return reporter->retryingProgress(); }, "the pause cannot reach the source");
+    const auto position = (jump ? 8 : 13) * kSecond;
+    if (jump) {
+        reporter->reportProgress(position, true, 1, 100, false, "seek");
+        waitUntil([&] { return reporter->retryingProgress(); }, "the jump cannot reach the source either");
+    }
+    server.items["film"] = { 45 * kSecond, false, newerElsewhere ? now() + 2000 : now() - kMinuteMs };
+    server.away = false;
+    if (check == ResumeCheck::Stop)
+        reporter->stop(position, false);
+    else if (check == ResumeCheck::Heartbeat)
+        reporter->reportProgress(position, true, 1, 100, false);
+    waitUntil(
+        [&] {
+            return !run.hub->inFlightRequests()
+                && (!server.releases.empty() || server.items["film"].position != 45 * kSecond);
+        },
+        "the late report settles");
+    if (newerElsewhere)
+        require(server.releases == QList<qint64> { 45 * kSecond } && server.items["film"].position == 45 * kSecond,
+            "a newer play elsewhere wins over a pause or jump made while away");
+    else
+        require(server.releases.empty() && server.items["film"].position == position,
+            "the jump still wins over an older play elsewhere");
+}
+
 void quitWhilePaused()
 {
     QTemporaryDir directory;
@@ -3202,6 +3244,11 @@ void quitWhilePaused()
 
 void playOutboxShutdown(QGuiApplication& application)
 {
+    for (auto check : { ResumeCheck::Retry, ResumeCheck::Heartbeat, ResumeCheck::Stop }) {
+        pauseWhileAway(check, false);
+        pauseWhileAway(check, true);
+    }
+    pauseWhileAway(ResumeCheck::Stop, true, false);
     jumpWhilePaused(true);
     jumpWhilePaused(false);
     pausedNearStart(false);
