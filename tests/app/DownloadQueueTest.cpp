@@ -5,6 +5,7 @@
 #include "TestWait.h"
 #include "app/DownloadManager.h"
 #include "cache/DatabaseManager.h"
+#include "common/DriveTask.h"
 #include "common/StorageSpace.h"
 #include "common/TlsTrust.h"
 #include "platform/CredentialStore.h"
@@ -1064,6 +1065,28 @@ DownloadVolume smallDrive(const QString& path)
     return volume;
 }
 
+// The same drives, which let the first who asks wait for a while.
+std::atomic<bool> drivesAnswer = true, askedByInterface = false;
+std::atomic<int> drivesAsked = 0;
+DownloadVolume slowDrive(const QString& path)
+{
+    if (!drivesAnswer && QThread::currentThread() == QCoreApplication::instance()->thread()) {
+        askedByInterface = true;
+    } else if (!drivesAnswer && drivesAsked++ == 0) {
+        while (!drivesAnswer)
+            QThread::msleep(5);
+    }
+    return smallDrive(path);
+}
+// Every look at a drive is over, and so is what followed from it.
+void waitForDrives()
+{
+    for (int round = 0; round < 2; ++round) {
+        waitUntil([] { return Async::driveThreads.isEmpty(); }, "the drives answer");
+        QCoreApplication::processEvents();
+    }
+}
+
 int spaceTest(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -1168,12 +1191,55 @@ int spaceTest(int argc, char **argv)
         waitUntil([&] { return look && look->isActive(); }, "room is looked for while something waits for it");
         downloads->setBackground(true);
         deleteSomething(*downloads);
-        SpoolTests::turn(200);
+        waitForDrives();
         require(!look->isActive(), "but not in the background");
         roomLeft = 2 * bytes;
         downloads->setBackground(false);
         at.waitForState(*downloads, "taken", "complete");
         require(!look->isActive(), "nor when nothing waits");
+    }
+    // A drive that takes its time holds up its own download and nothing else.
+    // The second one is paused meanwhile, and the third has all arrived by then.
+    for (const int round : { 1, 2, 3 }) {
+        const bool paused = round == 2;
+        const QString name = QString("slow-%1").arg(round);
+        qint64 bytes = large(name);
+        if (round == 3) {
+            bytes = 4 * 1024 * 1024 + 20'000;
+            at.files[name].body.truncate(bytes);
+        }
+        roomLeft = 4 * bytes;
+        auto downloads = at.manager(name, slowDrive);
+        at.start(*downloads, name);
+        runs(*downloads, name);
+        drivesAsked = 0;
+        drivesAnswer = askedByInterface = false;
+        at.release(name);
+        waitUntil([] { return drivesAsked > 0 || askedByInterface; }, "the drive is asked on the way");
+        SpoolTests::turn(200);
+        require(!askedByInterface && drivesAsked == 1, "by its own thread, once");
+        require(at.field(*downloads, name, "state") == "downloading"
+                && (round == 3 || at.field(*downloads, name, "received").toLongLong() < bytes),
+            "nothing goes on before it answers");
+        if (paused) {
+            downloads->pause(at.row(*downloads, name));
+            const qint64 kept = at.field(*downloads, name, "received").toLongLong();
+            at.files[name].holdAt = kept + 64;
+            downloads->resume(at.row(*downloads, name));
+            waitUntil([&] { return at.field(*downloads, name, "received").toLongLong() == kept + 64; },
+                qPrintable(QString("it goes on from %1, not %2 ").arg(kept).arg(at.offsets[name])
+                    + at.field(*downloads, name, "state").toString()));
+            // The first look only ends now, and finds the drive full.
+            roomLeft = 0;
+        }
+        drivesAnswer = true;
+        waitForDrives();
+        require(at.field(*downloads, name, "state") != "paused", "a late answer changes nothing");
+        roomLeft = 4 * bytes;
+        at.release(name);
+        at.waitForState(*downloads, name, "complete");
+        require(downloaded(*downloads) == at.files[name].body && at.fetched[name] == (paused ? 2 : 1),
+            "the file is whole, and loaded once");
     }
     // A conversion without a size grows into the room of a film beside it.
     for (const bool filmFirst : { false, true }) {

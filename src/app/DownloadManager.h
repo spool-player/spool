@@ -295,8 +295,12 @@ private:
     // Saves and announces what the calls above changed, then starts what may.
     void settle();
     bool discardPartial(const std::shared_ptr<Job>& job);
-    DownloadVolume volumeOf(const QString& folder) const;
-    bool checkSpace(const std::shared_ptr<Job>& job, bool underWay = false);
+    static DownloadVolume volumeOf(const QString& folder, VolumeLookup lookup);
+    // Whether what is still to come fits. If not, the download is over or waits.
+    bool checkSpace(const std::shared_ptr<Job>& job);
+    bool hasRoom(const std::shared_ptr<Job>& job, const DownloadVolume& volume, bool underWay = false);
+    // The same while it is on its way, without waiting here for a slow drive.
+    void measureRoom(const std::shared_ptr<Job>& job);
     // Releasing an acquired plan must not depend on the manager's lifetime:
     // the provider hub owns the acquisition and its normal release path.
     static QCoro::Task<void> release(SourceHub *sources, DownloadPlan plan);
@@ -305,6 +309,7 @@ private:
     void savePicture(const QString& owner, const QString& path, bool backdrop,
         const ArtworkSource::ImageResource& resource, int width);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
+    void transferEnded(const std::shared_ptr<Job>& job);
     void startOver(const std::shared_ptr<Job>& job);
     // A part of the known size: takes it as finished, or loads a damaged one again.
     void checkWhole(const std::shared_ptr<Job>& job);

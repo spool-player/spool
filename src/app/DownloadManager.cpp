@@ -173,6 +173,8 @@ struct DownloadManager::Job {
     qint64 resumeOffset = 0;
     qint64 responseEnd = -1;
     qint64 checkpoint = 0;
+    // Nothing more is read until its drive has said how much room is left.
+    bool measuring = false;
     QByteArray etag;
     QByteArray lastModified;
     QByteArray prefix;
@@ -2691,72 +2693,79 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
         else
             Http::discardErrorBody(reply, discarded);
     });
-    connect(reply, &QNetworkReply::finished, this, [this, guard, job, generation, request, reply] {
-        if (job->stopped || job->generation != generation)
-            return;
-        const int status = Http::status(reply);
-        if (status == 416 && job->resumeOffset > 0) {
-            // An unsatisfied range may be stale, even for a complete-looking part.
-            // Retry from zero before publishing any bytes.
-            startOver(job);
-            return;
-        }
-        if ((status == 200 || status == 206) && reply->isOpen() && reply->bytesAvailable() > 0)
-            consume(job);
-        if (!guard || !reply || job->reply != reply || job->stopped || job->generation != generation)
-            return;
-        // Only replay requests with no stored payload. Resumes renegotiate and validate the range.
-        if (const auto retry = job->received == 0 ? Http::retryDelay(reply, job->attempts) : std::nullopt) {
-            ++job->attempts;
-            job->reply.clear();
-            reply->deleteLater();
-            job->total = job->plan.size;
-            auto *timer = new QTimer(this);
-            job->retryTimer = timer;
-            timer->setSingleShot(true);
-            connect(timer, &QTimer::timeout, this, [this, job, generation, request, timer] {
-                job->retryTimer.clear();
-                timer->deleteLater();
-                if (!job->stopped && job->generation == generation)
-                    requestTransfer(job, request);
-            });
-            timer->start(*retry);
-            return;
-        }
-        // Its address may only be old. If not, its source is refused as well.
-        if (status == 401 && (accountFor(*job) == Account::Starting || !std::exchange(job->refused, true))) {
-            requeue(job);
-            if (guard)
-                startSoon();
-        } else if (status == 401 || status == 403)
-            finish(job,
-                UserErrorFormatter::format(
-                    QStringLiteral("http_%1").arg(status), UserErrorFormatter::Context::Download),
-                job->received > 0);
-        else if (reply->error() == QNetworkReply::SslHandshakeFailedError) {
-            if (!waitForCertificate(job, reply->url()))
-                finish(job, untrustedNotice(), job->received > 0);
-        } else if (status == 408 || status == 429 || status == 502 || status == 503 || status == 504)
-            waitForConnection(job, true, Http::retryAfter(reply).value_or(0));
-        else if (status == 0 && reply->error() != QNetworkReply::NoError)
-            waitForConnection(job);
-        else if (status != 0 && status != 200 && status != 206)
-            finish(job, tr("The server did not return a complete media file."), job->received > 0);
-        // Qt can report a clean close even when the promised bytes have not all arrived.
-        else if (reply->error() != QNetworkReply::NoError || (job->headersChecked && job->received < job->total))
-            connectionBroke(job);
-        else if (!job->headersChecked || job->received <= 0 || (job->total >= 0 && job->received != job->total)
-            || (job->plan.size > 0 && job->received != job->plan.size)
-            || (job->responseEnd >= 0 && job->received != job->responseEnd + 1))
-            finish(job, tr("The server returned an incomplete file. Resume to try again."), job->received > 0);
-        // The last buffered bytes can be the first write to hit ENOSPC.
-        else if (!job->file.flush())
-            writeFailed(job);
-        else if (job->total < 0)
-            checkLength(job);
-        else
-            finish(job);
+    connect(reply, &QNetworkReply::finished, this, [this, job, generation, reply] {
+        if (!job->stopped && job->generation == generation && reply && job->reply == reply)
+            transferEnded(job);
     });
+}
+void DownloadManager::transferEnded(const std::shared_ptr<Job>& job)
+{
+    const QPointer<DownloadManager> guard(this);
+    const QPointer<QNetworkReply> reply = job->reply;
+    const int generation = job->generation;
+    const int status = Http::status(reply);
+    if (status == 416 && job->resumeOffset > 0) {
+        // An unsatisfied range may be stale, even for a complete-looking part.
+        // Retry from zero before publishing any bytes.
+        startOver(job);
+        return;
+    }
+    if ((status == 200 || status == 206) && reply->isOpen() && reply->bytesAvailable() > 0)
+        consume(job);
+    // While the drive is looked at, some of it still waits to be written.
+    if (!guard || !reply || job->reply != reply || job->stopped || job->generation != generation || job->measuring)
+        return;
+    // Only replay requests with no stored payload. Resumes renegotiate and validate the range.
+    if (const auto retry = job->received == 0 ? Http::retryDelay(reply, job->attempts) : std::nullopt) {
+        ++job->attempts;
+        const QNetworkRequest request = reply->request();
+        job->reply.clear();
+        reply->deleteLater();
+        job->total = job->plan.size;
+        auto *timer = new QTimer(this);
+        job->retryTimer = timer;
+        timer->setSingleShot(true);
+        connect(timer, &QTimer::timeout, this, [this, job, generation, request, timer] {
+            job->retryTimer.clear();
+            timer->deleteLater();
+            if (!job->stopped && job->generation == generation)
+                requestTransfer(job, request);
+        });
+        timer->start(*retry);
+        return;
+    }
+    // Its address may only be old. If not, its source is refused as well.
+    if (status == 401 && (accountFor(*job) == Account::Starting || !std::exchange(job->refused, true))) {
+        requeue(job);
+        if (guard)
+            startSoon();
+    } else if (status == 401 || status == 403)
+        finish(job,
+            UserErrorFormatter::format(QStringLiteral("http_%1").arg(status), UserErrorFormatter::Context::Download),
+            job->received > 0);
+    else if (reply->error() == QNetworkReply::SslHandshakeFailedError) {
+        if (!waitForCertificate(job, reply->url()))
+            finish(job, untrustedNotice(), job->received > 0);
+    } else if (status == 408 || status == 429 || status == 502 || status == 503 || status == 504)
+        waitForConnection(job, true, Http::retryAfter(reply).value_or(0));
+    else if (status == 0 && reply->error() != QNetworkReply::NoError)
+        waitForConnection(job);
+    else if (status != 0 && status != 200 && status != 206)
+        finish(job, tr("The server did not return a complete media file."), job->received > 0);
+    // Qt can report a clean close even when the promised bytes have not all arrived.
+    else if (reply->error() != QNetworkReply::NoError || (job->headersChecked && job->received < job->total))
+        connectionBroke(job);
+    else if (!job->headersChecked || job->received <= 0 || (job->total >= 0 && job->received != job->total)
+        || (job->plan.size > 0 && job->received != job->plan.size)
+        || (job->responseEnd >= 0 && job->received != job->responseEnd + 1))
+        finish(job, tr("The server returned an incomplete file. Resume to try again."), job->received > 0);
+    // The last buffered bytes can be the first write to hit ENOSPC.
+    else if (!job->file.flush())
+        writeFailed(job);
+    else if (job->total < 0)
+        checkLength(job);
+    else
+        finish(job);
 }
 void DownloadManager::checkWhole(const std::shared_ptr<Job>& job)
 {
@@ -2828,7 +2837,7 @@ void DownloadManager::startOver(const std::shared_ptr<Job>& job)
 }
 void DownloadManager::consume(const std::shared_ptr<Job>& job)
 {
-    if (job->stopped || !job->reply)
+    if (job->stopped || !job->reply || job->measuring)
         return;
     if (!job->headersChecked) {
         const int status = Http::status(job->reply);
@@ -2950,8 +2959,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
             return;
         }
         job->checkpoint = job->received;
-        if (!checkSpace(job, true))
-            return;
+        measureRoom(job);
     }
     reportProgress();
 }
@@ -3040,22 +3048,45 @@ void DownloadManager::updateMarks()
     ++m_marksRevision;
     emit marksChanged();
 }
-DownloadVolume DownloadManager::volumeOf(const QString& folder) const
+DownloadVolume DownloadManager::volumeOf(const QString& folder, VolumeLookup lookup)
 {
-    if (m_volume)
-        return m_volume(folder);
+    if (lookup)
+        return lookup(folder);
     const QStorageInfo drive(folder);
     DownloadVolume volume { true, drive.fileSystemType() };
     volume.mountPoint = drive.rootPath();
     volume.available = drive.isValid() && drive.isReady() ? drive.bytesAvailable() : -1;
     return volume;
 }
-bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job, bool underWay)
+void DownloadManager::measureRoom(const std::shared_ptr<Job>& job)
 {
     if (job->temporary.startsWith(QStringLiteral("content://")))
-        return true;
+        return;
+    job->measuring = true;
+    auto measured = Async::driveTask(
+        [folder = QFileInfo(job->temporary).absolutePath(), lookup = m_volume] { return volumeOf(folder, lookup); });
+    const QPointer<DownloadManager> guard(this);
+    Async::deferred(std::move(measured)).then([guard, job, generation = job->generation](const DownloadVolume& volume) {
+        if (!guard || job->stopped || job->generation != generation)
+            return;
+        job->measuring = false;
+        if (!guard->hasRoom(job, volume, true))
+            return;
+        if (job->reply && job->reply->isFinished())
+            guard->transferEnded(job);
+        else
+            guard->consume(job);
+    });
+}
+bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
+{
+    return job->temporary.startsWith(QStringLiteral("content://"))
+        || hasRoom(job, volumeOf(QFileInfo(job->temporary).absolutePath(), m_volume));
+}
+bool DownloadManager::hasRoom(const std::shared_ptr<Job>& job, const DownloadVolume& volume, bool underWay)
+{
     const auto folder = QFileInfo(job->temporary).absolutePath();
-    job->volume = volumeOf(folder);
+    job->volume = volume;
     if (job->total > 0 && job->volume.tooLarge(job->total)) {
         finish(job, tr("FAT32 can only store files smaller than 4 GB. Choose another drive."),
             !job->file.isOpen() || job->received > 0);
@@ -3083,7 +3114,10 @@ bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job, bool underWay)
             const QPointer<DownloadManager> guard(this);
             const int generation = job->generation;
             stopForSpace(other, tr("Not enough space in the download folder."));
-            return guard && !job->stopped && job->generation == generation && checkSpace(job, true);
+            // Its part may be gone, so there is another answer now.
+            if (guard && !job->stopped && job->generation == generation)
+                measureRoom(job);
+            return false;
         }
     }
     stopForSpace(job,
@@ -3209,7 +3243,7 @@ void DownloadManager::writeFailed(const std::shared_ptr<Job>& job)
 {
     const auto folder = QFileInfo(job->temporary).absolutePath();
     const bool document = job->temporary.startsWith(QStringLiteral("content://"));
-    const auto volume = document ? DownloadVolume {} : volumeOf(folder);
+    const auto volume = document ? DownloadVolume {} : volumeOf(folder, m_volume);
     const qint64 available = document ? -1 : freeOn(folder, volume);
     // It goes on by itself only if the drive says when there is room again.
     const bool sized = job->total > 0 && available >= 0
@@ -3226,6 +3260,7 @@ void DownloadManager::writeFailed(const std::shared_ptr<Job>& job)
 void DownloadManager::stop(const std::shared_ptr<Job>& job)
 {
     job->stopped = true;
+    job->measuring = false;
     ++job->generation;
     m_running.remove(job->id);
     m_asking.remove(job->id);
