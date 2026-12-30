@@ -1141,13 +1141,13 @@ void AppController::openLibrary(int index)
     openLibraryById(m_libraries.libraryAt(index).id);
 }
 
-bool AppController::openLibraryById(const QString& libraryId)
+bool AppController::openLibraryById(const QString& libraryId, const QString& seed)
 {
     const LibraryItem library = m_libraries.libraryById(libraryId);
     if (library.id.isEmpty())
         return false;
     const QVariantMap defaultQuery = defaultLibraryQuery(library);
-    m_browse->enterLibrary(library, m_provider->accountOf(library.id), defaultQuery);
+    m_browse->enterLibrary(library, m_provider->accountOf(library.id), defaultQuery, seed);
     m_home->recordLibraryUse(library);
     const bool deferBrowse = m_browse->filterActiveCount() > 0;
     if (deferBrowse) {
@@ -3344,7 +3344,7 @@ void AppController::loadLibraryFilterOptions(const LibraryItem& library, bool de
             return;
         m_browse->setFilterOptions(options);
         if ((deferBrowse && m_libraryLoadGeneration.isCurrent(loadGeneration))
-            || planLibraryQuery(m_browse->query(), options) != m_libraryQueryPlan)
+            || planLibraryQuery(m_browse->listingQuery(), options) != m_libraryQueryPlan)
             beginBrowse();
     };
     Async::runLatest(this, m_catalog->fetchLibraryFilterOptions(library.id, library.collectionType),
@@ -3420,7 +3420,7 @@ void AppController::beginBrowse(BrowseLoad mode)
 
     const RequestGeneration::Token generation = m_libraryLoadGeneration.next();
     m_catalog->cancelRequests(BrowseScope);
-    const QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
+    const QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->listingQuery() : QVariantMap {};
     m_libraryQueryPlan = planLibraryQuery(query, m_browse->providerFilterOptions());
     m_librarySourceOffset = 0;
     QString cacheKey = descriptor.cacheKey(query);
@@ -3527,7 +3527,7 @@ bool AppController::returnToBrowse(const QVariantMap& place)
                 && current.accountId == accountId)))
         return false;
     if (kind == QStringLiteral("library"))
-        return openLibraryById(id);
+        return openLibraryById(id, place.value(QStringLiteral("browseSeed")).toString());
     if (kind == QStringLiteral("genre") || kind == QStringLiteral("studio")) {
         m_browse->enterNamedCollection(kind, name, collectionType, accountId);
         beginBrowse();

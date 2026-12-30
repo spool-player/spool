@@ -217,7 +217,8 @@ public:
     // Another page took the screen: the dialog and a Play still on its way
     // belong to the one before.
     Q_INVOKABLE void leavePage();
-    Q_INVOKABLE bool openLibraryById(const QString& libraryId);
+    // `seed` returns to the random order of an earlier visit.
+    Q_INVOKABLE bool openLibraryById(const QString& libraryId, const QString& seed = {});
     Q_INVOKABLE void playFromModel(QObject *model, int index, bool fromStart = false);
     Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId);
     Q_INVOKABLE void playItemId(const QString& itemId, bool fromStart = false);

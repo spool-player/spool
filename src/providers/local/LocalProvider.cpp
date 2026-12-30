@@ -1098,6 +1098,16 @@ std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QV
             std::reverse(selected.begin(), selected.end());
         return selected;
     }
+    if (sortBy == QLatin1String("Random")) {
+        // The same for every page of a visit, and another for the next.
+        const size_t seed = qHash(options.value(QStringLiteral("seed")).toString(), 0);
+        std::sort(selected.begin(), selected.end(), [seed](const Record *left, const Record *right) {
+            const size_t first = qHash(left->item.id, seed);
+            const size_t second = qHash(right->item.id, seed);
+            return first != second ? first < second : left->item.id < right->item.id;
+        });
+        return selected;
+    }
     const auto compare = [](const auto& left, const auto& right) { return (left > right) - (left < right); };
     std::sort(selected.begin(), selected.end(), [&](const Record *left, const Record *right) {
         int compared = 0;
@@ -1117,9 +1127,6 @@ std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QV
             compared = compare(left->item.criticRating, right->item.criticRating);
         else if (sortBy == QLatin1String("OfficialRating"))
             compared = compare(left->item.officialRating, right->item.officialRating);
-        else if (sortBy == QLatin1String("Random"))
-            // Stable across pages and refreshes; never reshuffle while paging.
-            compared = QString::compare(left->item.id, right->item.id);
         if (compared != 0)
             return descending ? compared > 0 : compared < 0;
         return descending ? titleLess(right->item, left->item) : titleLess(left->item, right->item);

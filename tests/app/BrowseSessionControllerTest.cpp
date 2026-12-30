@@ -425,6 +425,35 @@ SPOOL_TEST_MAIN("browse-session-controller")
             && session.items()->count() == 1,
         "cached items remain visible and loadFailed stays false after failed refresh");
 
+    // Random has an order for each visit, and Back returns to the one left.
+    {
+        LibraryItem films;
+        films.id = QStringLiteral("films");
+        session.enterLibrary(films, QStringLiteral("random"));
+        require(session.seed().isEmpty() && !session.listingQuery().contains("seed"), "other sorts need no seed");
+        session.setSort(QStringLiteral("Random"), QStringLiteral("Ascending"));
+        const QString first = session.seed();
+        require(!first.isEmpty() && session.listingQuery().value("seed") == first && !session.query().contains("seed"),
+            "a source is told which order is meant, the saved view is not");
+        session.enterLibrary(films, QStringLiteral("random"));
+        require(!session.seed().isEmpty() && session.seed() != first, "the next visit has a new order");
+        session.enterLibrary(films, QStringLiteral("random"), {}, first);
+        require(session.seed() == first, "Back keeps the order that was left");
+        // A source from before `seed` draws anew for every page.
+        PagedMovieItems drawn;
+        drawn.items = { item("a", "A", "Movie"), item("b", "B", "Movie") };
+        drawn.totalRecordCount = 4;
+        drawn.limit = 2;
+        drawn.exhausted = false;
+        drawn.nextCursor = "2";
+        session.setPage(drawn, QStringLiteral("random"), false);
+        drawn.items = { item("b", "B", "Movie"), item("c", "C", "Movie") };
+        drawn.startIndex = 2;
+        drawn.exhausted = true;
+        session.setPage(drawn, QStringLiteral("random"), true);
+        require(session.rowCount() == 3 && session.itemAt(2).id == "c", "a title already shown does not come twice");
+    }
+
     // Unnormalized default filter values do not count as active filters.
     require(Spool::activeLibraryFilterCount(QVariantMap { { QStringLiteral("watched"), QStringLiteral("") },
                 { QStringLiteral("yearFrom"), 0 }, { QStringLiteral("yearTo"), 0 },

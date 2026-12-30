@@ -7,9 +7,12 @@
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QJsonDocument>
+#include <QRandomGenerator>
+#include <QSet>
 #include <QSettings>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <stdexcept>
 
 namespace Spool {
@@ -35,6 +38,11 @@ namespace {
     bool supportsSparse(BrowseKind kind)
     {
         return kind == BrowseKind::Library || kind == BrowseKind::Genre || kind == BrowseKind::Studio;
+    }
+
+    QString newSeed()
+    {
+        return QString::number(QRandomGenerator::global()->generate(), 36);
     }
 
     QString itemSortName(const MovieItem& item)
@@ -143,6 +151,19 @@ bool BrowseSessionController::alphabetical() const
         return false;
     const QString sortBy = m_query.value(QStringLiteral("sortBy")).toString();
     return sortBy.isEmpty() || sortBy == QLatin1String("SortName");
+}
+
+QString BrowseSessionController::seed() const
+{
+    return m_query.value(QStringLiteral("sortBy")).toString() == QLatin1String("Random") ? m_seed : QString();
+}
+
+QVariantMap BrowseSessionController::listingQuery() const
+{
+    QVariantMap query = m_query;
+    if (const QString order = seed(); !order.isEmpty())
+        query.insert(QStringLiteral("seed"), order);
+    return query;
 }
 
 void BrowseSessionController::noteAlphabetChanged()
@@ -381,7 +402,16 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
     const int lastRow = append ? m_items.rowCount() - 1 : -1;
     if (lastRow >= 0)
         rows.push_back(m_items.movieAt(lastRow));
-    rows.insert(rows.end(), page.items.cbegin(), page.items.cend());
+    if (append && !seed().isEmpty()) {
+        // A source that knows no order by name may draw anew for each page.
+        QSet<QString> shown;
+        for (const MovieItem& item : m_items.movies())
+            shown.insert(item.id);
+        std::ranges::copy_if(
+            page.items, std::back_inserter(rows), [&shown](const MovieItem& item) { return !shown.contains(item.id); });
+    } else {
+        rows.insert(rows.end(), page.items.cbegin(), page.items.cend());
+    }
     rows = m_ledger->joinEpisodes(std::move(rows));
     if (lastRow >= 0) {
         if (rows.front().coveredItemIds != m_items.movieAt(lastRow).coveredItemIds)
@@ -876,9 +906,10 @@ void BrowseSessionController::prefetchNextPage()
 }
 
 void BrowseSessionController::enterLibrary(
-    const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery)
+    const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery, const QString& seed)
 {
     clearBrowseIdentity();
+    m_seed = seed.isEmpty() ? newSeed() : seed;
     m_libraryId = library.id;
     m_libraryViewKey = libraryViewSettingsKey(accountId, library.id);
     m_libraryCollectionType = library.collectionType;
@@ -1034,6 +1065,7 @@ bool BrowseSessionController::setQuery(QVariantMap query)
     if (m_query == query)
         return false;
     m_query = std::move(query);
+    m_seed = newSeed();
     resetPaging();
     if (!m_libraryId.isEmpty()) {
         QSettings settings;

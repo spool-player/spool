@@ -391,6 +391,15 @@ void persistentFoldersAndBrowsing()
         const auto randomAll = browse(randomQuery);
         const auto randomPage = browse(randomQuery, 2, 2);
         require(randomPage.items[0].id == randomAll.items[2].id, "random ordering remains stable across pages");
+        const auto ids = [](const PagedMovieItems& page) {
+            QStringList result;
+            for (const auto& item : page.items)
+                result += item.id;
+            return result;
+        };
+        const auto next = ids(browse({ { "sortBy", "Random" }, { "seed", "two" } }));
+        require(next != ids(randomAll) && QSet<QString>(next.cbegin(), next.cend()).size() == randomAll.items.size(),
+            "another visit has another order of the same titles");
         const auto index = QCoro::waitFor(local.fetchBrowseIndex(library, {}));
         const std::vector<BrowseIndexEntry> expected { { "#", 1 }, { "A", 2 }, { "B", 1 }, { "D", 1 }, { "E", 1 },
             { "Z", 1 } };
