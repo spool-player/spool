@@ -1619,7 +1619,7 @@ void conversionWatchedElsewhere(Fixture& f)
     const auto reports = [&] {
         return QCoro::waitFor(f.hub->call(f.first, QStringLiteral("stats"))).value(QStringLiteral("reports")).toList();
     };
-    // `late`: Play starts a new conversion here before the server has answered.
+    // `late`: Play has to ask the server first.
     for (const bool late : { false, true }) {
         for (const bool goThere : { true, false }) {
             Converted c(f);
@@ -1646,6 +1646,7 @@ void conversionWatchedElsewhere(Fixture& f)
             Access::remote(*f.app, f.first, { { "command", "unpause" } });
             waitUntil([&] { return !f.player->placeQuestion().isEmpty(); }, "Play asks where to go on");
             require(f.player->pauseRequested(), "and waits");
+            c.nothingResolves("no conversion is asked for behind the question");
             require(reports().size() == closed, "nothing is reported before the answer");
             if (goThere) {
                 f.player->answerPlaceQuestion(true);

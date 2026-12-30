@@ -3522,6 +3522,7 @@ public:
     std::optional<Run> run;
     QString id;
     QStringList told; // what the server was told, without its answers
+    int questions = 0; // one that nobody sees answers itself
     bool chapters = false; // one a minute
 
     // With a session its server hears that the pause goes on.
@@ -3535,6 +3536,7 @@ public:
             if (what != "item:film")
                 told += what;
         };
+        QObject::connect(run->player.get(), &PlayerController::placeQuestionChanged, [this] { questions += asked(); });
         play(session, type);
         pause();
     }
@@ -3762,6 +3764,7 @@ void playsOnHere()
     film.run->player->setGroupPlaybackActive(true);
     film.press();
     film.playsHere("a group goes on together");
+    require(!film.questions, "and none of this was worth a question");
     film.run->player->setGroupPlaybackActive(false);
     film.run->player->stop();
 }
@@ -3919,7 +3922,8 @@ void neverAsked()
         film.elsewhere(400);
         film.longAgo();
         film.press();
-        film.playsHere("music and trailers go on without a question");
+        film.playsHere("music and trailers go on");
+        require(!film.questions, "without a question");
     }
     PausedFilm film;
     film.open(true);
@@ -3927,7 +3931,8 @@ void neverAsked()
     film.longAgo();
     film.server.renamed = "another";
     film.press();
-    film.playsHere("the place of another title is no answer");
+    film.playsHere("the place of another title");
+    require(!film.questions, "is no answer");
 }
 
 // Whatever the viewer, a remote, the other device and the server do, and in
