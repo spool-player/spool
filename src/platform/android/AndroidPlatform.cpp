@@ -304,7 +304,6 @@ extern "C" int av_jni_set_java_vm(void *vm, void *log_ctx);
 
 bool configurePlatformEnvironment(const QString&)
 {
-    qputenv("QT_QUICK_CONTROLS_STYLE", QByteArrayLiteral("Basic"));
     if (JavaVM *vm = QJniEnvironment::javaVM())
         av_jni_set_java_vm(vm, nullptr);
     else
