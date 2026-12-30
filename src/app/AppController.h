@@ -727,6 +727,7 @@ private:
     bool m_readingUpNext = false;
     UpNextPolicy::Countdown m_upNextCountdown;
     MovieItem m_upNextItem;
+    QString m_offeredEpisodeId;
     bool m_upNextUpdatePending = false;
     QElapsedTimer m_sleepTimerClock;
     ClockSample m_lastTick;

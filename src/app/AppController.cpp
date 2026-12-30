@@ -2168,7 +2168,11 @@ bool AppController::readingUpNext()
 void AppController::updateUpNext()
 {
     const bool eligible = upNextEligible();
-    MovieItem next = eligible && !readingUpNext() ? m_playQueue->itemAt(m_playQueue->advanceIndex()) : MovieItem {};
+    const bool reading = eligible && readingUpNext();
+    MovieItem next = eligible ? m_playQueue->itemAt(m_playQueue->advanceIndex()) : MovieItem {};
+    // The first offer waits for its answer. On resuming, keep the one we already made.
+    if (reading && next.id != m_offeredEpisodeId)
+        next = {};
     if (next.itemType != QStringLiteral("Episode") || next.id == m_activePlaybackItem.id
         || itemCoversId(m_activePlaybackItem, next.id) || itemCoversId(next, m_activePlaybackItem.id)
         || itemsShareMediaFile(m_activePlaybackItem, next))
@@ -2187,6 +2191,8 @@ void AppController::updateUpNext()
 
     if (countdown.remainingSeconds == 0)
         next = {};
+    else
+        m_offeredEpisodeId = next.id;
     if (m_upNextItem != next) {
         m_upNextItem = std::move(next);
         emit upNextItemChanged();
@@ -2707,6 +2713,7 @@ void AppController::playQueueCurrent()
     const MovieItem item = queueItemToPlay();
     setStage(PlayAttempt::Stage::Starting);
     m_upNextPolicy = {};
+    m_offeredEpisodeId.clear();
     m_checkedEpisodes.clear();
     m_activePlaybackItem = item;
     if (item.itemType == QStringLiteral("Movie") && item.people.isEmpty() && !m_provider->needsVersionDetails(item)) {

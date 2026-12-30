@@ -4046,7 +4046,7 @@ void replayEpisodes(bool fromSeries)
     f.player->stop();
 }
 
-void watchedDuringPlayback(bool manual)
+void watchedDuringPlayback(bool manual, bool watchedAgain = false)
 {
     Fixture f;
     const auto media = f.enableAudio();
@@ -4066,6 +4066,24 @@ void watchedDuringPlayback(bool manual)
     const auto expected = f.scoped(manual ? "m1" : "m2");
     require(f.app->upNextItem().id == expected && queue->itemAt(queue->advanceIndex()).id == expected,
         "an episode watched elsewhere is skipped only in an automatic run");
+    if (!manual) {
+        f.hold("items:m1,m2");
+        f.player->setPaused(true);
+        waitUntil(
+            [&] { return !f.player->positionAdvancing() && f.app->upNextItem().id.isEmpty(); }, "the countdown pauses");
+        f.player->setPaused(false);
+        waitUntil([&] { return f.heldCalls("items:m1,m2") == 1; }, "the next episodes are checked again");
+        require(f.app->upNextItem().id == expected, "the offer stays while the source is answering");
+        if (watchedAgain)
+            f.set("m2", { { "played", true } });
+        f.release("items:m1,m2");
+        if (watchedAgain) {
+            waitUntil([&] { return queue->advanceIndex() < 0 && f.app->upNextItem().id.isEmpty(); },
+                "the answer withdraws the offer when both episodes have been watched");
+            f.player->stop();
+            return;
+        }
+    }
     f.app->playUpNext();
     waitUntil([&] { return f.player->playbackItemId() == expected; }, "the offered episode plays next");
     f.player->stop();
@@ -4076,6 +4094,7 @@ void appBrowseAndQueue(QGuiApplication&)
     replayEpisodes(false);
     replayEpisodes(true);
     watchedDuringPlayback(false);
+    watchedDuringPlayback(false, true);
     watchedDuringPlayback(true);
     {
         Fixture f;
