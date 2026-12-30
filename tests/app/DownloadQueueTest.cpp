@@ -9,6 +9,7 @@
 #include "provider/SourceHub.h"
 #include <QCoreApplication>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -194,6 +195,8 @@ struct Source {
                 = QJsonDocument::fromJson(QByteArray::fromPercentEncoding(target.section('?', 1).toLatin1())).object();
             const QString name = args.value("itemId").toString();
             calls[operation + '/' + name].push_back(args);
+            if (instead && operation == insteadOf)
+                return send(socket, instead());
             send(socket, operation == "download" ? download(name, args) : describe(operation, name));
         });
     }
@@ -279,6 +282,9 @@ struct Source {
     std::unique_ptr<SourceHub> hub;
     QString account;
     QHash<QString, Answer> answers;
+    // What every call of one operation gets while the server is not itself.
+    std::function<QJsonObject()> instead;
+    QString insteadOf;
     QHash<QString, File> files;
     QHash<QString, QString> runtimeTicks;
     QStringList episodes;
@@ -458,18 +464,19 @@ int seasonsTest(int argc, char **argv)
                 return plan;
             };
         }
-        at.files["two"] = { at.film, true, true, 64 };
+        // One of the first two asks. This one can only follow.
+        at.files["three"] = { at.film, true, true, 64 };
         auto downloads = at.manager("season");
         at.startSeason(*downloads, season);
-        at.question(1)->complete({ { "stream", "group/one" } });
-        waitUntil([&] { return at.fetched["two"] == 1; }, "the second episode starts by itself");
-        downloads->pause(at.row(*downloads, "two"));
-        at.files["two"].holdAt = -1;
-        downloads->resume(at.row(*downloads, "two"));
+        at.question(1)->complete({ { "stream", "group/first" } });
+        waitUntil([&] { return at.fetched["three"] == 1; }, "the third episode starts by itself");
+        downloads->pause(at.row(*downloads, "three"));
+        at.files["three"].holdAt = -1;
+        downloads->resume(at.row(*downloads, "three"));
         for (const auto& name : season)
             at.waitForState(*downloads, name, "complete");
         require(at.questions.size() == 1, "a season asks once");
-        require(at.lastCall("two").value("stream") == "group/two",
+        require(at.lastCall("three").value("stream") == "group/three",
             "what the source found for an episode is kept like an answer");
         require(at.toasts.back() == "Orbital Watch: 4 episodes downloaded", "and the season ends as one");
     }
@@ -486,15 +493,23 @@ int seasonsTest(int argc, char **argv)
         auto downloads = at.manager("deaf");
         at.startSeason(*downloads, season);
         at.question(1)->complete({ { "stream", "1" } });
-        at.waitForState(*downloads, "ask-one", "complete");
-        for (const auto name : { "ask-two", "ask-three" }) {
-            at.waitForState(*downloads, name, "paused");
+        const auto in = [&](const char *state) {
+            QStringList found;
+            for (const auto& name : season) {
+                if (at.field(*downloads, name, "state") == state)
+                    found.append(name);
+            }
+            return found;
+        };
+        waitUntil([&] { return in("complete").size() == 1 && in("paused").size() == 2; },
+            "the answered episode arrives and the others wait for the viewer");
+        const QStringList paused = in("paused");
+        for (const auto& name : paused)
             require(at.field(*downloads, name, "error") == "Resume to choose a version.", "a paused row says why");
-        }
         require(at.questions.size() == 1, "a season asks once even then");
-        downloads->resume(at.row(*downloads, "ask-two"));
+        downloads->resume(at.row(*downloads, paused.front()));
         at.question(2)->complete({ { "stream", "2" } });
-        at.waitForState(*downloads, "ask-two", "complete");
+        at.waitForState(*downloads, paused.front(), "complete");
     }
     // The first question closed: nothing of the season is lost or cancelled.
     {
@@ -508,7 +523,86 @@ int seasonsTest(int argc, char **argv)
     }
     return 0;
 }
+
+int busyServerTest(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    Source at;
+    // A server that restarts, a proxy or a hotel's sign-in page before it: the
+    // queue waits and goes on by itself.
+    const QList<std::pair<QString, QJsonObject>> away {
+        { "starting", { { "status", 503 } } },
+        { "failing", { { "status", 500 } } },
+        { "asked too often", { { "status", 429 } } },
+        { "a redirect to nowhere", { { "status", 302 } } },
+        { "a sign-in page", { { "page", "<!DOCTYPE html><html>Welcome to the hotel</html>" } } },
+    };
+    for (qsizetype index = 0; index < away.size(); ++index) {
+        const auto& [reason, answer] = away.at(index);
+        const QStringList season { QString("%1-one").arg(index), QString("%1-two").arg(index),
+            QString("%1-three").arg(index) };
+        auto downloads = at.manager(QString("away-%1").arg(index));
+        at.toasts.clear();
+        at.instead = [&at, answer] { return answer; };
+        // The second half of them only fails once the source negotiates.
+        at.insteadOf = index % 2 ? "download" : "details";
+        at.episodes = season;
+        for (const auto& name : season)
+            at.start(*downloads, name);
+        at.toasts.clear();
+        for (const auto& name : season)
+            waitUntil([&] { return at.field(*downloads, name, "waiting") == "server"; },
+                qPrintable(reason + ": " + name + " waits for the server, not "
+                    + at.field(*downloads, name, "state").toString() + ' '
+                    + at.field(*downloads, name, "waiting").toString()));
+        SpoolTests::turn(1500);
+        require(at.toasts.isEmpty() && at.field(*downloads, season[0], "waiting") == "server",
+            "one more try later nothing has failed");
+        at.instead = {};
+        for (const auto& name : season)
+            at.waitForState(*downloads, name, "complete");
+    }
+    // The server names the pause. Only the viewer can shorten it.
+    {
+        auto downloads = at.manager("named");
+        at.insteadOf = "download";
+        at.instead = [] { return QJsonObject { { "status", 429 }, { "retryAfter", "3" } }; };
+        QElapsedTimer since;
+        since.start();
+        at.start(*downloads, "named");
+        waitUntil([&] { return at.field(*downloads, "named", "waiting") == "server"; }, "the server asks for a pause");
+        at.instead = {};
+        downloads->retryWaiting();
+        at.waitForState(*downloads, "named", "complete");
+        require(at.asked("download", "named") == 2 && since.elapsed() >= 2500, "the pause is kept");
+        at.instead = [] { return QJsonObject { { "status", 503 }, { "retryAfter", "600" } }; };
+        at.start(*downloads, "long");
+        waitUntil([&] { return at.field(*downloads, "long", "waiting") == "server"; }, "a long pause");
+        at.instead = {};
+        downloads->pause(at.row(*downloads, "long"));
+        downloads->resume(at.row(*downloads, "long"));
+        at.waitForState(*downloads, "long", "complete");
+    }
+    // What is refused for good fails at once, and one press tries it all again.
+    {
+        auto downloads = at.manager("refused");
+        for (const int status : { 401, 403, 404 }) {
+            at.instead = [status] { return QJsonObject { { "status", status } }; };
+            at.start(*downloads, QString("refused-%1").arg(status));
+            at.waitForState(*downloads, QString("refused-%1").arg(status), "failed");
+        }
+        at.instead = {};
+        at.start(*downloads, "called-off");
+        downloads->cancel(at.row(*downloads, "called-off"));
+        downloads->retryAll();
+        for (const int status : { 401, 403, 404 })
+            at.waitForState(*downloads, QString("refused-%1").arg(status), "complete");
+        require(at.field(*downloads, "called-off", "state") == "cancelled", "a cancelled download stays cancelled");
+    }
+    return 0;
+}
 } // namespace
 
 [[maybe_unused]] const bool answersRegistered = SpoolTests::registerTest("download-answers", answersTest);
+[[maybe_unused]] const bool busyServerRegistered = SpoolTests::registerTest("download-busy-server", busyServerTest);
 [[maybe_unused]] const bool seasonsRegistered = SpoolTests::registerTest("download-seasons", seasonsTest);

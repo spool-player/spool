@@ -157,6 +157,9 @@ public:
     Q_INVOKABLE void resume(const QString& id);
     Q_INVOKABLE void cancel(const QString& id);
     Q_INVOKABLE void retry(const QString& id);
+    // Every failed or every paused download at once.
+    Q_INVOKABLE void retryAll();
+    Q_INVOKABLE void resumeAll();
     Q_INVOKABLE void remove(const QString& id, bool listOnly = false);
     Q_INVOKABLE void setDestination(const QUrl& folder);
     Q_INVOKABLE void resetDestination();
@@ -217,21 +220,22 @@ private:
     // Back into the queue at its own place, keeping what it has.
     void requeue(const std::shared_ptr<Job>& job);
     // Its source has a question. False when it cannot be put now: the download
-    // then waits or is paused.
-    bool mayAsk(const std::shared_ptr<Job>& job);
+    // then waits or is paused. `followed`: the source had an answer to go by.
+    bool mayAsk(const std::shared_ptr<Job>& job, bool followed);
     // Whether this download's question has to wait for another one.
     bool otherQuestions(const Job& job) const;
     void answered(const std::shared_ptr<Job>& job, const QVariantMap& answer, bool lasting);
     // Pauses the download, or calls it off if it had not begun.
     void questionClosed(const std::shared_ptr<Job>& job);
     void startSoon();
-    // Its server could not be reached. Every download of that account waits
+    // Its server could not be reached, or answered that it cannot work now and
+    // perhaps for how long. Every download of that account waits
     // while one at a time finds out whether it is back.
-    void waitForConnection(const std::shared_ptr<Job>& job);
+    void waitForConnection(const std::shared_ptr<Job>& job, bool answered = false, qint64 pauseMs = 0);
     // The server answered and then broke off. Goes on where it stopped, unless
     // that keeps happening without a byte of progress.
     void connectionBroke(const std::shared_ptr<Job>& job);
-    void holdAccount(const std::shared_ptr<Job>& job, int milliseconds);
+    void holdAccount(const std::shared_ptr<Job>& job, int milliseconds, bool answered = false, bool named = false);
     void connected(const Job& job);
     // Nothing more fits: the queue behind this download is paused with it.
     void stopForSpace(const std::shared_ptr<Job>& job, qint64 needed, qint64 available);
@@ -247,6 +251,12 @@ private:
     bool pauseJob(const std::shared_ptr<Job>& job);
     bool cancelJob(const std::shared_ptr<Job>& job);
     bool removeJob(const std::shared_ptr<Job>& job, bool listOnly);
+    bool resumeJob(const std::shared_ptr<Job>& job);
+    void resumeJobs(const QList<std::shared_ptr<Job>>& jobs);
+    // Makes an ended download one that can be resumed.
+    bool mayRetry(const std::shared_ptr<Job>& job);
+    void retryJobs(const QList<std::shared_ptr<Job>>& jobs);
+    QList<std::shared_ptr<Job>> jobsIn(const QString& state) const;
     using DocumentFolders = QHash<QString, QList<std::shared_ptr<Job>>>;
     void checkAvailability(const std::shared_ptr<Job>& job, DocumentFolders *folders = nullptr);
     // Reading a folder of thousands of files takes a while. It is read once for
@@ -386,6 +396,9 @@ private:
         int misses = 0;
         // Nothing of this account starts until its next try is due.
         bool resting = false;
+        // The server answered, and set this pause itself.
+        bool answered = false;
+        bool named = false;
         int round = 0;
         // The last download that tried, so that one title's own trouble does
         // not keep the others from trying.

@@ -65,6 +65,9 @@ TestCase {
                                                                      waiting: ""
                                                                  }) : job)
         }
+        function retryAll() {
+            calls = calls.concat(["retryAll"])
+        }
         function remove(id, listOnly) {
             calls = calls.concat([(listOnly ? "forget:" : "remove:") + id])
         }
@@ -279,6 +282,14 @@ TestCase {
                                      waiting: "choice"
                                  }),
                         status: "Waiting for your choice",
+                        calls: []
+                    },
+                    {
+                        tag: "busy server",
+                        job: job("a", "queued", {
+                                     waiting: "server"
+                                 }),
+                        status: "Waiting for the server",
                         calls: []
                     },
                     {
@@ -594,6 +605,19 @@ TestCase {
         downloads.jobs = [job("a", "queued"), job("c", "complete")]
         verify(!cancelAll.visible, "one download has its own Cancel")
         verify(!removeFailed.visible)
+    }
+
+    function test_wholeListGoesOnAtOnce() {
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const retryAll = findChild(dialog, "retryAllDownloadsButton")
+        downloads.jobs = [job("a", "failed"), job("b", "cancelled"), job("c", "paused")]
+        verify(!retryAll.visible, "one failed download has its own Try again")
+        downloads.jobs = [job("a", "failed"), job("b", "failed"), job("c", "paused")]
+        verify(retryAll.visible)
+        retryAll.clicked()
+        compare(downloads.calls, ["retryAll"])
+        downloads.enabled = false
+        verify(!retryAll.visible)
     }
 
     function test_lostListSaysSo() {

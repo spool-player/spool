@@ -12,6 +12,7 @@
 #include "../platform/AndroidDownloadStorage.h"
 #include "../platform/PlatformCapabilities.h"
 #include "../platform/PlatformPaths.h"
+#include "../provider/ScriptRuntime.h"
 #include "../provider/SourceHub.h"
 #include "ArtworkScheduling.h"
 #include "DownloadName.h"
@@ -723,6 +724,13 @@ namespace {
             || code == QStringLiteral("media_head_unsupported") || code == QStringLiteral("quality_unavailable")
             || code == QStringLiteral("download_quality_unavailable");
     }
+    // The server answered without saying anything about the title: it is
+    // starting, overloaded, or something else answers in its place.
+    bool serverBusy(const QString& code)
+    {
+        static const QRegularExpression status(QStringLiteral("^http_(?:408|429|[35][0-9]{2})$"));
+        return status.match(code).hasMatch();
+    }
     QString choiceGoneNotice()
     {
         return DownloadManager::tr("The version you chose is no longer there. Choose another.");
@@ -1423,8 +1431,8 @@ QString DownloadManager::waitingFor(const Job& job) const
     if (accountFor(job) == Account::Starting && !m_sources->ownerOf(job.itemId).isEmpty())
         return m_sources->accountPhase(job.itemId) == AccountPhase::NeedsSignIn ? QStringLiteral("signIn")
                                                                                 : QStringLiteral("account");
-    if (m_holds.contains(accountKey(job.itemId)))
-        return QStringLiteral("network");
+    if (const auto hold = m_holds.constFind(accountKey(job.itemId)); hold != m_holds.cend())
+        return hold->answered ? QStringLiteral("server") : QStringLiteral("network");
     return job.wouldAsk ? QStringLiteral("choice") : QString();
 }
 bool DownloadManager::otherQuestions(const Job& job) const
@@ -1434,13 +1442,15 @@ bool DownloadManager::otherQuestions(const Job& job) const
         return other && !job.batch.isEmpty() && other->batch == job.batch;
     });
 }
-bool DownloadManager::mayAsk(const std::shared_ptr<Job>& job)
+bool DownloadManager::mayAsk(const std::shared_ptr<Job>& job, bool followed)
 {
     const QPointer<DownloadManager> guard(this);
     connected(*job); // The source is there to ask.
-    if (otherQuestions(*job)) {
+    const bool wait = otherQuestions(*job);
+    // The first answer of its batch may have come while its source was asked.
+    if (wait || (!followed && m_batchAnswers.contains(job->batch) && m_askedBatches.value(job->batch) != job->id)) {
         requeue(job);
-        job->wouldAsk = true;
+        job->wouldAsk = wait;
         startSoon();
         return false;
     }
@@ -1530,7 +1540,7 @@ void DownloadManager::meteredChanged()
 void DownloadManager::retryWaiting()
 {
     for (auto& hold : m_holds)
-        hold.resting = false;
+        hold.resting = hold.resting && hold.named;
     startQueued();
 }
 void DownloadManager::downloadNow(const QString& id)
@@ -1558,7 +1568,7 @@ void DownloadManager::requeue(const std::shared_ptr<Job>& job)
         std::find_if(m_queue.begin(), m_queue.end(), [&](const QString& id) { return m_order.indexOf(id) > place; }),
         job->id);
 }
-void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseconds)
+void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseconds, bool answered, bool named)
 {
     const QPointer<DownloadManager> guard(this);
     const QString account = accountKey(job->itemId);
@@ -1566,13 +1576,15 @@ void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseco
     if (!hold.resting) {
         ++hold.misses;
         hold.resting = true;
+        hold.answered = answered;
+        hold.named = named;
         hold.tried = job->id;
         hold.round = ++m_holdRound;
         QTimer::singleShot(milliseconds, this, [this, account, round = hold.round] {
             const auto held = m_holds.find(account);
             if (held == m_holds.end() || held->round != round)
                 return;
-            held->resting = false;
+            held->resting = held->named = false;
             startQueued();
         });
     }
@@ -1582,7 +1594,7 @@ void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseco
     if (guard)
         startQueued();
 }
-void DownloadManager::waitForConnection(const std::shared_ptr<Job>& job)
+void DownloadManager::waitForConnection(const std::shared_ptr<Job>& job, bool answered, qint64 pauseMs)
 {
     const auto held = m_holds.constFind(accountKey(job->itemId));
     // A title that cannot be had while the rest can is not waiting for a network.
@@ -1591,8 +1603,11 @@ void DownloadManager::waitForConnection(const std::shared_ptr<Job>& job)
         return;
     }
     constexpr std::array delays { 1000, 5000, 10000, 20000, 40000, 60000 };
-    const size_t misses = held == m_holds.cend() ? 0 : size_t(held->misses);
-    holdAccount(job, delays[std::min(misses, delays.size() - 1)]);
+    const int misses = std::max(job->drops - 1, held == m_holds.cend() ? 0 : held->misses);
+    const int delay = delays[std::min(size_t(std::max(0, misses)), delays.size() - 1)];
+    // Nobody is there at night to correct a server that asks for days.
+    const int named = int(std::min<qint64>(pauseMs, 60 * 60 * 1000));
+    holdAccount(job, std::max(delay, named), answered, named > 0);
 }
 void DownloadManager::connectionBroke(const std::shared_ptr<Job>& job)
 {
@@ -1736,6 +1751,11 @@ void DownloadManager::startQueued(const QString& checkedFolder)
                         guard->requeue(job);
                         if (guard)
                             guard->notifyChanged();
+                    } else if (const auto *failure = dynamic_cast<const ProviderFailure *>(&error); serverBusy(detail)
+                        || (failure && failure->webPage
+                            && (detail == QStringLiteral("provider_error")
+                                || detail.startsWith(QStringLiteral("invalid_"))))) {
+                        guard->waitForConnection(job, true, failure ? failure->retryAfterMs : 0);
                     } else if (family == UserErrorFormatter::Family::Unreachable
                         || family == UserErrorFormatter::Family::Timeout) {
                         guard->waitForConnection(job);
@@ -1926,8 +1946,8 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     request.answer = job->answer;
     if (request.answer.isEmpty())
         request.follow = m_batchAnswers.value(job->batch);
-    request.ask = [guard, job, generation] {
-        return guard && !job->stopped && job->generation == generation && guard->mayAsk(job);
+    request.ask = [guard, job, generation, followed = !(request.follow.isEmpty() && job->answer.isEmpty())] {
+        return guard && !job->stopped && job->generation == generation && guard->mayAsk(job, followed);
     };
     request.answered = [guard, job, generation](const QVariantMap& answer, bool lasting) {
         if (guard && !job->stopped && job->generation == generation)
@@ -2366,8 +2386,9 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
                 UserErrorFormatter::format(
                     QStringLiteral("TLS handshake failed"), UserErrorFormatter::Context::Download),
                 job->received > 0);
-        else if (status == 502 || status == 503 || status == 504
-            || (status == 0 && reply->error() != QNetworkReply::NoError))
+        else if (status == 408 || status == 429 || status == 502 || status == 503 || status == 504)
+            waitForConnection(job, true, Http::retryAfter(reply).value_or(0));
+        else if (status == 0 && reply->error() != QNetworkReply::NoError)
             waitForConnection(job);
         else if (status != 0 && status != 200 && status != 206)
             finish(job, tr("The server did not return a complete media file."), job->received > 0);
@@ -2940,17 +2961,15 @@ void DownloadManager::pause(const QString& id)
     if (pauseJob(m_jobs.value(id)))
         settle();
 }
-void DownloadManager::resume(const QString& id)
+bool DownloadManager::resumeJob(const std::shared_ptr<Job>& job)
 {
-    const auto job = m_jobs.value(id);
     if (!m_enabled || !job || !job->stopped || elsewhere(*job)
         || (job->state != QStringLiteral("paused") && job->state != QStringLiteral("failed")))
-        return;
+        return false;
     job->unavailable = false;
     if (job->readyToPublish && !needsProbe(job->destination) && driveConnected(job->destination)) {
         publish(job, true);
-        notifyChanged();
-        return;
+        return true;
     }
     job->stopped = false;
     job->state = QStringLiteral("queued");
@@ -2959,21 +2978,51 @@ void DownloadManager::resume(const QString& id)
     // The viewer may know that the server is back, and is here to answer.
     m_holds.remove(accountKey(job->itemId));
     m_askedBatches.remove(job->batch);
-    m_queue.push_back(id);
-    if (!persist()) {
-        finish(job, m_problem, true);
-        return;
-    }
-    if (job->pendingFolder) {
-        selectFolder(job->destination, Probe::Restore);
-        return;
-    }
-    if (job->restored && !job->looking)
-        findDocuments({ { job->destination, { job } } });
+    m_queue.push_back(job->id);
+    return true;
+}
+void DownloadManager::resumeJobs(const QList<std::shared_ptr<Job>>& jobs)
+{
     const QPointer<DownloadManager> guard(this);
+    QList<std::shared_ptr<Job>> resumed;
+    for (const auto& job : jobs) {
+        if (resumeJob(job))
+            resumed.append(job);
+        if (!guard)
+            return;
+    }
+    if (resumed.isEmpty())
+        return;
+    const bool saved = persist();
+    const QString problem = m_problem;
+    DocumentFolders folders;
+    QSet<QString> choices;
+    for (const auto& job : std::as_const(resumed)) {
+        if (job->state != QStringLiteral("queued"))
+            continue;
+        if (!saved)
+            finish(job, problem, true);
+        else if (job->pendingFolder)
+            choices.insert(job->destination);
+        else if (job->restored && !job->looking)
+            folders[job->destination].append(job);
+        if (!guard)
+            return;
+    }
+    if (!folders.isEmpty())
+        findDocuments(folders);
+    for (const auto& folder : std::as_const(choices)) {
+        selectFolder(folder, Probe::Restore);
+        if (!guard)
+            return;
+    }
     notifyChanged();
     if (guard)
         startQueued();
+}
+void DownloadManager::resume(const QString& id)
+{
+    resumeJobs({ m_jobs.value(id) });
 }
 bool DownloadManager::cancelJob(const std::shared_ptr<Job>& job)
 {
@@ -2998,12 +3047,24 @@ void DownloadManager::cancel(const QString& id)
     if (cancelJob(m_jobs.value(id)))
         settle();
 }
+void DownloadManager::retryJobs(const QList<std::shared_ptr<Job>>& jobs)
+{
+    QList<std::shared_ptr<Job>> failed;
+    for (const auto& job : jobs) {
+        if (mayRetry(job))
+            failed.append(job);
+    }
+    resumeJobs(failed);
+}
 void DownloadManager::retry(const QString& id)
 {
-    const auto job = m_jobs.value(id);
+    retryJobs({ m_jobs.value(id) });
+}
+bool DownloadManager::mayRetry(const std::shared_ptr<Job>& job)
+{
     if (!m_enabled || !job || !job->stopped || elsewhere(*job)
         || (job->state == QStringLiteral("complete") && !job->gone))
-        return;
+        return false;
     if (job->gone) {
         job->unavailable = job->gone = false;
         job->state = QStringLiteral("failed");
@@ -3012,7 +3073,24 @@ void DownloadManager::retry(const QString& id)
     }
     if (job->state == QStringLiteral("cancelled"))
         job->state = QStringLiteral("failed");
-    resume(id);
+    return true;
+}
+QList<std::shared_ptr<DownloadManager::Job>> DownloadManager::jobsIn(const QString& state) const
+{
+    QList<std::shared_ptr<Job>> found;
+    for (const auto& id : m_order) {
+        if (const auto job = m_jobs.value(id); job->state == state)
+            found.append(job);
+    }
+    return found;
+}
+void DownloadManager::retryAll()
+{
+    retryJobs(jobsIn(QStringLiteral("failed")));
+}
+void DownloadManager::resumeAll()
+{
+    resumeJobs(jobsIn(QStringLiteral("paused")));
 }
 bool DownloadManager::removeJob(const std::shared_ptr<Job>& job, bool listOnly)
 {

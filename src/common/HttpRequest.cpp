@@ -240,6 +240,18 @@ namespace {
 
 } // namespace
 
+std::optional<qint64> retryAfter(const QNetworkReply *reply)
+{
+    const QByteArray value = reply->rawHeader("Retry-After").trimmed();
+    bool number = false;
+    const qint64 seconds = value.toLongLong(&number);
+    if (number && seconds >= 0)
+        return std::min<qint64>(seconds, 7 * 24 * 3600) * 1000;
+    if (const auto date = QDateTime::fromString(QString::fromLatin1(value), Qt::RFC2822Date); date.isValid())
+        return std::max<qint64>(0, QDateTime::currentDateTimeUtc().msecsTo(date));
+    return std::nullopt;
+}
+
 std::optional<int> retryDelay(const QNetworkReply *reply, int attempt)
 {
     if (attempt >= 2)
@@ -264,20 +276,10 @@ std::optional<int> retryDelay(const QNetworkReply *reply, int attempt)
 
     // Respect a server's requested pause if it fits an interactive retry.
     // Longer pauses are left to the next user or periodic refresh.
-    const QByteArray retryAfter = reply->rawHeader("Retry-After").trimmed();
-    qint64 waitMs = 0;
-    if (!retryAfter.isEmpty()) {
-        bool number = false;
-        const qint64 seconds = retryAfter.toLongLong(&number);
-        if (number && seconds >= 0)
-            waitMs = seconds > 5 ? 5001 : seconds * 1000;
-        else if (const auto date = QDateTime::fromString(QString::fromLatin1(retryAfter), Qt::RFC2822Date);
-            date.isValid())
-            waitMs = QDateTime::currentDateTimeUtc().msecsTo(date);
-    }
+    const qint64 waitMs = retryAfter(reply).value_or(0);
     if (waitMs > 5000)
         return std::nullopt;
-    return std::max(250 << attempt, int(std::max<qint64>(0, waitMs)));
+    return std::max(250 << attempt, int(waitMs));
 }
 
 } // namespace Spool::Http

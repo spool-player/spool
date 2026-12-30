@@ -673,6 +673,12 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
                 m_networkCause = nullptr;
             return rejectWith(engine, call->reject, "network_error");
         }
+        const QByteArray start = buffer->left(256).trimmed().toLower();
+        m_lastReply = { Http::retryAfter(reply).value_or(0),
+            reply->header(QNetworkRequest::ContentTypeHeader)
+                    .toString()
+                    .startsWith(QLatin1String("text/html"), Qt::CaseInsensitive)
+                || start.startsWith("<!doctype html") || start.startsWith("<html") };
         // A cache on the way repeats the date of an older answer.
         QJSValue response = engine->newObject();
         response.setProperty(QStringLiteral("status"), status);
@@ -936,8 +942,9 @@ void ScriptOperation::reject(const QJSValue& error)
     if (m_settled)
         return;
     m_settled = true;
-    m_sink->reject(
-        stable.constData(), m_access->loginDraft && stable == "network_error" ? m_requests.networkCause() : nullptr);
+    m_sink->reject(stable.constData(),
+        m_access->loginDraft && stable == "network_error" ? m_requests.networkCause() : nullptr,
+        m_requests.lastReply());
     release();
 }
 

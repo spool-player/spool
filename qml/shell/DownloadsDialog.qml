@@ -63,6 +63,7 @@ OverlayDialog {
     readonly property bool rowMenus: sheet && listingAll
     readonly property var unfinishedJobs: root.jobs.filter(DownloadStatus.unfinished)
     readonly property int endedCount: root.jobs.filter(DownloadStatus.ended).length
+    readonly property int failedCount: root.jobs.filter(job => job.state === "failed" && !job.elsewhere).length
     readonly property var offered: listing ? DownloadStatus.offers(selectedJob, root.downloads.enabled) : []
     readonly property Item exitButton: sheet ? sheetCloseButton : closeButton
     readonly property string selectedState: String(selectedJob.state || "")
@@ -357,7 +358,7 @@ OverlayDialog {
         if (list.count > 0)
             controls.push(list)
         controls.push(signInButton, downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton,
-                      chooseVersionButton, playButton, removeButton, cancelAllButton, removeEndedButton,
+                      chooseVersionButton, playButton, removeButton, cancelAllButton, retryAllButton, removeEndedButton,
                       openFolderButton, exitButton)
         const available = controls.filter(control => control && control.visible && control.enabled)
         const index = available.indexOf(current)
@@ -864,6 +865,16 @@ OverlayDialog {
             visible: root.listingAll && root.unfinishedJobs.length > 1
             text: qsTr("Cancel all")
             onClicked: root.confirm("cancelAll", null)
+        }
+        ActionButton {
+            id: retryAllButton
+            objectName: "retryAllDownloadsButton"
+            visible: root.listingAll && root.downloads.enabled && root.failedCount > 1
+            text: qsTr("Try all again")
+            onClicked: {
+                root.downloads.retryAll()
+                Qt.callLater(root.focusInitial)
+            }
         }
         ActionButton {
             id: removeEndedButton

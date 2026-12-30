@@ -1171,6 +1171,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         download-manager tests/app/DownloadManagerTest.cpp
         download-answers tests/app/DownloadQueueTest.cpp
         download-seasons tests/app/DownloadQueueTest.cpp
+        download-busy-server tests/app/DownloadQueueTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp
         search-controller tests/app/SearchControllerTest.cpp
         group-clock tests/app/GroupClockTest.cpp

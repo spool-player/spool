@@ -47,6 +47,8 @@ function waiting(job) {
         return job.error || qsTr("Plug in the drive to continue.")
     if (job.waiting === "choice")
         return qsTr("Waiting for your choice")
+    if (job.waiting === "server")
+        return qsTr("Waiting for the server")
     if (job.waiting === "signIn")
         return qsTr("Waiting for sign-in")
     if (job.waiting === "account")

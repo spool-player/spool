@@ -107,7 +107,7 @@ struct Sink final : ScriptResultSink {
         ++completed;
     }
     QString networkCause;
-    void reject(const char *code, const char *cause) override
+    void reject(const char *code, const char *cause, const ReplyNote&) override
     {
         networkCause = QString::fromLatin1(cause);
         errors.append(QString::fromLatin1(code));
