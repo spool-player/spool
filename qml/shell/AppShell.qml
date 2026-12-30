@@ -747,8 +747,11 @@ KeyRouter {
             if (!account || Providers.accounts.some(source => source.id === account && source.needsSignIn))
                 return
         }
-        if (root.route === "libraryGrid" && (Libraries.catalogCount === 0 || !App.returnToBrowse(root.routeArgs)))
-            return
+        if (root.route === "libraryGrid") {
+            if (Libraries.catalogCount === 0 || !App.returnToBrowse(root.routeArgs))
+                return
+            showGridPlace()
+        }
         Router.finishRecovery()
     }
 
@@ -940,8 +943,11 @@ KeyRouter {
     }
 
     function returnToGrid() {
-        if (route !== "libraryGrid" || !App.returnToBrowse(routeArgs))
-            return
+        if (route === "libraryGrid" && App.returnToBrowse(routeArgs))
+            showGridPlace()
+    }
+
+    function showGridPlace() {
         const page = routeStack.activeItem
         if (page && page.returnToPlace)
             page.returnToPlace(Number(routeArgs.focusIndex || 0))

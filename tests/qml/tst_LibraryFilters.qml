@@ -282,6 +282,101 @@ TestCase {
                         + grid.currentItem.height <= grid.contentY + grid.height + 1, 5000, "the row is on screen")
     }
 
+    function test_anotherListStartsAtItsTop_data() {
+        const lists = [
+                  {
+                      tag: "a short one",
+                      rows: 20
+                  },
+                  {
+                      tag: "a long one",
+                      rows: 180
+                  },
+                  {
+                      tag: "one still known",
+                      rows: 180,
+                      known: true
+                  }
+              ]
+        const places = [
+                  {
+                      tag: "by keys",
+                      leave: () => {}
+                  },
+                  {
+                      tag: "by touch",
+                      leave: (page, grid) => {
+                          grid.currentIndex = 0
+                          verify(waitForPolish(grid.Window.window))
+                          page.beginPointerNavigation(null)
+                          grid.positionViewAtIndex(130, GridView.Center)
+                          verify(waitForPolish(grid.Window.window))
+                          page.rememberPlace()
+                      }
+                  },
+                  {
+                      tag: "waiting for a later row",
+                      leave: page => {
+                          ArtworkFixture.reloadPagedList(false)
+                          page.returnToPlace(130)
+                          answerPage()
+                      }
+                  }
+              ]
+        const result = []
+        for (const list of lists)
+            for (const place of places)
+                result.push({
+                                tag: list.tag + ", left " + place.tag,
+                                rows: list.rows,
+                                known: Boolean(list.known),
+                                leave: place.leave
+                            })
+        return result
+    }
+    function test_anotherListStartsAtItsTop(data) {
+        const page = openPagedList(180, 130)
+        const grid = findChild(page, "libraryResultsGrid")
+        data.leave(page, grid)
+        ArtworkFixture.openPagedList("01234567:other", data.rows, data.known)
+        if (!data.known)
+            answerPage()
+        verify(grid.count > 0)
+        tryCompare(grid, "currentIndex", 0)
+        wait(50)
+        compare(grid.currentIndex, 0)
+        tryVerify(() => grid.topLeftVisibleIndex() === 0)
+        page.rememberPlace()
+        compare(router.kept.focusIndex, 0)
+
+        ArtworkFixture.openPagedList("01234567:list", 180, false)
+        page.returnToPlace(130)
+        while (grid.count <= 130)
+            answerPage("the way back reads on to its row")
+        tryCompare(grid, "currentIndex", 130)
+    }
+
+    function test_aNewPageStartsAtItsRoutesRow() {
+        ArtworkFixture.install("App", app)
+        ArtworkFixture.install("Router", router)
+        ArtworkFixture.preparePagedList(nativeWindow, settings, 180)
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        const page = createTemporaryObject(component, testCase, {
+                                               width: testCase.width,
+                                               height: testCase.height,
+                                               shell: {
+                                                   route: "libraryGrid",
+                                                   routeArgs: {
+                                                       focusIndex: 130
+                                                   }
+                                               }
+                                           })
+        const grid = findChild(page, "libraryResultsGrid")
+        while (grid.count <= 130)
+            answerPage("the list is read on to the row")
+        tryCompare(grid, "currentIndex", 130)
+    }
+
     function test_returnStopsWhereTheListEnds() {
         const page = openPagedList(180, 130)
         const grid = findChild(page, "libraryResultsGrid")

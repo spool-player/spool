@@ -141,9 +141,13 @@ FocusScope {
     onVisibleChanged: if (!visible)
                           resetOpenMenus(false)
     onBrowseIdentityChanged: {
-        if (scrolledAway) {
-            scrolledAway = false
-            savedIndex = Math.max(0, grid.currentIndex)
+        // Another listing starts at its top; the way back names its row after
+        // this. Its rows may take the place of these without a gap. A page
+        // that is being made has its row from the route.
+        if (made) {
+            savedIndex = 0
+            awaitingRow = scrolledAway = false
+            Qt.callLater(grid.restoreIndex)
         }
         resetOpenMenus(true)
     }
@@ -161,6 +165,7 @@ FocusScope {
     // delegate that was never coming used to hold that transition open until
     // the route host gave up on it.
     readonly property bool contentReady: grid.count === 0 || gridReveal.firstDelegateReady
+    property bool made: false
     // Grid position to restore across model resets (sort/filter/library
     // changes); the page itself is resident, so this survives navigation.
     property int savedIndex: shell ? Number(shell.routeArgs.focusIndex || 0) : 0
@@ -178,6 +183,7 @@ FocusScope {
                                        "key": 0
                                    })
     Component.onCompleted: {
+        made = true
         syncStableGridHeight()
         if (activeFocus)
             InputKeys.focus(showingLoadError ? loadErrorPlaceholder.actionButton : grid)
