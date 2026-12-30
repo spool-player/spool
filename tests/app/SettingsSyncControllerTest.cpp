@@ -383,6 +383,49 @@ void competingEdits()
         "matching edits converge without asking");
 }
 
+void staleReadBeforeWrite()
+{
+    Server server;
+    const auto account = server.add("weak");
+    Replica first(server, "first");
+    first.start();
+    Replica second(server, "second");
+    second.start();
+    server.configure(account, { { "options", QVariantMap { { "blockNextRead", true } } } });
+    first.edit("theme/reducedMotion", true);
+    first.sync->retry();
+    waitUntil([&] { return server.stats(account).value("blockedResponses").toMap().contains("heldRead"); },
+        "one device holds an old snapshot");
+    second.edit("theme/accent", "2");
+    second.cycle();
+    server.configure(account, {});
+    waitUntil([&] { return !first.sync->busy(); }, "stale reader finishes");
+    const auto stats = server.stats(account);
+    require(remoteValue(stats, "theme/reducedMotion").toBool(), "the stale reader sent its edit");
+    require(
+        remoteValue(stats, "theme/accent") == "2", "a stale reader preserves the edit of a device that already left");
+    const auto agreed = records(stats);
+    auto lost = agreed;
+    lost.remove("theme/reducedMotion");
+    server.configure(account, { { "document", document(lost) } });
+    first.cycle();
+    require(records(server.stats(account)) == agreed, "the next refresh repairs a lost write without a new edit");
+
+    server.configure(account, { { "options", QVariantMap { { "blockNextPreferenceRead", true } } } });
+    first.edit("audio/language", "fra");
+    first.sync->retry();
+    waitUntil([&] { return server.stats(account).value("blockedResponses").toMap().contains("heldRead"); },
+        "one device holds old preferences");
+    second.edit("audio/language", "deu");
+    second.cycle();
+    server.configure(account, {});
+    first.cycle();
+    require(first.sync->settingConflicts().contains("audio/language")
+            && QLocale::codeToLanguage(server.stats(account).value("native").toMap().value("audioLanguage").toString())
+                == QLocale::German,
+        "a preference change during a stale read is not overwritten");
+}
+
 void weakConvergenceAndCas()
 {
     Server server;
@@ -2044,6 +2087,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     provisionalAndReadbackRaces();
     inactiveViewerEdits();
     competingEdits();
+    staleReadBeforeWrite();
     weakConvergenceAndCas();
     unsentEditSurvivesSyncPause();
     pausedEditSurvivesAnotherWindow();

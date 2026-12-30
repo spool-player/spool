@@ -1516,6 +1516,21 @@ QCoro::Task<void> SettingsSyncController::nativeCycle(Token token)
     }
     if (writeValues.isEmpty())
         co_return;
+    // The provider writes a patch, with no conditional revision. Reconsider a
+    // changed snapshot on the next pass before sending any of these values.
+    const auto latest = co_await m_registry->callSource(m_accountId, QStringLiteral("preferencesRead"), {}, Scope);
+    if (!guard || !current(token))
+        co_return;
+    if (latest != response || m_pendingLocalCommits || m_controlWrites) {
+        m_requested = true;
+        co_return;
+    }
+    for (auto it = captured.cbegin(); it != captured.cend(); ++it) {
+        if (keyGeneration(it.key()) != it.value() || m_editing.contains(it.key())) {
+            m_requested = true;
+            co_return;
+        }
+    }
     for (const auto& key : captured.keys()) {
         auto row = m_keys.value(key).toMap();
         row.insert(QStringLiteral("sentNative"),
@@ -2056,6 +2071,20 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
         if (m_pendingLocalCommits || m_controlWrites) {
             m_requested = true;
             co_return;
+        }
+        // Saving the local replica may take long enough for another device
+        // to finish syncing. Merge again without yielding before replacement.
+        if (Doc::encode(documentToWrite(observed), retainDocumentKey, maximum)
+            != Doc::encode(observed, retainDocumentKey, maximum)) {
+            response = co_await m_storage->read(m_accountId, DocumentId);
+            if (!guard || !current(token))
+                co_return;
+            if (m_pendingLocalCommits || m_controlWrites) {
+                m_requested = true;
+                co_return;
+            }
+            observed = decode(response);
+            observeDocument(observed);
         }
         const auto desired = documentToWrite(observed);
         const auto encoded = Doc::encode(desired, retainDocumentKey, maximum);
