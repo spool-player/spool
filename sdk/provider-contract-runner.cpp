@@ -53,6 +53,10 @@ int main(int argc, char **argv)
     // As in Spool: Qt's collector leaves dead entries in these and the next lookup crashes.
     for (const char *name : { "WeakSet", "WeakMap", "WeakRef", "FinalizationRegistry" })
         engine.globalObject().deleteProperty(QLatin1String(name));
+    // Also as in Spool: it frees what a suspended generator holds, so none can be resumed.
+    QJSValue generator = engine.evaluate(QStringLiteral("Object.getPrototypeOf(function*() {}).prototype"));
+    for (const char *name : { "next", "return", "throw" })
+        generator.deleteProperty(QLatin1String(name));
     ContractResult result;
     QJSEngine::setObjectOwnership(&result, QJSEngine::CppOwnership);
     QTimer::singleShot(0, &app, [&] {

@@ -22,6 +22,7 @@ ProviderQmlCache::ProviderQmlCache(QQmlEngine *engine)
     Q_ASSERT(engine->thread() == QThread::currentThread());
     // The app creates this before any provider page can load in the engine.
     removeWeakCollections(engine);
+    disableGenerators(engine);
     m_timer.setSingleShot(true);
     connect(&m_timer, &QTimer::timeout, this, [this] {
         if (m_stopped || m_advancePosted)
