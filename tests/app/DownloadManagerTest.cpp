@@ -1850,8 +1850,8 @@ export function createSource(config, sourceHost) {
 
         const QString noSpaceItem = hub.scoped(account, "resume-no-space");
         downloads->start(noSpaceItem, hub.downloadOptions(noSpaceItem).front().toMap());
-        waitUntil([&] { return downloads->statusFor(noSpaceItem).value("state") == "failed"; },
-            "known oversized download fails its storage preflight");
+        waitUntil([&] { return downloads->statusFor(noSpaceItem).value("state") == "paused"; },
+            "known oversized download waits after its storage preflight");
         require(downloads->statusFor(noSpaceItem)
                     .value("error")
                     .toString()
@@ -2144,11 +2144,12 @@ export function createSource(config, sourceHost) {
                 && field(behind[1], "state") == "queued",
             "all three downloads wait before the space check");
         downloads.setMetered(false);
-        waitUntil([&] { return field(oversized, "state") == "failed"; }, "a download that cannot fit fails");
-        require(field(running, "state") == "downloading" && field(behind[0], "state") == "paused"
-                && field(behind[1], "state") == "paused",
-            "a full disk pauses what waits and leaves what runs");
-        require(toasts == QStringList { "Not enough space. 2 downloads paused." }, "a full disk is said once");
+        waitUntil([&] { return field(oversized, "state") == "paused"; }, "a download that cannot fit is paused");
+        waitUntil([&] { return field(behind[0], "state") == "downloading"; }, "what fits behind it goes on");
+        require(field(running, "state") == "downloading" && field(behind[1], "state") == "queued",
+            "and the rest keeps its turn");
+        require(
+            toasts == QStringList { "Not enough space for Offline resume-no-space. It is paused." }, "it is said once");
         downloads.cancelAll();
         downloads.clearFinished();
     }

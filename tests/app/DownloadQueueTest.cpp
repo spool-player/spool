@@ -5,6 +5,7 @@
 #include "TestWait.h"
 #include "app/DownloadManager.h"
 #include "cache/DatabaseManager.h"
+#include "common/StorageSpace.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
 #include "provider/SourceHub.h"
@@ -19,6 +20,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -95,10 +97,10 @@ struct Source {
             [this](QObject *context) { questions.push_back(qobject_cast<ProviderUiContext *>(context)); });
     }
 
-    std::unique_ptr<DownloadManager> manager(const QString& name)
+    std::unique_ptr<DownloadManager> manager(const QString& name, DownloadManager::VolumeLookup volume = nullptr)
     {
         auto downloads = std::make_unique<DownloadManager>(
-            hub.get(), root.filePath(name), nullptr, nullptr, DownloadManager::localStorage());
+            hub.get(), root.filePath(name), nullptr, nullptr, DownloadManager::localStorage(), nullptr, volume);
         downloads->setDestination(QUrl::fromLocalFile(root.filePath(name + "-files")));
         QObject::connect(downloads.get(), &DownloadManager::toastRequested, &server,
             [this](const QString& message, bool) { toasts.append(message); });
@@ -684,9 +686,125 @@ int lengthTest(int argc, char **argv)
     at.waitForState(*downloads, "part", "complete");
     return 0;
 }
+
+// What the drives of this test have free beyond Spool's own reserve.
+std::atomic<qint64> roomLeft = 0;
+DownloadVolume smallDrive(const QString& path)
+{
+    DownloadVolume volume { true, "ext4" };
+    const bool roomy = path.contains("roomy");
+    volume.mountPoint = roomy ? "/roomy" : "/small";
+    volume.available = StorageSpace::LowThresholdBytes + (roomy ? 1'000'000'000 : roomLeft.load());
+    return volume;
+}
+
+int spaceTest(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    Source at;
+    const qint64 size = at.film.size();
+    const auto sized = [&](const QString& name, int films) {
+        at.files[name] = { at.film + QByteArray((films - 1) * size, 'x') };
+        at.answers[name] = [&at, name, bytes = films * size](const QJsonObject&) {
+            auto plan = at.plan(name);
+            plan.insert("size", QString::number(bytes));
+            return plan;
+        };
+    };
+    const auto errorOf = [&](const DownloadManager& downloads, const QString& name) {
+        return at.field(downloads, name, "error").toString();
+    };
+    // Only what does not fit waits, and it is said once.
+    {
+        roomLeft = 3 * size;
+        auto downloads = at.manager("fits", smallDrive);
+        for (const auto name : { "big", "bigger" }) {
+            sized(name, 10);
+            at.start(*downloads, name);
+        }
+        for (const auto name : { "small", "smaller" }) {
+            sized(name, 1);
+            at.start(*downloads, name);
+        }
+        at.toasts.clear();
+        for (const auto name : { "small", "smaller" })
+            at.waitForState(*downloads, name, "complete");
+        for (const auto name : { "big", "bigger" }) {
+            at.waitForState(*downloads, name, "paused");
+            require(errorOf(*downloads, name).startsWith("Not enough space: needs "), "the row says why");
+        }
+        require(at.toasts.filter("Not enough space") == QStringList { "Not enough space for Title big. It is paused." },
+            "a full drive is said once");
+        // Another folder on another drive is not full.
+        downloads->setDestination(QUrl::fromLocalFile(at.root.filePath("roomy")));
+        waitUntil([&] { return !downloads->checkingDestination(); }, "the other drive is chosen");
+        sized("elsewhere", 10);
+        at.start(*downloads, "elsewhere");
+        at.waitForState(*downloads, "elsewhere", "complete");
+        // Room for one of them: it goes on by itself when something is deleted.
+        roomLeft = 11 * size;
+        at.files["big"].holdAt = 64;
+        downloads->remove(at.row(*downloads, "small"));
+        waitUntil([&] { return at.fetched["big"] == 1; }, "a download goes on once there is room");
+        SpoolTests::turn(200);
+        require(at.field(*downloads, "bigger", "state") == "paused", "the room is given out once");
+        at.release("big");
+        at.waitForState(*downloads, "big", "complete");
+        at.waitForState(*downloads, "bigger", "complete");
+    }
+    // Two films that fit only one at a time.
+    {
+        roomLeft = size + size / 2;
+        for (const auto name : { "first", "second" })
+            sized(name, 1);
+        at.files["first"].holdAt = 64;
+        auto downloads = at.manager("shared", smallDrive);
+        at.start(*downloads, "first");
+        waitUntil([&] { return at.fetched["first"] == 1; }, "the first one runs");
+        at.start(*downloads, "second");
+        at.waitForState(*downloads, "second", "paused");
+        require(errorOf(*downloads, "second").endsWith(" left beside the other downloads."),
+            qPrintable(errorOf(*downloads, "second")));
+        require(at.fetched["second"] == 0, "nothing is loaded that will not fit");
+        at.release("first");
+        at.waitForState(*downloads, "first", "complete");
+        at.waitForState(*downloads, "second", "complete");
+    }
+    // Room that was made while Spool was closed.
+    {
+        roomLeft = 0;
+        sized("closed", 1);
+        auto downloads = at.manager("closed-ledger", smallDrive);
+        at.start(*downloads, "closed");
+        at.waitForState(*downloads, "closed", "paused");
+        downloads.reset();
+        roomLeft = 2 * size;
+        downloads = at.manager("closed-ledger", smallDrive);
+        at.waitForState(*downloads, "closed", "complete");
+    }
+    // Nobody knows what a conversion needs. The queue waits for one press.
+    {
+        roomLeft = -1;
+        const QStringList names { "converted-1", "converted-2", "converted-3", "converted-4" };
+        auto downloads = at.manager("converted", smallDrive);
+        at.toasts.clear();
+        for (const auto& name : names)
+            at.start(*downloads, name, true);
+        for (const auto& name : names)
+            at.waitForState(*downloads, name, "paused");
+        require(at.toasts.filter("Not enough space").size() == 1 && at.fetched["converted-3"] == 0,
+            "a full drive is not tried again for every conversion");
+        roomLeft = 100 * size;
+        downloads->resumeAll();
+        for (const auto& name : names)
+            at.waitForState(*downloads, name, "complete");
+    }
+    return 0;
+}
 } // namespace
 
 [[maybe_unused]] const bool answersRegistered = SpoolTests::registerTest("download-answers", answersTest);
 [[maybe_unused]] const bool busyServerRegistered = SpoolTests::registerTest("download-busy-server", busyServerTest);
 [[maybe_unused]] const bool lengthRegistered = SpoolTests::registerTest("download-length", lengthTest);
+[[maybe_unused]] const bool spaceRegistered = SpoolTests::registerTest("download-space", spaceTest);
 [[maybe_unused]] const bool seasonsRegistered = SpoolTests::registerTest("download-seasons", seasonsTest);

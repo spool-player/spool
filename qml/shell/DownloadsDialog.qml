@@ -62,6 +62,7 @@ OverlayDialog {
     // A phone has no room for one title's buttons under the list of all.
     readonly property bool rowMenus: sheet && listingAll
     readonly property var unfinishedJobs: root.jobs.filter(DownloadStatus.unfinished)
+    readonly property int pausedCount: unfinishedJobs.filter(job => job.state === "paused").length
     readonly property int endedCount: root.jobs.filter(DownloadStatus.ended).length
     readonly property int failedCount: root.jobs.filter(job => job.state === "failed" && !job.elsewhere).length
     readonly property var offered: listing ? DownloadStatus.offers(selectedJob, root.downloads.enabled) : []
@@ -358,8 +359,8 @@ OverlayDialog {
         if (list.count > 0)
             controls.push(list)
         controls.push(signInButton, downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton,
-                      chooseVersionButton, playButton, removeButton, cancelAllButton, retryAllButton, removeEndedButton,
-                      openFolderButton, exitButton)
+                      chooseVersionButton, playButton, removeButton, resumeAllButton, cancelAllButton, retryAllButton,
+                      removeEndedButton, openFolderButton, exitButton)
         const available = controls.filter(control => control && control.visible && control.enabled)
         const index = available.indexOf(current)
         if (index >= 0)
@@ -858,6 +859,16 @@ OverlayDialog {
             objectName: "removeDownloadButton"
             action: root.offered.includes("remove") ? "remove" : "delete"
             onClicked: Qt.callLater(root.focusAfterRemoval)
+        }
+        ActionButton {
+            id: resumeAllButton
+            objectName: "resumeAllDownloadsButton"
+            visible: root.listingAll && root.downloads.enabled && root.pausedCount > 1
+            text: qsTr("Resume all")
+            onClicked: {
+                root.downloads.resumeAll()
+                Qt.callLater(root.focusInitial)
+            }
         }
         ActionButton {
             id: cancelAllButton

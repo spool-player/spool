@@ -98,6 +98,8 @@ struct DownloadManager::Job {
     bool answerGone = false;
     // Its part is not of the file that was chosen last.
     bool replaced = false;
+    // The mount its part is on.
+    QString drive;
     // How long the chosen file is by its source, or -1 if that is not known.
     qint64 wantedMs = -1;
     // How far the last try got that ended too early, for a file without a size.
@@ -587,6 +589,9 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     m_saveTimer = new QTimer(this);
     m_saveTimer->setSingleShot(true);
     connect(m_saveTimer, &QTimer::timeout, this, &DownloadManager::flush);
+    m_roomTimer = new QTimer(this);
+    m_roomTimer->setSingleShot(true);
+    connect(m_roomTimer, &QTimer::timeout, this, &DownloadManager::lookForRoom);
     m_tryAgain = new QTimer(this);
     m_tryAgain->setSingleShot(true);
     connect(m_tryAgain, &QTimer::timeout, this, [this] {
@@ -751,6 +756,14 @@ namespace {
         if (shortest <= 0 && versions.size() == 1)
             shortest = item.runtimeTicks;
         return milliseconds(shortest);
+    }
+    QString driveOf(const QString& folder, const DownloadVolume& volume)
+    {
+        return volume.mountPoint.isEmpty() ? QStorageInfo(folder).rootPath() : volume.mountPoint;
+    }
+    qint64 freeOn(const QString& folder, const DownloadVolume& volume)
+    {
+        return volume.available >= 0 ? volume.available : StorageSpace::availableBytes(folder);
     }
     // The server answered without saying anything about the title: it is
     // starting, overloaded, or something else answers in its place.
@@ -2673,9 +2686,7 @@ bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
     const auto folder = QFileInfo(job->temporary).absolutePath();
     const QStorageInfo drive(folder);
     job->volume = m_volume ? m_volume(folder) : DownloadVolume { true, drive.fileSystemType() };
-    if (job->total <= 0)
-        return true;
-    if (job->volume.tooLarge(job->total)) {
+    if (job->total > 0 && job->volume.tooLarge(job->total)) {
         finish(job, tr("FAT32 can only store files smaller than 4 GB. Choose another drive."),
             !job->file.isOpen() || job->received > 0);
         return false;
@@ -2683,31 +2694,131 @@ bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
     // Leave the low-storage reserve free: on webOS and Android the download
     // folder shares a volume with accounts and settings.
     const qint64 needed = std::max<qint64>(0, job->total - job->received);
-    const qint64 available = drive.isReady() && drive.isValid() ? drive.bytesAvailable() : -1;
-    if (available >= 0 && available < needed + StorageSpace::LowThresholdBytes) {
-        stopForSpace(job, needed, available);
-        return false;
-    }
-    return true;
+    const qint64 available = freeOn(folder, job->volume);
+    if (available < 0)
+        return true;
+    // What runs beside it on this drive is still going to take its part.
+    job->drive = driveOf(folder, job->volume);
+    const qint64 promised = promisedOn(job->drive, *job);
+    const qint64 left = std::max<qint64>(0, available - StorageSpace::LowThresholdBytes - promised);
+    // Without a size only a drive that is full already is known not to do.
+    if (job->total > 0 ? left >= needed : available - promised >= StorageSpace::LowThresholdBytes)
+        return true;
+    stopForSpace(job,
+        job->total <= 0    ? tr("Not enough space in the download folder.")
+            : promised > 0 ? tr("Not enough space: needs %1, %2 left beside the other downloads.")
+                                 .arg(byteSizeLabel(needed), byteSizeLabel(left))
+                           : tr("Not enough space: needs %1, %2 free.").arg(byteSizeLabel(needed), byteSizeLabel(left)),
+        job->total > 0);
+    return false;
 }
-void DownloadManager::stopForSpace(const std::shared_ptr<Job>& job, qint64 needed, qint64 available)
+qint64 DownloadManager::promisedOn(const QString& drive, const Job& except) const
+{
+    qint64 bytes = 0;
+    for (const auto& id : m_running) {
+        const auto job = m_jobs.value(id);
+        if (job && id != except.id && job->drive == drive && job->total > 0)
+            bytes += std::max<qint64>(0, job->total - job->received);
+    }
+    return bytes;
+}
+void DownloadManager::stopForSpace(const std::shared_ptr<Job>& job, const QString& reason, bool sized)
 {
     const QPointer<DownloadManager> guard(this);
-    int paused = 0;
-    for (const QString& id : QStringList(m_queue)) {
-        paused += pauseJob(m_jobs.value(id));
+    const auto pauseForSpace = [&](const std::shared_ptr<Job>& waiting) {
+        if (!pauseJob(waiting))
+            return;
+        waiting->error = reason;
+        if (sized)
+            m_noSpace.insert(waiting->id);
+        // It starts at the beginning anyway, and another download can use the room.
+        if (startsOver(*waiting))
+            discardPartial(waiting);
+    };
+    m_holds.remove(accountKey(job->itemId));
+    pauseForSpace(job);
+    // Nobody knows how large a conversion gets or how much room an Android
+    // folder has. Such downloads would fail there one after the other.
+    if (!sized) {
+        const auto folderOf = [](const Job& other) { return other.tree.isEmpty() ? other.destination : other.tree; };
+        const QString folder = folderOf(*job);
+        const bool document = AndroidDownloadStorage::isTree(QUrl(folder));
+        for (const QString& id : QStringList(m_queue)) {
+            if (!guard)
+                return;
+            const auto other = m_jobs.value(id);
+            if (other && folderOf(*other) == folder
+                && (document
+                    || (other->total <= 0
+                        && other->option.value(QStringLiteral("mode")) == QStringLiteral("transcoded"))))
+                pauseForSpace(other);
+        }
+    }
+    if (!guard)
+        return;
+    // A long queue would say the same for every title.
+    if (!m_fullFolders.contains(job->destination)) {
+        m_fullFolders.insert(job->destination);
+        emit toastRequested(tr("Not enough space for %1. It is paused.").arg(labelOf(job->title, job->metadata)), true);
+    }
+    if (guard)
+        settle();
+}
+void DownloadManager::lookForRoom()
+{
+    m_roomTimer->stop();
+    QHash<QString, QString> folders;
+    for (const auto& id : std::as_const(m_noSpace)) {
+        const auto job = m_jobs.value(id);
+        if (job && !elsewhere(*job))
+            folders.insert(job->destination,
+                job->temporary.isEmpty() ? job->destination : QFileInfo(job->temporary).absolutePath());
+    }
+    if (folders.isEmpty() || m_lookingForRoom)
+        return;
+    m_lookingForRoom = true;
+    struct Room {
+        QString drive;
+        qint64 available = -1;
+    };
+    auto looking = Async::driveTask([folders, lookup = m_volume] {
+        QHash<QString, Room> rooms;
+        for (auto it = folders.cbegin(); it != folders.cend(); ++it) {
+            const auto volume = lookup ? lookup(it.value()) : DownloadVolume {};
+            if (volume.connected && QFileInfo(it.value()).isDir())
+                rooms.insert(it.key(), { driveOf(it.value(), volume), freeOn(it.value(), volume) });
+        }
+        return rooms;
+    });
+    const QPointer<DownloadManager> guard(this);
+    Async::deferred(std::move(looking)).then([guard](const QHash<QString, Room>& rooms) {
         if (!guard)
             return;
-    }
-    if (available < 0 || needed == 0) {
-        finish(job, tr("Not enough space in the download folder."), true, paused);
-        return;
-    }
-    finish(job,
-        tr("Not enough space: needs %1, %2 free.")
-            .arg(
-                byteSizeLabel(needed), byteSizeLabel(std::max<qint64>(0, available - StorageSpace::LowThresholdBytes))),
-        true, paused);
+        guard->m_lookingForRoom = false;
+        QHash<QString, qint64> claimed;
+        QList<std::shared_ptr<Job>> fitting;
+        bool waiting = false;
+        for (const auto& id : std::as_const(guard->m_order)) {
+            const auto job = guard->m_jobs.value(id);
+            if (!guard->m_noSpace.contains(id))
+                continue;
+            const Room room = rooms.value(job->destination);
+            const qint64 needed = std::max<qint64>(0, job->total - job->received);
+            qint64& taken = claimed[room.drive];
+            if (room.available - StorageSpace::LowThresholdBytes - guard->promisedOn(room.drive, *job) - taken
+                >= needed) {
+                taken += needed;
+                fitting.append(job);
+            } else {
+                waiting = true;
+            }
+        }
+        // Room can also be made outside Spool.
+        if (waiting)
+            guard->m_roomTimer->start(roomIntervalMs);
+        if (!fitting.isEmpty())
+            guard->resumeJobs(fitting);
+    });
 }
 void DownloadManager::writeFailed(const std::shared_ptr<Job>& job)
 {
@@ -2718,7 +2829,7 @@ void DownloadManager::writeFailed(const std::shared_ptr<Job>& job)
     // provider does not publish a free space estimate.
     if (job->file.error() == QFileDevice::ResourceError
         || (available >= 0 && available < StorageSpace::LowThresholdBytes))
-        stopForSpace(job, std::max<qint64>(0, job->total - job->received), available);
+        stopForSpace(job, tr("Not enough space in the download folder."));
     else
         finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
 }
@@ -2761,8 +2872,7 @@ bool DownloadManager::discardPartial(const std::shared_ptr<Job>& job)
     job->lastModified.clear();
     return true;
 }
-void DownloadManager::finish(
-    const std::shared_ptr<Job>& job, const QString& error, bool keepPartial, int pausedForSpace)
+void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& error, bool keepPartial)
 {
     if (job->stopped)
         return;
@@ -2794,7 +2904,7 @@ void DownloadManager::finish(
         job->etag.clear();
         job->lastModified.clear();
     }
-    reportFinished(job, pausedForSpace);
+    reportFinished(job);
 }
 
 bool DownloadManager::gather(const Job& job, bool untilPublished)
@@ -2944,11 +3054,11 @@ void DownloadManager::moveIntoPlace(const std::shared_ptr<Job>& job, int attempt
         } else {
             job->error = tr("Could not publish the downloaded file.");
         }
-        reportFinished(job, 0);
+        reportFinished(job);
     });
 }
 
-void DownloadManager::reportFinished(const std::shared_ptr<Job>& job, int pausedForSpace)
+void DownloadManager::reportFinished(const std::shared_ptr<Job>& job)
 {
     const QPointer<DownloadManager> guard(this);
     job->state = job->error.isEmpty() ? QStringLiteral("complete") : QStringLiteral("failed");
@@ -2989,17 +3099,20 @@ void DownloadManager::reportFinished(const std::shared_ptr<Job>& job, int paused
             emit toastRequested(listed ? tr("%1 downloaded. Available in Downloads offline.").arg(label)
                                        : tr("%1 downloaded, but the download list could not be saved.").arg(label),
                 !listed);
-    } else if (pausedForSpace > 0) {
-        emit toastRequested(pausedForSpace == 1 ? tr("Not enough space. 1 download paused.")
-                                                : tr("Not enough space. %1 downloads paused.").arg(pausedForSpace),
-            true);
     } else if (state == QStringLiteral("failed") && job->batch.isEmpty()) {
         emit toastRequested(tr("Download failed: %1").arg(label), true);
     }
-    if (guard && !job->batch.isEmpty() && pausedForSpace == 0)
+    if (guard && !job->batch.isEmpty())
         announceBatch(*job);
+    // What it did not need after all may do for another one.
+    if (guard)
+        lookForRoom();
     if (guard)
         startQueued();
+}
+bool DownloadManager::startsOver(const Job& job)
+{
+    return job.received > 0 && !job.readyToPublish && job.etag.isEmpty() && job.lastModified.isEmpty();
 }
 bool DownloadManager::pauseJob(const std::shared_ptr<Job>& job)
 {
@@ -3013,6 +3126,7 @@ bool DownloadManager::pauseJob(const std::shared_ptr<Job>& job)
     job->anyNetwork = false;
     job->state = QStringLiteral("paused");
     job->error.clear();
+    m_noSpace.remove(job->id);
     release(m_sources, std::move(job->plan)).then([] { });
     return guard;
 }
@@ -3020,6 +3134,7 @@ void DownloadManager::settle()
 {
     const QPointer<DownloadManager> guard(this);
     persist();
+    lookForRoom();
     notifyChanged();
     if (guard)
         startQueued();
@@ -3035,6 +3150,8 @@ bool DownloadManager::resumeJob(const std::shared_ptr<Job>& job)
         || (job->state != QStringLiteral("paused") && job->state != QStringLiteral("failed")))
         return false;
     job->unavailable = false;
+    m_noSpace.remove(job->id);
+    m_fullFolders.remove(job->destination);
     if (job->readyToPublish && !needsProbe(job->destination) && driveConnected(job->destination)) {
         publish(job, true);
         return true;
@@ -3101,6 +3218,7 @@ bool DownloadManager::cancelJob(const std::shared_ptr<Job>& job)
     stop(job);
     if (!guard)
         return false;
+    m_noSpace.remove(job->id);
     const bool removed = discardPartial(job);
     job->anyNetwork = false;
     job->state = removed ? QStringLiteral("cancelled") : QStringLiteral("failed");
@@ -3189,6 +3307,8 @@ bool DownloadManager::removeJob(const std::shared_ptr<Job>& job, bool listOnly)
         }
     }
     m_jobs.remove(job->id);
+    m_noSpace.remove(job->id);
+    m_fullFolders.remove(job->destination);
     if (!std::ranges::any_of(m_jobs, [&](const auto& row) { return row->pictureId() == job->pictureId(); }))
         removePictures(m_dataRoot, job->pictureId());
     m_order.removeAll(job->id);
@@ -3199,6 +3319,7 @@ void DownloadManager::remove(const QString& id, bool listOnly)
     if (!removeJob(m_jobs.value(id), listOnly))
         return;
     persist();
+    lookForRoom();
     const QPointer<DownloadManager> guard(this);
     notifyChanged();
     if (guard)
@@ -3507,6 +3628,8 @@ QJsonObject DownloadManager::list() const
             { QStringLiteral("state"), job->state }, { QStringLiteral("error"), job->error },
             { QStringLiteral("received"), QString::number(job->received) },
             { QStringLiteral("total"), QString::number(job->total) } });
+        if (m_noSpace.contains(id))
+            row.insert(QStringLiteral("noSpace"), true);
         if (job->shortMs >= 0)
             row.insert(QStringLiteral("shortMs"), job->shortMs);
         if (!job->answer.isEmpty())
@@ -3596,7 +3719,10 @@ bool DownloadManager::ownsTransfers()
         emit libraryChanged();
     // What was left unfinished goes on as soon as its account runs.
     if (guard)
-        QTimer::singleShot(0, this, [this] { startQueued(); });
+        QTimer::singleShot(0, this, [this] {
+            lookForRoom();
+            startQueued();
+        });
     return guard;
 }
 void DownloadManager::stopAll()
@@ -3638,6 +3764,7 @@ void DownloadManager::restore()
 {
     m_jobs.clear();
     m_order.clear();
+    m_noSpace.clear();
     QJsonObject root;
     {
         const auto list = openList();
@@ -3728,6 +3855,8 @@ void DownloadManager::restore()
         job->readyToPublish = !job->temporary.isEmpty() && row.value(QStringLiteral("readyToPublish")).toBool();
         m_jobs.insert(job->id, job);
         m_order.push_back(job->id);
+        if (row.value(QStringLiteral("noSpace")).toBool() && job->state == QStringLiteral("paused") && job->total > 0)
+            m_noSpace.insert(job->id);
     }
     // Inspect the whole folder's inventory before deciding any file is gone.
     QSet<QString> probes, choices;

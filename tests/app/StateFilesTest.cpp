@@ -418,6 +418,21 @@ void downloadSamples(SourceHub& hub, const QString& directory)
             "the version that was chosen survives a restart and a save");
     }
 
+    write(list, sample("downloads-2-space.json"));
+    {
+        const auto full = [](const QString&) {
+            DownloadVolume volume;
+            volume.available = 0;
+            return volume;
+        };
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage(), nullptr, full);
+        downloads.resetDestination();
+        const auto row = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
+        require(row.value("noSpace").toBool() && row.value("shortMs").toInt() == 1'560'000
+                && row.value("state") == "paused",
+            "a download still waits for room, and knows how far its last try got");
+    }
+
     write(list, sample("downloads-2-library.json"));
     {
         const QDir folder(QDir(qEnvironmentVariable("SPOOL_DATA_HOME")).filePath(u"downloads"_s));

@@ -237,8 +237,15 @@ private:
     void connectionBroke(const std::shared_ptr<Job>& job);
     void holdAccount(const std::shared_ptr<Job>& job, int milliseconds, bool answered = false, bool named = false);
     void connected(const Job& job);
-    // Nothing more fits: the queue behind this download is paused with it.
-    void stopForSpace(const std::shared_ptr<Job>& job, qint64 needed, qint64 available);
+    // Pauses a download that does not fit. Smaller ones may go on.
+    // `sized`: it says how much it needs, so it can go on by itself when that is free.
+    void stopForSpace(const std::shared_ptr<Job>& job, const QString& reason, bool sized = false);
+    // What the other running downloads still need on a drive.
+    qint64 promisedOn(const QString& drive, const Job& except) const;
+    // Goes on with paused downloads that fit by now.
+    void lookForRoom();
+    // Whether what has arrived is of no use for going on.
+    static bool startsOver(const Job& job);
     void writeFailed(const std::shared_ptr<Job>& job);
     std::shared_ptr<Job> nextQueued() const;
     bool waitsForWifi(const Job& job) const;
@@ -280,11 +287,10 @@ private:
     // The server named no size: finishes the download if the file is as long as it should be.
     void checkLength(const std::shared_ptr<Job>& job);
     void consume(const std::shared_ptr<Job>& job);
-    void finish(
-        const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false, int pausedForSpace = 0);
+    void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false);
     void publish(const std::shared_ptr<Job>& job, bool retry = false);
     void moveIntoPlace(const std::shared_ptr<Job>& job, int attempt, bool retry);
-    void reportFinished(const std::shared_ptr<Job>& job, int pausedForSpace);
+    void reportFinished(const std::shared_ptr<Job>& job);
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     QJsonObject list() const;
     // Saves what this window changed since it last read or saved the list.
@@ -327,6 +333,12 @@ private:
     // Runs until this window owns the transfers and its last change is saved.
     QTimer *m_tryAgain;
     QTimer *m_saveTimer;
+    QTimer *m_roomTimer;
+    bool m_lookingForRoom = false;
+    // Paused downloads that go on when there is room, and the folders the viewer
+    // was told are full.
+    QSet<QString> m_noSpace;
+    QSet<QString> m_fullFolders;
     // Complete parts that get their name after the next save.
     QList<std::shared_ptr<Job>> m_finishedParts;
     bool m_arriving = false;
@@ -371,6 +383,7 @@ private:
     static constexpr int maximumQuestions = 2;
     static constexpr int progressIntervalMs = 200;
     static constexpr int gatheredSaveMs = 5000;
+    static constexpr int roomIntervalMs = 30'000;
     // Tries in a row that brought nothing although the server could be reached.
     static constexpr int maximumDrops = 3;
     static constexpr int listVersion = 2;

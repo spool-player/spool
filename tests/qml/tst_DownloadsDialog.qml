@@ -65,6 +65,9 @@ TestCase {
                                                                      waiting: ""
                                                                  }) : job)
         }
+        function resumeAll() {
+            calls = calls.concat(["resumeAll"])
+        }
         function retryAll() {
             calls = calls.concat(["retryAll"])
         }
@@ -610,8 +613,15 @@ TestCase {
     function test_wholeListGoesOnAtOnce() {
         const dialog = createTemporaryObject(dialogComponent, testCase)
         const retryAll = findChild(dialog, "retryAllDownloadsButton")
+        const resumeAll = findChild(dialog, "resumeAllDownloadsButton")
         downloads.jobs = [job("a", "failed"), job("b", "cancelled"), job("c", "paused")]
         verify(!retryAll.visible, "one failed download has its own Try again")
+        verify(!resumeAll.visible, "one paused download has its own Resume")
+        downloads.jobs = [job("a", "paused"), job("b", "queued"), job("c", "paused")]
+        verify(resumeAll.visible)
+        resumeAll.clicked()
+        compare(downloads.calls, ["resumeAll"])
+        downloads.calls = []
         downloads.jobs = [job("a", "failed"), job("b", "failed"), job("c", "paused")]
         verify(retryAll.visible)
         retryAll.clicked()
