@@ -541,6 +541,10 @@ void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, c
             if (episodeRequest)
                 ++episodeDetailResponses;
         }
+    } else if (method == "GET" && path == "/Users/" + userId + "/Items/journey-series") {
+        // A saved episode keeps the year and description of its series.
+        json(QJsonObject { { "Id", "journey-series" }, { "Name", "Journey Series" }, { "Type", "Series" },
+            { "ProductionYear", 2020 }, { "Overview", "A series for the journey." } });
     } else if (method == "GET" && path == "/Shows/journey-series/Episodes") {
         ++episodeRequests;
         json(QJsonObject { { "Items", QJsonArray { episode() } }, { "TotalRecordCount", 1 } });
