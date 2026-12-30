@@ -353,6 +353,18 @@ SPOOL_TEST_MAIN("script-runtime")
         require(failure(importing.addSource("weak", {}, {})) == "module_unavailable",
             "a module that builds one while loading is unavailable");
     }
+    {
+        // Qt's collector frees what a suspended generator still holds, so a
+        // source that resumed one would later take the whole app down.
+        ScriptRuntime runtime(SpoolTests::fixturePath("tests/providers/fixtures/generators.mjs"), QVariantMap {});
+        for (const char *route : { "next", "loop", "spread", "method", "construct" })
+            require(
+                failure(runtime.addSource("generator", { { "route", route } }, {})) == "source_initialization_failed",
+                "a source that resumes a generator fails at its start");
+        QCoro::waitFor(runtime.addSource("healthy", {}, {}));
+        require(QCoro::waitFor(runtime.call("healthy", "iterate")).value("values").toList() == QVariantList { 1, 2, 4 },
+            "the engine's own iterators still work");
+    }
     QTcpServer server;
     require(server.listen(QHostAddress::LocalHost), "fixture server listens");
     const QString origin = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());

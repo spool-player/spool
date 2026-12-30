@@ -171,7 +171,8 @@ private:
     static void restoreState(MovieItem& item, const QJsonObject& state);
     // Watch and poll scans announce only real changes; explicit rescans always do.
     QCoro::Task<bool> ensureScanned(bool allRoots = false);
-    std::vector<const Record *> children(const QString& parentId, bool allEpisodes = false) const;
+    std::vector<const Record *> children(
+        const QString& id, bool allEpisodes = false, const QString& openedFrom = {}) const;
     void startScan(bool announce, bool poll = false);
     void scanRoot(const QString& root, bool poll);
     void finishScan(const QString& root);

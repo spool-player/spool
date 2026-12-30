@@ -206,7 +206,8 @@ void PlayOutbox::load(const QVariantMap& values)
                 row.value(QStringLiteral("runtimeTicks")).toInteger(), row.value(QStringLiteral("played")).toBool(),
                 { known[0].isBool() ? std::optional(known[0].toBool()) : std::nullopt,
                     known[1].isDouble() ? std::optional(known[1].toInteger()) : std::nullopt, known[2].toString(),
-                    known[3].toBool(), known[4].toInteger() } };
+                    known[3].toBool(), known[4].toInteger() },
+                row.value(QStringLiteral("startReported")).toBool(), row.value(QStringLiteral("song")).toBool() };
             if (play.itemId.isEmpty())
                 continue;
             const bool checkpoint = row.value(QStringLiteral("checkpoint")).toBool();
@@ -244,8 +245,10 @@ bool PlayOutbox::prune()
     std::erase_if(m_entries, [&](const Entry& entry) {
         return (entry.play.deviceAtMs > now || entry.play.deviceAtMs >= kEarliestMs) && ageFrom(entry) < now - kKeptMs;
     });
+    // Songs go first: a film has a place to lose.
     while (m_entries.size() > kMaximumPlays)
-        m_entries.erase(std::ranges::min_element(m_entries, {}, ageFrom));
+        m_entries.erase(std::ranges::min_element(
+            m_entries, {}, [&](const Entry& entry) { return std::pair(!entry.play.song, ageFrom(entry)); }));
     return changed || before != m_entries.size();
 }
 
@@ -305,6 +308,7 @@ void PlayOutbox::save()
                         { QStringLiteral("positionTicks"), play.positionTicks },
                         { QStringLiteral("runtimeTicks"), play.runtimeTicks },
                         { QStringLiteral("played"), play.played }, { QStringLiteral("checkpoint"), entry.checkpoint },
+                        { QStringLiteral("startReported"), play.startReported }, { QStringLiteral("song"), play.song },
                         { QStringLiteral("known"),
                             QJsonArray { play.known.played ? QJsonValue(*play.known.played) : QJsonValue(),
                                 play.known.resumeTicks ? QJsonValue(*play.known.resumeTicks) : QJsonValue(),
@@ -649,6 +653,15 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
     const auto& play = entry.play;
     if (play.deviceAtMs > m_wallNow())
         return false;
+    // Already played is normal for music. Only a later listen supersedes this one.
+    if (item.itemType == u"Audio"
+        && (play.played
+            || !keepsPlace(item.itemType, std::max(item.runtimeTicks, play.runtimeTicks), play.positionTicks))) {
+        const auto last = QDateTime::fromString(item.datePlayed, Qt::ISODateWithMs);
+        return play.played
+            && (!last.isValid()
+                || last.toMSecsSinceEpoch() < play.deviceAtMs + m_sources->serverClockOffset(entry.account));
+    }
     const auto held = stateOf(item);
     const qint64 position = *held.resumeTicks;
     if (entry.checkpoint) {

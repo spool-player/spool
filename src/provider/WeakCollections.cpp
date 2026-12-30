@@ -27,4 +27,12 @@ void removeWeakCollections(QJSEngine *engine)
     }
 }
 
+void disableGenerators(QJSEngine *engine)
+{
+    // function* is syntax and stays, but these are the only ways into a generator.
+    QJSValue generator = engine->evaluate(QStringLiteral("Object.getPrototypeOf(function*() {}).prototype"));
+    for (const char *name : { "next", "return", "throw" })
+        generator.deleteProperty(QString::fromLatin1(name));
+}
+
 } // namespace Spool

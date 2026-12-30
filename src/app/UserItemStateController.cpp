@@ -89,6 +89,8 @@ void UserItemStateController::recordPlaybackStopped(const MovieItem& item, const
         if (reportId != 0)
             m_unacceptedStops.insert(id, reportId);
     }
+    if (!keepsPlace(item.itemType, item.runtimeTicks, positionTicks))
+        positionTicks = 0;
     if (item.id == itemId)
         emit playbackStopped(item, positionTicks, watched, successor);
     if (!watched) {
@@ -131,6 +133,7 @@ void UserItemStateController::resolveCoveredIds(const MovieItem& item, quint64 r
         pending->resolving = false;
         const bool persist = pending->persistRequested;
         const qint64 deviceAtMs = pending->deviceAtMs;
+        const bool startReported = pending->startReported;
         QPointer<UserItemStateController> guard(this);
         for (const QString& id : added) {
             if (!guard)
@@ -138,7 +141,7 @@ void UserItemStateController::resolveCoveredIds(const MovieItem& item, quint64 r
             keep(id, kWatchedToTheEnd);
         }
         if (guard && persist)
-            persistPlaybackWatched(itemId, reportId, deviceAtMs);
+            persistPlaybackWatched(itemId, reportId, deviceAtMs, startReported);
     };
     Async::runScoped(
         this, m_catalog->fetchEpisodes(item.seriesId, item.seasonId),
@@ -152,7 +155,8 @@ void UserItemStateController::resolveCoveredIds(const MovieItem& item, quint64 r
         [settle](const std::exception_ptr&) { settle({}); }, "covered episode lookup");
 }
 
-void UserItemStateController::persistPlaybackWatched(const QString& itemId, quint64 reportId, qint64 deviceAtMs)
+void UserItemStateController::persistPlaybackWatched(
+    const QString& itemId, quint64 reportId, qint64 deviceAtMs, bool startReported)
 {
     const auto pending = m_pendingPlaybackWatched.find(itemId);
     if (pending == m_pendingPlaybackWatched.end() || pending->reportId != reportId)
@@ -160,6 +164,7 @@ void UserItemStateController::persistPlaybackWatched(const QString& itemId, quin
     if (pending->resolving) {
         pending->persistRequested = true;
         pending->deviceAtMs = deviceAtMs;
+        pending->startReported = startReported;
         return;
     }
     const QStringList coveredIds = pending->coveredIds;
@@ -167,10 +172,12 @@ void UserItemStateController::persistPlaybackWatched(const QString& itemId, quin
     // Models already reflect the observed completion; only the server write
     // remains, serialized behind any earlier manual writes for each item.
     for (const QString& id : coveredIds) {
-        // The reporter has said so of the item itself, with what it knows.
+        // The reporter has said so of the item itself, with what it knows. The
+        // source was told no start for the others in its file.
         if (id != itemId)
             emit playUnsent({ id, deviceAtMs, 0, 0, true }, reportId);
-        enqueueWrite(id, WriteKind::Played, true, false, false, reportId, deviceAtMs);
+        enqueueWrite(
+            id, WriteKind::Played, true, false, false, reportId, startReported && id == itemId ? 0 : deviceAtMs);
     }
 }
 
@@ -620,7 +627,7 @@ QFuture<void> UserItemStateController::writePlay(const PastPlay& play)
     const auto told = std::make_shared<QPromise<void>>();
     told->start();
     enqueueWrite(play.itemId, play.played ? WriteKind::Played : WriteKind::Position,
-        play.played ? 1 : play.positionTicks, false, true, 0, play.deviceAtMs, told);
+        play.played ? 1 : play.positionTicks, false, true, 0, play.startReported ? 0 : play.deviceAtMs, told);
     return told->future();
 }
 

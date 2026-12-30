@@ -528,7 +528,7 @@ signals:
     void playbackCheckpoint(const QString& itemId, qint64 positionTicks, qint64 durationTicks, bool watched);
     void playbackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd, quint64 reportId,
         bool autoAdvanceAllowed);
-    void watchedPersistenceRequested(const QString& itemId, quint64 reportId, qint64 deviceAtMs);
+    void watchedPersistenceRequested(const QString& itemId, quint64 reportId, qint64 deviceAtMs, bool startReported);
     void playbackStopSettled(quint64 reportId);
     void playbackStopAccepted(quint64 reportId);
     // The source ended this play, which has stopped by now: a ProviderIssue.

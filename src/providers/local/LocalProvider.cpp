@@ -107,6 +107,38 @@ namespace {
         }) && std::ranges::all_of(word.parts, found));
     }
 
+    // Qt's POSIX collator has no numeric mode. Compare runs of digits by
+    // magnitude so that both "2 Intro" and "Track 2" precede track 10.
+    bool trackNameLess(QStringView a, QStringView b)
+    {
+        const auto number = [](QStringView& name) {
+            qsizetype length = 0;
+            while (length < name.size() && name[length].isDigit())
+                ++length;
+            auto digits = name.first(length);
+            name = name.sliced(length);
+            while (digits.startsWith(u'0'))
+                digits = digits.sliced(1);
+            return digits;
+        };
+        while (!a.isEmpty() && !b.isEmpty()) {
+            if (a.front().isDigit() && b.front().isDigit()) {
+                const auto left = number(a);
+                const auto right = number(b);
+                if (left.size() != right.size())
+                    return left.size() < right.size();
+                if (left != right)
+                    return left < right;
+                continue;
+            }
+            if (a.front().toCaseFolded() != b.front().toCaseFolded())
+                return a.front().toCaseFolded() < b.front().toCaseFolded();
+            a = a.sliced(1);
+            b = b.sliced(1);
+        }
+        return a.size() < b.size();
+    }
+
     bool titleLess(const MovieItem& left, const MovieItem& right)
     {
         const QString leftLabel = BrowseIndex::labelFor(left.title);
@@ -767,6 +799,8 @@ void LocalProvider::updateGroups()
 void LocalProvider::restoreState(MovieItem& item, const QJsonObject& state)
 {
     item.resumeTicks = state.value(QStringLiteral("resumeTicks")).toString().toLongLong();
+    if (!keepsPlace(item.itemType, item.runtimeTicks, item.resumeTicks))
+        item.resumeTicks = 0;
     item.datePlayed = state.value(QStringLiteral("datePlayed")).toString();
     item.played = state.value(QStringLiteral("played")).toBool();
     item.favorite = state.value(QStringLiteral("favorite")).toBool();
@@ -843,6 +877,9 @@ bool LocalProvider::StateWrites::save(const QString& stateRoot)
 LocalProvider::ScanResult LocalProvider::scanFolders(
     const QStringList& folders, const QVariantList& downloads, const QString& stateRoot, bool network)
 {
+    const auto groupId = [](const QString& key) {
+        return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
+    };
     ScanResult result;
     result.network = network;
     QSet<QString> seen;
@@ -940,8 +977,11 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
 #endif
                 record.modified = info.lastModified();
                 MovieItem& item = record.item;
-                item.id = QString::fromLatin1(
-                    QCryptographicHash::hash(media.key.toUtf8(), QCryptographicHash::Sha256).toHex());
+                item.id = groupId(media.key);
+                // A folder supplies the queue for a song without adding a
+                // container to the flat library.
+                if (!video)
+                    item.albumId = groupId(QStringLiteral("folder/") + info.absolutePath());
                 item.title = info.completeBaseName();
                 item.itemType = video ? QStringLiteral("Movie") : QStringLiteral("Audio");
                 item.path = record.path;
@@ -966,9 +1006,6 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
 #endif
     }
     QHash<QString, Record> parents;
-    const auto groupId = [](const QString& key) {
-        return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
-    };
     for (const QVariant& value : downloads) {
         if (Async::driveStopping())
             return {};
@@ -1000,6 +1037,8 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         item.mediaFileId = meta.value(QStringLiteral("mediaFileId")).toString();
         item.runtimeTicks = meta.value(QStringLiteral("runtimeTicks")).toLongLong();
         item.resumeTicks = meta.value(QStringLiteral("resumeTicks")).toLongLong();
+        if (!keepsPlace(item.itemType, item.runtimeTicks, item.resumeTicks))
+            item.resumeTicks = 0;
         item.album = meta.value(QStringLiteral("album")).toString();
         item.albumArtist = meta.value(QStringLiteral("artist")).toString();
         record.pictureId = meta.value(QStringLiteral("pictureId")).toString();
@@ -1100,7 +1139,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
 
 QString LocalProvider::libraryScopeKey() const
 {
-    return QStringLiteral("local:6:") + m_roots.join(QLatin1Char('\n'));
+    return QStringLiteral("local:7:") + m_roots.join(QLatin1Char('\n'));
 }
 
 const LocalProvider::Record *LocalProvider::record(const QString& itemId) const
@@ -1199,10 +1238,10 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(BrowseDescriptor des
     if (wholeLibrary || descriptor.kind == BrowseKind::FolderChildren || descriptor.kind == BrowseKind::SeriesSeasons
         || descriptor.kind == BrowseKind::SeasonEpisodes) {
         const auto selected = wholeLibrary
-                || (descriptor.kind == BrowseKind::FolderChildren
-                    && (descriptor.id == QLatin1String(kLibraryId) || !m_roots.isEmpty()))
+                || (descriptor.kind == BrowseKind::FolderChildren && descriptor.id == QLatin1String(kLibraryId))
             ? browseRecords(queryOptions)
-            : children(descriptor.id, descriptor.kind == BrowseKind::SeasonEpisodes && descriptor.seasonId.isEmpty());
+            : children(descriptor.id, descriptor.kind == BrowseKind::SeasonEpisodes && descriptor.seasonId.isEmpty(),
+                  descriptor.openedFrom);
         page.totalRecordCount = static_cast<int>(selected.size());
         const int endIndex = startIndex + std::min(limit, std::max(0, page.totalRecordCount - startIndex));
         for (int index = startIndex; index < endIndex; ++index)
@@ -1225,11 +1264,29 @@ QCoro::Task<MovieItem> LocalProvider::fetchItemDetails(QString itemId, QString)
     throw std::runtime_error("No such file in the library.");
 }
 
-std::vector<const LocalProvider::Record *> LocalProvider::children(const QString& id, bool allEpisodes) const
+std::vector<const LocalProvider::Record *> LocalProvider::children(
+    const QString& id, bool allEpisodes, const QString& openedFrom) const
 {
     std::vector<const Record *> rows;
     if (id.isEmpty())
         return rows;
+    if (!m_roots.isEmpty() && !allEpisodes) {
+        // One song can be here in two formats.
+        QHash<QString, const Record *> chosen;
+        const auto size = [](const Record *entry) { return entry->item.mediaSources.front().size; };
+        for (const auto& entry : m_records) {
+            if (entry.item.albumId != id)
+                continue;
+            rows.push_back(&entry);
+            auto& best = chosen[entry.item.title];
+            if (!best || entry.item.id == openedFrom || (best->item.id != openedFrom && size(&entry) > size(best)))
+                best = &entry;
+        }
+        std::erase_if(rows, [&](const Record *entry) { return chosen.value(entry->item.title) != entry; });
+        std::stable_sort(rows.begin(), rows.end(),
+            [](const Record *a, const Record *b) { return trackNameLess(a->item.title, b->item.title); });
+        return rows;
+    }
     for (const auto& entry : m_records) {
         if (allEpisodes ? entry.item.seriesId == id && entry.item.itemType == QStringLiteral("Episode")
                         : entry.parentId == id)
@@ -1505,6 +1562,8 @@ QCoro::Task<void> LocalProvider::setItemPlaybackPosition(QString itemId, qint64 
 {
     if (Record *entry = record(itemId)) {
         positionTicks = std::max<qint64>(0, positionTicks);
+        if (!keepsPlace(entry->item.itemType, entry->item.runtimeTicks, positionTicks))
+            positionTicks = 0;
         if (positionTicks != entry->item.resumeTicks && positionTicks > 0)
             entry->item.datePlayed = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
         entry->item.resumeTicks = positionTicks;

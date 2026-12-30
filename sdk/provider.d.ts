@@ -544,7 +544,7 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     browse?: Operation<PageArgs & { parentId?: string; collectionType?: string; recursive?: boolean; genre?: string;
         studio?: string; sortBy?: SortBy; sortOrder?: 'Ascending' | 'Descending'; filters?: BrowseFilters;
         /** What `parentId` is, where that matters. A collection without `sortBy` comes in the server's own order. */
-        parentType?: 'BoxSet';
+        parentType?: 'BoxSet' | 'Playlist' | 'MusicArtist';
         /** Names the order of `sortBy: 'Random'`: letters, digits, `_` and `-`. See README, "Pagination". */
         seed?: string }, Page>;
     items?: Operation<PageArgs & { ids: string[] }, Page>;
@@ -624,7 +624,8 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
 
     favorite?: Operation<{ itemId: string; value: boolean }, {}>;
     /** Marking unplayed also clears the resume position on the server.
-     *  Since Spool 0.13 an automatic mark carries the stop's deviceAt in UTC epoch milliseconds.
+     *  Since Spool 0.13 an automatic mark carries the stop's deviceAt in UTC epoch milliseconds
+     *  only if the source did not acknowledge the start.
      *  Manual marks and unmarks omit it. */
     played?: Operation<{ itemId: string; value: boolean; deviceAt?: number }, {}>;
     /**

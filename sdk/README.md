@@ -75,8 +75,8 @@ Throw `new Error('snake_case_code')` to fail: the code reaches Spool (`http_401`
 in again), anything else becomes `provider_error`. ES2020 modules and Promises only: no `async`/`await`,
 no Node or browser globals, and Qt's engine lacks some newer built-ins such as `Array.prototype.flatMap`.
 `WeakSet`, `WeakMap`, `WeakRef`, `FinalizationRegistry` and a page's `WorkerScript` are not available,
-because looking into a weak collection can crash Qt's engine and Spool with it; `validate` names a plain
-use with file and line.
+because looking into a weak collection can crash Qt's engine and Spool with it. For the same reason a
+generator (`function*`) cannot be resumed: `next` is missing. `validate` names a plain use with file and line.
 
 | Limit | |
 | --- | --- |
@@ -450,7 +450,9 @@ correct it by the server's `Date` before comparing it with a server time. Never
 store a time later than the server's now.
 
 Since Spool 0.13, an automatic `played` mark carries the stop's `deviceAt`
-through retries. Marks by hand and unmarks omit it. To compare clocks, pair
+through retries only if the source did not acknowledge the start. A source
+may already have counted a play at its start. Marks by hand and unmarks omit
+the date. To compare clocks, pair
 `response.headers.date` with `response.receivedAt`, sampled when the final
 response headers arrived, even after a retry. Both device times are positive
 safe integers in UTC milliseconds since the epoch. Older hosts and responses

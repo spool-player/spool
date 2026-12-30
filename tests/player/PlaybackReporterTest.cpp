@@ -206,8 +206,12 @@ void stopInvalidatesLateCallbacks(bool stopDuringStart, bool rejected)
     source.holdProgress = !stopDuringStart;
     PlaybackReporter reporter(&source);
     int watched = 0;
+    bool startReported = false;
     QObject::connect(&reporter, &PlaybackReporter::watchedPersistenceRequested, &reporter,
-        [&](const QString&, quint64) { ++watched; });
+        [&](const QString&, quint64, qint64, bool delivered) {
+            ++watched;
+            startReported = delivered;
+        });
     reporter.start(session(), 1, 100, false);
     reporter.reportProgress(10, false, 1, 100, false);
     reporter.reportProgress(20, true, 1, 100, false);
@@ -216,6 +220,8 @@ void stopInvalidatesLateCallbacks(bool stopDuringStart, bool rejected)
     require(source.calls.size() == held + 1 && watched == 0, "stop and watched persistence wait for in-flight report");
     source.release(held, rejected);
     waitUntil([&] { return watched == 1; }, "late callback drains stop and watched persistence");
+    require(
+        startReported == !(stopDuringStart && rejected), "a late start reply decides whether the mark needs a date");
     reporter.reportProgress(1000, false, 1, 100, false);
     QCoreApplication::sendPostedEvents();
     require(source.calls.size() == held + 2 && source.calls.back()->kind == ReportingSource::Stop,
@@ -542,13 +548,30 @@ void reachedPositions()
     auto channel = film;
     channel.live = true;
     auto song = film;
-    song.itemType.clear();
+    song.itemType = QStringLiteral("Audio");
     for (const auto& other : { channel, song }) {
         reporter.start(other, 1, 100, false);
         reporter.stop(50 * second, false);
         source.release(source.calls.size() - 1);
     }
     require(reached.empty(), "a channel or a song has no place to keep");
+    reporter.start(song, 1, 100, false);
+    reporter.stop(99 * second, false, 1, true);
+    const auto finished = QDateTime::currentMSecsSinceEpoch();
+    source.release(source.calls.size() - 1);
+    require(reached.size() == 1 && reached.front().first.played && !reached.front().first.positionTicks
+            && reached.front().first.deviceAtMs > 0 && reached.front().first.deviceAtMs <= finished,
+        "a finished song leaves one dated play and no checkpoint");
+
+    reached.clear();
+    auto podcast = song;
+    podcast.runtimeTicks = 3 * 3600 * second;
+    podcast.startTimeTicks = 6000 * second;
+    reporter.start(podcast, 1, 100, false);
+    reporter.stop(6100 * second, false);
+    source.release(source.calls.size() - 1);
+    require(!reached.empty() && reached.back().first.positionTicks == 6100 * second && !reached.back().first.played,
+        "and leaves its new place like a film");
 }
 
 void retryOrdering()

@@ -741,6 +741,12 @@ export function createSource(config, sourceHost) {
             const episode = args.itemId.indexOf('queue-show-') === 0;
             return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:episode ? 'Episode' : 'Movie',seriesName:episode ? 'Orbital Watch' : '',runtimeTicks:'10000000'}};
         },
+        browse: function(args) {
+            if (args.parentId === 'many')
+                return {exhausted:true, items:Array.from({length:12}, function(_, i) { return {id:'queue-many-' + i,type:'Audio',title:'Song ' + i}; })};
+            return {exhausted:true, items:[{id:'queue-track',type:'Audio',title:'Prelude'}, {id:'queue-film',type:'Movie',title:'Rain'},
+                {id:'queue-track',type:'Audio',title:'Prelude'}, {id:'missing',type:'Audio',playable:false}]};
+        },
         episodes: function(args) {
             // A special, a title without a file and an episode that will be
             // refused stand among the ordinary ones.
@@ -2292,6 +2298,11 @@ export function createSource(config, sourceHost) {
         toasts.clear();
 
         const auto counted = [&] { return downloads.selectionEpisodes().value("total").toInt() > 0; };
+        for (const auto type : { "MusicAlbum", "Playlist" }) {
+            downloads.open(item("list"), { { "type", type } });
+            waitUntil(counted, "a music list is counted");
+            require(downloads.selectionEpisodes().value("total").toInt() == 2, "all playable entries are offered");
+        }
         downloads.open(item("season-1"), { { "type", "Season" }, { "seriesId", item("show") } });
         waitUntil(counted, "a season's episodes are counted");
         require(downloads.selectionEpisodes()
@@ -2336,6 +2347,111 @@ export function createSource(config, sourceHost) {
         for (const auto& job : downloads.jobs())
             downloads.remove(job.toMap().value("id").toString());
         require(downloads.markFor(pilot).isEmpty(), "deleting a title takes its mark");
+    }
+    // The songs of a list share their saves, and none is on this device before the saved list names it.
+    {
+        const QString songs = root.filePath("song-ledger");
+        const QString folder = root.filePath("song-files");
+        require(QDir().mkpath(folder), "a folder for songs");
+        auto first
+            = std::make_unique<DownloadManager>(&hub, songs, nullptr, nullptr, DownloadManager::Storage::Selectable);
+        auto& downloads = *first;
+        downloads.setDestination(QUrl::fromLocalFile(folder));
+        waitUntil([&] { return downloads.destination() == folder; }, "the songs have their folder");
+        for (int i = 0; i < 12; ++i)
+            released.insert("/queue-many-" + QByteArray::number(i) + ".mp4");
+        downloads.open(hub.scoped(account, "many"), { { "type", "Playlist" }, { "title", "Many" } });
+        waitUntil([&] { return downloads.selectionEpisodes().value("total").toInt() == 12; }, "the songs are counted");
+        const auto files = [&] {
+            QStringList paths;
+            for (QDirIterator it(folder, QDir::Files, QDirIterator::Subdirectories); it.hasNext();) {
+                const QString path = it.next();
+                if (!path.endsWith(".part"))
+                    paths.append(path);
+            }
+            return paths;
+        };
+        const auto named = [&] {
+            QStringList paths;
+            const auto list = QJsonDocument::fromJson(readFile(songs + "/downloads.json")).object();
+            for (const auto& job : list.value("jobs").toArray())
+                paths.append(job.toObject().value("path").toString());
+            return paths;
+        };
+        bool safe = true;
+        QObject::connect(&downloads, &DownloadManager::changed, &downloads, [&] {
+            const auto known = named();
+            for (const auto& path : files())
+                safe = safe && known.contains(path);
+        });
+        SavesOf saves(songs, "downloads.json");
+        downloads.startEpisodes(hub.downloadOptions(hub.scoped(account, "many")).front().toMap());
+        waitUntil([&] { return files().size() == 12; }, "the songs arrive");
+        waitUntil(
+            [&] {
+                const auto rows = downloads.jobs();
+                return std::ranges::all_of(
+                    rows, [](const QVariant& row) { return row.toMap().value("state") == "complete"; });
+            },
+            "every song is complete");
+        require(saves.count() <= 12, "a song costs less than one save of the whole list");
+        require(safe, "a finished song is always in the saved list");
+        const auto list = QJsonDocument::fromJson(readFile(songs + "/downloads.json")).object();
+        for (const auto& job : list.value("jobs").toArray())
+            require(job.toObject().value("state") == "complete", "the last song saves the end of its list");
+        // One of two songs ends just before Spool goes to the background.
+        const auto again = downloads.jobs().first().toMap();
+        const auto stays = downloads.jobs().last().toMap();
+        downloads.remove(again.value("id").toString());
+        downloads.remove(stays.value("id").toString());
+        const QByteArray slow = "/" + SourceHub::rawId(stays.value("itemId").toString()).toUtf8() + ".mp4";
+        released.remove(slow);
+        downloads.open(hub.scoped(account, "many"), { { "type", "Playlist" }, { "title", "Many" } });
+        waitUntil([&] { return downloads.selectionEpisodes().value("total").toInt() == 12; }, "counted again");
+        require(downloads.selectionEpisodes().value("present").toInt() == 10, "what is here is not loaded twice");
+        downloads.startEpisodes(hub.downloadOptions(hub.scoped(account, "many")).front().toMap());
+        const QString crashed = root.filePath("song-crash");
+        require(QDir().mkpath(crashed) && QFile::copy(songs + "/downloads.json", crashed + "/downloads.json"),
+            "the list as a crash would leave it");
+        const auto received = [&](const QVariantMap& job) {
+            return downloads.statusFor(job.value("itemId").toString()).value("received").toLongLong();
+        };
+        waitUntil([&] { return received(again) == media.size() && received(stays) == 64; }, "one song is through");
+        downloads.flush();
+        require(!named().contains(QString()), "going to the background saves the list at once");
+        waitUntil([&] { return files().size() == 11; }, "and the song gets its name");
+        released.insert(slow);
+        if (const auto socket = queuedSockets.value(slow)) {
+            socket->write(media.mid(64));
+            socket->disconnectFromHost();
+        }
+        waitUntil([&] { return files().size() == 12; }, "the last song ends the list");
+        // Spool ended before a shared save: the list knows two songs, but not their parts.
+        waitUntil(
+            [&] {
+                return !named().contains(QString())
+                    && downloads.statusFor(stays.value("itemId").toString()).value("state") == "complete";
+            },
+            "all are listed");
+        const auto done = named();
+        first.reset();
+        const auto lost
+            = QJsonDocument::fromJson(readFile(crashed + "/downloads.json")).object().value("jobs").toArray();
+        for (qsizetype row = 0; row < lost.size(); ++row) {
+            if (!lost[row]["path"].toString().isEmpty())
+                continue;
+            const QString path = done[row];
+            require(QFile::remove(path), "a song goes");
+            QFile part(QFileInfo(path).dir().filePath(lost[row]["id"].toString() + ".part"));
+            require(part.open(QIODevice::WriteOnly) && part.write("half a song") > 0, "its part stays");
+        }
+        require(files().size() == 10, "two songs were on their way");
+        DownloadManager after(&hub, crashed, nullptr, nullptr, DownloadManager::Storage::Selectable);
+        waitUntil([&] { return files().size() == 12; }, "they arrive after the restart");
+        auto now = files(), before = done;
+        now.sort();
+        before.sort();
+        require(now == before, "under the same names");
     }
     const int resumableReleases = releases;
     const int resumableRequests = authenticated;

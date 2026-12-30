@@ -91,6 +91,8 @@ public:
     // network while a metered one is in use, unless the viewer allows it.
     void setMetered(bool metered);
     void setAllowMobileData(bool allowed);
+    // Saves what waits for the next shared save, before the system may end Spool.
+    void flush();
     // The network may be back: waiting downloads try at once.
     void retryWaiting();
     static bool mobile();
@@ -259,13 +261,17 @@ private:
     void consume(const std::shared_ptr<Job>& job);
     void finish(
         const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false, int pausedForSpace = 0);
-    void publish(const std::shared_ptr<Job>& job, int attempt = 0, bool retry = false);
+    void publish(const std::shared_ptr<Job>& job, bool retry = false);
+    void moveIntoPlace(const std::shared_ptr<Job>& job, int attempt, bool retry);
     void reportFinished(const std::shared_ptr<Job>& job, int pausedForSpace);
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     QJsonObject list() const;
     // Saves what this window changed since it last read or saved the list.
     // False when it failed. A busy list is saved shortly after.
     bool persist(int waitMs = 0);
+    // Writing thousands of rows takes time, so the songs of a list share a save
+    // every few seconds while others go on. False: this one has to save now.
+    bool gather(const Job& job, bool untilPublished = false);
     StateFile openList(int waitMs = 0);
     // Empty unless the saved list is locked.
     QString lockedNotice() const;
@@ -282,6 +288,14 @@ private:
     // The job already holding this file, if one is underway or complete.
     std::shared_ptr<Job> liveJobFor(
         const QStringList& itemIds, const QString& mediaFileId, const QString& except) const;
+    // What such jobs hold, for a whole list of items.
+    struct LiveFiles {
+        QSet<QString> items;
+        QSet<QString> files;
+        void add(const QStringList& itemIds, const QString& mediaFileId);
+        bool hold(const MovieItem& item) const;
+    };
+    LiveFiles liveFiles() const;
     static void mergeFile(Job& job, const QStringList& itemIds, const QString& mediaFileId);
     QString defaultDestination() const;
     QPointer<SourceHub> m_sources;
@@ -291,6 +305,10 @@ private:
     bool m_owner = false;
     // Runs until this window owns the transfers and its last change is saved.
     QTimer *m_tryAgain;
+    QTimer *m_saveTimer;
+    // Complete parts that get their name after the next save.
+    QList<std::shared_ptr<Job>> m_finishedParts;
+    bool m_arriving = false;
     QJsonObject m_saved;
     QJsonObject m_mounts;
     QSet<QString> m_checkingDrives;
@@ -323,6 +341,7 @@ private:
     QStringList m_queue;
     static constexpr int maximumActiveDownloads = 2;
     static constexpr int progressIntervalMs = 200;
+    static constexpr int gatheredSaveMs = 5000;
     // Tries in a row that brought nothing although the server could be reached.
     static constexpr int maximumDrops = 3;
     static constexpr int listVersion = 2;

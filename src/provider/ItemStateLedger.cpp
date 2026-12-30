@@ -66,7 +66,9 @@ bool setItemUserState(MovieItem& item, const QString& itemId, const UserState& s
             item.unplayedCount = *state.played ? 0 : -1;
     }
     if (state.resumeTicks)
-        item.resumeTicks = normalizedResumeTicks(*state.resumeTicks, item.runtimeTicks);
+        item.resumeTicks = keepsPlace(item.itemType, item.runtimeTicks, *state.resumeTicks)
+            ? normalizedResumeTicks(*state.resumeTicks, item.runtimeTicks)
+            : 0;
     if (state.favorite && item.id == itemId)
         item.favorite = *state.favorite;
     if (state.unplayedCount && item.id == itemId) {
@@ -224,6 +226,8 @@ std::vector<ItemStateLedger::Said> ItemStateLedger::said(const MovieItem& item, 
 
 bool ItemStateLedger::overlay(MovieItem& item, const ItemStateRead *read) const
 {
+    if (!keepsPlace(item.itemType, item.runtimeTicks, item.resumeTicks))
+        item.resumeTicks = 0;
     bool playback = false;
     for (const auto& [id, state, order] : said(item, read)) {
         setItemUserState(item, id, state);

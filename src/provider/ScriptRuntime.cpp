@@ -686,6 +686,7 @@ private:
         QSslConfiguration::defaultConfiguration();
         m_engine = std::make_unique<QJSEngine>();
         removeWeakCollections(m_engine.get());
+        disableGenerators(m_engine.get());
         m_watchdog = std::make_unique<ScriptWatchdog>(m_engine.get());
         m_network = std::make_unique<QNetworkAccessManager>();
         Http::ConnectionCaches::instance().watch(m_network.get());

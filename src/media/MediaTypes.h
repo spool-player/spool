@@ -62,6 +62,8 @@ struct BrowseDescriptor {
     QString seasonId;
     // A genre or studio has no ID to say whose it is: the account it was opened for.
     QString accountId;
+    // The song this album was opened from.
+    QString openedFrom;
 
     static BrowseDescriptor library(QString libraryId, QString collectionType, QString name = {});
     static BrowseDescriptor folderChildren(QString folderId, QString name = {});
@@ -580,6 +582,7 @@ struct PlaybackSession {
     bool segmentsProvided = false;
     QString segmentsVariantId;
     TrickplayInfo trickplay;
+    quint64 listId = 0;
     std::vector<PlaybackQueueItem> nowPlayingQueue;
     int audioStreamIndex = -1;
     int subtitleStreamIndex = -1;
@@ -633,6 +636,9 @@ constexpr bool isSamePosition(qint64 a, qint64 b)
     return qAbs(a - b) <= 20'000'000;
 }
 bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks);
+// Songs start at the beginning. Podcasts, books and mixes that a source also
+// calls Audio are told by their length or, while that is unknown, by the position.
+bool keepsPlace(QStringView itemType, qint64 runtimeTicks, qint64 positionTicks);
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 playbackPositionTicks(double seconds);
 QString runtimeLabel(qint64 ticks);
