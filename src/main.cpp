@@ -978,14 +978,16 @@ int main(int argc, char **argv)
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     // Before this process touches the running app's log or database.
     std::unique_ptr<Spool::InstanceLock> runningLock;
-    switch (Spool::handOffOpenRequest(
-        launchUrls, Spool::persistentDataRoot(), runningLock, std::chrono::seconds(launchTest ? 0 : 15))) {
+    switch (Spool::handOffOpenRequest(launchUrls, Spool::persistentDataRoot(), runningLock,
+        launchTest ? std::chrono::milliseconds::zero() : Spool::OpenHandOffWait)) {
     case Spool::HandOff::OpenHere:
         break;
     case Spool::HandOff::Delivered:
         return 0;
     case Spool::HandOff::Unreachable:
-        std::fprintf(stderr, "Spool is already running and did not take what this launch should open.\n");
+        std::fprintf(stderr, "%s\n",
+            qPrintable(QCoreApplication::translate(
+                "Main", "Spool is already running and did not confirm opening the files.")));
         return 1;
     case Spool::HandOff::CannotLock:
         std::fprintf(stderr, "Nothing was opened: the data directory cannot be locked, so Spool may be using it.\n");
