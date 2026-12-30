@@ -1635,7 +1635,7 @@ FocusScope {
     // goes; anything already under way opens where it can be paused, played or deleted.
     function activateDownload() {
         if (DownloadStatus.phase(downloadJob) === "" && downloadOptions.length === 1 && !downloadsList &&
-                !Downloads.askDestination)
+                !Downloads.askDestination && !(DownloadStatus.about(item).size > 0))
             Downloads.start(String(item.movieId), downloadOptions[0], DownloadStatus.about(item))
         else if (shell)
             shell.openDownloads(String(item.movieId), downloadAction, false, item)

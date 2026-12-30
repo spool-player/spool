@@ -1107,6 +1107,10 @@ QVariantList DownloadManager::jobs() const
                     : job->unavailable             ? tr("Drive not connected or file unavailable.")
                                                    : job->error },
             { QStringLiteral("received"), job->received }, { QStringLiteral("total"), job->total },
+            { QStringLiteral("estimated"),
+                converted(*job) && job->total <= 0 ? job->metadata.value(QStringLiteral("runtimeTicks")).toDouble()
+                        / 10000000 * job->option.value(QStringLiteral("maxBitrate")).toDouble() / 8
+                                                   : 0 },
             { QStringLiteral("quality"), job->option.value(QStringLiteral("label")) } });
     }
     m_jobsSnapshot = rows;

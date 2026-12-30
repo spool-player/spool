@@ -268,6 +268,16 @@ OverlayDialog {
         return String(error || "").replace(/\s+/g, " ").trim().slice(0, 160)
     }
 
+    function optionSize(option) {
+        if (severalEpisodes)
+            return ""
+        const about = downloads.selectionAbout
+        if (option.mode === "original")
+            return about.size > 0 ? Format.bytes(about.size) : ""
+        const bytes = Number(about.runtimeTicks) / 10000000 * Number(option.maxBitrate) / 8
+        return bytes > 0 ? qsTr("about %1").arg(Format.bytes(bytes)) : ""
+    }
+
     function statusText(job) {
         const received = Format.bytes(job.received)
         if (job.elsewhere)
@@ -285,11 +295,14 @@ OverlayDialog {
         case "preparing":
             return DownloadStatus.waiting(job) || qsTr("Preparing…")
         case "downloading":
-            return Number(job.total) > 0 ? qsTr("%1% · %2 of %3").arg(Math.min(100, Math.floor(Number(job.received)
-                                                                                               / Number(job.total)
-                                                                                               * 100))).arg(
-                                               received).arg(Format.bytes(job.total)) : qsTr(
-                                               "%1 received · Downloading…").arg(received)
+            if (Number(job.total) > 0)
+                return qsTr("%1% · %2 of %3").arg(DownloadStatus.percent(job)).arg(received).arg(Format.bytes(
+                                                                                                     job.total))
+
+            if (Number(job.estimated) > 0)
+                return qsTr("%1% · %2 of about %3").arg(DownloadStatus.percent(job)).arg(received).arg(Format.bytes(
+                                                                                                           job.estimated))
+            return qsTr("%1 received · Downloading…").arg(received)
         case "complete":
             return job.missing === "drive" ? conciseError(job.error) : job.missing ? qsTr("Failed · %1").arg(conciseError(
                                                                                                                  job.error)) :
@@ -564,7 +577,7 @@ OverlayDialog {
     Note {
         Layout.fillWidth: true
         visible: !root.editingDestination && root.selecting && root.options.length === 1
-        text: visible ? String(root.options[0].label) : ""
+        text: visible ? [root.options[0].label, root.optionSize(root.options[0])].filter(Boolean).join(" · ") : ""
         wrapMode: Text.WordWrap
     }
 
@@ -693,7 +706,8 @@ OverlayDialog {
             }
             readonly property bool active: !modelData.elsewhere && (modelData.state === "preparing" || modelData.state
                                                                     === "downloading")
-            readonly property bool unknown: active && (modelData.state === "preparing" || Number(modelData.total) <= 0)
+            readonly property bool unknown: active && (modelData.state === "preparing" || DownloadStatus.percent(
+                                                           modelData) < 0)
             // The button beside the row is not part of it: each has its own taps.
             width: list.width - (root.rowMenus && !section ? rowMenuButton.width : 0)
             rowHeight: Metrics.scaled(root.folderBrowsing ? 56 : root.selecting ? 76 : active ? 100 : 80)
@@ -701,7 +715,7 @@ OverlayDialog {
             section: job && modelData.section === true
             label: root.folderBrowsing || root.selecting ? String(modelData.label) : String(headed && modelData.titleInSeries
                                                                                             || modelData.title)
-            detail: job ? root.statusText(modelData) : ""
+            detail: job ? root.statusText(modelData) : root.selecting ? root.optionSize(modelData) : ""
             detailLines: job ? 3 : 1
             iconName: root.folderBrowsing ? "folder" : job ? DownloadStatus.icon(modelData) : "download"
             // A finger leaves no focus behind, and the buttons below act on
@@ -710,7 +724,9 @@ OverlayDialog {
             selectionShown: Metrics.keyboardFocusActive ? highlighted : list.currentIndex === index && job &&
                                                           !root.rowMenus
             Accessible.name: section ? modelData.spoken : label
-            Accessible.description: root.selecting && modelData.mode === "original" ? qsTr("Original file") : detail
+            Accessible.description: !detail && root.selecting && modelData.mode === "original" ? qsTr("Original file") :
+                                                                                                 detail
+
             // Crossing the list to reach a button must not change which title
             // the button is for.
             onHovered: if (!job)
@@ -768,8 +784,7 @@ OverlayDialog {
                 Accessible.name: root.statusText(downloadRow.modelData)
                 Accessible.description: qsTr("Download progress")
                 Rectangle {
-                    width: parent.width * Math.max(0, Math.min(1, Number(downloadRow.modelData.received) / Math.max(1, Number(
-                                                                                                                        downloadRow.modelData.total))))
+                    width: parent.width * Math.max(0, DownloadStatus.percent(downloadRow.modelData)) / 100
                     height: parent.height
                     radius: parent.radius
                     color: Theme.accent

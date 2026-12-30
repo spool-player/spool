@@ -535,6 +535,7 @@ TestCase {
                     {
                         label: "SD",
                         mode: "transcoded",
+                        maxBitrate: 8388608,
                         maxHeight: 480
                     },
                     {
@@ -556,6 +557,19 @@ TestCase {
         compare(list.itemAtIndex(0).Accessible.description, "Original file")
         compare(list.itemAtIndex(0).height, list.itemAtIndex(1).height)
         compare(dialog.options[1].label, "SD")
+        downloads.selectionAbout = {
+            videoHeight: 480,
+            size: 2147483648,
+            runtimeTicks: 100000000
+        }
+        tryVerify(() => list.itemAtIndex(0)?.detail === "2.0 GB")
+        compare(list.itemAtIndex(1).detail, "about 10.0 MB")
+        const status = dialog.statusText({
+                                             state: "downloading",
+                                             received: 5242880,
+                                             estimated: 10485760
+                                         })
+        verify(status.includes("50%") && status.includes("about 10.0 MB"), status)
     }
 
     function test_firstDestination() {

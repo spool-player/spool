@@ -11,6 +11,8 @@ function about(item) {
     const source = (item.mediaSources || []).find(source => source.streams?.length)
     const video = source && source.streams.find(stream => stream.type === "Video")
     return {
+        "size": item.mediaSources?.length === 1 ? Number(item.mediaSources[0].size || 0) : 0,
+        "runtimeTicks": Number(item.runtimeTicks || 0),
         "videoHeight": video ? Number(video.height) : 0,
         "title": String(item.title || ""),
         "type": String(item.itemType || ""),
@@ -35,7 +37,7 @@ function phase(job) {
 }
 
 function percent(job) {
-    const total = Number(job && job.total)
+    const total = Number(job && (job.total > 0 ? job.total : job.estimated))
     return total > 0 ? Math.min(100, Math.floor(Number(job.received) / total * 100)) : -1
 }
 
