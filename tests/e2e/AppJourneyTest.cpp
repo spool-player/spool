@@ -571,7 +571,7 @@ public:
                 "installed actual Apple app data container is unavailable");
             remoteScreenshot = container + "/Library/Caches/journey-frame.png";
         }
-        assertDefaultAutomationOff(instance + "-default", ocr);
+        assertDefaultAutomationOff(instance + "-default", origin, ocr);
         launchProduct({ "--automation-port=0", "--instance=" + instance, "--provider-store=" + origin + '/' });
         QElapsedTimer deadline;
         deadline.start();
@@ -1011,9 +1011,11 @@ private:
             return false;
         }
     }
-    void assertDefaultAutomationOff(const QString& instance, const QString& ocr)
+    void assertDefaultAutomationOff(const QString& instance, const QString& origin, const QString& ocr)
     {
-        launchProduct({ "--instance=" + instance });
+        // Without a store of its own this start would update the bundled sources
+        // from the public one, and the journey would run with another version.
+        launchProduct({ "--instance=" + instance, "--provider-store=" + origin + '/' });
         const QString screenshot = QFileInfo(hostDescriptor).dir().filePath("mobile-default-startup.png");
         QElapsedTimer deadline;
         deadline.start();
