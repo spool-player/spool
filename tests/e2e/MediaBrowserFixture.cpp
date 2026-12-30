@@ -558,10 +558,12 @@ void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, c
         json(QJsonArray { movie(), episode() });
     } else if (method == "GET"
         && (path == "/Users/" + userId + "/Items/Resume" || path == "/Shows/NextUp"
-            || path == "/MediaSegments/" + movieId || path == "/MediaSegments/" + episodeId
-            || path == "/Videos/journey-source/AdditionalParts" || path == "/Items/" + episodeId + "/Similar"
-            || path == "/Items/" + movieId + "/LocalTrailers" || path == "/Items/" + movieId + "/SpecialFeatures"
-            || path == "/Items/" + episodeId + "/LocalTrailers"
+            || path == "/MediaSegments/" + movieId
+            || path == "/MediaSegments/" + episodeId
+            // Jellyfin keeps skip markers for each version of a title.
+            || path == "/MediaSegments/journey-source" || path == "/Videos/journey-source/AdditionalParts"
+            || path == "/Items/" + episodeId + "/Similar" || path == "/Items/" + movieId + "/LocalTrailers"
+            || path == "/Items/" + movieId + "/SpecialFeatures" || path == "/Items/" + episodeId + "/LocalTrailers"
             || path == "/Items/" + episodeId + "/SpecialFeatures")) {
         json(QJsonObject { { "Items", QJsonArray {} }, { "TotalRecordCount", 0 } });
     } else if (emby() && method == "GET"
