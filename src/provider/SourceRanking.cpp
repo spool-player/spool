@@ -247,7 +247,7 @@ QList<int> versions(const MovieItem& item, const Limits& limits, int picked)
             || (!allNamed && spoken.complete))
             continue;
         const bool plays = fit(file, source, limits) == Fit::Plays;
-        const bool sameSound = audio.complete && allNamed
+        const bool sameSound = !heard.isEmpty() && audio.complete && allNamed
             && PlaybackTrackParser::heardLanguage(source.streams, limits.tracks, limits.audio) == heard;
         const int picture = pictureSize(file.height);
         // Whether this device can show a bigger picture than the first file's is not known.

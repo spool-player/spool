@@ -263,6 +263,13 @@ SPOOL_TEST_MAIN("source-ranking")
         "the order of the tracks changes nothing");
     require(order({ starting(uhd("4K", two), 1), starting(hd("1080p", { "eng", "ger", "" }), 3) }, noHevc).first() == 0,
         "a default track without a language is no promise");
+    auto unindexed = starting(uhd("4K", two), 1);
+    auto other = starting(hd("1080p", two), 2);
+    for (auto *file : { &unindexed, &other })
+        for (auto& stream : file->streams)
+            stream.index = -1;
+    require(order({ unindexed, other }, noHevc).first() == 0,
+        "two unknown starting tracks are no assurance of the same language");
     auto german = noHevc;
     german.tracks = { .audioLanguage = "ger", .audioMode = "Smart" };
     require(order({ starting(uhd("4K", two), 1), starting(hd("1080p", two), 2) }, german).first() == 1,
