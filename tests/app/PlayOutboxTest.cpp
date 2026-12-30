@@ -95,6 +95,7 @@ public:
     bool away = false;
     qint64 clockMs = 0; // ahead of this device
     QHash<QString, int> refuses; // status by what is asked: "item", or "item:m1"
+    QString leftOut; // the item its answers leave out
     std::function<void(const QString&)> onRequest; // before the answer: "item:m1"
     qint64 runtime = 60 * kSecond;
 
@@ -137,7 +138,7 @@ private:
             const auto plays = QJsonDocument::fromJson(id.toUtf8()).array();
             body = QJsonDocument(QJsonObject { { "results", pastPlays(plays) }, { "error", batchError } })
                        .toJson(QJsonDocument::Compact);
-        } else if (what == "item") {
+        } else if (what == "item" && id != leftOut) {
             const Item item = items.value(id);
             QJsonObject row { { "id", id }, { "title", "Film " + id },
                 { "type",
@@ -151,7 +152,7 @@ private:
             body = QJsonDocument(row).toJson(QJsonDocument::Compact);
         } else if (what == "release" || what == "restart") {
             (what == "release" ? releases : restarts).append(query.queryItemValue("ticks").toLongLong());
-        } else if (what != "libraries") {
+        } else if (what != "libraries" && what != "item") {
             // The reports of a play that goes on are not listed.
             if (what != "start" && what != "progress")
                 writes.append(what + ':' + id);
@@ -228,7 +229,8 @@ export function createSource(config) {
         describe() { return {capabilities: {reporting: true, userState: true}}; },
         libraries(args, host) { return ask(host, 'libraries', {}).then(() => ({items: []})); },
         items(args, host) {
-            return Promise.all(args.ids.map(id => ask(host, 'item', {id}))).then(items => ({items, exhausted: true}));
+            return Promise.all(args.ids.map(id => ask(host, 'item', {id})))
+                .then(items => ({items: items.filter(item => item.id), exhausted: true}));
         },
         details(args, host) { return ask(host, 'item', {id: args.itemId}).then(item => ({item})); },
         report(args, host) {
@@ -2514,6 +2516,52 @@ void rewatchedThroughARefusal()
     require(server.writes == QStringList { "stop:film" } + kStoppedAndMarked, "and marks the film");
 }
 
+// Its server gets the stop at once: there is no time for a question.
+void pausedAsTheAccountLeaves(bool removed)
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForSavedSignIn();
+    run.watch(run.id("film"), 10);
+    run.player->setPaused(true);
+    waitUntil([&] { return server.items["film"].position > 0; }, "the pause arrives");
+    waitUntil([&] { return !run.hub->inFlightRequests(); }, "and is answered");
+    int reads = 0;
+    server.onRequest = [&](const QString& what) { reads += what == "item:film"; };
+    QStringList failures;
+    QObject::connect(run.player->reporter(), &PlaybackReporter::reportFailed,
+        [&](const QString&, const QString& message) { failures.append(message); });
+    if (removed)
+        run.registry->removeAccount(run.account);
+    else
+        run.registry->setAccountEnabled(run.account, false);
+    // The source ends right after it was given the stop and does not wait for the answer.
+    waitUntil(
+        [&] { return server.writes == QStringList { "stop:film" } || failures == QStringList { "source_removed" }; },
+        "the stop is handed over");
+    require(!reads, "without a question");
+}
+
+// Its add-on is gone, but the source still keeps the place.
+void leftOutOfTheAnswer()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.leftOut = "film";
+    Run run(directory, server);
+    auto *reporter = run.player->reporter();
+    const auto film = openFilm(run, server);
+    reporter->start(film, 1, 100, false);
+    reporter->reportProgress(5 * kSecond, false, 1, 100, false);
+    waitUntil([&] { return server.items["film"].position == 5 * kSecond; }, "the film plays");
+    reporter->reportProgress(20 * kSecond, true, 1, 100, false, "pause");
+    waitUntil([&] { return server.items["film"].position == 20 * kSecond; }, "the pause arrives all the same");
+    reporter->stop(20 * kSecond, false);
+    waitUntil([&] { return !reporter->holdsStop(film.itemId); }, "the stop settles");
+    require(server.writes == QStringList { "stop:film" } && server.releases.isEmpty(), "and so does the stop");
+}
+
 void playOutboxShutdown(QGuiApplication& application)
 {
     {
@@ -2532,6 +2580,9 @@ void playOutboxShutdown(QGuiApplication& application)
     retryAfterAnotherPlay();
     pausedInTheCredits();
     rewatchedThroughARefusal();
+    pausedAsTheAccountLeaves(false);
+    pausedAsTheAccountLeaves(true);
+    leftOutOfTheAnswer();
     quitting(application);
     endedInBackground(application);
 }

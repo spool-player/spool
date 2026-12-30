@@ -786,10 +786,16 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
 {
     const QPointer<PlayOutbox> guard(this);
     const QString account = m_sources->ownerOf(play.itemId);
+    // A source that is leaving takes one last report, but no more questions.
+    if (!m_sources->accountEnabled(account))
+        co_return PlaybackPlace { play.known, true };
     const QStringList ids { play.itemId };
     const auto held = co_await m_sources->fetchSourceItems(ids);
-    if (!guard || held.empty())
+    if (!guard)
         co_return PlaybackPlace {};
+    // Some sources leave out a title they cannot look up, though they keep its place.
+    if (held.empty())
+        co_return PlaybackPlace { play.known, true };
     const auto& item = held.front();
     // A stop in the credits is a place too. The watched mark follows it.
     play.played = false;
