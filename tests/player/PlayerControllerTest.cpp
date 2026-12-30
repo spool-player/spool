@@ -5830,6 +5830,16 @@ int playerListSpeed(int argc, char **argv)
     require(play("Audio", 6) == 1.0, "another list starts at normal speed");
     player.setPlaybackSpeed(1.5);
     require(play("Movie", 3) == 1.0, "a film never takes the album speed");
+    player.setPlaybackSpeed(1.5);
+    require(play("Episode", 3) == 1.5, "the next film keeps the speed");
+    media.live = true;
+    require(play("TvChannel", 3) == 1.0, "a channel plays at normal speed");
+    player.setPlaybackSpeed(1.5);
+    require(player.playbackSpeed() == 1.0, "whatever asks for another");
+    media.live = false;
+    require(play("Movie", 3) == 1.0, "a film after a channel starts at normal speed");
+    player.setPlaybackSpeed(1.5);
+    require(player.playbackSpeed() == 1.5, "and takes a speed again");
     return EXIT_SUCCESS;
 }
 
