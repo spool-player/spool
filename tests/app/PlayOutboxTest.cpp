@@ -2758,6 +2758,7 @@ void backBeforeTheLastReport(bool reading)
     run.registry->useAccount(run.account);
     waitUntil([&] { return run.hub->source(run.account); }, "the account starts at once");
     run.watch(run.id("film"), 20);
+    SpoolTests::waitForEvent([] { return false; }, 200);
     require(server.dates["start:film"].size() == 1, "the new play waits for the old stop");
     server.release();
     waitUntil([&] { return server.dates["start:film"].size() == 2; }, "and then begins");
