@@ -242,6 +242,7 @@ public:
                 { "origins", QJsonArray { server.origin() } } });
         package.files["logic/provider.mjs"] = R"JS(
 export function createSource(config) {
+    let started = false;
     function ask(host, what, args) {
         const query = Object.keys(args).map(key => key + '=' + encodeURIComponent(args[key])).join('&');
         return host.http(config.origin + '/' + what + '?' + query).then(reply => {
@@ -258,7 +259,9 @@ export function createSource(config) {
         },
         details(args, host) { return ask(host, 'item', {id: args.itemId}).then(item => ({item})); },
         resolve(args, host) { return ask(host, 'resolve', {id: args.itemId}); },
+        hasStarted() { return {started}; },
         report(args, host) {
+            if (args.event === 'start') started = true;
             const event = args.event === 'stop' && args.failed && args.playSessionId ? 'release'
                 : args.event === 'start' && args.transition === 'restart' ? 'restart' : args.event;
             return ask(host, event, {id: args.itemId, ticks: args.positionTicks, at: args.deviceAt}).then(() => ({}));
@@ -2992,9 +2995,13 @@ void backBeforeTheLastReport(bool reading)
     waitUntil([&] { return server.held.size() == 1; }, "the stop is on its way");
     run.registry->useAccount(run.account);
     waitUntil([&] { return run.hub->source(run.account); }, "the account starts at once");
-    run.watch(run.id("film"), 20);
-    SpoolTests::waitForEvent([] { return false; }, 200);
-    require(server.dates["start:film"].size() == 1, "the new play waits for the old stop");
+    // Opening the player again can outlast the old source's time to leave.
+    // Start the report directly and ask the new source what reached it.
+    auto film = openFilm(run, server);
+    film.startTimeTicks = 20 * kSecond;
+    run.player->reporter()->start(film, 1, 100, false);
+    const auto reply = QCoro::waitFor(run.hub->call(run.account, "hasStarted"));
+    require(reply.value("started") == false, "the new play waits for the old stop");
     server.release();
     waitUntil([&] { return server.dates["start:film"].size() == 2; }, "and then begins");
     require(server.writes == QStringList { "stop:film" }, "the old stop came first");
