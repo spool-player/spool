@@ -184,6 +184,8 @@ struct DownloadManager::Job {
     bool anyNetwork = false;
     int attempts = 0;
     int drops = 0;
+    // Its file's server wanted a sign-in, so a fresh address was asked for.
+    bool refused = false;
     // Its server had trouble with this one alone. It comes after all others.
     bool behind = false;
     // How far any try got: getting further means the transfer is alive.
@@ -590,6 +592,7 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     Storage storage, DocumentLookup lookup, VolumeLookup volume, int lookupTimeoutMs)
     : QObject(parent)
     , m_sources(sources)
+    , m_trust(trust)
     , m_dataRoot(std::move(dataRoot))
     , m_storage(storage == Storage::Platform ? localStorage() : storage)
     , m_transfers(QDir(m_dataRoot).filePath(QStringLiteral("transfers.lock")))
@@ -600,8 +603,10 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     , m_lookupTimeoutMs(lookupTimeoutMs)
 {
     Http::ConnectionCaches::instance().watch(m_network);
-    if (trust)
+    if (trust) {
         trust->attachNetworkAccessManager(m_network, QStringLiteral("Download"));
+        connect(trust, &TlsTrustController::endpointResolved, this, &DownloadManager::certificateDecided);
+    }
     m_progressTimer = new QTimer(this);
     m_progressTimer->setSingleShot(true);
     m_progressTimer->setInterval(progressIntervalMs);
@@ -851,6 +856,10 @@ namespace {
     QString choiceGoneNotice()
     {
         return DownloadManager::tr("The version you chose is no longer there. Choose another.");
+    }
+    QString untrustedNotice()
+    {
+        return UserErrorFormatter::format(QStringLiteral("tls_error"), UserErrorFormatter::Context::Download);
     }
     QString accountKey(const QString& itemId)
     {
@@ -1590,11 +1599,14 @@ DownloadManager::Account DownloadManager::accountFor(const Job& job) const
     const auto phase = m_sources->accountPhase(job.itemId);
     if (phase == AccountPhase::Removing)
         return Account::Starting; // The account can still come back if the save fails.
-    // A running source can still answer (including with a sign-in refusal).
+    const QString account = m_sources->ownerOf(job.itemId);
+    // A source that still runs is only refused, until a new sign-in replaces it.
+    if (phase == AccountPhase::NeedsSignIn || m_sources->signInExpired(account))
+        return m_sources->accountEnabled(account) ? Account::Starting : Account::Gone;
     if (m_sources->source(m_sources->accountOf(job.itemId)))
         return m_sources->downloadOptions(job.itemId).isEmpty() ? Account::Gone : Account::Ready;
     return phase == AccountPhase::Starting || phase == AccountPhase::Choosing || phase == AccountPhase::Locked
-            || phase == AccountPhase::NeedsSignIn || phase == AccountPhase::Failed
+            || (phase == AccountPhase::Failed && m_sources->accountEnabled(account))
         ? Account::Starting
         : Account::Gone;
 }
@@ -1609,9 +1621,14 @@ QString DownloadManager::waitingFor(const Job& job) const
     if (waitsForWifi(job))
         return QStringLiteral("wifi");
     // Until the saved accounts arrive, there is no known account to wait for.
-    if (accountFor(job) == Account::Starting && !m_sources->ownerOf(job.itemId).isEmpty())
-        return m_sources->accountPhase(job.itemId) == AccountPhase::NeedsSignIn ? QStringLiteral("signIn")
-                                                                                : QStringLiteral("account");
+    if (const QString account = accountFor(job) == Account::Starting ? m_sources->ownerOf(job.itemId) : QString();
+        !account.isEmpty()) {
+        if (m_sources->accountPhase(job.itemId) == AccountPhase::NeedsSignIn)
+            return QStringLiteral("signIn");
+        return m_sources->credentialsUnavailable(account) ? QStringLiteral("credentials") : QStringLiteral("account");
+    }
+    if (m_untrusted.contains(accountKey(job.itemId)))
+        return QStringLiteral("certificate");
     if (const auto hold = m_holds.constFind(accountKey(job.itemId)); hold != m_holds.cend())
         return hold->answered ? QStringLiteral("server") : QStringLiteral("network");
     return job.wouldAsk ? QStringLiteral("choice") : QString();
@@ -1801,6 +1818,36 @@ void DownloadManager::waitForConnection(const std::shared_ptr<Job>& job, bool an
     const int named = int(std::min<qint64>(pauseMs, 60 * 60 * 1000));
     holdAccount(job, std::max(delay, named), answered, named > 0);
 }
+bool DownloadManager::waitForCertificate(const std::shared_ptr<Job>& job, const QUrl& server)
+{
+    if (!m_trust)
+        return false;
+    // Its source does not say which server it could not trust.
+    for (const QUrl& asked : m_trust->undecided()) {
+        const QString authority = TlsTrustController::authority(asked);
+        if (server.isEmpty() ? !m_sources || !m_sources->originAllowed(m_sources->ownerOf(job->itemId), asked)
+                             : authority != TlsTrustController::authority(server))
+            continue;
+        m_untrusted.insert(accountKey(job->itemId), authority);
+        requeue(job);
+        startSoon();
+        return true;
+    }
+    return false;
+}
+void DownloadManager::certificateDecided(const QString& authority, bool trusted)
+{
+    const QPointer<DownloadManager> guard(this);
+    for (const QString& id : QStringList(m_queue)) {
+        const auto job = m_jobs.value(id);
+        if (!trusted && job && m_untrusted.value(accountKey(job->itemId)) == authority)
+            finish(job, untrustedNotice(), true);
+        if (!guard)
+            return;
+    }
+    if (m_untrusted.removeIf([&](const auto& waiting) { return waiting.value() == authority; }) > 0)
+        retryWaiting();
+}
 void DownloadManager::connectionBroke(const std::shared_ptr<Job>& job)
 {
     if (job->received > job->farthest) {
@@ -1842,7 +1889,8 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::nextQueued() const
         const auto job = m_jobs.value(id);
         if (!job || job->looking || m_checkingDrives.contains(job->destination)
             || m_folderChecks.contains(job->destination) || m_missingDrives.contains(job->destination)
-            || waitsForWifi(*job) || accountFor(*job) == Account::Starting || (job->wouldAsk && otherQuestions(*job))
+            || waitsForWifi(*job) || accountFor(*job) == Account::Starting
+            || m_untrusted.contains(accountKey(job->itemId)) || (job->wouldAsk && otherQuestions(*job))
             || (m_refusedBatches.contains(job->batch) && undecided(job->batch)))
             continue;
         const auto hold = m_holds.constFind(accountKey(job->itemId));
@@ -1961,11 +2009,16 @@ void DownloadManager::startQueued(const QString& checkedFolder)
                     const auto family = UserErrorFormatter::classify(detail);
                     if (detail == QStringLiteral("download_cancelled")) {
                         guard->questionClosed(job);
-                    } else if (guard->accountFor(*job) == Account::Starting) {
-                        // Its source restarted under it, as for an update.
+                    } else if (guard->accountFor(*job) == Account::Starting
+                        || detail == QStringLiteral("source_changed") || detail == QStringLiteral("source_removed")) {
+                        // Its source restarted under it, as for an update or after signing in.
                         guard->requeue(job);
                         if (guard)
-                            guard->notifyChanged();
+                            guard->startSoon();
+                    } else if ((family == UserErrorFormatter::Family::Certificate
+                                   || family == UserErrorFormatter::Family::Unreachable)
+                        && guard->waitForCertificate(job, {})) {
+                        return;
                     } else if (const auto *failure = dynamic_cast<const ProviderFailure *>(&error); serverBusy(detail)
                         || (failure && failure->webPage
                             && (detail == QStringLiteral("provider_error")
@@ -2618,17 +2671,20 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
             timer->start(*retry);
             return;
         }
-        if (status == 401 || status == 403)
+        // Its address may only be old. If not, its source is refused as well.
+        if (status == 401 && (accountFor(*job) == Account::Starting || !std::exchange(job->refused, true))) {
+            requeue(job);
+            if (guard)
+                startSoon();
+        } else if (status == 401 || status == 403)
             finish(job,
                 UserErrorFormatter::format(
                     QStringLiteral("http_%1").arg(status), UserErrorFormatter::Context::Download),
                 job->received > 0);
-        else if (reply->error() == QNetworkReply::SslHandshakeFailedError)
-            finish(job,
-                UserErrorFormatter::format(
-                    QStringLiteral("TLS handshake failed"), UserErrorFormatter::Context::Download),
-                job->received > 0);
-        else if (status == 408 || status == 429 || status == 502 || status == 503 || status == 504)
+        else if (reply->error() == QNetworkReply::SslHandshakeFailedError) {
+            if (!waitForCertificate(job, reply->url()))
+                finish(job, untrustedNotice(), job->received > 0);
+        } else if (status == 408 || status == 429 || status == 502 || status == 503 || status == 504)
             waitForConnection(job, true, Http::retryAfter(reply).value_or(0));
         else if (status == 0 && reply->error() != QNetworkReply::NoError)
             waitForConnection(job);
@@ -2762,6 +2818,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
         if (status == 200 || !modified.isEmpty())
             job->lastModified = modified;
         job->headersChecked = true;
+        job->refused = false;
         connected(*job);
         if (!checkSpace(job))
             return;
@@ -3484,7 +3541,7 @@ bool DownloadManager::resumeJob(const std::shared_ptr<Job>& job)
     job->state = QStringLiteral("queued");
     job->error.clear();
     job->drops = 0;
-    job->behind = false;
+    job->refused = job->behind = false;
     // The viewer may know that the server is back, and is here to answer.
     m_holds.remove(accountKey(job->itemId));
     m_askedBatches.remove(job->batch);
@@ -3577,6 +3634,11 @@ void DownloadManager::keep(const QString& id)
     job->whole = false;
     job->readyToPublish = true;
     resume(id);
+}
+void DownloadManager::unlock(const QString& id)
+{
+    if (const auto job = m_jobs.value(id); job && m_sources)
+        m_sources->retryAccount(m_sources->ownerOf(job->itemId));
 }
 void DownloadManager::retry(const QString& id)
 {

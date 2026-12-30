@@ -2108,9 +2108,8 @@ void downloadNeedsSignIn(const QString& directory, const QDir& folder)
     require(row().value("state") == "queued", "a restored download waits for startup");
     require(row().value("received").toLongLong() == 4, "the restored download finds the partial file");
     QCoro::waitFor(registry.restore());
-    require(registry.phase(account) == AccountPhase::NeedsSignIn, "the restored account lacks credentials");
-    require(row().value("waiting") == "signIn" && row().value("accountId") == account,
-        "a stopped account tells the viewer how to resume the download");
+    require(registry.credentialsUnavailable(account), "the restored account's sign-in cannot be read");
+    require(row().value("waiting") == "credentials", "a stopped account tells the viewer how to resume the download");
     registry.removeAccount(account);
     SpoolTests::waitUntil([&] { return row().value("state") == "failed"; }, "a forgotten account ends the wait");
     require(read(part) == "part", "forgetting the account keeps the partial download");

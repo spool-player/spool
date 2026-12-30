@@ -1017,6 +1017,21 @@ bool SourceHub::signInExpired(const QString& accountId) const
     return m_registry->signInExpired(accountId);
 }
 
+bool SourceHub::credentialsUnavailable(const QString& accountId) const
+{
+    return m_registry->credentialsUnavailable(accountId);
+}
+
+void SourceHub::retryAccount(const QString& accountId)
+{
+    m_registry->retryAccount(accountId);
+}
+
+bool SourceHub::originAllowed(const QString& accountId, const QUrl& url) const
+{
+    return m_registry->accountOriginAllowed(accountId, url);
+}
+
 qint64 SourceHub::serverClockOffset(const QString& accountId) const
 {
     return m_registry->serverClockOffset(accountId);

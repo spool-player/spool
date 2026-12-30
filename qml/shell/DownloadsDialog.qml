@@ -138,6 +138,8 @@ OverlayDialog {
             return ""
         if (job.waiting === "signIn")
             return "signIn"
+        if (job.waiting === "credentials")
+            return "unlock"
         if (phase === "paused")
             return "resume"
         if (phase === "failed" || job.state === "cancelled")
@@ -327,9 +329,8 @@ OverlayDialog {
     function focusJobAction() {
         if (!inputActive)
             return
-        InputKeys.focus([signInButton, pauseButton, resumeButton, cancelButton, playButton, retryButton].find(button
-                                                                                                              => button.visible)
-                        || exitButton)
+        InputKeys.focus([signInButton, unlockButton, pauseButton, resumeButton, cancelButton, playButton,
+                         retryButton].find(button => button.visible) || exitButton)
     }
 
     function chooseDestination() {
@@ -362,9 +363,9 @@ OverlayDialog {
             controls.push(destinationChoices.itemAt(index))
         if (list.count > 0)
             controls.push(list)
-        controls.push(signInButton, downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton, keepButton,
-                      chooseVersionButton, playButton, removeButton, resumeAllButton, cancelAllButton, retryAllButton,
-                      removeEndedButton, openFolderButton, exitButton)
+        controls.push(signInButton, unlockButton, downloadNowButton, pauseButton, resumeButton, cancelButton,
+                      retryButton, keepButton, chooseVersionButton, playButton, removeButton, resumeAllButton,
+                      cancelAllButton, retryAllButton, removeEndedButton, openFolderButton, exitButton)
         const available = controls.filter(control => control && control.visible && control.enabled)
         const index = available.indexOf(current)
         if (index >= 0)
@@ -483,8 +484,10 @@ OverlayDialog {
     })
     onSelectedStateChanged: {
         const current = root.Window.window ? root.Window.window.activeFocusItem : null
-        if (current === signInButton || current === cancelButton || current === retryButton || current === keepButton
-                || current === playButton || current === pauseButton || current === resumeButton)
+        if (current === signInButton || current === unlockButton || current === cancelButton || current === retryButton
+                || current === keepButton || current === playButton || current === pauseButton || current
+                === resumeButton)
+
             Qt.callLater(focusJobAction)
     }
     Component.onCompleted: {
@@ -820,6 +823,11 @@ OverlayDialog {
             id: signInButton
             objectName: "signInDownloadButton"
             action: "signIn"
+        }
+        JobButton {
+            id: unlockButton
+            objectName: "unlockDownloadButton"
+            action: "unlock"
         }
         JobButton {
             id: downloadNowButton

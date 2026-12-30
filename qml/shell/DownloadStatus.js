@@ -51,6 +51,10 @@ function waiting(job) {
         return qsTr("Waiting for the server")
     if (job.waiting === "signIn")
         return qsTr("Waiting for sign-in")
+    if (job.waiting === "credentials")
+        return qsTr("Unlock your credential store to continue.")
+    if (job.waiting === "certificate")
+        return qsTr("Waiting until you trust the server’s certificate")
     if (job.waiting === "account")
         return qsTr("Waiting for the account to open")
     // Also true on a hotspot, which is Wi-Fi with somebody's data limit.
@@ -78,6 +82,7 @@ function restartNotice() {
 
 const actions = {
     "signIn": { "label": QT_TR_NOOP("Sign in again"), "icon": "login" },
+    "unlock": { "label": QT_TR_NOOP("Try again"), "icon": "refresh" },
     "now": { "label": QT_TR_NOOP("Download now"), "icon": "download" },
     "pause": { "label": QT_TR_NOOP("Pause"), "icon": "pause" },
     "resume": { "label": QT_TR_NOOP("Resume"), "icon": "play_arrow" },
@@ -104,6 +109,7 @@ function offers(job, enabled) {
     const here = state === "complete" && job.missing !== "file"
     return [
         job.waiting === "signIn" && "signIn",
+        job.waiting === "credentials" && "unlock",
         job.waiting === "wifi" && "now",
         unfinished(job) && state !== "paused" && "pause",
         enabled && state === "paused" && "resume",

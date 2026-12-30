@@ -1422,6 +1422,11 @@ int main(int argc, char **argv)
     Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
         *controller->watchHistory(), Spool::persistentDataRoot(),
         Spool::appStorageLocation(QStandardPaths::AppLocalDataLocation));
+    QObject::connect(&tlsTrust, &Spool::TlsTrustController::endpointResolved, &providers,
+        [&providers](const QString&, bool trusted) {
+            if (trusted && providers.restored())
+                providers.resume();
+        });
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);

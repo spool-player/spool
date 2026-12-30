@@ -98,6 +98,16 @@ bool TlsTrustController::pending() const
     return m_current.has_value();
 }
 
+QList<QUrl> TlsTrustController::undecided() const
+{
+    QList<QUrl> urls;
+    if (m_current)
+        urls.append(m_current->url);
+    for (const Decision& decision : m_queue)
+        urls.append(decision.url);
+    return urls;
+}
+
 QString TlsTrustController::pendingAuthority() const
 {
     return m_current ? authority(m_current->url) : QString();

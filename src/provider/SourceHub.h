@@ -154,6 +154,9 @@ public:
     qint64 serverClockOffset(const QString& accountId) const;
     // Before the saved accounts are read, any might still start.
     AccountPhase accountPhase(const QString& scopedId) const;
+    bool credentialsUnavailable(const QString& accountId) const;
+    void retryAccount(const QString& accountId);
+    bool originAllowed(const QString& accountId, const QUrl& url) const;
     QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;

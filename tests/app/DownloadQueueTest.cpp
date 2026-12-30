@@ -6,6 +6,8 @@
 #include "app/DownloadManager.h"
 #include "cache/DatabaseManager.h"
 #include "common/StorageSpace.h"
+#include "common/TlsTrust.h"
+#include "platform/CredentialStore.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
 #include "provider/SourceHub.h"
@@ -17,6 +19,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QSslConfiguration>
+#include <QSslKey>
+#include <QSslServer>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -69,6 +74,13 @@ struct File {
     QByteArray tag;
 };
 
+QByteArray read(const QString& path)
+{
+    QFile file(path);
+    require(file.open(QIODevice::ReadOnly), "a downloaded file opens");
+    return file.readAll();
+}
+
 struct Source {
     using Answer = std::function<QJsonObject(const QJsonObject& args)>;
 
@@ -85,18 +97,43 @@ struct Source {
                 serve(socket);
         });
         origin = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+        auto tls = QSslConfiguration::defaultConfiguration();
+        tls.setLocalCertificate(QSslCertificate(read(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem"))));
+        tls.setPrivateKey(QSslKey(read(SpoolTests::fixturePath("tests/fixtures/tls-test-key.pem")), QSsl::Rsa));
+        secure.setSslConfiguration(tls);
+        require(secure.listen(QHostAddress::LocalHost), "a server nobody trusts yet");
+        QObject::connect(&secure, &QTcpServer::pendingConnectionAvailable, &secure, [this] {
+            while (auto *socket = secure.nextPendingConnection())
+                serve(socket);
+        });
+        secureOrigin = QStringLiteral("https://127.0.0.1:%1").arg(secure.serverPort());
         require(database.initialize(root.filePath("cache.sqlite")), "a database");
         auto package = ProviderFixture::withManifest(ProviderFixture::package(),
             { { "capabilities", QJsonArray { "downloads", "downloadTranscode" } },
-                { "origins", QJsonArray { origin } } });
+                { "origins", QJsonArray { origin, secureOrigin } } });
         package.files["logic/provider.mjs"] = source;
         require(ProviderPackage::install(package, root.filePath("providers")).has_value(), "the source installs");
+        open();
+        account = addAccount("queue");
+    }
+
+    void close()
+    {
+        hub.reset();
+        registry.reset();
+    }
+    // As when Spool starts.
+    void open()
+    {
+        close();
         registry = std::make_unique<ProviderRegistry>(&database);
+        registry->setRuntimeEnvironment({},
+            { [this](QNetworkAccessManager *network) { trust.attachNetworkAccessManager(network, "Provider"); }, {},
+                {} });
         registry->setInstallDirectory(root.filePath("providers"));
         registry->loadModules();
         hub = std::make_unique<SourceHub>(registry.get());
         QCoro::waitFor(registry->restore());
-        account = addAccount("queue");
         QObject::connect(registry.get(), &ProviderRegistry::componentRequested, &server,
             [this](QObject *context) { questions.push_back(qobject_cast<ProviderUiContext *>(context)); });
     }
@@ -104,7 +141,7 @@ struct Source {
     std::unique_ptr<DownloadManager> manager(const QString& name, DownloadManager::VolumeLookup volume = nullptr)
     {
         auto downloads = std::make_unique<DownloadManager>(
-            hub.get(), root.filePath(name), nullptr, nullptr, DownloadManager::localStorage(), nullptr, volume);
+            hub.get(), root.filePath(name), &trust, nullptr, DownloadManager::localStorage(), nullptr, volume);
         downloads->setDestination(QUrl::fromLocalFile(root.filePath(name + "-files")));
         QObject::connect(downloads.get(), &DownloadManager::toastRequested, &server,
             [this](const QString& message, bool) { toasts.append(message); });
@@ -113,11 +150,12 @@ struct Source {
         return downloads;
     }
 
-    QString addAccount(const QString& name)
+    // The same name again signs that account in again.
+    QString addAccount(const QString& name, const QString& at = {})
     {
         const QString added = registry->finishSetup({},
             { { "module", "fixture.test" }, { "account", name }, { "label", name },
-                { "configuration", QVariantMap { { "origin", origin } } } });
+                { "configuration", QVariantMap { { "origin", at.isEmpty() ? origin : at } } } });
         waitUntil([&] { return registry->sourceRunning(added); }, "the account runs");
         return added;
     }
@@ -151,8 +189,8 @@ struct Source {
     void waitForState(const DownloadManager& downloads, const QString& name, const char *state) const
     {
         waitUntil([&] { return field(downloads, name, "state") == state; },
-            qPrintable(name + " becomes " + state + ", not " + field(downloads, name, "state").toString() + ": "
-                + field(downloads, name, "error").toString()));
+            qPrintable(name + " becomes " + state + ", not " + field(downloads, name, "state").toString() + ' '
+                + field(downloads, name, "waiting").toString() + ": " + field(downloads, name, "error").toString()));
     }
     // The last question on screen. The older ones are gone or still open.
     ProviderUiContext *question(qsizetype count) const
@@ -265,6 +303,10 @@ struct Source {
     void sendFile(QTcpSocket *socket, const QString& name, const QByteArray& request)
     {
         ++fetched[name];
+        if (refusals.value(name) > 0) {
+            --refusals[name];
+            return send(socket, { { "status", 401 } });
+        }
         if (!files.contains(name))
             files.insert(name, { film });
         const File file = files.value(name);
@@ -297,6 +339,10 @@ struct Source {
     QTemporaryDir root;
     QTcpServer server;
     QString origin;
+    // The same server under a certificate nobody trusts yet.
+    QSslServer secure;
+    QString secureOrigin;
+    TlsTrustController trust;
     QByteArray film;
     DatabaseManager database;
     std::unique_ptr<ProviderRegistry> registry;
@@ -313,16 +359,12 @@ struct Source {
     QHash<QString, QPointer<QTcpSocket>> held;
     QHash<QString, QList<QJsonObject>> calls;
     QHash<QString, int> fetched;
+    // How often the server refuses the sign-in in a file's address.
+    QHash<QString, int> refusals;
     QList<QPointer<ProviderUiContext>> questions;
     QStringList toasts;
 };
 
-QByteArray read(const QString& path)
-{
-    QFile file(path);
-    require(file.open(QIODevice::ReadOnly), "a downloaded file opens");
-    return file.readAll();
-}
 QByteArray downloaded(const DownloadManager& downloads)
 {
     const auto files = downloads.libraryFiles();
@@ -733,7 +775,7 @@ int busyServerTest(int argc, char **argv)
     // What is refused for good fails at once, and one press tries it all again.
     {
         auto downloads = at.manager("refused");
-        for (const int status : { 401, 403, 404 }) {
+        for (const int status : { 403, 404, 410 }) {
             at.instead = [status] { return QJsonObject { { "status", status } }; };
             at.start(*downloads, QString("refused-%1").arg(status));
             at.waitForState(*downloads, QString("refused-%1").arg(status), "failed");
@@ -742,7 +784,7 @@ int busyServerTest(int argc, char **argv)
         at.start(*downloads, "called-off");
         downloads->cancel(at.row(*downloads, "called-off"));
         downloads->retryAll();
-        for (const int status : { 401, 403, 404 })
+        for (const int status : { 403, 404, 410 })
             at.waitForState(*downloads, QString("refused-%1").arg(status), "complete");
         require(at.field(*downloads, "called-off", "state") == "cancelled", "a cancelled download stays cancelled");
     }
@@ -1156,6 +1198,125 @@ int refusedTest(int argc, char **argv)
     }
     return 0;
 }
+// An account that cannot be used for now: what it still has to fetch waits, says
+// for what, and goes on by itself.
+int accountsTest(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    Source at;
+    const auto waiting = [&](const DownloadManager& downloads, const QString& name, const char *reason) {
+        waitUntil([&] { return at.field(downloads, name, "waiting") == reason; },
+            qPrintable(name + " waits for " + reason + ", not " + at.field(downloads, name, "waiting").toString() + ' '
+                + at.field(downloads, name, "state").toString() + ": "
+                + at.field(downloads, name, "error").toString()));
+        require(at.field(downloads, name, "state") == "queued", "it is not over");
+    };
+    // The sign-in is refused, by the source or by the file's own server.
+    for (const bool byFile : { false, true }) {
+        const QString first = byFile ? "file" : "source";
+        bool expired = !byFile;
+        const auto answer = [&](const QString& name) {
+            return [&, name](const QJsonObject&) -> QJsonObject {
+                if (expired)
+                    return { { "error", "auth_required" } };
+                expired = byFile && at.fetched[first] == 0;
+                return at.plan(name);
+            };
+        };
+        at.answers[first] = answer(first);
+        at.answers[first + "-next"] = answer(first + "-next");
+        at.refusals[first] = byFile ? 1 : 0;
+        auto downloads = at.manager("expired-" + first);
+        at.start(*downloads, first);
+        waiting(*downloads, first, "signIn");
+        const auto asked = at.asked("download", first);
+        at.start(*downloads, first + "-next");
+        waiting(*downloads, first + "-next", "signIn");
+        require(at.asked("download", first) == asked && at.asked("download", first + "-next") == 0,
+            "nobody asks a source that needs a sign-in");
+        expired = false;
+        ++at.fetched[first];
+        at.addAccount("queue");
+        at.waitForState(*downloads, first, "complete");
+        at.waitForState(*downloads, first + "-next", "complete");
+    }
+    // An address can be older than the sign-in, once.
+    {
+        auto downloads = at.manager("old-address");
+        at.refusals["old"] = 1;
+        at.start(*downloads, "old");
+        at.waitForState(*downloads, "old", "complete");
+        at.refusals["never"] = 100;
+        at.start(*downloads, "never");
+        at.waitForState(*downloads, "never", "failed");
+        require(at.fetched["never"] == 2 && at.field(*downloads, "never", "error").toString().startsWith("Sign in"),
+            "a file that is always refused says so after one fresh address");
+    }
+    // The viewer decides about a certificate: once for all that waits.
+    for (const bool trusted : { false, true }) {
+        const QStringList names { trusted ? "trusted" : "declined", trusted ? "trusted-too" : "declined-too" };
+        for (const auto& name : names)
+            at.answers[name] = [&, name](const QJsonObject&) -> QJsonObject {
+                return { { "url", at.secureOrigin + "/file/" + name }, { "container", "mp4" } };
+            };
+        auto downloads = at.manager(names.front());
+        for (const auto& name : names)
+            at.start(*downloads, name);
+        for (const auto& name : names)
+            waiting(*downloads, name, "certificate");
+        require(at.trust.pending(), "the viewer is asked");
+        if (trusted)
+            at.trust.trustOnce();
+        else
+            at.trust.cancel();
+        for (const auto& name : names)
+            at.waitForState(*downloads, name, trusted ? "complete" : "failed");
+        require(!at.trust.pending(), "and not asked again");
+        if (!trusted)
+            require(at.field(*downloads, names.front(), "error").toString().contains("certificate"),
+                "a declined certificate is named");
+    }
+    // The source itself cannot reach a server it does not trust.
+    {
+        const QString first = at.account;
+        at.account = at.addAccount("secure", at.secureOrigin);
+        auto downloads = at.manager("secure");
+        at.trust.forgetUnusedOrigins({ QUrl(at.secureOrigin) }, {}, {});
+        at.start(*downloads, "secure");
+        waiting(*downloads, "secure", "certificate");
+        at.trust.trustOnce();
+        at.waitForState(*downloads, "secure", "complete");
+        at.account = first;
+    }
+    // The credential store is locked when Spool starts.
+    {
+        const auto downloads = at.manager("locked");
+        at.files["locked"] = { at.film, true, true, 64 };
+        at.start(*downloads, "locked");
+        waitUntil([&] { return at.field(*downloads, "locked", "received").toLongLong() == 64; }, "some of it arrives");
+    }
+    at.release("locked");
+    at.close(); // Ends once every sign-in is stored.
+    const QString secret = CredentialStore::load(at.account);
+    require(!secret.isEmpty(), "the sign-in is stored");
+    CredentialStore::remove(at.account);
+    at.open();
+    {
+        auto downloads = at.manager("locked");
+        waiting(*downloads, "locked", "credentials");
+        require(CredentialStore::save(at.account, secret), "the store opens");
+        downloads->unlock(at.row(*downloads, "locked"));
+        at.waitForState(*downloads, "locked", "complete");
+        // Turned off, an account is not waited for.
+        at.answers["off"] = [](const QJsonObject&) -> QJsonObject { return { { "error", "auth_required" } }; };
+        at.start(*downloads, "off");
+        waiting(*downloads, "off", "signIn");
+        at.registry->setAccountEnabled(at.account, false);
+        at.waitForState(*downloads, "off", "failed");
+        require(at.field(*downloads, "off", "error").toString().startsWith("Account unavailable"), "and it says so");
+    }
+    return 0;
+}
 } // namespace
 
 [[maybe_unused]] const bool answersRegistered = SpoolTests::registerTest("download-answers", answersTest);
@@ -1164,3 +1325,4 @@ int refusedTest(int argc, char **argv)
 [[maybe_unused]] const bool spaceRegistered = SpoolTests::registerTest("download-space", spaceTest);
 [[maybe_unused]] const bool refusedRegistered = SpoolTests::registerTest("download-refused", refusedTest);
 [[maybe_unused]] const bool seasonsRegistered = SpoolTests::registerTest("download-seasons", seasonsTest);
+[[maybe_unused]] const bool accountsRegistered = SpoolTests::registerTest("download-accounts", accountsTest);

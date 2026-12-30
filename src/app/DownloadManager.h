@@ -158,6 +158,8 @@ public:
     Q_INVOKABLE void pause(const QString& id);
     Q_INVOKABLE void resume(const QString& id);
     Q_INVOKABLE void cancel(const QString& id);
+    // Reads its account's saved sign-in again, once the credential store is open.
+    Q_INVOKABLE void unlock(const QString& id);
     Q_INVOKABLE void retry(const QString& id);
     // Takes a whole file that is shorter than the library says.
     Q_INVOKABLE void keep(const QString& id);
@@ -249,6 +251,9 @@ private:
     void holdAccount(const std::shared_ptr<Job>& job, int milliseconds, bool answered = false, bool named = false);
     void connected(const Job& job);
     bool endHold(const Job& job);
+    // False when nobody is being asked about a certificate. No `server`: any of the account's.
+    bool waitForCertificate(const std::shared_ptr<Job>& job, const QUrl& server);
+    void certificateDecided(const QString& authority, bool trusted);
     // Pauses a download that does not fit. Smaller ones may go on.
     // `sized`: it says how much it needs, so it can go on by itself when that is free.
     void stopForSpace(const std::shared_ptr<Job>& job, const QString& reason, bool sized = false);
@@ -351,6 +356,7 @@ private:
     void mergeFile(Job& job, const QStringList& itemIds, const QString& mediaFileId);
     QString defaultDestination() const;
     QPointer<SourceHub> m_sources;
+    QPointer<TlsTrustController> m_trust;
     QString m_dataRoot;
     const Storage m_storage;
     FileLock m_transfers;
@@ -464,6 +470,8 @@ private:
     };
     QHash<QString, Hold> m_holds;
     int m_holdRound = 0;
+    // Accounts that wait until the viewer decides about the certificate of this server.
+    QHash<QString, QString> m_untrusted;
     bool m_metered = false;
     bool m_allowMobileData = false;
 };

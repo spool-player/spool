@@ -2243,15 +2243,10 @@ export function createSource(config, sourceHost) {
             require(downloads.statusFor(item).value("title") == label, "a row says what the file is without artwork");
             downloads.cancel(downloads.statusFor(item).value("id").toString());
         }
-        const QList<std::pair<QString, QString>> refusals {
-            { "refused-download_forbidden", "This server does not let this account download." },
-            { "refused-http_401", "Sign in again to download this." },
-        };
-        for (const auto& [name, sentence] : refusals) {
-            const QString item = begin(name);
-            waitUntil([&] { return downloads.statusFor(item).value("state") == "failed"; }, "a refusal fails");
-            require(downloads.statusFor(item).value("error") == sentence, "a refused download says why");
-        }
+        const QString refused = begin("refused-download_forbidden");
+        waitUntil([&] { return downloads.statusFor(refused).value("state") == "failed"; }, "a refusal fails");
+        require(downloads.statusFor(refused).value("error") == "This server does not let this account download.",
+            "a refused download says why");
         for (int index = 0; index < 4; ++index)
             begin(QStringLiteral("queue-bulk-%1").arg(index));
         int changes = 0;

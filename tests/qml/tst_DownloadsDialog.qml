@@ -74,6 +74,9 @@ TestCase {
         function remove(id, listOnly) {
             calls = calls.concat([(listOnly ? "forget:" : "remove:") + id])
         }
+        function unlock(id) {
+            calls = calls.concat(["unlock:" + id])
+        }
         function keep(id) {
             calls = calls.concat(["keep:" + id])
         }
@@ -485,6 +488,26 @@ TestCase {
         InputKeys.focus(button)
         dialog.activate()
         compare(target, "viewer")
+    }
+
+    function test_whatElseADownloadWaitsFor() {
+        downloads.jobs = [job("a", "queued", {
+                                  waiting: "credentials"
+                              }), job("b", "queued", {
+                                          waiting: "certificate"
+                                      })]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(1))
+        compare(list.itemAtIndex(0).detail, "Unlock your credential store to continue.")
+        compare(list.itemAtIndex(1).detail, "Waiting until you trust the server’s certificate")
+        const button = findChild(dialog, "unlockDownloadButton")
+        verify(button.visible)
+        InputKeys.focus(button)
+        dialog.activate()
+        compare(downloads.calls, ["unlock:a"])
+        dialog.selectRow(1)
+        verify(!button.visible)
     }
 
     // A tap plays a finished file, so deleting it needs another way to choose

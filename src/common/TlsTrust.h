@@ -56,6 +56,8 @@ public:
     explicit TlsTrustController(QObject *parent = nullptr);
 
     bool pending() const;
+    // The servers whose certificate nobody has decided about yet.
+    QList<QUrl> undecided() const;
     QString pendingAuthority() const;
     QString pendingFingerprint() const;
     QString pendingIssuer() const;
