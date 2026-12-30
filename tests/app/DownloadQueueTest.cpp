@@ -1062,7 +1062,8 @@ int spaceTest(int argc, char **argv)
             at.start(*downloads, name, true);
         for (const auto& name : names)
             at.waitForState(*downloads, name, "paused");
-        require(at.toasts.filter("Not enough space").size() == 1 && at.fetched["converted-3"] == 0,
+        require(at.toasts.filter("Not enough space").size() == 1 && at.asked("download", "converted-3") == 0
+                && at.asked("download", "converted-4") == 0,
             "a full drive is not tried again for every conversion");
         roomLeft = 100 * size;
         downloads->resumeAll();
