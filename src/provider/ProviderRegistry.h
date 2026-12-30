@@ -385,6 +385,8 @@ private:
         quint64 generation = 0;
         QPointer<Provider> provider;
         QList<QUrl> origins;
+        // Those of a sign-in that the viewer was asked about, and allowed.
+        QList<QUrl> askedOrigins;
         bool draft = false;
         // Being stopped: attached for a last report, but no longer in use.
         bool leaving = false;

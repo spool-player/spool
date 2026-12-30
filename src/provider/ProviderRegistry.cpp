@@ -424,6 +424,21 @@ namespace {
         return result;
     }
 
+    // Every server a configuration names, whatever for: an add-on, a media host.
+    void addNamedOrigins(const QVariant& value, QList<QUrl>& origins)
+    {
+        if (value.metaType().id() == QMetaType::QVariantMap) {
+            for (const auto& entry : value.toMap())
+                addNamedOrigins(entry, origins);
+        } else if (value.metaType().id() == QMetaType::QVariantList) {
+            for (const auto& entry : value.toList())
+                addNamedOrigins(entry, origins);
+        } else if (value.metaType().id() == QMetaType::QString) {
+            if (const auto origin = checkedOrigin(QUrl(value.toString(), QUrl::StrictMode)); !origin.isEmpty())
+                origins.append(origin);
+        }
+    }
+
     QUrl grantOrigin(const QUrl& url)
     {
         const auto origin = checkedOrigin(url);
@@ -3471,13 +3486,14 @@ QCoro::Task<void> ProviderRegistry::allowSetupOrigin(QString draftId, QUrl url)
         return guard && m_running.value(draftId).generation == generation
             && m_running.value(draftId).networkRevision == revision;
     };
+    bool asked = false;
     if (origin.scheme() == QStringLiteral("http")) {
         auto location = HomeNetwork::locate(origin, HomeNetwork::Purpose::SignIn);
         const auto place = co_await qCoro(location).result();
         if (!current())
             throw std::runtime_error("source_changed");
-        if (place != HomeNetwork::Place::Home
-            && !co_await requestNetworkConsent(draftId, {}, QStringLiteral("signIn"), origin))
+        asked = place != HomeNetwork::Place::Home;
+        if (asked && !co_await requestNetworkConsent(draftId, {}, QStringLiteral("signIn"), origin))
             throw std::runtime_error("origin_denied");
         if (!current())
             throw std::runtime_error("source_changed");
@@ -3494,6 +3510,8 @@ QCoro::Task<void> ProviderRegistry::allowSetupOrigin(QString draftId, QUrl url)
     approval->store(true);
     if (!m_running[draftId].origins.contains(origin))
         m_running[draftId].origins.append(origin);
+    if (asked)
+        m_running[draftId].askedOrigins.append(origin);
     shareApprovedServers();
 }
 
@@ -3758,10 +3776,15 @@ QString ProviderRegistry::admit(const Running& draft, const QVariantMap& result,
     candidate.configuration = result.value(QStringLiteral("configuration")).toMap();
     candidate.configuration.insert(draft.pendingConfiguration);
     candidate.origins = draft.origins;
-    for (const QString& origin : m_modules[moduleId].manifest.origins)
-        candidate.origins.removeAll(QUrl(origin));
     auto selected = serverOrigins(candidate.configuration);
+    // What was tried for another server goes, and what else this one needs stays.
     if (!selected.isEmpty() && candidate.origins.contains(selected.first())) {
+        QList<QUrl> others = draft.askedOrigins;
+        addNamedOrigins(candidate.configuration, others);
+        for (const auto& origin : std::as_const(others)) {
+            if (!selected.contains(origin))
+                selected.append(origin);
+        }
         selected.removeIf([&](const QUrl& origin) { return !candidate.origins.contains(origin); });
         if (context.value(QStringLiteral("purpose")).toString() == QStringLiteral("reconnect")) {
             auto previous = serverOrigins(existing->configuration);
@@ -3774,6 +3797,8 @@ QString ProviderRegistry::admit(const Running& draft, const QVariantMap& result,
         }
         candidate.origins = std::move(selected);
     }
+    for (const QString& origin : m_modules[moduleId].manifest.origins)
+        candidate.origins.removeAll(QUrl(origin));
     const QString id = candidate.id;
     if (removingAccount(id))
         return {};

@@ -984,6 +984,57 @@ void failedAccountSaveKeepsTheCredential()
 }
 #endif
 
+// Of the servers a sign-in was allowed, the account keeps what it needs.
+void signInKeepsWhatItNeeds()
+{
+    stage("sign-in: the servers an account keeps");
+    QTemporaryDir directory;
+    require(directory.isValid(), "sign-in servers temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath("credentials").toUtf8());
+    const QUrl declared("https://declared.test"), wrong("https://wrong.test"), addon("https://addon.test"),
+        media("http://media.test");
+    require(ProviderPackage::install(ProviderFixture::withManifest(ProviderFixture::package(),
+                                         { { "origins", QJsonArray { declared.toString() } } }),
+                directory.filePath("providers"))
+                .has_value(),
+        "the sign-in's source installs");
+    DatabaseManager database;
+    require(database.initialize(directory.filePath("cache.sqlite")), "sign-in servers database");
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(directory.filePath("providers"));
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+    const auto signIn = [&](const QString& key, const QUrl& server) {
+        auto *login = qobject_cast<ProviderUiContext *>(registry.beginSetup("fixture.test"));
+        require(login, "the sign-in opens");
+        QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), wrong));
+        QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), server));
+        QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), addon));
+        auto asked = registry.allowSetupOrigin(login->sourceId(), media);
+        waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "plain HTTP asks the viewer");
+        registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+        QCoro::waitFor(std::move(asked));
+        QString added;
+        const auto connection
+            = QObject::connect(&registry, &ProviderRegistry::accountAdded, [&added](const QString& id) { added = id; });
+        login->complete({ { "account", key }, { "label", key },
+            { "configuration",
+                QVariantMap { { "server", server.toString() + "/base" },
+                    { "addons",
+                        QVariantList { QVariantMap { { "url", addon.toString() + "/key/manifest.json" } } } } } } });
+        waitUntil([&] { return !added.isEmpty() && registry.sourceRunning(added); }, "the account starts");
+        QObject::disconnect(connection);
+        return added;
+    };
+    for (const auto& server : { QUrl("https://chosen.test"), declared }) {
+        const QString id = signIn("viewer-" + server.host(), server);
+        require(registry.accountOriginAllowed(id, server), "the chosen server stays");
+        require(!registry.accountOriginAllowed(id, wrong), "one tried before it does not");
+        require(registry.accountOriginAllowed(id, addon), "what the account names as well stays");
+        require(registry.accountOriginAllowed(id, media), "and so does what the viewer allowed by itself");
+    }
+}
+
 // describe().detail lets a provider correct the line under a saved account's
 // name that sign-in stored, without the viewer signing in again. A sign-in or
 // reconnect keeps the line its own result gave.
@@ -1397,6 +1448,7 @@ SPOOL_TEST_MAIN("provider-registry")
     profileStartupChoices();
     deviceNameForLaterRuntimes();
     savedAccountDetailFollowsDescribe();
+    signInKeepsWhatItNeeds();
     accountHealth();
     optionalCapabilityApproval();
     newAccountsNeverShareAScope();
