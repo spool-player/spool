@@ -138,9 +138,9 @@ private:
             const Item item = items.value(id);
             QJsonObject row { { "id", id }, { "title", "Film " + id },
                 { "type",
-                    id == "song" ? "Audio"
-
-                                 : "Movie" },
+                    id == "song"       ? "Audio"
+                        : id == "book" ? "AudioBook"
+                                       : "Movie" },
                 { "runtimeTicks", QString::number(runtime) }, { "played", item.played },
                 { "resumeTicks", QString::number(item.position) } };
             if (item.playedAtMs && item.dated)
@@ -1565,6 +1565,30 @@ void longerCut()
         "a place further into the longer cut stays, an earlier one moves on");
 }
 
+// The connection ends in the middle of a chapter.
+void audiobook()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    PlaybackSession book;
+    book.itemId = run.id("book");
+    book.itemType = "AudioBook";
+    book.runtimeTicks = 60 * kSecond;
+    auto *reporter = run.player->reporter();
+    reporter->start(book, 1, 100, false);
+    reporter->reportProgress(20 * kSecond, false, 1, 100, false);
+    waitUntil([&] { return server.items["book"].position == 20 * kSecond; }, "the server has the first place");
+    server.away = true;
+    reporter->reportProgress(40 * kSecond, false, 1, 100, false, "seek");
+    reporter->stop(45 * kSecond, false);
+    require(run.waiting() == QStringList { "book" }, "the place in an audiobook waits for the server");
+    waitUntil([&] { return !reporter->holdsStop(book.itemId); }, "the stop is given up");
+    server.away = false;
+    run.backUntil([&] { return run.waiting().isEmpty(); }, "the server is back");
+    require(server.items["book"].position == 45 * kSecond && !server.items["book"].played, "and gets it");
+}
+
 // Two episodes in one file, whose start only names the first.
 void doubleEpisode()
 {
@@ -2179,6 +2203,7 @@ void playOutboxReconnect(QGuiApplication&)
     interruptedOffline(false);
     interruptedOffline(true);
     interruptedStream();
+    audiobook();
     recoveredStream(false, false);
     recoveredStream(true, false);
     recoveredStream(false, true);

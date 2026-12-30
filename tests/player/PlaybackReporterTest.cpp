@@ -344,11 +344,14 @@ void stopsWithoutTheirSource()
     begin("Video", true);
     source.context = &successor;
     last({ reporter.stop(position, false), true, begun, {}, {} }, "nor does a live stream");
-    for (const char *type : { "Audio", "AudioBook", "Trailer" }) {
+    for (const char *type : { "Audio", "Trailer" }) {
         begin(type);
         source.context = &successor;
         last({ reporter.stop(position, false, 1, true), true, begun, {}, {} }, "nor does what carries no mark");
     }
+    begin("AudioBook");
+    source.context = &successor;
+    last({ reporter.stop(position, false), true, begun, {}, position }, "an audiobook ends at its place");
 
     source.holdStop = true;
     const auto before = lost.size();
@@ -572,6 +575,17 @@ void reachedPositions()
     source.release(source.calls.size() - 1);
     require(!reached.empty() && reached.back().first.positionTicks == 6100 * second && !reached.back().first.played,
         "and leaves its new place like a film");
+
+    reached.clear();
+    auto chapter = film;
+    chapter.itemType = QStringLiteral("AudioBook");
+    reporter.start(chapter, 1, 100, false);
+    reporter.reportProgress(20 * second, false, 1, 100, false);
+    require(reached.size() == 1 && reached.front().first.positionTicks == 20 * second,
+        "an audiobook tells the places on its way, however short the chapter");
+    reporter.stop(21 * second, false);
+    source.release(source.calls.size() - 1);
+    require(reached.size() == 2 && reached.back().first.positionTicks == 21 * second, "and the last one");
 }
 
 void retryOrdering()
