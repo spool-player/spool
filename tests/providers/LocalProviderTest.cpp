@@ -148,6 +148,42 @@ void downloadedLibrary()
     require(roots().size() == 1 && QCoro::waitFor(local.fetchSeasons(show)).empty(), "last episode removes series");
 }
 
+void searchWords()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    QVariantList files;
+    const auto add = [&](const char *id, QVariantMap meta) {
+        const QString path = fixture.filePath(QString::fromLatin1(id) + ".mp4");
+        writeMedia(path);
+        files.append(QVariantMap { { "path", path }, { "downloadId", id }, { "metadata", meta } });
+    };
+    add("spider", { { "type", "Movie" }, { "title", QString::fromUtf8("Spider-Man: Far from Home") } });
+    add("ocean", { { "type", "Movie" }, { "title", QString::fromUtf8("Ocean’s Eleven") } });
+    add("swat", { { "type", "Movie" }, { "title", "S.W.A.T." } });
+    add("amelie", { { "type", "Movie" }, { "title", QString::fromUtf8("Le Fabuleux Destin d'Amélie Poulain") } });
+    add("one",
+        { { "type", "Episode" }, { "title", "Season of the Witch" }, { "seriesName", "Rain" }, { "seriesId", "a:rain" },
+            { "seasonNumber", 1 }, { "episodeNumber", 1 } });
+    LocalProvider local("downloads", {}, nullptr, files, fixture.filePath("state"));
+    local.scan();
+    const auto finds = [&](const char *text) {
+        QStringList ids;
+        for (const auto& item : QCoro::waitFor(local.searchItems(QString::fromUtf8(text))))
+            ids += item.itemType == "Movie" || item.itemType == "Episode" ? item.id : item.itemType;
+        return ids;
+    };
+    for (const char *text : { "home spider", "spiderman", "spider-man far", "Spider Man", "far  HOME" })
+        require(finds(text) == QStringList { "spider" }, "words are found in any order, however they are joined");
+    require(finds("oceans eleven") == QStringList { "ocean" } && finds("Ocean's") == QStringList { "ocean" }
+            && finds("swat") == QStringList { "swat" } && finds("S.W.A.T") == QStringList { "swat" }
+            && finds("poulain amelie") == QStringList { "amelie" },
+        "punctuation and accents make no difference");
+    require(finds("home eleven").isEmpty(), "every word has to be there");
+    require(finds("season") == QStringList { "one" } && finds("rain") == QStringList { "Series" },
+        "a bare season row is no answer");
+}
+
 void downloadedOrder()
 {
     using namespace Spool;
@@ -387,7 +423,16 @@ void persistentFoldersAndBrowsing()
         require(browse({}, 100).items.empty() && browse({}, 100).exhausted, "past-end pages are terminal");
         require(browse({ { "sortBy", "PlayCount" }, { "sortOrder", "Descending" } }).items[0].id == alphaId,
             "play count sorting uses persisted user state");
-        const auto randomQuery = QVariantMap { { "sortBy", "Random" } };
+        const auto found = [&](const char *text) {
+            QStringList titles;
+            for (const auto& item : QCoro::waitFor(local.searchItems(QString::fromUtf8(text))))
+                titles += item.title;
+            return titles;
+        };
+        require(found("eclair") == QStringList { QString::fromUtf8("Éclair") }
+                && found("ÉCL") == QStringList { QString::fromUtf8("Éclair") } && found("-").isEmpty(),
+            "search ignores accents and case, and signs alone find nothing");
+        const auto randomQuery = QVariantMap { { "sortBy", "Random" }, { "seed", "one" } };
         const auto randomAll = browse(randomQuery);
         const auto randomPage = browse(randomQuery, 2, 2);
         require(randomPage.items[0].id == randomAll.items[2].id, "random ordering remains stable across pages");
@@ -710,6 +755,7 @@ SPOOL_TEST_MAIN("local-provider")
 
     downloadedLibrary();
     downloadedOrder();
+    searchWords();
     homeDoesNotWaitForFolders();
     savesWithoutAnEventLoop();
     clearDownloadedProgressBeforeFirstPlay(false);
