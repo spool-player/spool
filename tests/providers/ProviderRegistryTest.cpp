@@ -426,6 +426,10 @@ void profileStartupChoices()
                 && row(registry, carol).value(QStringLiteral("profileSet"))
                     != row(registry, bob).value(QStringLiteral("profileSet")),
             "a second viewer of one server joins that server's profile set and is asked about startup");
+        require(registry.setStartupChoice(bob, QStringLiteral("ask"))
+                && registry.setStartupChoice(bob, QStringLiteral("last"))
+                && row(registry, bob).value(QStringLiteral("startupMode")).toString().isEmpty(),
+            "last watched removes the startup override");
         require(!registry.setStartupChoice(alice, QStringLiteral("always")),
             "only the active, authorized viewer can be opened unasked");
         require(registry.setStartupChoice(bob, QStringLiteral("always"))

@@ -1439,7 +1439,8 @@ void ProviderRegistry::applyStartupChoices(const QString& moduleId)
             ++it;
             continue;
         }
-        if (!members || (mode != QStringLiteral("ask") && mode != QStringLiteral("always"))
+        if (!members
+            || (mode != QStringLiteral("ask") && mode != QStringLiteral("always") && mode != QStringLiteral("last"))
             || (mode == QStringLiteral("always") && (!pinned || profileSet(*pinned) != it.key()))) {
             it = m_startupChoices.erase(it);
             continue;
@@ -4079,7 +4080,10 @@ bool ProviderRegistry::setStartupChoice(const QString& accountId, const QString&
     QVariantMap choice { { QStringLiteral("mode"), mode } };
     if (mode == QStringLiteral("always"))
         choice.insert(QStringLiteral("account"), accountId);
-    m_startupChoices.insert(profileSet(*entry), choice);
+    if (mode == QStringLiteral("last"))
+        m_startupChoices.remove(profileSet(*entry));
+    else
+        m_startupChoices.insert(profileSet(*entry), choice);
     m_onboarding.remove(accountId);
     persist();
     emit accountsChanged();

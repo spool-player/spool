@@ -647,10 +647,7 @@ KeyRouter {
             root.navigationTarget = routeStack
             InputKeys.focus(routeStack)
         }
-        // A new sign-in opens straight into its library. The profile just
-        // signed in to is what Spool opens with from now on, unless this
-        // server was already set to ask who is watching; both are changed on
-        // the accounts page, not asked about after every sign-in.
+        // Only the first profile on a server sets the startup choice.
         function onAccountSelectionFinished(accountId, selected) {
             if (accountId !== root.linkingAccountId)
                 return
@@ -660,7 +657,10 @@ KeyRouter {
                 return
             }
             const account = Providers.accounts.find(entry => entry.id === accountId)
-            if (!account || String(account.startupMode || "") !== "ask")
+            if (account && account.onboarding && !account.startupMode && !Providers.accounts.some(other => other.id
+                                                                                                           !== accountId
+                                                                                                           && other.profileSet
+                                                                                                           === account.profileSet))
                 Providers.setStartupChoice(accountId, "always")
             Providers.finishOnboarding(accountId)
             root.goHome()
