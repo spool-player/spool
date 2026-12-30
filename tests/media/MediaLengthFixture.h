@@ -60,17 +60,22 @@ inline QByteArray moov(qint64 promisedSeconds, bool fragmented)
         { box("mvhd", { times(1000, promisedSeconds) }), track(1, 90000), track(2, 48000),
             fragmented ? box("mvex", {}) : QByteArray {} });
 }
-// The same as fragmented MP4, with a picture and a sound track.
-inline QByteArray fragments(qint64 seconds)
+// The same as fragmented MP4, with a picture and a sound track. Every fragment
+// has one sample of each, which says how long it is, or leaves that open.
+inline QByteArray fragments(qint64 seconds, qint64 each = 10, qint64 soundSeconds = -1, bool timed = true)
 {
     QByteArray file = box("ftyp", { "isom", number(512, 4) }) + moov(0, true);
-    for (qint64 at = 0; at < seconds; at += 10) {
+    for (qint64 at = 0; at < seconds; at += each) {
         const auto track = [&](quint32 id, quint32 scale) {
+            const QByteArray length = timed ? number(quint64(each) * scale, 4) : QByteArray {};
             return box("traf",
-                { box("tfhd", { number(0, 4), number(id, 4) }),
-                    box("tfdt", { QByteArray(1, '\x01'), number(0, 3), number(quint64(at) * scale, 8) }) });
+                { box("tfhd", { number(0x020000, 4), number(id, 4) }),
+                    box("tfdt", { QByteArray(1, '\x01'), number(0, 3), number(quint64(at) * scale, 8) }),
+                    box("trun", { number(timed ? 0x300 : 0x200, 4), number(1, 4), length, number(200, 4) }) });
         };
-        file += box("moof", { track(1, 90000), track(2, 48000) }) + box("mdat", { QByteArray(400, 'm') });
+        const bool sound = soundSeconds < 0 || at < soundSeconds;
+        file += box("moof", { track(1, 90000), sound ? track(2, 48000) : QByteArray {} })
+            + box("mdat", { QByteArray(sound ? 400 : 200, 'm') });
     }
     return file;
 }

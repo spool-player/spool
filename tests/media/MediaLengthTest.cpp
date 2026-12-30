@@ -66,11 +66,27 @@ SPOOL_TEST_MAIN("media-length")
     require(is(lengthOf(heavy), 10, -1), "the last cluster is found far from the end");
 
     const QByteArray stream = fragments(7200);
-    require(is(lengthOf(stream), 7190, -1), "a whole fragmented film");
+    require(is(lengthOf(stream), 7200, -1), "a whole fragmented film ends where its last sample does");
     require(!lengthOf(stream).broken, "nothing is missing");
     const auto cut = lengthOf(stream.first(stream.size() / 2));
     require(cut.broken, "a fragment reaches past the end");
     require(cut.reachedMs > 3'500'000 && cut.reachedMs < 3'700'000, "half a fragmented film");
+    // A fragment counts with its media only.
+    const auto last = stream.lastIndexOf("moof") - 4, media = stream.lastIndexOf("mdat") - 4;
+    require(is(lengthOf(stream.first(media)), 7190, -1) && lengthOf(stream.first(media)).broken,
+        "the last fragment has lost its media");
+    require(is(lengthOf(stream.first(last)), 7190, -1) && !lengthOf(stream.first(last)).broken,
+        "without that fragment it is whole as far as it goes");
+    const QByteArray little = stream.first(media) + box("mdat", { QByteArray(300, 'm') });
+    require(is(lengthOf(little), 7190, -1) && lengthOf(little).broken, "less media than its samples need");
+    require(is(lengthOf(fragments(60, 60)), 60, -1), "one fragment can hold the whole film");
+    require(is(lengthOf(fragments(60, 10, 20)), 60, -1), "the sound may end long before the picture");
+    const QByteArray open = fragments(7200, 10, -1, false);
+    require(is(lengthOf(open), -1, -1) && !lengthOf(open).broken, "samples that do not say how long they are");
+    require(lengthOf(open.first(open.lastIndexOf("mdat") - 4)).broken, "but media that is missing is missing");
+    // The header of such a file may name its first fragment alone.
+    QByteArray first = box("ftyp", { "isom" }) + moov(10, true) + stream.mid(stream.indexOf("moof") - 4);
+    require(is(lengthOf(first), 7200, -1), "the header promises nothing of the fragments");
 
     const QByteArray plain = indexed(7200);
     require(is(lengthOf(plain), 7200, 7200), "an ordinary MP4");

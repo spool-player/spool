@@ -180,6 +180,7 @@ namespace {
     // MP4: boxes of a size, four letters and the content, nested.
     struct Box {
         QByteArray type;
+        qint64 start = 0;
         qint64 content = 0;
         qint64 end = 0;
     };
@@ -198,7 +199,7 @@ namespace {
             size = end - at;
         if (size < content - at || size > std::numeric_limits<qint64>::max() - at)
             return {};
-        return Box { header.sliced(4, 4), content, at + size };
+        return Box { header.sliced(4, 4), at, content, at + size };
     }
     template <typename Visit> void boxes(Reader& file, qint64 at, qint64 end, Visit visit)
     {
@@ -230,18 +231,129 @@ namespace {
     }
     qint64 milliseconds(qint64 time, quint32 scale)
     {
-        return scale ? qint64(double(time) * 1000 / scale) : -1;
+        return scale && time >= 0 && time < qint64(1) << 53 ? qint64(double(time) * 1000 / scale) : -1;
+    }
+
+    // What a fragment takes from the film's header.
+    struct Track {
+        quint32 scale = 0;
+        quint32 duration = 0;
+        quint32 size = 0;
+    };
+    // The numbers of a "full box" one after the other.
+    class Fields {
+    public:
+        explicit Fields(QByteArrayView bytes)
+            : m_bytes(bytes)
+        {
+        }
+        quint64 next(int bytes)
+        {
+            if (m_bytes.size() - m_at < bytes) {
+                ended = true;
+                return 0;
+            }
+            m_at += bytes;
+            return bigEndian(m_bytes.sliced(m_at - bytes, bytes));
+        }
+        void skip(int bytes)
+        {
+            next(bytes);
+        }
+        bool ended = false;
+
+    private:
+        QByteArrayView m_bytes;
+        qsizetype m_at = 0;
+    };
+    struct Samples {
+        // Where the last one of them ends, or -1.
+        qint64 endMs = -1;
+        // What they need of the media after them, or -1.
+        qint64 bytes = 0;
+    };
+    Samples samplesOf(Reader& file, const Box& fragment, const QHash<quint32, Track>& tracks)
+    {
+        Samples all;
+        bool timed = true, sized = true;
+        quint64 needed = 0; // Unsigned: a damaged file may say anything.
+        boxes(file, fragment.content, fragment.end, [&](const Box& child) {
+            if (child.type != "traf")
+                return;
+            Track track;
+            quint64 begins = 0, lasts = 0, count = 0, base = quint64(fragment.start);
+            bool placed = false, known = true;
+            boxes(file, child.content, child.end, [&](const Box& part) {
+                if (part.type != "tfhd" && part.type != "tfdt" && part.type != "trun")
+                    return;
+                constexpr qint64 most = 64 * 1024 * 1024;
+                const QByteArray bytes = readAt(file, part.content, std::min(part.end - part.content, most));
+                Fields fields(bytes);
+                const auto version = fields.next(1);
+                const auto flags = fields.next(3);
+                if (part.type == "tfhd") {
+                    track = tracks.value(quint32(fields.next(4)));
+                    if (flags & 0x01)
+                        base = fields.next(8);
+                    if (flags & 0x02)
+                        fields.skip(4);
+                    if (flags & 0x08)
+                        track.duration = quint32(fields.next(4));
+                    if (flags & 0x10)
+                        track.size = quint32(fields.next(4));
+                } else if (part.type == "tfdt") {
+                    begins = fields.next(version == 1 ? 8 : 4);
+                    placed = true;
+                } else {
+                    const auto samples = fields.next(4);
+                    // Media that stands before its fragment is not looked for.
+                    if ((flags & 0x01) && qint64(base + quint64(qint32(fields.next(4)))) < fragment.end)
+                        sized = false;
+                    if (flags & 0x04)
+                        fields.skip(4);
+                    known = known && ((flags & 0x100) || track.duration > 0);
+                    sized = sized && ((flags & 0x200) || track.size > 0);
+                    count += samples;
+                    if (!(flags & 0xf00)) {
+                        lasts += samples * track.duration;
+                        needed += samples * track.size;
+                    }
+                    for (quint64 sample = 0; (flags & 0xf00) && sample < samples && !fields.ended; ++sample) {
+                        lasts += flags & 0x100 ? fields.next(4) : track.duration;
+                        needed += flags & 0x200 ? fields.next(4) : track.size;
+                        fields.skip(flags & 0x400 ? 4 : 0);
+                        fields.skip(flags & 0x800 ? 4 : 0);
+                    }
+                }
+                if (fields.ended)
+                    known = sized = false;
+            });
+            if (count == 0)
+                return;
+            const qint64 end = known && placed ? milliseconds(qint64(begins + lasts), track.scale) : -1;
+            timed = timed && end >= 0;
+            all.endMs = std::max(all.endMs, end);
+        });
+        if (!timed)
+            all.endMs = -1;
+        all.bytes = sized ? qint64(needed) : -1;
+        return all;
     }
 
     MediaLength mp4(Reader& file)
     {
         MediaLength length;
         const qint64 size = file.size();
-        QHash<quint32, quint32> scales;
+        QHash<quint32, Track> tracks;
         quint32 movieScale = 0;
         bool fragmented = false;
         bool index = false, media = false, torn = false;
-        std::optional<Box> last;
+        struct Fragment {
+            Box box;
+            // How much media follows it.
+            qint64 media = 0;
+        };
+        QList<Fragment> fragments;
         double arrived = 1;
         const auto track = [&](const Box& parent) {
             quint32 id = 0, scale = 0;
@@ -258,7 +370,7 @@ namespace {
                     });
                 }
             });
-            scales.insert(id, scale);
+            tracks[id].scale = scale;
         };
         static const QSet<QByteArray> known { "ftyp", "moov", "moof", "mdat", "free", "skip", "wide", "styp", "sidx",
             "ssix", "prft", "emsg", "mfra", "udta", "meta", "uuid", "pdin" };
@@ -267,7 +379,9 @@ namespace {
             index = index || top.type == "moov";
             media = media || top.type == "mdat";
             if (top.type == "moof" && top.end <= size)
-                last = top;
+                fragments.append({ top });
+            if (top.type == "mdat" && !fragments.isEmpty())
+                fragments.last().media += std::min(top.end, size) - top.content;
             if (top.type == "mdat" && top.end > size)
                 arrived = double(size - top.content) / double(top.end - top.content);
             if (top.type != "moov" || top.end > size)
@@ -281,8 +395,19 @@ namespace {
                 } else if (child.type == "trak") {
                     track(child);
                 } else if (child.type == "mvex") {
+                    // The other length may be that of the first fragment alone.
                     fragmented = true;
+                    length.promisedMs = -1;
                     boxes(file, child.content, child.end, [&](const Box& extends) {
+                        if (extends.type == "trex") {
+                            const QByteArray bytes = readAt(file, extends.content, 24);
+                            Fields fields(bytes);
+                            fields.skip(4);
+                            Track& track = tracks[quint32(fields.next(4))];
+                            fields.skip(4);
+                            track.duration = quint32(fields.next(4));
+                            track.size = quint32(fields.next(4));
+                        }
                         const QByteArray bytes
                             = extends.type == "mehd" ? readAt(file, extends.content, 12) : QByteArray {};
                         const qsizetype wide = !bytes.isEmpty() && bytes[0] == 1 ? 8 : 4;
@@ -298,24 +423,20 @@ namespace {
         // is there says how far it plays, near enough.
         if (!fragmented && length.promisedMs >= 0)
             length.reachedMs = qint64(double(length.promisedMs) * arrived);
-        if (!fragmented || !last)
+        if (!fragmented)
             return length;
-        boxes(file, last->content, last->end, [&](const Box& child) {
-            if (child.type != "traf")
-                return;
-            quint32 id = 0;
-            boxes(file, child.content, child.end, [&](const Box& part) {
-                const QByteArray bytes = readAt(file, part.content, 12);
-                if (part.type == "tfhd" && bytes.size() >= 8) {
-                    id = quint32(bigEndian(QByteArrayView(bytes).sliced(4, 4)));
-                } else if (part.type == "tfdt" && bytes.size() >= 8) {
-                    const bool wide = bytes[0] == 1 && bytes.size() == 12;
-                    length.reachedMs = std::max(length.reachedMs,
-                        milliseconds(
-                            qint64(bigEndian(QByteArrayView(bytes).sliced(4, wide ? 8 : 4))), scales.value(id)));
-                }
-            });
-        });
+        // The last fragment whose media is there says how far the film goes.
+        while (!fragments.isEmpty()) {
+            const Fragment part = fragments.takeLast();
+            const Samples samples = samplesOf(file, part.box, tracks);
+            if (samples.bytes < 0 ? part.media > 0 : part.media >= samples.bytes) {
+                if (samples.bytes == 0)
+                    continue; // Nothing in it.
+                length.reachedMs = samples.endMs;
+                break;
+            }
+            length.broken = true;
+        }
         return length;
     }
 } // namespace
