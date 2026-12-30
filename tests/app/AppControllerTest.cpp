@@ -4012,6 +4012,36 @@ void specialQueues()
     require(f.queue() == QStringList({ "m2", "m4" }), "a deliberately played special stays among specials");
 }
 
+void replayEpisodes(bool fromSeries)
+{
+    Fixture f;
+    const auto media = f.enableAudio();
+    for (int i = 0; i < 3; ++i)
+        f.set(QStringLiteral("m%1").arg(i),
+            { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", i + 1 },
+                { "played", !fromSeries || i == 0 }, { "runtimeTicks", "600000000" } });
+    f.setMedia(media, { "m0", "m1", "m2" }, false);
+    f.app->settings()->setValue("playback/autoAdvanceEpisodes", true);
+    if (fromSeries)
+        f.app->playEpisodicContainer(f.scoped("show"));
+    else {
+        require(f.app->playQueue()->playNow(f.movies(3), 0), "the whole series is queued again");
+        f.app->playQueueItem(0);
+    }
+    const auto playing = [&](const QString& id) {
+        waitUntil([&] { return f.player->playbackItemId() == f.scoped(id) && f.player->playbackStarted(); },
+            "the chosen episode starts");
+    };
+    playing(fromSeries ? "m1" : "m0");
+    for (const auto& id : fromSeries ? QStringList { "m2" } : QStringList { "m1", "m2" }) {
+        f.player->seek(55);
+        waitUntil([&] { return f.app->upNextItem().id == f.scoped(id); }, "the next episode is offered in order");
+        f.app->playUpNext();
+        playing(id);
+    }
+    f.player->stop();
+}
+
 void watchedDuringPlayback(bool manual)
 {
     Fixture f;
@@ -4039,6 +4069,8 @@ void watchedDuringPlayback(bool manual)
 
 void appBrowseAndQueue(QGuiApplication&)
 {
+    replayEpisodes(false);
+    replayEpisodes(true);
     watchedDuringPlayback(false);
     watchedDuringPlayback(true);
     {

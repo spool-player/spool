@@ -2137,7 +2137,7 @@ bool AppController::readingUpNext()
         const auto item = m_playQueue->itemAt(index);
         if (!m_checkedEpisodes.contains(item.id))
             break;
-        if (!item.played)
+        if (!m_playQueue->newlyWatched(index))
             return false;
         ++index;
     }

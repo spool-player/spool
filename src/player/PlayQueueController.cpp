@@ -743,6 +743,7 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
                     ids[row] = m_reportingIds.at(static_cast<qsizetype>(old));
             }
         }
+        m_newlyWatched.clear();
         m_entries = std::move(entries);
         m_userQueued = std::move(userQueued);
         m_orderedByHand = snapshot->orderedByHand;
@@ -985,8 +986,16 @@ MovieItem PlayQueueController::nextUnplayedEpisode(const MovieItem& episode) con
 void PlayQueueController::applyUserState(const QString& itemId, const UserState& state)
 {
     for (int row = 0; row < rowCount(); ++row) {
-        if (!setItemUserState(m_entries[static_cast<size_t>(row)], itemId, state))
+        auto& item = m_entries[static_cast<size_t>(row)];
+        const bool played = item.played;
+        if (!setItemUserState(item, itemId, state))
             continue;
+        if (item.itemType == u"Episode" && item.played != played) {
+            if (item.played)
+                m_newlyWatched.insert(item.id);
+            else
+                m_newlyWatched.remove(item.id);
+        }
         const QModelIndex changed = index(row);
         emit dataChanged(changed, changed, { ItemRole, ProgressRole });
     }
@@ -1034,10 +1043,15 @@ bool PlayQueueController::automaticEpisode(int index) const
         && next.seriesId == episode.seriesId && episode.playlistItemId.isEmpty() && next.playlistItemId.isEmpty();
 }
 
+bool PlayQueueController::newlyWatched(int index) const
+{
+    return index >= 0 && index < rowCount() && m_newlyWatched.contains(m_entries[static_cast<size_t>(index)].id);
+}
+
 int PlayQueueController::advanceIndex() const
 {
     int index = nextIndex();
-    while (automaticEpisode(index) && m_entries[static_cast<size_t>(index)].played)
+    while (automaticEpisode(index) && newlyWatched(index))
         ++index;
     return index < rowCount() ? index : -1;
 }
@@ -1123,6 +1137,7 @@ bool PlayQueueController::removeItem(int index)
     const int previousCurrent = currentIndex();
 
     beginRemoveRows({}, index, index);
+    m_newlyWatched.remove(m_entries[static_cast<size_t>(index)].id);
     m_entries.erase(m_entries.begin() + index);
     m_userQueued.erase(m_userQueued.begin() + index);
     m_reportingIds.removeAt(index);
@@ -1176,6 +1191,7 @@ void PlayQueueController::clear()
     const int previousCurrent = currentIndex();
     beginResetModel();
     m_entries.clear();
+    m_newlyWatched.clear();
     m_userQueued.clear();
     m_reportingIds.clear();
     m_order.clear();
@@ -1252,6 +1268,7 @@ bool PlayQueueController::replaceQueue(
             m_repeatMode = QStringLiteral("RepeatNone");
     }
     beginResetModel();
+    m_newlyWatched.clear();
     m_entries = std::move(nextEntries);
     m_localQueue = m_persistenceEnabled;
     m_userQueued.assign(m_entries.size(), userQueued);
@@ -1565,7 +1582,8 @@ void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode, con
                 });
             successors = ledger() ? ledger()->joinEpisodes(std::move(successors))
                                   : collapseMultiEpisodeItems(std::move(successors));
-            const auto first = std::ranges::find(successors, false, &MovieItem::played);
+            const auto first = std::ranges::find_if_not(
+                successors, [this](const MovieItem& item) { return item.played && m_newlyWatched.contains(item.id); });
             const bool ready = first != successors.end()
                 && replaceQueue(successors, static_cast<int>(first - successors.begin()), false, true);
             emit successorLookupFinished(ready);

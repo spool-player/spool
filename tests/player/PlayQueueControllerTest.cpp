@@ -1076,12 +1076,29 @@ SPOOL_TEST_MAIN("play-queue-controller")
     watched.id = QStringLiteral("0123abcd:watched");
     watched.played = true;
     require(episodicQueue.playNow({ completed, watched, laterSeason }, 0) && episodicQueue.advanceAfterCompletion()
+            && episodicQueue.currentItem().id == watched.id && episodicQueue.advanceAfterCompletion()
             && episodicQueue.currentItem().id == laterSeason.id,
-        "automatic playback skips a watched episode");
+        "even in a partly watched series a rewatch continues in order");
+    require(episodicQueue.playNow({ completed, successor, laterSeason }, 0), "three episodes start unwatched");
+    episodicQueue.applyUserState(successor.id, { .played = true });
+    require(episodicQueue.advanceAfterCompletion() && episodicQueue.currentItem().id == laterSeason.id,
+        "automatic playback skips a newly watched episode");
     {
         QTemporaryDir directory;
         DatabaseManager database;
         require(database.initialize(directory.filePath("cache.sqlite")), "a queue database opens");
+        PlayQueueController before(nullptr);
+        before.setPersistenceDatabase(&database);
+        before.playNow({ completed, successor, laterSeason }, 0);
+        before.flushPersistence();
+        PlayQueueController after(nullptr);
+        after.setPersistenceDatabase(&database);
+        QCoro::waitFor(after.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            co_return PlayQueueController::ResolvedItems { { completed, successor, laterSeason }, false };
+        }));
+        after.applyUserState(successor.id, { .played = true });
+        require(after.advanceAfterCompletion() && after.currentItem().id == laterSeason.id,
+            "an episode watched since queue restoration is skipped");
         PlayQueueController manual(nullptr);
         manual.setPersistenceDatabase(&database);
         require(manual.playNow({ completed, laterSeason, watched }, 0) && manual.moveItem(2, 1)
@@ -1125,6 +1142,11 @@ SPOOL_TEST_MAIN("play-queue-controller")
     MovieItem unavailable = successor;
     unavailable.id = QStringLiteral("0123abcd:missing");
     unavailable.itemType = QStringLiteral("Series");
+    episodicQueue.playNow(completed);
+    episodicQueue.enqueueEpisodeSuccessors(completed);
+    source.reply({ completed, watched, laterSeason });
+    require(episodicQueue.currentItem().id == watched.id, "new context retains a previously watched episode");
+
     const std::vector<MovieItem> context { completed, unavailable, successor };
     int lookups = 0;
     int ready = 0;

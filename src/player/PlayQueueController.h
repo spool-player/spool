@@ -151,6 +151,7 @@ public:
     // Next by hand follows the queue exactly. Only an automatic series run
     // passes over episodes already watched.
     bool automaticEpisode(int index) const;
+    bool newlyWatched(int index) const;
     int advanceIndex() const;
     bool canGoPrevious() const
     {
@@ -254,6 +255,9 @@ private:
     // Parallel to m_entries. Provenance belongs to this queue, not to the
     // item, so it does not go on the shared MovieItem gadget.
     std::vector<bool> m_userQueued;
+    // A rewatch follows the original order. Only a change in this queue
+    // can take a later episode out of automatic advancement.
+    QSet<QString> m_newlyWatched;
     QStringList m_reportingIds;
     void insertReportingIds(int first, int count);
     std::vector<int> m_order;
