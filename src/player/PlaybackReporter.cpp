@@ -368,7 +368,9 @@ QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr re
     if ((attempt > 1 || report->pausedAtMs) && m_checkPlace && report->kept && !report->session.live
         && hasPlace(report->session, report->stopPositionTicks)) {
         const QPointer<PlaybackReporter> guard(this);
-        const auto place = co_await checkPlace(report, report->newPause);
+        // If even the start failed, no progress went out. Compare against
+        // the original place before overwriting a play that arrived since.
+        const auto place = co_await checkPlace(report, report->startDelivered() && report->newPause);
         if (report->stopFinished)
             co_return std::nullopt;
         if (!guard || !contextCurrent(report))

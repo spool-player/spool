@@ -215,6 +215,30 @@ void goingOnWhileTheSessionCloses()
     }
 }
 
+// The jump lands at the starting place. While Start waits to retry,
+// another device plays on from there.
+void jumpBehindFailedStart()
+{
+    constexpr qint64 second = 10'000'000;
+    ReportingSource source;
+    source.holdStart = true;
+    PlaybackReporter reporter(&source);
+    auto playing = film();
+    playing.startTimeTicks = 100 * second;
+    playing.playSessionId = QStringLiteral("session");
+    reporter.start(playing, 1, 100, false);
+    source.release(0, true);
+    reporter.reportProgress(130 * second, true, 1, 100, false, QStringLiteral("pause"));
+    reporter.reportProgress(100 * second, true, 1, 100, false, QStringLiteral("seek"));
+    reporter.setCheckPlace([](PastPlay, bool newPause) -> QCoro::Task<PlaybackPlace> {
+        co_return PlaybackPlace { { false, 2000 * second, QStringLiteral("later") }, newPause };
+    });
+    reporter.stop(100 * second, false);
+    waitUntil([&] { return !reporter.holdsStop(playing.itemId); }, "the refused start settles");
+    require(source.calls.size() == 2 && source.calls.back()->failed && source.calls.back()->ticks == 2000 * second,
+        "the failed start cannot turn a stop into a new pause over the other play");
+}
+
 // The same film starts again behind a stop that fails.
 void restartBehindAFailingStop(bool retry)
 {
@@ -863,6 +887,7 @@ SPOOL_TEST_MAIN("playback-reporter")
     stopWithoutAStart();
     pausedWithoutASession();
     goingOnWhileTheSessionCloses();
+    jumpBehindFailedStart();
     restartBehindAFailingStop(false);
     restartBehindAFailingStop(true);
     cadenceAndImmediateUpdates();
