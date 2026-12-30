@@ -18,7 +18,7 @@ cp "$tools/lib/alsa-lib/libasound_module_pcm_pulse.so" plugins/
 cat >host/xdg-open <<'HOST'
 #!/bin/bash
 [[ $PATH == /host:/bin && $LD_LIBRARY_PATH == /viewer && $QT_PLUGIN_PATH == 'original path' &&
-   $QT_QPA_PLATFORM_PLUGIN_PATH == 'original path' && $QML2_IMPORT_PATH == 'original path' &&
+   $QT_QPA_PLATFORMTHEME == gtk3 && $QT_QPA_PLATFORM_PLUGIN_PATH == 'original path' && $QML2_IMPORT_PATH == 'original path' &&
    $QML_IMPORT_PATH == 'original path' && $SPA_PLUGIN_DIR == 'original path' &&
    $PIPEWIRE_MODULE_DIR == 'original path' && $PIPEWIRE_CONFIG_DIR == 'original path' &&
    ! -v SPOOL_ELF_LOADER && ! -v XLOCALEDIR && ! -v QT_QPA_PLATFORM ]]
@@ -84,6 +84,7 @@ int main(int argc, char **argv)
             check(argv[i], equal(argv[i], "viewer"));
         return failed;
     }
+    check("QT_QPA_PLATFORMTHEME", equal("QT_QPA_PLATFORMTHEME", "xdgdesktopportal"));
     check("QT_PLUGIN_PATH", equal("QT_PLUGIN_PATH", "/app/usr/plugins"));
     check("QT_QPA_PLATFORM_PLUGIN_PATH", equal("QT_QPA_PLATFORM_PLUGIN_PATH", "/app/usr/plugins/platforms"));
     check("QML_IMPORT_PATH", equal("QML_IMPORT_PATH", "/app/usr/qml"));
@@ -158,7 +159,7 @@ sandbox=("$tools/bin/bwrap" --unshare-all --die-with-parent --clearenv --proc /p
   --ro-bind "$(pkg-config --variable=prefix alsa)/share/alsa" /usr/share/alsa
   --ro-bind "$PWD/host" /host --setenv PATH /host:/bin --setenv HOME /tmp --setenv DISPLAY :99 --dir /tmp
   --setenv XDG_DATA_HOME /tmp/data --setenv SPOOL_CREDENTIAL_STORE_DIR /tmp/store
-  --setenv LD_LIBRARY_PATH /viewer)
+  --setenv QT_QPA_PLATFORMTHEME gtk3 --setenv LD_LIBRARY_PATH /viewer)
 for key in QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH \
            SPA_PLUGIN_DIR PIPEWIRE_MODULE_DIR PIPEWIRE_CONFIG_DIR; do
   sandbox+=(--setenv "$key" 'original path')

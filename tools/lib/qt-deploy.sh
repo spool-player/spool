@@ -174,23 +174,20 @@ EOF
   qt_plugins="$(qt_deploy_query_path QT_INSTALL_PLUGINS)"
   qt_qml="$qml_import_dir"
 
-  # SPOOL_QT_EXTRA_PLUGIN_DIRS carries the Qt modules that live outside the
-  # qtbase prefix (see flake.nix). Without qwebp the bundle ships only qtbase's
-  # gif/ico/jpeg readers and every webp poster decodes to a null QImage. Take
-  # that one reader rather than the whole module: qtimageformats also carries a
-  # JPEG 2000 plugin that drags in libheif and an x265/aom/vmaf closure.
+  # Only the SVG and WebP plugins are needed from outside qtbase. The
+  # JPEG 2000 plugin would pull in libheif and its codec dependencies.
   if [[ -n "${SPOOL_QT_EXTRA_PLUGIN_DIRS:-}" && -n "$qt_plugins" ]]; then
-    local mirror="$shadow_root/plugins" extra mirrored=0
+    local mirror="$shadow_root/plugins" extra plugin
+    qt_deploy_mirror_plugin_dir "$mirror" "$qt_plugins"
     while IFS= read -r extra; do
-      [[ -n "$extra" && -f "$extra/imageformats/libqwebp.dylib" ]] || continue
-      (( mirrored )) || qt_deploy_mirror_plugin_dir "$mirror" "$qt_plugins"
-      mirrored=1
-      mkdir -p "$mirror/imageformats"
-      ln -sfn "$extra/imageformats/libqwebp.dylib" "$mirror/imageformats/libqwebp.dylib"
+      [[ -n "$extra" ]] || continue
+      for plugin in imageformats/libqwebp.dylib imageformats/libqsvg.dylib iconengines/libqsvgicon.dylib; do
+        [[ -f "$extra/$plugin" ]] || continue
+        mkdir -p "$mirror/${plugin%/*}"
+        ln -sfn "$extra/$plugin" "$mirror/$plugin"
+      done
     done < <(printf '%s\n' "${SPOOL_QT_EXTRA_PLUGIN_DIRS//:/$'\n'}")
-    if (( mirrored )); then
-      qt_plugins="$mirror"
-    fi
+    qt_plugins="$mirror"
   fi
 
   cat >"$shadow_bin/qt.conf" <<EOF
