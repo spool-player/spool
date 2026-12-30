@@ -135,8 +135,6 @@ private:
         bool gaveWay = false;
         // The pause whose place another play took.
         qint64 takenAtMs = -1;
-        // Its session was closed for that play.
-        bool closed = false;
         bool stopPending = false;
         QElapsedTimer checked;
         std::shared_ptr<QPromise<PlaybackPlace>> stopReading;
