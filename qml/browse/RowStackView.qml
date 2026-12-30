@@ -151,13 +151,7 @@ FocusScope {
             }
             return
         }
-        const previousIndex = Math.min(currentSection, nextCount - 1)
-        let fallback = nextPopulated(previousIndex, 1)
-        if (fallback < 0)
-            fallback = nextPopulated(previousIndex, -1)
-        if (fallback < 0)
-            fallback = nextPopulated(0, 1)
-        currentSection = fallback
+        currentSection = populatedNear(currentSection)
     }
 
     function sectionAt(index) {
@@ -191,6 +185,13 @@ FocusScope {
                 return index
         }
         return -1
+    }
+
+    // The row that takes the place of one that is gone, or stands above it.
+    function populatedNear(index) {
+        const start = Math.max(0, Math.min(index, sectionCount - 1))
+        const below = nextPopulated(start, 1)
+        return below >= 0 ? below : nextPopulated(start, -1)
     }
 
     function focusCurrentSection() {
@@ -242,6 +243,11 @@ FocusScope {
 
     function reset() {
         firstRowReady = false
+        for (let index = 0; index < sectionList.count; ++index) {
+            const row = rowAt(index)
+            if (row)
+                row.startOver()
+        }
         currentSection = nextPopulated(0, 1)
         Qt.callLater(focusCurrentSection)
     }
@@ -249,7 +255,7 @@ FocusScope {
     // Keep focus somewhere sensible when rows repopulate underneath it.
     function repair() {
         if (!isPopulated(currentSection)) {
-            const next = nextPopulated(0, 1)
+            const next = populatedNear(currentSection)
             if (next < 0)
                 return false
             currentSection = next
@@ -429,6 +435,9 @@ FocusScope {
                                    active = true
             Component.onCompleted: if (needsRow)
                                        active = true
+            // The next section it shows knows nothing of this one's titles.
+            ListView.onPooled: if (item)
+                                   item.place = null
             onLoaded: {
                 if (root.measureFirstRow && index === 0 && item.count === 0)
                     root.firstRowReady = true

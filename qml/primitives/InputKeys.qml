@@ -5,6 +5,8 @@ import "../theme"
 
 QtObject {
     readonly property real focusRecoveryVisibleThreshold: 0.7
+    // Whether OK or a direction is down. The key router says so.
+    property bool keyHeld: false
     // Read on press and again on completion. A model can replace a row in
     // place, without changing the delegate, its index, or the model count.
     function actionKey(item, action, allowed = true, scope = "") {
