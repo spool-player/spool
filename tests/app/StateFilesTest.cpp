@@ -1624,6 +1624,7 @@ void windowsShareLists(const QString& directory, const QDir& folder)
         second.registry.setInstallDirectory(installs);
         QCoro::waitFor(first.registry.install(package("fixture.a"), {}, {}, 0, ProviderApproval::Viewer));
         QCoro::waitFor(second.registry.install(package("fixture.b"), {}, {}, 0, ProviderApproval::Viewer));
+        first.database.flush(); // saved() waits for its own window only
         expect(object(second.saved(u"providers/approvals/1"_s)).keys() == QStringList { "fixture.a", "fixture.b" },
             "what the viewer allowed a source");
 
