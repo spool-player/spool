@@ -24,6 +24,48 @@ FocusScope {
     property Component alternateScreen: null
     property bool alternateActive: false
     property string step: "server"
+    property string tlsCandidate: ""
+    property string consentHost: ""
+    property var answerConsent
+    property var trustController: typeof TlsTrust !== "undefined" ? TlsTrust : null
+
+    Connections {
+        target: root.trustController
+        function onEndpointResolved(authority, trusted) {
+            const candidate = root.tlsCandidate
+            if (!candidate || root.closed || authority !== root.trustController.authority(candidate))
+                return
+            root.tlsCandidate = ""
+            if (trusted) {
+                root.busy = false
+                root.connect(candidate)
+            }
+        }
+    }
+
+    function approveServer(candidate) {
+        const host = SignIn.unencryptedHost(candidate)
+        if (!host || host === consentHost)
+            return provider.allowOrigin(candidate)
+        consentHost = host
+        step = "consent"
+        Qt.callLater(() => {
+            if (step === "consent")
+                cancelConsent.forceActiveFocus()
+        })
+        return new Promise((resolve, reject) => {
+            answerConsent = accepted => {
+                answerConsent = null
+                step = "server"
+                if (accepted && !closed)
+                    resolve(provider.allowOrigin(candidate))
+                else {
+                    consentHost = ""
+                    reject("cancelled")
+                }
+            }
+        })
+    }
     property var server: ({})
     property var servers: []
     property bool busy: false
@@ -261,6 +303,8 @@ FocusScope {
         if (busy || closed || !String(input).trim())
             return
         cancelLocalSearch()
+        tlsCandidate = ""
+        consentHost = ""
         const stamp = ++generation
         busy = true
         error = ""
@@ -273,14 +317,18 @@ FocusScope {
             if (!candidates || index >= candidates.length)
                 throw "invalid_server"
             const candidate = candidates[index]
-            return provider.allowOrigin(candidate).then(() => {
+            return approveServer(candidate).then(() => {
                 if (!current())
                     return null
+                tlsCandidate = candidate.startsWith("https://") ? candidate : ""
                 return request("probe", {
                                    server: candidate
                                }).catch(reason => {
                                    if (!current())
                                        return null
+                                   if (reason === "tls_error")
+                                       throw reason
+                                   tlsCandidate = ""
                                    if (reason !== "cancelled" && reason !== "origin_denied" && index + 1
                                            < candidates.length)
                                        return attempt(candidates, index + 1)
@@ -293,6 +341,7 @@ FocusScope {
                          }).then(result => attempt(result.servers, 0)).then(result => {
                              if (!current() || !result)
                                  return
+                             tlsCandidate = ""
                              server = result
                              busy = false
                              step = "account"
@@ -304,7 +353,12 @@ FocusScope {
                                      usernameField.focusRow()
                              })
                          }, reason => {
-                             if (current())
+                             if (!current())
+                                 return
+                             if (reason === "cancelled") {
+                                 busy = false
+                                 address.focusRow()
+                             } else
                                  fail(reason)
                          })
     }
@@ -457,6 +511,11 @@ FocusScope {
                 })
     }
     function back() {
+        if (step === "consent") {
+            answerConsent(false)
+            return true
+        }
+        tlsCandidate = ""
         if (alternateActive) {
             alternateActive = false
             return true
@@ -535,7 +594,7 @@ FocusScope {
         id: viewport
         anchors.fill: parent
         anchors.bottomMargin: accountError.visible ? root.keyboardInset : 0
-        visible: !root.alternateActive
+        visible: !root.alternateActive || root.step === "consent"
         contentHeight: Math.max(height, column.implicitHeight + Metrics.pageMarginPx * 2)
         boundsBehavior: Flickable.StopAtBounds
         clip: true
@@ -549,7 +608,9 @@ FocusScope {
             // The page header already names the provider; this says what to do.
             AppText {
                 Layout.fillWidth: true
-                text: root.step === "server" ? qsTr("Choose a server") : qsTr("Sign in")
+                text: root.step === "consent" ? qsTr("Unencrypted connection") : root.step === "server" ? qsTr(
+                                                                                                              "Choose a server") :
+                                                                                                          qsTr("Sign in")
                 font.pixelSize: Metrics.scaled(40)
                 font.weight: Font.DemiBold
                 wrapMode: Text.WordWrap
@@ -557,12 +618,29 @@ FocusScope {
             AppText {
                 Layout.fillWidth: true
                 Layout.bottomMargin: Metrics.scaled(10)
-                text: root.step === "server" ? qsTr("Choose a server found on your network, or enter its address.") :
-                                               qsTr("Sign in with your %1 account.").arg(root.serviceName || qsTr(
-                                                                                             "server"))
+                text: root.step === "consent" ? qsTr(
+                                                    "Anyone on the network could read your sign-in details and what you watch on %1.").arg(
+                                                    root.consentHost) : root.step === "server" ? qsTr(
+                                                                                                     "Choose a server found on your network, or enter its address.") :
+                                                                                                 qsTr("Sign in with your %1 account.").arg(
+                                                                                                     root.serviceName
+                                                                                                     || qsTr("server"))
                 color: Theme.textSecondary
                 font.pixelSize: Metrics.scaled(20)
                 wrapMode: Text.WordWrap
+            }
+            ActionButton {
+                id: cancelConsent
+                Layout.fillWidth: true
+                visible: root.step === "consent"
+                text: qsTr("Cancel")
+                onClicked: root.back()
+            }
+            ActionButton {
+                Layout.fillWidth: true
+                visible: root.step === "consent"
+                text: qsTr("Go on without encryption")
+                onClicked: root.answerConsent(true)
             }
             Repeater {
                 model: root.step === "server" ? root.servers : []
@@ -793,7 +871,7 @@ FocusScope {
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredWidth: Metrics.scaled(24)
                 Layout.preferredHeight: Metrics.scaled(24)
-                running: root.busy
+                running: root.busy && root.step !== "consent"
                 visible: running
             }
         }
@@ -804,6 +882,7 @@ FocusScope {
     }
     Loader {
         anchors.fill: parent
+        visible: root.step !== "consent"
         active: root.alternateActive
         sourceComponent: root.alternateScreen
     }

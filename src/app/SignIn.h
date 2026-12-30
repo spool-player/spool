@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/HomeNetwork.h"
 #include "common/QrCode.h"
 #include "common/UserErrorFormatter.h"
 
@@ -15,6 +16,20 @@ public:
     Q_INVOKABLE QString qrCode(const QString& link) const
     {
         return QrCode::svgDataUrl(link.toUtf8());
+    }
+
+    Q_INVOKABLE QString unencryptedHost(const QUrl& url) const
+    {
+        if (url.scheme() != QStringLiteral("http") || HomeNetwork::localHost(url))
+            return {};
+        QString host = url.host();
+        if (host.endsWith(QLatin1Char('.')))
+            host.chop(1);
+        if ((!host.contains(QLatin1Char('.')) && !host.contains(QLatin1Char(':')))
+            || host.endsWith(QStringLiteral(".lan")) || host.endsWith(QStringLiteral(".home"))
+            || host.endsWith(QStringLiteral(".internal")))
+            return {};
+        return host;
     }
 
     Q_INVOKABLE QString errorMessage(const QString& code) const

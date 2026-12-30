@@ -22,6 +22,11 @@ TestCase {
         property var capabilities: ({})
         property var pending: null
         property var completions: []
+        property var arguments: ({})
+        property var candidates
+        property var probes
+        property var failures
+        property var credentials
         property int attempts: 0
         property int starts: 0
         property bool failNextStart: false
@@ -36,14 +41,21 @@ TestCase {
         function request(operation, args) {
             if (operation === "serverCandidates")
                 return Promise.resolve({
-                                           servers: ["https://fixture.invalid"]
+                                           servers: candidates
                                        })
-            if (operation === "probe")
+            if (operation === "probe") {
+                probes.push(args.server)
+                if (failures.length) {
+                    const result = Promise.reject(failures.shift())
+                    result.networkCause = networkCause
+                    return result
+                }
                 return Promise.resolve({
                                            name: "Test server",
-                                           server: "https://fixture.invalid",
+                                           server: args.server,
                                            users: []
                                        })
+            }
             if (operation === "start" && startError)
                 return Promise.reject(startError)
             if (operation === "start" && failNextStart) {
@@ -60,6 +72,7 @@ TestCase {
                 return pollError ? Promise.reject(pollError) : Promise.resolve(pollResult)
             }
             if (operation === "authenticate") {
+                credentials = args;
                 ++attempts
                 const request = new Promise((resolve, reject) => pending = {
                     resolve: resolve,
@@ -106,6 +119,10 @@ TestCase {
     }
 
     function init() {
+        provider.arguments = {}
+        provider.candidates = ["https://fixture.invalid"]
+        provider.probes = []
+        provider.failures = []
         provider.pending = null
         provider.attempts = 0
         provider.starts = 0
@@ -197,6 +214,79 @@ TestCase {
         const bounds = item.mapToItem(view, 0, 0, item.width, item.height)
         return bounds.x >= -1 && bounds.y >= -1 && bounds.x + bounds.width <= view.width + 1 && bounds.y + bounds.height
                 <= view.height + 1
+    }
+
+    function startProbe(candidates, failures = []) {
+        provider.candidates = candidates
+        provider.failures = failures
+        const view = createTemporaryObject(loginComponent, testCase, {
+                                               width: Metrics.viewportWidth,
+                                               height: Metrics.viewportHeight
+                                           })
+        verify(view)
+        view.connect(candidates[0])
+        return view
+    }
+
+    function test_tlsStopsSearch() {
+        provider.networkCause = "tls_error"
+        const view = startProbe(["https://fixture.invalid", "http://fixture.invalid"], ["network_error"])
+        tryCompare(view, "busy", false)
+        compare(provider.probes.length, 1)
+        compare(view.step, "server")
+        verify(view.error.length > 0)
+    }
+
+    function test_httpConsent_data() {
+        return [
+                    {
+                        tag: "explicit"
+                    },
+                    {
+                        tag: "fallback",
+                        fallback: true
+                    },
+                    {
+                        tag: "phone",
+                        phone: true
+                    }
+                ]
+    }
+
+    function test_httpConsent(data) {
+        if (data.phone) {
+            Metrics.mobileLayout = true
+            Metrics.viewportWidth = 390
+            Metrics.viewportHeight = 844
+            Metrics.baselinePx = 844
+        }
+        const plain = "http://fixture.invalid"
+        const view = data.fallback ? startProbe(["https://fixture.invalid", plain], ["network_error"]) : startProbe(
+                                         [plain])
+        tryVerify(() => view.step !== "server" || !view.busy)
+        compare(view.step, "consent")
+        compare(provider.probes.length, data.fallback ? 1 : 0)
+        compare(provider.starts, 0)
+        compare(provider.attempts, 0)
+        const cancel = findItem(view, item => item.text === "Cancel" && item.activeFocus)
+        verify(cancel)
+        if (data.fallback) {
+            view.activate()
+            compare(view.step, "server")
+            compare(provider.probes.length, 1)
+            return
+        }
+        findItem(view, item => item.text === "Go on without encryption" && item.clicked).clicked()
+        tryCompare(view, "step", "account")
+        compare(provider.probes.length, 1)
+    }
+
+    function test_homeAddresses() {
+        for (const host of ["box", "box.lan", "box.local", "box.home", "box.internal", "192.168.1.7", "[fd00::1]"]) {
+            const view = startProbe(["http://" + host])
+            tryCompare(view, "step", "account")
+            view.destroy()
+        }
     }
 
     function test_placementAndWrapping_data() {

@@ -400,6 +400,7 @@ void TlsTrustController::resolveCurrent(bool trusted, bool remembered)
         allowDecision(decision);
     else
         rejectDecision(decision);
+    emit endpointResolved(authority(decision.url), trusted);
     emit decisionResolved(decision.source, trusted, remembered);
 
     const QString resolvedEndpoint = endpointKey(decision.url);

@@ -72,7 +72,7 @@ public:
     static QSslCertificate peerCertificate(QNetworkReply *reply, const QList<QSslError>& errors);
     static QByteArray fingerprint(const QSslCertificate& certificate);
     static QString displayFingerprint(const QSslCertificate& certificate);
-    static QString authority(const QUrl& url);
+    Q_INVOKABLE static QString authority(const QUrl& url);
     static QString endpointKey(const QUrl& url);
 
     Q_INVOKABLE void trustOnce();
@@ -85,6 +85,7 @@ public:
 signals:
     void pendingChanged();
     void rememberedCertificatesChanged();
+    void endpointResolved(const QString& authority, bool trusted);
     void decisionResolved(const QString& source, bool trusted, bool remembered);
 
 private:
