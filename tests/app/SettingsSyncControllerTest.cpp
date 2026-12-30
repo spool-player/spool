@@ -265,6 +265,9 @@ void provisionalAndReadbackRaces()
     server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList {} } } } });
     waitUntil([&] { return replica.cycles > 0 && !replica.sync->busy(); }, "provisional bootstrap finishes");
     replica.cycle();
+    require(replica.sync->settingConflicts().contains("theme/reducedMotion"), "unknown baseline requires a choice");
+    replica.sync->resolveSettingConflicts({ "theme/reducedMotion" }, true);
+    replica.cycle();
     const auto saved = records(server.stats(account)).value("theme/reducedMotion").toMap();
     require(!saved.value("value").toBool() && Doc::compareClocks(saved.value("clock").toString(), "100") > 0,
         "a provisional edit is stamped above the remote clock observed after it was committed");
@@ -320,6 +323,64 @@ void inactiveViewerEdits()
     require(peer.settings->value("theme/accent") == "1" && remoteValue(server.stats(account), "theme/accent") == "1"
             && !remoteValue(server.stats(account), "theme/reducedMotion").toBool(),
         "only the selected viewer's offline edits reach the account");
+}
+
+void competingEdits()
+{
+    Server server;
+    const auto account = server.add("both");
+    Replica first(server, "first");
+    first.start();
+    Replica second(server, "second");
+    second.start();
+    first.sync->setForeground(false);
+    first.edit("theme/accent", "1");
+    first.edit("audio/language", "fra");
+    second.edit("theme/accent", "2");
+    second.edit("audio/language", "deu");
+    second.cycle();
+    first.sync->setForeground(true);
+    first.cycle();
+    const auto choices = first.sync->settingConflicts();
+    require(choices.size() == 2 && choices.contains("theme/accent") && choices.contains("audio/language"),
+        "ordinary sync asks about competing edits on both channels");
+    first.sync->resolveSettingConflicts(choices.keys(), true);
+    first.cycle();
+    second.cycle();
+    require(second.settings->value("theme/accent") == "1"
+            && second.settings->value("audio/language") == first.settings->value("audio/language"),
+        "one answer settles both edits");
+    second.sync->setForeground(false);
+    second.edit("theme/accent", "2");
+    second.edit("theme/accent", "1");
+    first.edit("theme/accent", "0");
+    first.cycle();
+    second.sync->setForeground(true);
+    second.cycle();
+    require(second.sync->settingConflicts().isEmpty() && second.settings->value("theme/accent") == "0"
+            && remoteValue(server.stats(account), "theme/accent") == "0",
+        "an edit undone before sync leaves only the peer's change");
+
+    // A fresh edit with a smaller clock is still a change.
+    auto remote = records(server.stats(account));
+    remote.insert("theme/accent", entry("2", "1"));
+    server.configure(account, { { "document", document(remote) } });
+    first.edit("theme/accent", "1");
+    first.cycle();
+    require(first.sync->settingConflicts().contains("theme/accent")
+            && remoteValue(server.stats(account), "theme/accent") == "2",
+        "a higher local stamp cannot break a tie");
+    first.sync->resolveSettingConflicts({ "theme/accent" }, false);
+    first.cycle();
+    second.cycle();
+    require(first.settings->value("theme/accent") == "2" && second.settings->value("theme/accent") == "2",
+        "a remote-only change wins even with a lower clock");
+    second.edit("theme/accent", "1");
+    first.edit("theme/accent", "1");
+    second.cycle();
+    first.cycle();
+    require(first.sync->settingConflicts().isEmpty() && remoteValue(server.stats(account), "theme/accent") == "1",
+        "matching edits converge without asking");
 }
 
 void weakConvergenceAndCas()
@@ -637,12 +698,14 @@ void reselectWhilePausing()
                     = native ? stats.value("native").toMap().value("subtitleMode") : remoteValue(stats, it.key());
                 std::cerr << " " << it.key().toStdString() << "=" << device.toString().toStdString() << "/"
                           << remote.toString().toStdString() << (conflicts.contains(it.key()) ? " asked" : " silent");
-                preserved &= conflicts.contains(it.key()) && device == it.value() && remote == there.value(it.key());
+                const bool bothChanged = it.key() != key || stage == "settled";
+                preserved &= conflicts.contains(it.key()) == bothChanged && remote == there.value(it.key())
+                    && device == (bothChanged ? it.value() : remote);
             }
             std::cerr << '\n';
         }
     }
-    require(preserved, "a fresh choice while excluded still counts when it matches the last acknowledged value");
+    require(preserved, "only a change from the last acknowledged value competes with the remote edit");
 }
 
 void evictionReturnsAnOldEdit()
@@ -805,13 +868,12 @@ void optOutSourceAndRestart()
     replica->sync->setSettingEnabled("theme/reducedMotion", true);
     replica->cycle();
     require(replica->settings->value("theme/reducedMotion").toBool()
-            && !remoteValue(server.stats(a), "theme/reducedMotion").toBool()
-            && replica->sync->settingConflicts().contains("theme/reducedMotion"),
-        "a newer account stamp waits for a choice when the excluded setting was edited");
-    replica->sync->resolveSettingConflicts({ "theme/reducedMotion" }, true);
-    replica->cycle();
-    require(remoteValue(server.stats(a), "theme/reducedMotion").toBool() && replica->sync->settingConflicts().isEmpty(),
-        "choosing this device sends the excluded edit");
+            && remoteValue(server.stats(a), "theme/reducedMotion").toBool()
+            && replica->sync->settingConflicts().isEmpty()
+            && Doc::compareClocks(
+                   records(server.stats(a)).value("theme/reducedMotion").toMap().value("clock").toString(), "10000")
+                > 0,
+        "a higher stamp with the same value leaves only the excluded local edit to send");
     replica->edit("theme/reducedMotion", false);
     replica->cycle();
 
@@ -1045,6 +1107,9 @@ void interruptedBootstrapAndSourceCancellation()
     holdRead(false);
     replica = std::make_unique<Replica>(server, "interrupted");
     replica->start();
+    require(replica->sync->settingConflicts().contains("theme/reducedMotion"), "restart keeps the unknown baseline");
+    replica->sync->resolveSettingConflicts({ "theme/reducedMotion" }, true);
+    replica->cycle();
     const auto restored = records(server.stats(a)).value("theme/reducedMotion").toMap();
     require(restored.value("value").toBool() && Doc::compareClocks(restored.value("clock").toString(), "100") > 0,
         "restart during bootstrap retains provisional value and stamps after the first successful observation");
@@ -1978,6 +2043,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     bootstrapAndChannels();
     provisionalAndReadbackRaces();
     inactiveViewerEdits();
+    competingEdits();
     weakConvergenceAndCas();
     unsentEditSurvivesSyncPause();
     pausedEditSurvivesAnotherWindow();

@@ -177,7 +177,7 @@ private:
     void persistenceFailed();
     void setIntent(const QString& key, const QVariant& value, bool provisional);
     bool needsChoice(const QString& key, QVariantMap& row, const SettingsSyncDocument::Entry& observed);
-    void observeDocument(const Entries& observed, const QMap<QString, quint64>& readGenerations);
+    void observeDocument(const Entries& observed);
     Entries documentToWrite(const Entries& observed) const;
     QVariantMap applications(const QVariantMap& candidates);
     QCoro::Task<void> persistReplica(QVariantMap candidates, Token token);
