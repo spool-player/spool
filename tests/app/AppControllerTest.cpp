@@ -146,7 +146,7 @@ export function createSource(configuration, sourceHost) {
     }
     const parents = [];
     const browses = [];
-    const remoteCommands = [], queues = [];
+    const remoteCommands = [], queues = [], groupStarts = [];
     const played = [], positions = [], reports = [], starts = [], advances = [], resolved = [], asked = [];
     let answers = {};
     let offline = false;
@@ -161,6 +161,7 @@ export function createSource(configuration, sourceHost) {
         describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, segments: true, groupPlayback: true, search: true}}; },
         groupJoin() { return {}; },
         groupSend(args) {
+            if (args.action === 'setQueue') groupStarts.push(args.positionTicks);
             if (args.action === 'setQueue' || args.action === 'queue') queues.push(args.itemIds.length);
             return {};
         },
@@ -260,7 +261,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {parents, queues, reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {parents, queues, groupStarts, reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return gated('details:' + args.itemId, () => asAsked('details', () => ({item: items[args.itemId]}))); },
         played(args) {
@@ -3155,6 +3156,20 @@ void retryUsesTrackDefaults(bool failLoad, bool minimized)
     f.app->stopPlayback();
 }
 
+void remoteStartInGroup()
+{
+    for (const auto& [ticks, expected] : { std::pair { "100000000", "100000000" }, std::pair { "700000000", "0" } }) {
+        Fixture f;
+        f.app->group()->joinGroup(f.scoped("room"));
+        waitUntil([&] { return f.app->group()->enabled(); }, "join before receiving a remote play");
+        emit f.hub->accountEvent(f.account, "remote",
+            { { "command", "play" }, { "itemIds", QVariantList { "m1" } }, { "positionTicks", ticks } });
+        const auto starts = [&] { return f.stats().value("groupStarts").toStringList(); };
+        waitUntil([&] { return !starts().isEmpty(); }, "the group receives the remote start");
+        require(starts().first() == expected, "a remote start must fit the group's film");
+    }
+}
+
 void groupKeepsItsCut()
 {
     Fixture f;
@@ -3849,6 +3864,7 @@ void appStopAndRetry(QGuiApplication& application)
     retryUsesTrackDefaults(true, false);
     retryUsesTrackDefaults(true, true);
     failedQualityChangeKeepsPlaying();
+    remoteStartInGroup();
     groupKeepsItsCut();
     groupRestoresFailedQuality();
     retryPlaybackPreservesPositionLiveEdgeAndQueue();

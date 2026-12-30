@@ -2503,14 +2503,13 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
 MovieItem AppController::queueItemToPlay()
 {
     MovieItem item = m_playQueue->currentItem();
-    if (m_attempt->startTicks) {
+    if (m_attempt->startTicks)
         item.resumeTicks = std::max<qint64>(0, *m_attempt->startTicks);
-    } else {
+    else
         item.resumeTicks = m_attempt->fromStart ? 0 : placeOf(item);
-        // A group is told the place before anybody opens the file.
-        if (inGroup())
-            item.resumeTicks = m_provider->startIn(item, item.runtimeTicks);
-    }
+    // The group gets the place before opening the file, even for a remote start.
+    if (inGroup())
+        item.resumeTicks = m_provider->startIn(item, item.runtimeTicks);
     noteAttemptItem(item);
     return item;
 }
