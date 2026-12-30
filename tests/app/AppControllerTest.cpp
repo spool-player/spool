@@ -2005,6 +2005,20 @@ void laterRowsGetWhatWasAnnounced()
             return true;
         },
         "rows that were on their way show a change nobody described");
+
+    // A source started anew under the same account has as many rows as before.
+    f.set("m1020", { { "title", "On screen" } });
+    f.hold("browse");
+    browse->prefetchVisibleRange(1310, 1340);
+    waitUntil([&] { return f.heldCalls("browse") > 0; }, "the old source is asked for more");
+    f.set("m1320", { { "title", "On its way" } });
+    emit f.hub->contentChanged({});
+    f.release("browse");
+    waitUntil([&] { return browse->items()->movieAt(1320).title == "On its way"; },
+        "what the old source still answers is asked for again");
+    browse->prefetchVisibleRange(1010, 1040);
+    waitUntil([&] { return browse->items()->movieAt(1020).title == "On screen"; },
+        "and so are the rows it had answered, once they are looked at");
 }
 
 // The shelves of Home land together, so one waits for another.

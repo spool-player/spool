@@ -708,8 +708,11 @@ AppController::AppController(
         m_home->invalidate();
         noteHomeRead();
         loadLibraries();
-        if (!m_provider->offline())
+        if (!m_provider->offline()) {
+            // The first page is read now, the rows further down as they are seen.
+            m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
             refreshBrowse();
+        }
     });
     connect(m_provider, &Provider::userStateChanged, this, [this](const QString& itemId, const UserState& state) {
         // Every copy shows it already; only rows it may join or leave are
