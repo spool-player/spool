@@ -3031,8 +3031,50 @@ void leavingDuringCheck(bool timeout, bool removed)
     }
 }
 
+void jumpWhilePaused(bool failedRead)
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForStartup();
+    auto *reporter = run.player->reporter();
+    const auto film = openFilm(run, server);
+    const auto began = now();
+    server.onRequest = [&](const QString& what) {
+        if (what == "item:film")
+            server.items["film"].playedAtMs = began; // Only the start of a play is dated.
+    };
+    reporter->start(film, 1, 100, false);
+    reporter->reportProgress(12 * kSecond, false, 1, 100, false);
+    waitUntil([&] { return server.items["film"].position == 12 * kSecond && !run.hub->inFlightRequests(); },
+        "the film plays");
+    if (!failedRead)
+        server.holds = "progress";
+    reporter->reportProgress(20 * kSecond, true, 1, 100, false, "pause");
+    if (failedRead) {
+        waitUntil([&] { return server.items["film"].position == 20 * kSecond && !run.hub->inFlightRequests(); },
+            "the pause arrives");
+        server.refuses["item"] = 404;
+    } else
+        waitUntil([&] { return !server.held.empty(); }, "the pause is on its way");
+    reporter->reportProgress(8 * kSecond, true, 1, 100, false, "seek");
+    if (failedRead) {
+        waitUntil([&] { return reporter->retryingProgress(); }, "the read failed");
+        server.refuses.clear();
+        reporter->reportProgress(8 * kSecond, true, 1, 100, false);
+        waitUntil([&] { return !run.hub->inFlightRequests(); }, "the next heartbeat retries the jump");
+    }
+    reporter->stop(8 * kSecond, false);
+    server.release();
+    waitUntil([&] { return !reporter->holdsStop(film.itemId); }, "the stop settles");
+    require(server.items["film"].position == 8 * kSecond && server.releases.empty(),
+        "the jump supersedes our own paused report");
+}
+
 void playOutboxShutdown(QGuiApplication& application)
 {
+    jumpWhilePaused(true);
+    jumpWhilePaused(false);
     leavingDuringCheck(false, false);
     leavingDuringCheck(true, false);
     leavingDuringCheck(true, true);

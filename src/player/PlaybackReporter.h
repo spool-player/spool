@@ -124,6 +124,9 @@ private:
             return kept && startReported;
         }
         bool progressInFlight = false;
+        // A pause or jump the source has yet to hear about.
+        bool newPause = false;
+        std::optional<qint64> toldTicks;
         // Another play took the place while paused. The local player stays open.
         bool gaveWay = false;
         // The pause whose place another play took.
@@ -175,7 +178,6 @@ private:
     QTimer m_progressRetryTimer;
     qint64 m_pendingPositionTicks = 0;
     bool m_pendingPaused = false;
-    bool m_newPause = false;
     double m_pendingPlaybackRate = 1.0;
     double m_startPlaybackRate = 1.0;
     int m_startVolume = 100;

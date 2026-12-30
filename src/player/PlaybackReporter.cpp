@@ -71,7 +71,7 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
     m_startPlaybackRate = playbackRate;
     m_startVolume = volume;
     m_startMuted = muted;
-    m_progressPending = m_newPause = false;
+    m_progressPending = false;
     m_startRetryTimer.stop();
     m_progressRetryTimer.stop();
     emit started(session.itemId);
@@ -131,7 +131,7 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     if (!m_report || !m_report->active || !m_api)
         return;
 
-    if (m_report->gaveWay && paused && reason != QStringLiteral("seek") && !m_newPause)
+    if (m_report->gaveWay && paused && reason != QStringLiteral("seek") && !m_report->newPause)
         return;
     // Without a session nobody waits for a heartbeat.
     const auto& session = m_report->session;
@@ -151,7 +151,7 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     m_pendingDetails.buffering = buffering;
     m_pendingDetails.runtimeTicks = runtimeTicks;
     m_pendingDetails.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
-    m_newPause = paused && (!m_report->pausedAtMs || reason == QStringLiteral("seek") || m_newPause);
+    m_report->newPause = paused && (!m_report->pausedAtMs || reason == QStringLiteral("seek") || m_report->newPause);
     if (!paused)
         m_report->pausedAtMs = 0;
     else if (!m_report->pausedAtMs || reason == QStringLiteral("seek"))
@@ -247,6 +247,10 @@ QCoro::Task<PlaybackPlace> PlaybackReporter::checkPlace(ReportPtr report, bool n
     std::optional<PlaybackPlace> place;
     try {
         place = co_await m_checkPlace(pastPlay(*report), newPause);
+        // A pause can have arrived since the place we read before it.
+        if (report->toldTicks && place->held.resumeTicks && !place->held.played.value_or(false)
+            && isSamePosition(*place->held.resumeTicks, *report->toldTicks))
+            place->current = true;
     } catch (const std::exception&) {
         report->stopReading = false;
         if (!report->lastStop)
@@ -311,7 +315,7 @@ QCoro::Task<void> PlaybackReporter::giveWay(ReportPtr report, PlaybackPlace plac
     setKnown(report, place.held);
     // An unpause or seek since the check is the newest play. Its stop counts.
     report->gaveWay = report->active || report->pausedAtMs == pausedAtMs;
-    if (guard && report == m_report && report->pausedAtMs && !m_newPause)
+    if (guard && report == m_report && report->pausedAtMs && !report->newPause)
         emit placeTaken(report->session.itemId);
 }
 
@@ -322,7 +326,7 @@ QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr re
     if ((attempt > 1 || report->pausedAtMs) && m_checkPlace && report->kept && !report->session.live
         && hasPlace(report->session, report->stopPositionTicks)) {
         const QPointer<PlaybackReporter> guard(this);
-        const auto place = co_await checkPlace(report, false);
+        const auto place = co_await checkPlace(report, report->newPause);
         if (report->stopFinished)
             co_return std::nullopt;
         if (!guard || !contextCurrent(report))
@@ -337,6 +341,7 @@ QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr re
             co_return std::nullopt;
         }
     }
+    report->newPause = false;
     const QPointer<PlaybackReporter> guard(this);
     auto reply = co_await m_api->reportPlaybackStopped(
         report->session, report->stopPositionTicks, report->stopFailed, report->stopPlaybackRate);
@@ -541,7 +546,7 @@ void PlaybackReporter::sendStart()
 QCoro::Task<PlaybackReply> PlaybackReporter::tryProgress(ReportPtr report, PlaybackSession session,
     qint64 positionTicks, bool paused, double playbackRate, int volume, bool muted)
 {
-    const bool newPause = std::exchange(m_newPause, false);
+    const bool newPause = report->newPause;
     const qint64 pausedAtMs = report->pausedAtMs;
     if (paused && m_checkPlace && report->kept && !session.live && hasPlace(session, positionTicks)) {
         const QPointer<PlaybackReporter> guard(this);
@@ -558,7 +563,10 @@ QCoro::Task<PlaybackReply> PlaybackReporter::tryProgress(ReportPtr report, Playb
         if (report != m_report || m_progressPending)
             co_return PlaybackReply {};
     }
-    co_return co_await m_api->reportPlaybackProgress(session, positionTicks, paused, playbackRate, volume, muted);
+    report->newPause = false;
+    auto reply = co_await m_api->reportPlaybackProgress(session, positionTicks, paused, playbackRate, volume, muted);
+    report->toldTicks = positionTicks;
+    co_return reply;
 }
 
 void PlaybackReporter::sendProgress()
@@ -572,7 +580,7 @@ void PlaybackReporter::sendProgress()
         // A tick may have queued behind the close. Only actual movement
         // reopens a server session, as a continuation of the same play.
         // A conversion goes on in a new stream, which has its own start.
-        if ((m_pendingPaused && !m_newPause) || (report->closed && report->session.converted())) {
+        if ((m_pendingPaused && !report->newPause) || (report->closed && report->session.converted())) {
             m_progressPending = false;
             return;
         }
