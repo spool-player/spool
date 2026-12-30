@@ -62,6 +62,8 @@ public:
     {
     }
 
+    int requests = 0;
+
 protected:
     void incomingConnection(qintptr descriptor) override
     {
@@ -72,7 +74,8 @@ protected:
         }
         socket->setLocalCertificate(m_certificate);
         socket->setPrivateKey(m_key);
-        connect(socket, &QSslSocket::readyRead, socket, [socket]() {
+        connect(socket, &QSslSocket::readyRead, socket, [this, socket]() {
+            ++requests;
             socket->readAll();
             socket->write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
             socket->flush();
@@ -177,12 +180,14 @@ SPOOL_TEST_MAIN("tls-trust")
     require(!trust.pendingErrors().isEmpty() && trust.pendingSource() == QStringLiteral("TLS fixture"),
         "trust decision should expose the verification error and request source");
 
+    require(server.requests == 0, "no HTTP request leaves while the certificate is untrusted");
     trust.trustOnce();
     const RequestResult once = request(manager, url, "trust once");
     require(once.error == QNetworkReply::NoError && once.body == QByteArrayLiteral("ok"),
         "Trust Once should allow a matching request");
     require(request(manager, url, "after trust once").error == QNetworkReply::NoError && !trust.pending(),
         "Trust Once should last across connections in this session");
+    require(server.requests == 2, "the server received both authorized requests");
     require(trust.trustedCertificate(url) == certificate, "playback can use this session's certificate");
     require(!TlsTrustController().isTrusted(url, certificate), "session trust ends when Spool closes");
     require(!trust.isTrusted(QUrl(QStringLiteral("https://localhost:%1").arg(server.serverPort())), certificate),

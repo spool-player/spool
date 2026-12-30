@@ -237,6 +237,28 @@ TestCase {
         verify(view.error.length > 0)
     }
 
+    QtObject {
+        id: decisions
+        signal endpointResolved(string authority, bool trusted)
+        function authority(candidate) {
+            return candidate
+        }
+    }
+
+    function test_trustRetriesOnlyTheSameEndpoint() {
+        provider.networkCause = "tls_error"
+        const secure = "https://fixture.invalid"
+        const view = startProbe([secure, "http://fixture.invalid"], ["network_error"])
+        view.trustController = decisions
+        tryCompare(view, "busy", false)
+        decisions.endpointResolved("https://another.invalid", true)
+        compare(view.busy, false)
+        provider.candidates = [secure]
+        decisions.endpointResolved(secure, true)
+        tryCompare(view, "step", "account")
+        compare(provider.probes, [secure, secure])
+    }
+
     function test_httpConsent_data() {
         return [
                     {
@@ -268,8 +290,7 @@ TestCase {
         compare(provider.probes.length, data.fallback ? 1 : 0)
         compare(provider.starts, 0)
         compare(provider.attempts, 0)
-        const cancel = findItem(view, item => item.text === "Cancel" && item.activeFocus)
-        verify(cancel)
+        tryVerify(() => !!findItem(view, item => item.text === "Cancel" && item.activeFocus))
         if (data.fallback) {
             view.activate()
             compare(view.step, "server")
