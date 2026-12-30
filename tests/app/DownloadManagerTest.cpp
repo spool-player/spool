@@ -3570,10 +3570,13 @@ export function createSource(config, sourceHost) {
         QFile list(QDir(ledger).filePath("downloads.json"));
         require(list.open(QIODevice::WriteOnly) && list.write(ledgerBytes) > 0, "unmounted download ledger");
         list.close();
+        int refreshes = 0;
         DownloadManager unmounted(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Selectable);
         require(unmounted.jobs().size() == 1, "the unmounted download is listed");
         const auto id = job.value("id").toString();
-        waitUntil([&] { return unmounted.libraryFiles().isEmpty(); }, "the drive answers");
+        // The initial file check schedules a library refresh after it marks the drive unavailable.
+        QObject::connect(&unmounted, &DownloadManager::libraryChanged, [&] { ++refreshes; });
+        waitUntil([&] { return refreshes > 0; }, "the library drops the disconnected file");
         const auto before = unmounted.jobs().first().toMap();
         require(before.value("state") == "complete" && before.value("error").toString().contains("Drive not connected")
                 && unmounted.offlineItemId(id).isEmpty(),
@@ -3588,13 +3591,14 @@ export function createSource(config, sourceHost) {
         require(unmounted.jobs().size() == 1 && unmounted.problem().contains("Could not remove"),
             "Delete keeps a film on an absent drive in the list");
         require(QDir().rename(detached, folder), "reconnect the download drive");
-        int refreshes = 0;
-        QObject::connect(&unmounted, &DownloadManager::libraryChanged, [&] { ++refreshes; });
+        refreshes = 0;
         unmounted.open();
-        waitUntil([&] { return refreshes > 0; }, "the drive answers");
-        require(refreshes == 1 && !unmounted.offlineItemId(id).isEmpty()
-                && unmounted.jobs().first().toMap().value("error").toString().isEmpty(),
+        waitUntil([&] { return !unmounted.offlineItemId(id).isEmpty(); },
             "opening downloads makes a reconnected file playable without restarting");
+        require(unmounted.jobs().first().toMap().value("error").toString().isEmpty(),
+            "the playable download no longer shows a drive error");
+        waitUntil([&] { return refreshes > 0; }, "the reconnected file returns to the library");
+        require(refreshes == 1, "opening downloads refreshes the library only once");
         unmounted.clearFinished();
         require(unmounted.jobs().size() == 1 && unmounted.libraryFiles().size() == 1 && QFileInfo::exists(file),
             "clearing finished downloads keeps a file whose folder was only unmounted");
