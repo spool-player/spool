@@ -139,6 +139,7 @@ export function createSource(config, source) {
     auto last = tell("locked", "stop", "film");
     approval->store(false);
     rejects(runtime.call("locked", "signOut"), "account_locked");
+    rejects(runtime.callMediaPage("locked", "items", {}, PlaybackPlaceScope), "account_locked");
     runtime.removeSource("locked", true);
     QCoro::waitFor(std::move(last));
     wait([&] { return asked.contains("locked/signOut"); }, "the leaving source can sign out after the stop");

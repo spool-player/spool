@@ -45,7 +45,7 @@ public:
     bool setQueue(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
     quint64 stop(qint64 positionTicks, bool failed, double playbackRate = 1.0, bool watched = false,
         const QString& transition = {});
-    // The source is about to go: a stop that waits for it is sent as it is.
+    // The source is leaving. Hand it any last reports, including pending place checks.
     void hurryStops(const std::function<bool(const QString&)>& leaves);
     // The system may end the app from here on without another word. A place the
     // source has yet to take is handed on through reached() until it has it.
@@ -132,8 +132,7 @@ private:
         bool closed = false;
         bool stopPending = false;
         bool stopReading = false;
-        // Sent again while the first try still waits for its read.
-        bool stopTwice = false;
+        PlaybackSource::LastStop lastStop;
         bool stopFailed = false;
         bool watched = false;
         bool stopFinished = false;
@@ -150,6 +149,7 @@ private:
     QCoro::Task<PlaybackReply> tryProgress(ReportPtr report, PlaybackSession session, qint64 positionTicks, bool paused,
         double playbackRate, int volume, bool muted);
     static void setKnown(const ReportPtr& report, const PastPlay::Known& held);
+    QCoro::Task<PlaybackPlace> checkPlace(ReportPtr report, bool newPause);
     // `pausedAtMs`: when the pause began that was compared.
     QCoro::Task<void> giveWay(ReportPtr report, PlaybackPlace place, qint64 pausedAtMs);
     void sendStopIfReady(const ReportPtr& report);

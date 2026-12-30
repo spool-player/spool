@@ -223,6 +223,7 @@ public:
     Q_INVOKABLE void approveCapabilities(const QString& moduleId, const QStringList& names);
     Q_INVOKABLE void declineCapabilities(const QString& moduleId, const QStringList& names);
 
+    std::function<QCoro::Task<void>(qint64, bool)> reserveStop(const QString& sourceId, QVariantMap args);
     QCoro::Task<QVariantMap> callSource(
         QString sourceId, QString operation, QVariantMap arguments = {}, QString scope = {});
     QCoro::Task<ProviderMediaPage> callSourceMediaPage(

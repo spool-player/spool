@@ -2638,7 +2638,11 @@ void switchProfiles()
             && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
         "playing as a second viewer leaves the first viewer's saved rows alone");
     f.registry->useAccount(f.account);
-    waitUntil([&] { return queue->count() == 2 && !f.app->itemState()->writesPending(); },
+    waitUntil(
+        [&] {
+            return queue->count() == 2 && !f.app->itemState()->writesPending()
+                && !f.stats().value("played").toStringList().isEmpty();
+        },
         "switching back restores only the first profile and finishes its pending write");
     require(queue->itemAt(1).id == f.scoped("m1") && f.stats().value("played").toStringList() == QStringList { "m1" },
         "the first profile receives its own watched mark once");

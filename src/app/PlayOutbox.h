@@ -96,7 +96,7 @@ private:
     // It is still the latest of its item, and nothing here is in its way.
     bool mayTell(const PastPlay& play, Mark mark = Mark::None) const;
     // Its source holds what it held as the play began, or an older play.
-    bool leadsOver(const Entry& entry, const MovieItem& held) const;
+    bool leadsOver(const Entry& entry, const MovieItem& held, qint64 offset) const;
     std::vector<Entry>::iterator entryOf(const QString& itemId, Mark mark = Mark::None);
     void settle(const PastPlay& play, Mark mark = Mark::None);
     // Its source took nothing: asks again after a pause, longer each time.

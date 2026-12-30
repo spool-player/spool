@@ -11,6 +11,7 @@
 #include <QUrl>
 #include <QVariantMap>
 
+#include <functional>
 #include <vector>
 
 namespace Spool {
@@ -78,6 +79,12 @@ public:
     virtual QCoro::Task<PlaybackReply> reportPlaybackProgress(
         PlaybackSession session, qint64 positionTicks, bool paused, double playbackRate, int volume, bool muted)
         = 0;
+    // While a place check finishes, keep one stop on the departing instance.
+    using LastStop = std::function<QCoro::Task<void>(qint64, bool)>;
+    virtual LastStop reserveStop(PlaybackSession, double)
+    {
+        return {};
+    }
     virtual QCoro::Task<PlaybackReply> reportPlaybackStopped(
         PlaybackSession session, qint64 positionTicks, bool failed, double playbackRate)
         = 0;

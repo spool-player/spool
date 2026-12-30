@@ -224,13 +224,62 @@ void PlaybackReporter::hurryStops(const std::function<bool(const QString&)>& lea
     for (const ReportPtr& report : m_stopTails.values()) {
         if (!leaves(report->session.itemId) || (!report->stopPending && !report->stopReading))
             continue;
-        // The close already on its way names the place of the other play.
-        if (report->pausedAtMs && report->takenAtMs == report->pausedAtMs)
-            report->gaveWay = true;
-        report->stopPending = false;
-        report->stopTwice = std::exchange(report->stopReading, false);
-        sendStop(report, 1);
+        if (!report->stopReading) {
+            // A close that is already on its way names the other place.
+            if (report->pausedAtMs && report->takenAtMs == report->pausedAtMs)
+                report->gaveWay = true;
+            report->stopPending = false;
+            sendStop(report, 1);
+        }
+        if (report->stopReading && !report->lastStop && contextCurrent(report)) {
+            report->stopPending = false;
+            report->lastStop = m_api->reserveStop(report->session, report->stopPlaybackRate);
+        }
     }
+}
+
+// The old source may disappear from the hub before its check answers.
+// Only its own worker can then close this session, before signing out.
+QCoro::Task<PlaybackPlace> PlaybackReporter::checkPlace(ReportPtr report, bool newPause)
+{
+    const QPointer<PlaybackReporter> guard(this);
+    report->stopReading = true;
+    std::optional<PlaybackPlace> place;
+    try {
+        place = co_await m_checkPlace(pastPlay(*report), newPause);
+    } catch (const std::exception&) {
+        report->stopReading = false;
+        if (!report->lastStop)
+            throw;
+    }
+    report->stopReading = false;
+    if (!report->lastStop)
+        co_return *place;
+
+    const bool taken = place && (!place->current || report->takenAtMs == report->pausedAtMs);
+    const bool close = !place || taken;
+    const auto ticks = close ? (place ? place->held.resumeTicks.value_or(0) : 0) : report->stopPositionTicks;
+    bool told = false;
+    try {
+        if (!close || !report->session.playSessionId.isEmpty())
+            co_await report->lastStop(ticks, close || report->stopFailed);
+        told = true;
+    } catch (const std::exception&) {
+        // The outbox still holds the play if the source comes back.
+    }
+    if (guard && !report->stopFinished) {
+        if (taken)
+            yieldStop(report);
+        else if (!place || !told) {
+            report->stopFailed = true;
+            loseStop(report);
+        } else {
+            report->stopTold = true;
+            emit stopAccepted(report->id);
+            finishStop(report);
+        }
+    }
+    co_return PlaybackPlace {};
 }
 
 bool PlaybackReporter::contextCurrent(const ReportPtr& report) const
@@ -273,11 +322,11 @@ QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr re
     if ((attempt > 1 || report->pausedAtMs) && m_checkPlace && report->kept && !report->session.live
         && hasPlace(report->session, report->stopPositionTicks)) {
         const QPointer<PlaybackReporter> guard(this);
-        report->stopReading = true;
-        const auto place = co_await m_checkPlace(pastPlay(*report), false);
+        const auto place = co_await checkPlace(report, false);
+        if (report->stopFinished)
+            co_return std::nullopt;
         if (!guard || !contextCurrent(report))
             throw std::runtime_error("source_changed");
-        report->stopReading = false;
         if (!place.current || report->takenAtMs == report->pausedAtMs) {
             co_await giveWay(report, place, report->pausedAtMs);
             co_return std::nullopt;
@@ -321,10 +370,6 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
             finishStop(report);
         },
         [this, report, attempt](const std::exception_ptr& error) {
-            // The other one settles it.
-            if (std::exchange(report->stopTwice, false))
-                return;
-            report->stopReading = false;
             if (!contextCurrent(report)) {
                 loseStop(report);
                 return;
@@ -500,8 +545,8 @@ QCoro::Task<PlaybackReply> PlaybackReporter::tryProgress(ReportPtr report, Playb
     const qint64 pausedAtMs = report->pausedAtMs;
     if (paused && m_checkPlace && report->kept && !session.live && hasPlace(session, positionTicks)) {
         const QPointer<PlaybackReporter> guard(this);
-        const auto place = co_await m_checkPlace(pastPlay(*report), newPause);
-        if (!guard || !contextCurrent(report))
+        const auto place = co_await checkPlace(report, newPause);
+        if (!guard || report->stopFinished || !contextCurrent(report))
             co_return PlaybackReply {};
         if (!place.current || report->takenAtMs == pausedAtMs) {
             co_await giveWay(report, place, pausedAtMs);

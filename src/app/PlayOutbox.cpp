@@ -65,6 +65,14 @@ namespace {
         return mark == Mark::Favorite ? UserState { .favorite = value } : UserState { .played = value };
     }
 
+    PastPlay::Known savedPlace(const QJsonObject& row)
+    {
+        const auto known = row.value(QStringLiteral("known")).toArray();
+        return { known[0].isBool() ? std::optional(known[0].toBool()) : std::nullopt,
+            known[1].isDouble() ? std::optional(known[1].toInteger()) : std::nullopt, known[2].toString(),
+            known[3].toBool(), known[4].toInteger() };
+    }
+
     PastPlay::Known stateOf(const MovieItem& item)
     {
         return { item.played, placeOf(item), item.datePlayed };
@@ -87,7 +95,8 @@ PlayOutbox::PlayOutbox(
             return false;
         const auto entry = box->entryOf(item.id);
         if (entry == box->m_entries.end() || !entry->checkpoint || entry->reportId
-            || box->m_sources->ownerOf(item.id) != entry->account || !box->leadsOver(*entry, item))
+            || box->m_sources->ownerOf(item.id) != entry->account
+            || !box->leadsOver(*entry, item, box->m_sources->serverClockOffset(entry->account)))
             return false;
         item.resumeTicks = entry->play.positionTicks;
         return true;
@@ -297,16 +306,13 @@ void PlayOutbox::load(const QVariantMap& values)
     for (auto account = saved.begin(); account != saved.end(); ++account) {
         for (const auto& value : account.value().toArray()) {
             const auto row = value.toObject();
-            const auto known = row.value(QStringLiteral("known")).toArray();
             const Mark mark = markOf(row);
             const PastPlay play { SourceHub::scoped(account.key(), row.value(idField(mark)).toString()),
                 row.value(QStringLiteral("deviceAt")).toInteger(),
                 row.value(QStringLiteral("positionTicks")).toInteger(),
                 row.value(QStringLiteral("runtimeTicks")).toInteger(), row.value(QStringLiteral("played")).toBool(),
-                { known[0].isBool() ? std::optional(known[0].toBool()) : std::nullopt,
-                    known[1].isDouble() ? std::optional(known[1].toInteger()) : std::nullopt, known[2].toString(),
-                    known[3].toBool(), known[4].toInteger() },
-                row.value(QStringLiteral("startReported")).toBool(), row.value(QStringLiteral("song")).toBool() };
+                savedPlace(row), row.value(QStringLiteral("startReported")).toBool(),
+                row.value(QStringLiteral("song")).toBool() };
             if (play.itemId.isEmpty())
                 continue;
             const bool checkpoint = row.value(QStringLiteral("checkpoint")).toBool();
@@ -733,7 +739,7 @@ QCoro::Task<PlayOutbox::Read> PlayOutbox::check(const Entry& entry)
         const auto held = co_await m_sources->fetchSourceItems(ids);
         if (!guard || !source || source != m_sources->source(entry.account) || !mayTell(play))
             co_return Read::Skipped;
-        if (!held.empty() && leadsOver(entry, held.front()))
+        if (!held.empty() && leadsOver(entry, held.front(), m_sources->serverClockOffset(entry.account)))
             co_return Read::Send;
         settle(play);
         co_return Read::Settled;
@@ -817,14 +823,20 @@ QCoro::Task<bool> PlayOutbox::tellMark(const Entry& entry)
     if (!current() || values.empty())
         co_return true;
     const auto saved = QJsonDocument::fromJson(values.value(PlayOutboxKey).toString().toUtf8()).object();
-    if ((!prior.resultCount() || prior.result())
-        && !std::ranges::any_of(saved.value(entry.account).toArray(), [&](const QJsonValue& row) {
-               return row[idField(entry.mark)].toString() == SourceHub::rawId(play.itemId)
-                   && row[QStringLiteral("deviceAt")].toInteger() == play.deviceAtMs
-                   && row[QStringLiteral("value")].toBool() == entry.value;
-           })) {
-        settle(play, entry.mark);
-        co_return true;
+    auto known = play.known;
+    if (!prior.resultCount() || prior.result()) {
+        const auto rows = saved.value(entry.account).toArray();
+        const auto row = std::ranges::find_if(rows, [&](const QJsonValue& value) {
+            return value[idField(entry.mark)].toString() == SourceHub::rawId(play.itemId)
+                && value[QStringLiteral("deviceAt")].toInteger() == play.deviceAtMs
+                && value[QStringLiteral("value")].toBool() == entry.value;
+        });
+        if (row == rows.end()) {
+            settle(play, entry.mark);
+            co_return true;
+        }
+        // The other window may have learned its Stop's date since we opened.
+        known = savedPlace((*row).toObject());
     }
     try {
         // A mark made before the clock was set has no date to compare.
@@ -836,8 +848,8 @@ QCoro::Task<bool> PlayOutbox::tellMark(const Entry& entry)
             if (!held.empty()) {
                 const auto at = QDateTime::fromString(held.front().datePlayed, Qt::ISODateWithMs);
                 const auto& item = held.front();
-                const bool ownStop = item.datePlayed == play.known.datePlayed
-                    && item.resumeTicks == play.known.resumeTicks && item.played == play.known.played;
+                const bool ownStop = item.datePlayed == known.datePlayed && item.resumeTicks == known.resumeTicks
+                    && item.played == known.played;
                 if (!ownStop && at.isValid()
                     && at.toMSecsSinceEpoch() > play.deviceAtMs + m_sources->serverClockOffset(entry.account)) {
                     settle(play, entry.mark);
@@ -887,11 +899,11 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
 {
     const QPointer<PlayOutbox> guard(this);
     const QString account = m_sources->ownerOf(play.itemId);
-    // A source that is leaving takes one last report, but no more questions.
-    if (!m_sources->accountEnabled(account))
-        co_return PlaybackPlace { play.known, true };
+    // A replacement source can have a different clock, or none yet.
+    const QPointer<Provider> source = m_sources->source(account);
+    const auto offset = m_sources->serverClockOffset(account);
     const QStringList ids { play.itemId };
-    const auto held = co_await m_sources->fetchSourceItems(ids);
+    const auto held = co_await m_sources->glanceAtItems(ids, true);
     if (!guard)
         co_return PlaybackPlace {};
     // Some sources leave out a title they cannot look up, though they keep its place.
@@ -904,13 +916,14 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
     // A session at that very place still needs its heartbeat and stop.
     if (newPause
         || (isSamePosition(placeOf(item), play.positionTicks) && (!item.played || play.known.played.value_or(true)))
-        || leadsOver({ account, play }, item))
+        || leadsOver({ account, play }, item,
+            source && source == m_sources->source(account) ? m_sources->serverClockOffset(account) : offset))
         co_return PlaybackPlace { stateOf(item), true };
     // Preserve even a small offset the player would round to the beginning.
     co_return PlaybackPlace { { item.played, item.resumeTicks, item.datePlayed }, false };
 }
 
-bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
+bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item, qint64 offset) const
 {
     const auto& play = entry.play;
     if (play.deviceAtMs > m_wallNow())
@@ -920,9 +933,7 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
         && (play.played
             || !keepsPlace(item.itemType, std::max(item.runtimeTicks, play.runtimeTicks), play.positionTicks))) {
         const auto last = QDateTime::fromString(item.datePlayed, Qt::ISODateWithMs);
-        return play.played
-            && (!last.isValid()
-                || last.toMSecsSinceEpoch() < play.deviceAtMs + m_sources->serverClockOffset(entry.account));
+        return play.played && (!last.isValid() || last.toMSecsSinceEpoch() < play.deviceAtMs + offset);
     }
     const auto held = stateOf(item);
     const qint64 position = *held.resumeTicks;
@@ -944,8 +955,7 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
             return isSamePosition(position, play.known.resumeTicks.value_or(0))
                 && play.known.played.value_or(item.played) == item.played;
         const auto at = QDateTime::fromString(held.datePlayed, Qt::ISODateWithMs);
-        return play.deviceAtMs >= kEarliestMs && at.isValid()
-            && at.toMSecsSinceEpoch() <= play.deviceAtMs + m_sources->serverClockOffset(entry.account);
+        return play.deviceAtMs >= kEarliestMs && at.isValid() && at.toMSecsSinceEpoch() <= play.deviceAtMs + offset;
     }
     const auto& known = play.known;
     if (play.played ? item.played : isSamePosition(position, play.positionTicks))
@@ -959,7 +969,7 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const
         const auto date = play.played && known.stopped && position == 0
             ? std::max(play.deviceAtMs, known.stopAcceptedAtMs)
             : play.deviceAtMs;
-        const qint64 played = date + m_sources->serverClockOffset(m_sources->ownerOf(play.itemId)) + 1000;
+        const qint64 played = date + offset + 1000;
         return play.deviceAtMs >= kEarliestMs && at.isValid() && at.toMSecsSinceEpoch() < played;
     }
     if (!known.resumeTicks)

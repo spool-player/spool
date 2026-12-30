@@ -473,6 +473,12 @@ public:
             { { QStringLiteral("paused"), paused }, { QStringLiteral("rate"), rate },
                 { QStringLiteral("volume"), volume }, { QStringLiteral("muted"), muted } });
     }
+    LastStop reserveStop(PlaybackSession session, double rate) override
+    {
+        QVariantMap args { { QStringLiteral("rate"), rate } };
+        fillReport(QStringLiteral("stop"), session, 0, args);
+        return m_owner->m_registry->reserveStop(m_owner->m_accountId, std::move(args));
+    }
     QCoro::Task<PlaybackReply> reportPlaybackStopped(
         PlaybackSession session, qint64 positionTicks, bool failed, double rate) override
     {
@@ -503,10 +509,9 @@ private:
         }
     }
 
-    QCoro::Task<PlaybackReply> report(QString event, PlaybackSession session, qint64 positionTicks, QVariantMap args)
+    static void fillReport(
+        const QString& event, const PlaybackSession& session, qint64 positionTicks, QVariantMap& args)
     {
-        if (!reportsPlayback())
-            co_return {};
         args.insert(QStringLiteral("event"), event);
         args.insert(QStringLiteral("itemId"), session.itemId);
         args.insert(QStringLiteral("variantId"), session.mediaSourceId);
@@ -533,6 +538,13 @@ private:
             args.insert(QStringLiteral("deviceAt"), static_cast<double>(details.deviceAtMs));
         if (!details.transition.isEmpty() && event != QStringLiteral("progress"))
             args.insert(QStringLiteral("transition"), details.transition);
+    }
+
+    QCoro::Task<PlaybackReply> report(QString event, PlaybackSession session, qint64 positionTicks, QVariantMap args)
+    {
+        if (!reportsPlayback())
+            co_return {};
+        fillReport(event, session, positionTicks, args);
         QString queueRevision;
         const quint64 supportGeneration = m_queueSupportGeneration;
         if (event != QStringLiteral("stop")

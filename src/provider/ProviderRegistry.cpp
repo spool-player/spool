@@ -2634,6 +2634,8 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
         }
         throw;
     }
+    if (guard && scope == PlaybackPlaceScope && m_running.value(sourceId).generation != generation)
+        co_return std::move(*result);
     if (!guard || m_running.value(sourceId).generation != generation)
         throw std::runtime_error("source_changed");
     if (!capability.isEmpty()
@@ -2648,6 +2650,25 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
         transition(sourceId);
     }
     co_return std::move(*result);
+}
+
+std::function<QCoro::Task<void>(qint64, bool)> ProviderRegistry::reserveStop(const QString& sourceId, QVariantMap args)
+{
+    const auto state = m_running.value(sourceId);
+    QPointer<ScriptRuntime> runtime = m_modules.value(state.module).runtime;
+    if (!runtime || !state.provider || !hasCapability(sourceId, QStringLiteral("reporting")))
+        return {};
+    runtime->reserveStop(state.runtimeId);
+    return [runtime, id = state.runtimeId, args = std::move(args)](
+               qint64 ticks, bool failed) mutable -> QCoro::Task<void> {
+        if (!runtime)
+            throw std::runtime_error("source_changed");
+        args.insert(QStringLiteral("positionTicks"), QString::number(ticks));
+        args.insert(QStringLiteral("failed"), failed);
+        if (failed)
+            args.remove(QStringLiteral("transition"));
+        co_await runtime->call(id, QStringLiteral("report"), std::move(args), LastStopScope);
+    };
 }
 
 QCoro::Task<QVariantMap> ProviderRegistry::callSource(

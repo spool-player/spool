@@ -2682,7 +2682,7 @@ void lastReportOfAnAccount(Leaves how, bool paused)
     const auto told = how == Leaves::Removed ? QStringList { "stop:film", "signOut:" } : QStringList { "stop:film" };
     waitUntil([&] { return server.writes == told; }, "the server takes the stop");
     waitUntil([&] { return !run.hub->inFlightRequests(); }, "and the source is gone");
-    require(!reads && server.writes == told, "without a question");
+    require(reads == int(paused) && server.writes == told, "only a paused film checks the place");
     require(how != Leaves::Removed || run.waiting().isEmpty(), "a removed account leaves nothing behind");
 }
 
@@ -2709,14 +2709,14 @@ void lastReportBehind(const QString& what, bool stopped)
             run.player->seek(20);
     }
     waitUntil([&] { return server.held.size() == 1; }, "the server is asked");
+    int reads = 0;
+    server.onRequest = [&](const QString& request) { reads += request == "item:film"; };
     leave(run, server, Leaves::Off);
-    if (what != "item") {
-        SpoolTests::waitForEvent([] { return false; }, 200);
-        require(server.writes.isEmpty(), "the stop follows the report before it");
-        server.release();
-    }
+    waitUntil([&] { return !run.hub->source(run.account); }, "leaving does not wait for the report");
+    require(server.writes.isEmpty(), "the stop follows the report before it");
+    server.release();
     waitUntil([&] { return server.writes == QStringList { "stop:film" }; }, "the stop arrives");
-    require(what != "item" || server.held.size() == 1, "without another question");
+    require(what != "item" || reads == 1, "without another question");
 }
 
 void lastReportUnanswered(bool quit)
@@ -2750,10 +2750,14 @@ void backBeforeTheLastReport(bool reading)
         server.holds = "item";
         run.player->stop();
         waitUntil([&] { return server.held.size() == 1; }, "the stop looks at the server first");
-        server.held.clear();
     }
     server.holds = "stop";
     leave(run, server, Leaves::Off);
+    if (reading) {
+        waitUntil([&] { return !run.hub->source(run.account); }, "the old instance has left");
+        server.release();
+        server.holds = "stop";
+    }
     waitUntil([&] { return server.held.size() == 1; }, "the stop is on its way");
     run.registry->useAccount(run.account);
     waitUntil([&] { return run.hub->source(run.account); }, "the account starts at once");
@@ -2939,10 +2943,11 @@ void markInAnotherWindow()
         "only the two requested marks reach the server");
 }
 
-void markAfterSlowStop(bool newerPlay)
+void markAfterSlowStop(bool newerPlay, bool alreadyOpen = false)
 {
     QTemporaryDir directory;
     Server server;
+    std::unique_ptr<Run> next;
     {
         Run run(directory, server);
         run.waitForSavedSignIn();
@@ -2957,6 +2962,12 @@ void markAfterSlowStop(bool newerPlay)
         reporter->stop(12 * kSecond, false);
         waitUntil([&] { return !server.held.empty(); }, "the stop is reading");
         run.app->itemState()->setPlayed(film.itemId, true);
+        if (alreadyOpen) {
+            run.database.flush();
+            next = std::make_unique<Run>(directory, server);
+            waitUntil(
+                [&] { return !PlayOutboxTestAccess::sending(next->outbox()); }, "the second window sees the mark");
+        }
         // The source dates the earlier Stop after the press, even allowing for whole-second server clocks.
         SpoolTests::turn(1200);
         server.release();
@@ -2968,14 +2979,59 @@ void markAfterSlowStop(bool newerPlay)
     server.writes.clear();
     if (newerPlay)
         server.items["film"].playedAtMs += kMinuteMs; // Another play can stop at the same place.
-    Run next(directory, server);
-    waitUntil([&] { return next.waiting().isEmpty(); }, "the outstanding mark settles");
+    if (!next)
+        next = std::make_unique<Run>(directory, server);
+    next->outbox().send();
+    waitUntil([&] { return next->waiting().isEmpty(); }, "the outstanding mark settles");
     require(server.items["film"].played == !newerPlay && server.writes.count("played:film") == !newerPlay,
         "only the preceding stop is exempt from the newer play check");
 }
 
+void leavingDuringCheck(bool timeout, bool removed)
+{
+    QTemporaryDir directory;
+    Server server;
+    server.clockMs = -kMinuteMs;
+    Run run(directory, server);
+    run.waitForSavedSignIn();
+    run.waitForStartup();
+    const auto film = openFilm(run, server);
+    auto *reporter = run.player->reporter();
+    reporter->start(film, 1, 100, false);
+    reporter->reportProgress(12 * kSecond, true, 1, 100, false, "pause");
+    waitUntil([&] { return server.items["film"].position == 12 * kSecond && !run.hub->inFlightRequests(); },
+        "the pause is known");
+    server.items["film"] = { 45 * kSecond, false, now() + server.clockMs + 5000 };
+    server.holds = "item";
+    reporter->stop(12 * kSecond, false);
+    waitUntil([&] { return !server.held.empty(); }, "the stop checks the place");
+    leave(run, server, removed ? Leaves::Removed : Leaves::Off);
+    waitUntil([&] { return !run.hub->source(run.account); }, "leaving does not wait for the check");
+    if (!timeout)
+        server.release();
+    waitUntil(
+        [&] { return !reporter->holdsStop(film.itemId) && !run.hub->inFlightRequests(); }, "the last report settles");
+    require(server.items["film"].position == 45 * kSecond && !server.writes.contains("stop:film")
+            && server.releases == QList<qint64> { timeout ? 0 : 45 * kSecond },
+        "leaving cannot replace a newer place");
+    if (removed) {
+        waitUntil([&] { return server.writes == QStringList { "signOut:" }; }, "the source still signs out");
+        require(run.waiting().isEmpty(), "a removed account leaves nothing to retry");
+    } else if (timeout) {
+        require(run.waiting() == QStringList { "film" }, "an unanswered check leaves the stop on disk");
+        server.holds.clear();
+        run.registry->useAccount(run.account);
+        run.backUntil([&] { return run.waiting().isEmpty(); }, "the returning account settles the place");
+        require(server.items["film"].position == 45 * kSecond, "the newer place survives the return");
+    }
+}
+
 void playOutboxShutdown(QGuiApplication& application)
 {
+    leavingDuringCheck(false, false);
+    leavingDuringCheck(true, false);
+    leavingDuringCheck(true, true);
+    markAfterSlowStop(false, true);
     markAfterSlowStop(false);
     markAfterSlowStop(true);
     markInAnotherWindow();
