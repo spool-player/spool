@@ -52,9 +52,11 @@ public:
     void keepPlace();
     // A session giving way needs the source's position to close safely.
     using CheckPlace = std::function<QCoro::Task<PlaybackPlace>(PastPlay, bool)>;
-    void setCheckPlace(CheckPlace check)
+    using AfterStop = std::function<QCoro::Task<void>(QString, qint64)>;
+    void setCheckPlace(CheckPlace check, AfterStop afterStop = {})
     {
         m_checkPlace = std::move(check);
+        m_afterStop = std::move(afterStop);
     }
     // A stop report is on its way. One waiting to be retried does not count.
     bool stopInFlight() const;
@@ -164,6 +166,7 @@ private:
 
     QPointer<PlaybackSource> m_api;
     CheckPlace m_checkPlace;
+    AfterStop m_afterStop;
     ReportPtr m_report;
     quint64 m_nextReportId = 0;
     // The latest outstanding stop for each scoped item.

@@ -171,8 +171,13 @@ void PlayOutbox::saveMark(const QString& itemId, Mark mark, bool value, qint64 a
     const QString account = m_sources->ownerOf(itemId);
     if (account.isEmpty())
         return;
-    if (const auto old = entryOf(itemId, mark); old != m_entries.end())
+    if (const auto old = entryOf(itemId, mark); old != m_entries.end()) {
+        if (old->play.deviceAtMs == at && old->value == value) {
+            save();
+            return;
+        }
         m_entries.erase(old);
+    }
     m_entries.push_back({ account, { itemId, at }, 0, false, 0, mark, value });
     save();
 }
@@ -414,10 +419,13 @@ void PlayOutbox::save()
                         return;
                     rows.erase(held);
                 }
+                const QJsonArray known { play.known.played ? QJsonValue(*play.known.played) : QJsonValue(),
+                    play.known.resumeTicks ? QJsonValue(*play.known.resumeTicks) : QJsonValue(), play.known.datePlayed,
+                    play.known.stopped, play.known.stopAcceptedAtMs };
                 if (action == Change::Add && entry.mark != Mark::None)
                     rows.append(QJsonObject { { field, id }, { QStringLiteral("deviceAt"), play.deviceAtMs },
-                        { QStringLiteral("futureSince"), entry.futureSince },
-                        { QStringLiteral("value"), entry.value } });
+                        { QStringLiteral("futureSince"), entry.futureSince }, { QStringLiteral("value"), entry.value },
+                        { QStringLiteral("known"), known } });
                 else if (action == Change::Add)
                     rows.append(QJsonObject { { QStringLiteral("itemId"), id },
                         { QStringLiteral("deviceAt"), play.deviceAtMs },
@@ -426,10 +434,7 @@ void PlayOutbox::save()
                         { QStringLiteral("runtimeTicks"), play.runtimeTicks },
                         { QStringLiteral("played"), play.played }, { QStringLiteral("checkpoint"), entry.checkpoint },
                         { QStringLiteral("startReported"), play.startReported }, { QStringLiteral("song"), play.song },
-                        { QStringLiteral("known"),
-                            QJsonArray { play.known.played ? QJsonValue(*play.known.played) : QJsonValue(),
-                                play.known.resumeTicks ? QJsonValue(*play.known.resumeTicks) : QJsonValue(),
-                                play.known.datePlayed, play.known.stopped, play.known.stopAcceptedAtMs } } });
+                        { QStringLiteral("known"), known } });
                 accounts.insert(entry.account, rows);
                 if (rows.isEmpty())
                     accounts.remove(entry.account);
@@ -763,6 +768,35 @@ QCoro::Task<void> PlayOutbox::tell(const QString& account, const PastPlay& play)
         settle(play);
 }
 
+// A slow Stop can be dated after the press that waits for it. Reports
+// carry no server date, so read it back before letting the mark go.
+QCoro::Task<void> PlayOutbox::rememberStop(QString itemId, qint64 ticks)
+{
+    const auto mark = entryOf(itemId, Mark::Played);
+    if (mark == m_entries.end())
+        co_return;
+    const auto at = mark->play.deviceAtMs;
+    const auto latest = m_wallNow() + m_sources->serverClockOffset(mark->account) + 1000;
+    const QPointer<PlayOutbox> guard(this);
+    try {
+        const QStringList ids { itemId };
+        const auto held = co_await m_sources->glanceAtItems(ids);
+        if (!guard || held.empty())
+            co_return;
+        const auto& item = held.front();
+        const auto date = QDateTime::fromString(item.datePlayed, Qt::ISODateWithMs);
+        const auto pending = entryOf(itemId, Mark::Played);
+        if (pending != m_entries.end() && pending->play.deviceAtMs == at && date.isValid()
+            && date.toMSecsSinceEpoch() <= latest
+            && (item.resumeTicks == ticks || (!item.resumeTicks && !normalizedResumeTicks(ticks, item.runtimeTicks)))) {
+            pending->play.known = { item.played, item.resumeTicks, item.datePlayed };
+            save();
+        }
+    } catch (const std::exception&) {
+        // A missing date must never cause the Stop itself to be retried.
+    }
+}
+
 QCoro::Task<bool> PlayOutbox::tellMark(const Entry& entry)
 {
     const auto& play = entry.play;
@@ -801,7 +835,10 @@ QCoro::Task<bool> PlayOutbox::tellMark(const Entry& entry)
                 co_return true;
             if (!held.empty()) {
                 const auto at = QDateTime::fromString(held.front().datePlayed, Qt::ISODateWithMs);
-                if (at.isValid()
+                const auto& item = held.front();
+                const bool ownStop = item.datePlayed == play.known.datePlayed
+                    && item.resumeTicks == play.known.resumeTicks && item.played == play.known.played;
+                if (!ownStop && at.isValid()
                     && at.toMSecsSinceEpoch() > play.deviceAtMs + m_sources->serverClockOffset(entry.account)) {
                     settle(play, entry.mark);
                     co_return true;

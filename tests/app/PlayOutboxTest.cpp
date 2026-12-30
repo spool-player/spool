@@ -2939,8 +2939,45 @@ void markInAnotherWindow()
         "only the two requested marks reach the server");
 }
 
+void markAfterSlowStop(bool newerPlay)
+{
+    QTemporaryDir directory;
+    Server server;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        run.waitForStartup();
+        const auto film = openFilm(run, server);
+        auto *reporter = run.player->reporter();
+        reporter->start(film, 1, 100, false);
+        reporter->reportProgress(12 * kSecond, true, 1, 100, false, "pause");
+        waitUntil([&] { return server.items["film"].position == 12 * kSecond && !run.hub->inFlightRequests(); },
+            "the pause arrives");
+        server.holds = "item";
+        reporter->stop(12 * kSecond, false);
+        waitUntil([&] { return !server.held.empty(); }, "the stop is reading");
+        run.app->itemState()->setPlayed(film.itemId, true);
+        // The source dates the earlier Stop after the press, even allowing for whole-second server clocks.
+        SpoolTests::turn(1200);
+        server.release();
+        server.holds = "played";
+        waitUntil([&] { return !server.held.empty(); }, "the mark follows the stop");
+        run.quit();
+    }
+    server.holds.clear();
+    server.writes.clear();
+    if (newerPlay)
+        server.items["film"].playedAtMs += kMinuteMs; // Another play can stop at the same place.
+    Run next(directory, server);
+    waitUntil([&] { return next.waiting().isEmpty(); }, "the outstanding mark settles");
+    require(server.items["film"].played == !newerPlay && server.writes.count("played:film") == !newerPlay,
+        "only the preceding stop is exempt from the newer play check");
+}
+
 void playOutboxShutdown(QGuiApplication& application)
 {
+    markAfterSlowStop(false);
+    markAfterSlowStop(true);
     markInAnotherWindow();
     closeRefused(true);
     closeRefused(false);

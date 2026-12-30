@@ -288,8 +288,12 @@ QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr re
             co_return std::nullopt;
         }
     }
-    co_return co_await m_api->reportPlaybackStopped(
+    const QPointer<PlaybackReporter> guard(this);
+    auto reply = co_await m_api->reportPlaybackStopped(
         report->session, report->stopPositionTicks, report->stopFailed, report->stopPlaybackRate);
+    if (guard && contextCurrent(report) && !report->stopFailed && !report->waiting.empty() && m_afterStop)
+        co_await m_afterStop(report->session.itemId, report->stopPositionTicks);
+    co_return reply;
 }
 
 void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)

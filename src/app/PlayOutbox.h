@@ -54,6 +54,7 @@ public:
     void clearMark(const QString& itemId, Mark mark);
     // A live retry must give way to the same changes as a saved stop.
     QCoro::Task<PlaybackPlace> checkPlace(PastPlay play, bool newPause);
+    QCoro::Task<void> rememberStop(QString itemId, qint64 ticks);
     // Tells every source that can be asked now.
     void send();
     // Nothing is sent while something plays, whose own play may still be here.
