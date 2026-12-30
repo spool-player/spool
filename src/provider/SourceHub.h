@@ -441,6 +441,10 @@ private:
     QVariantList choiceRows(const QStringList& ids) const;
     QCoro::Task<void> runSearch(std::shared_ptr<SearchRun> run, QString searchTerm);
     QCoro::Task<void> searchOne(std::shared_ptr<SearchRun> run, size_t slot, QString searchTerm, SearchTypes types);
+    // The credits of one of `person` on another account, scoped: whoever has
+    // exactly that name in one of `titles` there. Nothing when nobody has.
+    QCoro::Task<PersonCredits> fetchCreditsElsewhere(
+        QString accountId, QString person, std::vector<MovieItem> titles, QString scope);
     Provider *owner(const QString& scopedId) const;
     QVariantList baselineItemActions(const QString& itemId, const QString& itemType) const;
     QCoro::Task<QVariantList> fetchItemActions(

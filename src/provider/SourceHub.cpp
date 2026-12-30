@@ -11,11 +11,13 @@
 #include <QJsonObject>
 
 #include <QCborArray>
+#include <QCoroSignal>
 #include <QDateTime>
 #include <QDebug>
 #include <QDesktopServices>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QTimer>
 #include <QUrlQuery>
 #include <QUuid>
 
@@ -121,6 +123,9 @@ namespace {
             return 2;
         return bare.contains(query) ? 3 : 4;
     }
+
+    // How long a person's page waits for what the other servers have of them.
+    constexpr int kPersonElsewhereMs = 4000;
 
     int itemRank(const MovieItem& item, const QString& query)
     {
@@ -2420,13 +2425,161 @@ QCoro::Task<PersonCredits> SourceHub::fetchItemsByPerson(QString personId, int m
         co_return PersonCredits {};
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
-    PersonCredits credits
-        = co_await provider->catalog()->fetchItemsByPerson(rawId(personId), maximumItems, std::move(scope));
+    PersonCredits credits = co_await provider->catalog()->fetchItemsByPerson(rawId(personId), maximumItems, scope);
     if (!guard)
         co_return PersonCredits {};
     credits.items = scopedItems(std::move(credits.items), account, read);
     credits.relatedSeries = scopedItems(std::move(credits.relatedSeries), account, read);
+
+    // Servers have no ID for a person in common. A title does, and names its
+    // people: the same name in the same title is the same person.
+    std::vector<MovieItem> titles;
+    for (const MovieItem& item : credits.items) {
+        if (titles.size() < 3 && (item.itemType == QLatin1String("Movie") || item.itemType == QLatin1String("Series")))
+            titles.push_back(item);
+    }
+    auto plan = co_await searchPlan();
+    if (!guard)
+        co_return PersonCredits {};
+    const auto own = std::ranges::find(plan, account, &SearchTarget::accountId);
+    if (titles.empty() || own == plan.end())
+        co_return credits;
+    const QString server = own->server;
+    std::erase_if(plan, [&](const SearchTarget& target) {
+        return target.server == server || !target.saved || !accountReachable(target.accountId);
+    });
+    if (plan.empty())
+        co_return credits;
+    QString name;
+    try {
+        const MovieItem details = co_await provider->catalog()->fetchItemDetails(rawId(titles.front().id), scope);
+        for (const PersonItem& person : details.people) {
+            if (person.id == rawId(personId))
+                name = person.name;
+        }
+    } catch (const std::exception& error) {
+        qWarning().noquote() << "hub: person's name unavailable from" << failureSource(guard, account, error);
+    }
+    if (!guard)
+        co_return PersonCredits {};
+    if (name.isEmpty())
+        co_return credits;
+
+    // Its own server has answered: the others get a few seconds to add theirs.
+    struct Elsewhere {
+        std::vector<PersonCredits> found;
+        size_t pending = 0;
+        QTimer wait;
+    };
+    const auto others = std::make_shared<Elsewhere>();
+    others->found.resize(plan.size());
+    others->pending = plan.size();
+    others->wait.setSingleShot(true);
+    others->wait.start(kPersonElsewhereMs);
+    const auto answered = [others] {
+        if (--others->pending == 0)
+            others->wait.start(0);
+    };
+    for (size_t index = 0; index < plan.size(); ++index) {
+        Async::runDetached(
+            fetchCreditsElsewhere(plan[index].accountId, name, titles, scope),
+            [others, index, answered](PersonCredits more) {
+                others->found[index] = std::move(more);
+                answered();
+            },
+            [answered](const std::exception_ptr&) { answered(); }, "a person's titles elsewhere");
+    }
+    co_await qCoro(&others->wait, &QTimer::timeout);
+    if (!guard)
+        co_return PersonCredits {};
+
+    // One title on several servers is one row with a choice of sources, as in
+    // a search. A show's episodes come from the first server that has any.
+    SearchRun run(m_ledger);
+    run.limit = std::numeric_limits<int>::max();
+    run.plan.push_back({ account, server });
+    run.found.push_back(std::move(credits.items));
+    std::vector<MovieItem> episodes;
+    QSet<QString> shows;
+    const auto takeEpisodes = [&](std::vector<MovieItem>& items) {
+        QSet<QString> added;
+        std::erase_if(items, [&](MovieItem& item) {
+            if (item.itemType != QLatin1String("Episode"))
+                return false;
+            const QString show = folded(item.seriesName);
+            if (!shows.contains(show)) {
+                added.insert(show);
+                episodes.push_back(std::move(item));
+            }
+            return true;
+        });
+        shows.unite(added);
+    };
+    takeEpisodes(run.found.front());
+    for (size_t index = 0; index < plan.size(); ++index) {
+        takeEpisodes(others->found[index].items);
+        run.plan.push_back(plan[index]);
+        run.found.emplace_back();
+        run.found.push_back(std::move(others->found[index].items));
+        credits.relatedSeries.insert(credits.relatedSeries.end(), others->found[index].relatedSeries.begin(),
+            others->found[index].relatedSeries.end());
+    }
+    QHash<QString, QStringList> copies;
+    credits.items = run.merged(&copies);
+    credits.items.insert(credits.items.end(), episodes.begin(), episodes.end());
+    // What a search found of a title may be more than what these servers have.
+    for (auto& items : run.found) {
+        std::erase_if(items,
+            [&](const MovieItem& item) { return copies.value(item.id).size() <= m_alternates.value(item.id).size(); });
+    }
+    rememberAlternates(run, copies);
     co_return credits;
+}
+
+QCoro::Task<PersonCredits> SourceHub::fetchCreditsElsewhere(
+    QString accountId, QString person, std::vector<MovieItem> titles, QString scope)
+{
+    const QPointer<SourceHub> guard(this);
+    const QPointer<Provider> provider(source(accountId));
+    const ItemStateRead read(m_ledger);
+    const auto current = [&] { return guard && provider && source(accountId) == provider; };
+    try {
+        for (const MovieItem& title : titles) {
+            SearchTypes types;
+            if (provider->capabilities().testFlag(Provider::SearchItemTypes))
+                types.include = { title.itemType };
+            SearchRun run(m_ledger);
+            run.limit = std::numeric_limits<int>::max();
+            run.plan = { { accountOf(title.id), {} }, { accountId, accountId } };
+            run.found
+                = { { title }, {}, co_await provider->search()->searchItemsInScope(title.title, 20, scope, types) };
+            if (!current())
+                co_return PersonCredits {};
+            for (MovieItem& item : run.found.back())
+                item.id = scoped(accountId, item.id);
+            QHash<QString, QStringList> copies;
+            run.merged(&copies);
+            for (const QString& copy : copies.value(title.id)) {
+                if (copy == title.id)
+                    continue;
+                const MovieItem details = co_await provider->catalog()->fetchItemDetails(rawId(copy), scope);
+                if (!current())
+                    co_return PersonCredits {};
+                const auto same = std::ranges::find(details.people, person, &PersonItem::name);
+                if (same == details.people.end())
+                    continue;
+                PersonCredits credits = co_await provider->catalog()->fetchItemsByPerson(same->id, 4000, scope);
+                if (!current())
+                    co_return PersonCredits {};
+                credits.items = scopedItems(std::move(credits.items), accountId, read);
+                credits.relatedSeries = scopedItems(std::move(credits.relatedSeries), accountId, read);
+                co_return credits;
+            }
+        }
+    } catch (const std::exception& error) {
+        qWarning().noquote() << "hub: a person's titles unavailable from" << failureSource(guard, accountId, error);
+    }
+    co_return PersonCredits {};
 }
 
 QCoro::Task<std::vector<LibraryItem>> SourceHub::fetchLibraries()
