@@ -954,7 +954,8 @@ namespace {
             && !QFileInfo(root.filePath(root.relativeFilePath(path).section(QLatin1Char('/'), 0, 0))).isSymLink();
     }
 
-    bool removeDownloadFile(const QString& path, const QString& folder, DownloadManager::Storage storage)
+    bool removeDownloadFile(
+        const QString& path, const QString& folder, DownloadManager::Storage storage, const QStringList& created = {})
     {
         // A failed document operation cannot tell a missing file from a
         // revoked grant or an unplugged drive. Only forget a confirmed removal.
@@ -963,7 +964,14 @@ namespace {
         const bool removed = path.startsWith(QStringLiteral("content://"))
             ? AndroidDownloadStorage::removeFile(QUrl(path))
             : QFile::remove(path);
-        return removed || fileIsGone(path, folder, storage);
+        if (removed || fileIsGone(path, folder, storage))
+            return true;
+        if (created.isEmpty() || path.startsWith(QStringLiteral("content://")))
+            return false;
+        // A crash during an earlier removal can leave the download root empty.
+        const auto parent = QFileInfo(path).absolutePath();
+        return created.contains(parent) && !QDir(parent).exists() && QDir(folder).isReadable()
+            && QDir(folder).isEmpty();
     }
 }
 
@@ -4161,7 +4169,7 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
             files.append({ job->id, job->path, job->temporary, job->createdFolders, !job->tree.isEmpty(),
                 job->state == QStringLiteral("complete"), job->restoredRemoval && job->unavailable });
         }
-        const auto finish = [this, guard, rows = it.value()](const QSet<QString>& failed) {
+        const auto finish = [this, guard, rows = it.value(), files, folder = it.key()](const QSet<QString>& failed) {
             if (!guard)
                 return;
             bool removed = false, library = false;
@@ -4178,6 +4186,15 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
                 library |= job->state == QStringLiteral("complete");
                 forgetJob(job);
                 removed = true;
+            }
+            for (const auto& file : files) {
+                if (failed.contains(file.id))
+                    continue;
+                for (auto dir = file.created.crbegin(); dir != file.created.crend(); ++dir) {
+                    if (file.document ? dir->startsWith(QStringLiteral("content://"))
+                                      : dir->startsWith(folder + QLatin1Char('/')) && QDir::cleanPath(*dir) == *dir)
+                        m_emptyFolders[folder].append(*dir);
+                }
             }
             if (removed)
                 settle();
@@ -4202,19 +4219,13 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
                   QSet<QString> failed;
                   for (const auto& file : files) {
                       if (Async::driveStopping() || away || file.unavailable
-                          || (file.complete && !removeDownloadFile(file.path, folder, storage))
+                          || (file.complete && !removeDownloadFile(file.path, folder, storage, file.created))
                           || (!file.part.isEmpty() && !removeDownloadFile(file.part, folder, storage))) {
                           failed.insert(file.id);
                           continue;
                       }
                       if (QFileInfo(file.path).isAbsolute() && !file.path.startsWith(QStringLiteral("content://")))
                           QFile::remove(file.path + QStringLiteral(".spool.json"));
-                      for (auto dir = file.created.crbegin(); dir != file.created.crend(); ++dir) {
-                          if (file.document)
-                              AndroidDownloadStorage::removeEmptyFolder(QUrl(*dir));
-                          else if (dir->startsWith(folder + QLatin1Char('/')) && QDir::cleanPath(*dir) == *dir)
-                              QDir().rmdir(*dir);
-                      }
                   }
                   return failed;
               });
@@ -4646,6 +4657,19 @@ bool DownloadManager::persist(int waitMs, QJsonArray *savedRows)
     if (!saved.save(root))
         return keep();
     m_saved = now;
+    // Until the list forgets a removal, the parent folder proves the drive is still there.
+    for (const auto& folders : std::exchange(m_emptyFolders, {})) {
+        Async::startDriveThread(QThread::create([folders] {
+            for (const auto& dir : folders) {
+                if (Async::driveStopping())
+                    return;
+                if (dir.startsWith(QStringLiteral("content://")))
+                    AndroidDownloadStorage::removeEmptyFolder(QUrl(dir));
+                else
+                    QDir().rmdir(dir);
+            }
+        }));
+    }
     for (const auto& job : std::as_const(m_jobs))
         job->versioned = !job->etag.isEmpty() || !job->lastModified.isEmpty();
     m_listStatus = StateFile::Status::Ready;

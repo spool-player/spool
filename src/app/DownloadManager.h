@@ -444,6 +444,7 @@ private:
     AndroidDownloadStorage *m_androidStorage;
     DocumentFolders m_pendingFolders;
     DocumentFolders m_pendingRemovals;
+    QHash<QString, QStringList> m_emptyFolders;
     bool m_listing = false;
     DocumentLookup m_findDocuments;
     VolumeLookup m_volume;

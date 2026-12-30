@@ -775,6 +775,22 @@ void downloadAgain(Source& at)
     const auto path = file.value("path").toString();
     require(read(path) == at.film, "the old removal leaves the replacement intact");
 }
+void lastFilm(Source& at)
+{
+    const auto dir = at.root.filePath("last");
+    const auto films = QDir(dir).filePath("films");
+    require(QDir().mkpath(films), "films");
+    auto row = listed(uuid(), at.id("one"), films, QDir(films).filePath("Movies/One/One.mp4"), {}, "complete");
+    row["createdFolders"] = QJsonArray { films + "/Movies", films + "/Movies/One" };
+    row["removing"] = true;
+    writeList(dir, { row });
+    DownloadManager downloads(at.hub.get(), dir, nullptr, nullptr, DownloadManager::Storage::Selectable);
+
+    waitUntil(
+        [&] { return downloads.jobs().isEmpty() || !downloads.problem().isEmpty(); }, "the saved removal settles");
+    require(downloads.jobs().isEmpty(), "removal survives losing the last subfolder before the list was saved");
+}
+
 int seasonsTest(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -782,6 +798,7 @@ int seasonsTest(int argc, char **argv)
     if (!DownloadManager::mobile()) {
         sameName(at);
         downloadAgain(at);
+        lastFilm(at);
         at.toasts.clear();
     }
     // The notification pauses the queue in one step. No waiting episode starts in the gap.

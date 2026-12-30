@@ -454,8 +454,15 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
     downloads->retry(id(film));
     completes(film);
     removeAndWait(*downloads, id(film));
-    removeAndWait(*downloads, id(other));
-    require(!QFileInfo::exists(movies), "the last film takes its folders along");
+    downloads->remove(id(other));
+    {
+        FileLock lock(ledger + "/downloads.json.lock");
+        require(lock.take() == FileLock::State::Mine, "another window holds the list after Remove");
+        waitUntil([&] { return id(other).isEmpty(); }, "the last file is removed");
+        require(QDir(movies + "/Offline resume-beside").exists(), "its folder stays until the list is saved");
+    }
+    downloads->flush();
+    waitUntil([&] { return !QFileInfo::exists(movies); }, "the last film takes its folders along");
 
 #if !defined(Q_OS_WIN)
     const QString elsewhere = root.filePath("other-disk");
@@ -1764,7 +1771,7 @@ export function createSource(config, sourceHost) {
             }
             require(completedBytes(film) == media && !QFileInfo::exists(part),
                 "publication or replacement delivers the complete film");
-            require(!QFileInfo(finalPath).dir().exists(), "remove prunes the empty movie folder");
+            waitUntil([&] { return !QFileInfo(finalPath).dir().exists(); }, "remove prunes the empty movie folder");
             const auto transfers = requests["/" + name + ".mp4"];
             require(transfers.size() == (lost ? 2 : 1) && transfers.last().value("range").toByteArray().isEmpty(),
                 "only confirmed loss triggers a new transfer from zero");
