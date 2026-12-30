@@ -20,6 +20,7 @@
 #include <QPointer>
 #include <QQuickImageResponse>
 #include <QRandomGenerator>
+#include <QSemaphore>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -733,6 +734,45 @@ void refusingServer()
         "pictures refused for being too many at once are asked for again");
 }
 
+// A scroll retires a row while the system is still routing its first picture.
+void scrollPastProxy()
+{
+    ImageServer server;
+    server.standInForAll(1);
+    class Proxy final : public QNetworkProxyFactory {
+    public:
+        QNetworkProxy route = QNetworkProxy::applicationProxy();
+        QSemaphore started, resume;
+        std::atomic_int passed = 0;
+
+        QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery& query) override
+        {
+            if (query.url().path().startsWith(QStringLiteral("/old")) && ++passed == 1) {
+                started.release();
+                resume.tryAcquire(1, SpoolTests::kHangGuardMs);
+            }
+            return { route };
+        }
+    };
+    auto *proxy = new Proxy;
+    QNetworkProxyFactory::setApplicationProxyFactory(proxy);
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    const auto old = request(service, { "http://scroll.invalid/old1.png", "http://scroll.invalid/old2.png" });
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    require(proxy->started.tryAcquire(1, SpoolTests::kHangGuardMs), "the first poster asks for a proxy");
+    service.cancelRequests();
+    service.setDownloadLimit(2);
+    SpoolTests::waitUntil([&] { return !service.downloadStatus().isEmpty(); }, "the worker processed the scroll");
+    proxy->resume.release();
+    finish(old);
+    require(finish(request(service, { "http://scroll.invalid/new1.png", "http://scroll.invalid/new2.png" }))
+                .count(QString())
+            == 2,
+        "the next row loads");
+    require(proxy->passed == 1, "cancelled posters leave no more proxy questions ahead of the next row");
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+}
+
 // Far away, what a scroll leaves behind finishes: the next screen finds the
 // connections open, and a look back finds the pictures.
 void scrollKeepsConnections()
@@ -1214,6 +1254,7 @@ SPOOL_TEST_MAIN("artwork-service")
 {
     QCoreApplication app(argc, argv);
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    scrollPastProxy();
     strangersPictures(); // Leaves this device's servers approved.
     interruptedPicture(true);
     unreachableServer();
