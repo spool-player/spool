@@ -96,8 +96,11 @@ struct DownloadManager::Job {
     QVariantMap answer;
     // The source no longer knows that answer.
     bool answerGone = false;
-    // Its part is not of the file that was chosen last.
-    bool replaced = false;
+    // What the source was last told to take, whether or not that lasts.
+    QVariantMap chosen;
+    // The choice its part came from. Another one starts at the beginning, also
+    // if Spool ended between saving that choice and removing the part.
+    QString partOf;
     // The mount its part is on.
     QString drive;
     // How long the chosen file is by its source, or -1 if that is not known.
@@ -811,6 +814,12 @@ namespace {
     {
         static const QRegularExpression status(QStringLiteral("^http_(?:408|429|[35][0-9]{2})$"));
         return status.match(code).hasMatch();
+    }
+    // Tells two choices apart in the list without writing down what was chosen.
+    QString choiceMark(const QVariantMap& choice)
+    {
+        const auto text = QJsonDocument(QJsonObject::fromVariantMap(choice)).toJson(QJsonDocument::Compact);
+        return QString::fromLatin1(QCryptographicHash::hash(text, QCryptographicHash::Sha256).first(16).toHex());
     }
     QString choiceGoneNotice()
     {
@@ -1618,8 +1627,6 @@ bool DownloadManager::mayAsk(const std::shared_ptr<Job>& job, bool followed)
 void DownloadManager::answered(const std::shared_ptr<Job>& job, const QVariantMap& answer, bool lasting)
 {
     const bool viewer = m_asking.remove(job->id);
-    for (auto it = job->answer.cbegin(); it != job->answer.cend(); ++it)
-        job->replaced |= answer.contains(it.key()) && answer.value(it.key()) != it.value();
     job->answer = lasting ? answer : QVariantMap {};
     job->answerGone = false;
     job->error.clear();
@@ -2098,14 +2105,18 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     request.ask = [guard, job, generation, followed = !(request.follow.isEmpty() && job->answer.isEmpty())] {
         return guard && !job->stopped && job->generation == generation && guard->mayAsk(job, followed);
     };
-    QVariantMap chosen = job->answer;
-    if (chosen.isEmpty() && !request.variantId.isEmpty())
-        chosen.insert(QStringLiteral("variantId"), request.variantId);
-    job->wantedMs = lengthOf(item, chosen);
-    request.answered = [guard, job, generation, item](const QVariantMap& answer, bool lasting) {
+    QVariantMap only;
+    if (!request.variantId.isEmpty())
+        only.insert(QStringLiteral("variantId"), request.variantId);
+    const auto choose = [job, only](const QVariantMap& answer) {
+        job->chosen = only;
+        job->chosen.insert(answer);
+    };
+    choose(job->answer);
+    request.answered = [guard, job, generation, choose](const QVariantMap& answer, bool lasting) {
         if (!guard || job->stopped || job->generation != generation)
             return;
-        job->wantedMs = lengthOf(item, answer);
+        choose(answer);
         guard->answered(job, answer, lasting);
     };
     DownloadPlan plan;
@@ -2127,6 +2138,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             co_return;
         }
         job->answerGone = true;
+        choose({});
     }
     if (!guard || job->stopped || job->generation != generation) {
         co_await release(sources, std::move(plan));
@@ -2164,8 +2176,14 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             settle();
         co_return;
     }
+    // Only one version was left, so there was nothing to ask.
+    if (std::exchange(job->answerGone, false))
+        job->answer.clear();
+    job->wantedMs = lengthOf(item, job->chosen);
+    const QString choice = choiceMark(job->chosen);
+    const bool otherChoice = !job->partOf.isEmpty() && job->partOf != choice;
     if (!job->temporary.isEmpty()) {
-        if (job->path.isEmpty() || job->replaced
+        if (job->path.isEmpty() || otherChoice
             || job->metadata.value(QStringLiteral("container")).toString() != plan.container) {
             job->plan = std::move(plan);
             if (!discardPartial(job)) {
@@ -2175,9 +2193,9 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             plan = std::move(job->plan);
         }
     }
-    if (job->replaced)
+    if (otherChoice)
         job->shortMs = -1;
-    job->replaced = false;
+    job->partOf = choice;
     job->metadata.insert(QStringLiteral("container"), plan.container);
     if (!job->temporary.isEmpty()) {
         transfer(job, std::move(plan));
@@ -3847,6 +3865,8 @@ QJsonObject DownloadManager::list() const
             row.insert(QStringLiteral("noSpace"), true);
         if (job->shortMs >= 0)
             row.insert(QStringLiteral("shortMs"), job->shortMs);
+        if (!job->partOf.isEmpty())
+            row.insert(QStringLiteral("partOf"), job->partOf);
         if (!job->answer.isEmpty())
             row.insert(QStringLiteral("answer"), QJsonObject::fromVariantMap(job->answer));
         rows.push_back(row);
@@ -4059,6 +4079,7 @@ void DownloadManager::restore()
         job->metadata = row.value(QStringLiteral("metadata")).toObject().toVariantMap();
         job->batch = row.value(QStringLiteral("batch")).toString();
         job->answer = row.value(QStringLiteral("answer")).toObject().toVariantMap();
+        job->partOf = row.value(QStringLiteral("partOf")).toString();
         job->shortMs = row.value(QStringLiteral("shortMs")).toInteger(-1);
         if (!job->answer.isEmpty() && !job->batch.isEmpty() && !m_batchAnswers.contains(job->batch))
             m_batchAnswers.insert(job->batch, job->answer);

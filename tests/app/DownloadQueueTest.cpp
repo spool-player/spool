@@ -60,6 +60,8 @@ struct File {
     bool validator = true;
     // How much of it arrives before the test lets go of the rest.
     qint64 holdAt = -1;
+    // What the server calls this version, if not after what is in it.
+    QByteArray tag;
 };
 
 struct Source {
@@ -162,11 +164,11 @@ struct Source {
     {
         return { { "url", origin + "/file/" + file }, { "container", container } };
     }
-    // Another film of the same length.
+    // Another film of the same length, which differs at both ends.
     QByteArray otherFilm(char mark) const
     {
         QByteArray other = film;
-        other.back() = mark;
+        other[40] = other.back() = mark;
         return other;
     }
     void release(const QString& file)
@@ -256,7 +258,7 @@ struct Source {
         if (!files.contains(name))
             files.insert(name, { film });
         const File file = files.value(name);
-        const QByteArray etag = '"' + QByteArray::number(qHash(file.body)) + '"';
+        const QByteArray etag = '"' + (file.tag.isEmpty() ? QByteArray::number(qHash(file.body)) : file.tag) + '"';
         qint64 offset = 0;
         for (const auto& line : request.split('\n')) {
             if (line.toLower().startsWith("range: bytes=") && file.validator && request.contains(etag))
@@ -405,6 +407,56 @@ int answersTest(int argc, char **argv)
         at.question(3)->complete({ { "variantId", "a" } });
         at.waitForState(*downloads, "gone", "complete");
         require(downloaded(*downloads) == at.film, "the other version is whole, not mixed with the first");
+    }
+    // Spool ends after another version was chosen and before the old part is
+    // gone. This server calls both versions the same.
+    {
+        at.questions.clear();
+        const auto there = std::make_shared<QStringList>(QStringList { "a", "b" });
+        const auto away = std::make_shared<bool>(false);
+        at.answers["crash"] = [away, answer = versions(at, "crash", there)](const QJsonObject& args) {
+            return *away && args.value("variantId") == "a" ? QJsonObject { { "status", 503 } } : answer(args);
+        };
+        at.files["crash-a"] = { at.film, true, true, -1, "same" };
+        at.files["crash-b"] = { at.otherFilm('b'), true, true, 64, "same" };
+        auto downloads = at.manager("crash");
+        at.start(*downloads, "crash");
+        at.question(1)->complete({ { "variantId", "b" } });
+        waitUntil([&] { return at.field(*downloads, "crash", "received").toLongLong() == 64; }, "a part arrives");
+        downloads->pause(at.row(*downloads, "crash"));
+        *there = { "a" };
+        *away = true;
+        downloads->resume(at.row(*downloads, "crash"));
+        at.question(2)->complete({ { "variantId", "a" } });
+        waitUntil([&] { return at.field(*downloads, "crash", "waiting") == "server"; }, "the server goes away");
+        require(savedRow(at.root.filePath("crash")).value("answer").toObject() == QJsonObject { { "variantId", "a" } }
+                && partsIn(at.root.filePath("crash-files")) == 1,
+            "the new choice is saved beside the old part");
+        downloads.reset();
+        *away = false;
+        downloads = at.manager("crash");
+        at.waitForState(*downloads, "crash", "complete");
+        require(downloaded(*downloads) == at.film, "nothing of the old version is left in the new one");
+    }
+    // The only version left is taken without a question, and from its beginning.
+    {
+        at.questions.clear();
+        const auto there = std::make_shared<QStringList>(QStringList { "a", "b" });
+        at.answers["last"] = versions(at, "last", there);
+        at.files["last-a"] = { at.film, true, true, -1, "same" };
+        at.files["last-b"] = { at.otherFilm('b'), true, true, 64, "same" };
+        at.versionTicks["last"] = { { "a", "10000000" }, { "b", "10000000" } };
+        auto downloads = at.manager("last");
+        at.start(*downloads, "last");
+        at.question(1)->complete({ { "variantId", "b" } });
+        waitUntil([&] { return at.field(*downloads, "last", "received").toLongLong() == 64; }, "a part arrives");
+        downloads->pause(at.row(*downloads, "last"));
+        *there = { "a" };
+        at.versionTicks["last"] = { { "a", "10000000" } };
+        downloads->resume(at.row(*downloads, "last"));
+        at.waitForState(*downloads, "last", "complete");
+        require(at.questions.size() == 1 && downloaded(*downloads) == at.film,
+            "the last version is whole, not mixed with the one that is gone");
     }
     // Two questions on screen leave both places to downloads that need none.
     {
@@ -727,15 +779,16 @@ int spaceTest(int argc, char **argv)
     {
         roomLeft = 3 * size;
         auto downloads = at.manager("fits", smallDrive);
+        at.toasts.clear();
         for (const auto name : { "big", "bigger" }) {
             sized(name, 10);
             at.start(*downloads, name);
+            at.waitForState(*downloads, name, "paused");
         }
         for (const auto name : { "small", "smaller" }) {
             sized(name, 1);
             at.start(*downloads, name);
         }
-        at.toasts.clear();
         for (const auto name : { "small", "smaller" })
             at.waitForState(*downloads, name, "complete");
         for (const auto name : { "big", "bigger" }) {

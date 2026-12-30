@@ -418,6 +418,15 @@ void downloadSamples(SourceHub& hub, const QString& directory)
             "the version that was chosen survives a restart and a save");
     }
 
+    write(list, sample("downloads-2-part.json"));
+    {
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
+        downloads.resetDestination();
+        const auto row = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
+        require(
+            row.value("partOf") == "cf0f18793ba5712c5efe371d8acd68e7", "a part still knows which choice it came from");
+    }
+
     write(list, sample("downloads-2-space.json"));
     {
         const auto full = [](const QString&) {
