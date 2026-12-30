@@ -575,8 +575,15 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     m_tryAgain = new QTimer(this);
     m_tryAgain->setSingleShot(true);
     connect(m_tryAgain, &QTimer::timeout, this, [this] {
+        if (m_tryAgain->interval() == 3000) {
+            for (auto& part : m_finishedParts)
+                if (part.savesLeft > 0)
+                    --part.savesLeft;
+        }
+        const QPointer<DownloadManager> guard(this);
         flush();
-        ownsTransfers();
+        if (guard)
+            ownsTransfers();
     });
     if (!ownsTransfers())
         restore();
@@ -2591,17 +2598,29 @@ void DownloadManager::flush()
     m_saveTimer->stop();
     if (m_finishedParts.isEmpty() && list() == m_saved)
         return;
-    persist();
-    // Without the save the parts wait: m_tryAgain comes back here. A list that
-    // cannot be read knows nothing about them, now or later.
-    if (m_saveFailed && !m_finishedParts.isEmpty()) {
-        notifyChanged();
+    // A failed read is just as much a barrier to a rename as a failed write.
+    if (!persist()) {
+        const bool locked = !lockedNotice().isEmpty();
+        for (const auto& part : std::as_const(m_finishedParts)) {
+            const auto& job = part.job;
+            if (!job->publishing() || (!locked && part.savesLeft > 0))
+                continue;
+            job->state = QStringLiteral("failed");
+            job->error = m_problem;
+            release(m_sources, std::move(job->plan)).then([] { });
+        }
+        if (!m_finishedParts.isEmpty())
+            notifyChanged();
         return;
     }
     if (m_busy)
         return;
-    for (const auto& part : std::exchange(m_finishedParts, {}))
+    for (const auto& part : std::exchange(m_finishedParts, {})) {
+        // Saving recovered, possibly after the song already offered Retry.
+        part.job->state = QStringLiteral("downloading");
+        part.job->error.clear();
         moveIntoPlace(part.job, part.attempt, part.retry);
+    }
 }
 
 void DownloadManager::publish(const std::shared_ptr<Job>& job, bool retry)
@@ -2812,6 +2831,7 @@ void DownloadManager::resume(const QString& id)
         || (job->state != QStringLiteral("paused") && job->state != QStringLiteral("failed")))
         return;
     job->unavailable = false;
+    m_finishedParts.removeIf([&](const auto& part) { return part.job == job; });
     if (job->readyToPublish && !needsProbe(job->destination) && driveConnected(job->destination)) {
         publish(job, true);
         notifyChanged();
@@ -2848,6 +2868,7 @@ bool DownloadManager::cancelJob(const std::shared_ptr<Job>& job)
     stop(job);
     if (!guard)
         return false;
+    m_finishedParts.removeIf([&](const auto& part) { return part.job == job; });
     const bool removed = discardPartial(job);
     job->anyNetwork = false;
     job->state = removed ? QStringLiteral("cancelled") : QStringLiteral("failed");
@@ -2906,6 +2927,7 @@ bool DownloadManager::removeJob(const std::shared_ptr<Job>& job, bool listOnly)
                 QDir().rmdir(*it);
         }
     }
+    m_finishedParts.removeIf([&](const auto& part) { return part.job == job; });
     m_jobs.remove(job->id);
     if (!std::ranges::any_of(m_jobs, [&](const auto& row) { return row->pictureId() == job->pictureId(); }))
         removePictures(m_dataRoot, job->pictureId());
@@ -3237,7 +3259,6 @@ bool DownloadManager::persist(int waitMs)
         m_tryAgain->start(3000);
         return false;
     };
-    m_saveFailed = false;
     StateFile saved;
     if (lockedNotice().isEmpty())
         saved = openList(waitMs);
@@ -3257,7 +3278,7 @@ bool DownloadManager::persist(int waitMs)
         return false;
     }
     const auto now = list();
-    if (now == m_saved) {
+    if (now == m_saved && m_finishedParts.isEmpty()) {
         m_problem.clear();
         return true;
     }
@@ -3270,10 +3291,8 @@ bool DownloadManager::persist(int waitMs)
                 saved.root.value(jobs).toArray(), m_saved.value(jobs).toArray(), now.value(jobs).toArray()));
         root.insert(QStringLiteral("version"), listVersion);
     }
-    if (!saved.save(root)) {
-        m_saveFailed = true;
+    if (!saved.save(root))
         return keep();
-    }
     m_saved = now;
     for (const auto& job : std::as_const(m_jobs))
         job->versioned = !job->etag.isEmpty() || !job->lastModified.isEmpty();
@@ -3352,6 +3371,7 @@ DownloadManager::Publication DownloadManager::recoverDocument(Job& job, const QH
 
 void DownloadManager::restore()
 {
+    m_finishedParts.clear();
     m_jobs.clear();
     m_order.clear();
     QJsonObject root;

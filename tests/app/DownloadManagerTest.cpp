@@ -66,6 +66,17 @@ void waitUntil(const std::function<bool()>& condition, const char *message)
     SpoolTests::waitForCondition(condition);
     require(condition(), message);
 }
+// Exercise a minute of list retries without waiting a minute.
+void retryListSaves(Spool::DownloadManager& manager)
+{
+    for (int i = 0; i < 20; ++i) {
+        QTimer *retry = nullptr;
+        for (auto *timer : manager.findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly))
+            if (timer->interval() == 3000 && timer->isActive() && timer->isSingleShot())
+                retry = timer;
+        require(retry && QMetaObject::invokeMethod(retry, "timeout"), "the list save is retried");
+    }
+}
 QStringList downloadFiles(const QString& root, const QStringList& filter = {})
 {
     QStringList result;
@@ -1942,9 +1953,6 @@ export function createSource(config, sourceHost) {
             const QString listPath = QDir(unsavedLedger).filePath("downloads.json");
             DownloadManager unsaved(&hub, unsavedLedger, nullptr, nullptr, DownloadManager::localStorage());
             unsaved.setDestination(QUrl::fromLocalFile(destination));
-            QList<bool> toastErrors;
-            QObject::connect(&unsaved, &DownloadManager::toastRequested, &unsaved,
-                [&](const QString&, bool isError) { toastErrors.append(isError); });
             const QString& item = queueItems[0];
             unsaved.start(item, hub.downloadOptions(item).front().toMap());
             waitUntil([&] { return unsaved.statusFor(item).value("received").toLongLong() == 64; },
@@ -1959,23 +1967,27 @@ export function createSource(config, sourceHost) {
                 require(QDir().mkpath(listPath), "the download list is blocked");
             }
             completeQueued("/queue-0.mp4");
-            waitUntil([&] { return !toastErrors.isEmpty(); }, "the blocked transfer ends");
-            const QStringList files = downloadFiles(destination, { "*.mp4" });
-            require(unsaved.statusFor(item).value("state") == "complete" && toastErrors == QList<bool> { true }
-                    && files.size() == 1 && readFile(QDir(destination).filePath(files.front())) == media,
-                "a finished download is kept when the list cannot be saved");
-            if (newer) {
-                require(readFile(listPath) == newerList, "a finished download leaves a newer list alone");
-            } else {
+            const auto status = [&] { return unsaved.statusFor(item); };
+            waitUntil([&] { return status().value("received").toLongLong() == media.size(); }, "all bytes arrive");
+            const auto id = status().value("id").toString();
+            waitUntil([&] { return !unsaved.problem().isEmpty(); }, "the list is blocked");
+            if (!newer)
+                retryListSaves(unsaved);
+            require(status().value("state") == "failed", "the song reports the blocked list");
+            const auto parts = downloadFiles(destination, { "*.part" });
+            require(!status().value("error").toString().isEmpty() && downloadFiles(destination, { "*.mp4" }).isEmpty()
+                    && parts.size() == 1 && readFile(QDir(destination).filePath(parts.front())) == media,
+                "a failed save keeps the whole part without publishing it");
+            if (!newer) {
                 require(QDir().rmdir(listPath), "the download list is free again");
-                // Saves on every platform; a phone has no folder to choose.
-                unsaved.resetDestination();
-                DownloadManager restarted(&hub, unsavedLedger, nullptr, nullptr, DownloadManager::localStorage());
-                require(restarted.statusFor(item).value("state") == "complete",
-                    "the next save lists the finished download");
+                unsaved.retry(id);
+                waitUntil([&] { return status().value("state") == "complete"; }, "retry publishes the part");
+                require(downloadFiles(destination, { "*.mp4" }).size() == 1, "one song is published");
             }
-            unsaved.remove(unsaved.statusFor(item).value("id").toString());
-            require(downloadFiles(destination, { "*.mp4" }).isEmpty(), "the kept file can be removed");
+            unsaved.remove(id);
+            require(downloadFiles(destination).isEmpty(), "a kept part or finished song can be removed");
+            if (newer)
+                require(readFile(listPath) == newerList, "even removal leaves a newer list alone");
         }
     }
     // The server is unreachable when the saved account opens at startup.
@@ -2500,6 +2512,9 @@ export function createSource(config, sourceHost) {
             SpoolTests::waitForEvent([] { return false; }, 500);
             require(files().isEmpty() && status(0).value("state") == "downloading",
                 "a song gets no name while the list on disk does not know it");
+            retryListSaves(*first);
+            require(status(0).value("state") == "failed" && !status(0).value("error").toString().isEmpty(),
+                "a lasting write failure is visible on the song");
             writable(songs, true);
             waitUntil([&] { return complete(0); }, "the list is saved again without being asked");
             require(files().size() == 1, "and the song gets its name");

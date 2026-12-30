@@ -311,6 +311,7 @@ private:
         std::shared_ptr<Job> job;
         int attempt = 0;
         bool retry = false;
+        int savesLeft = 20; // A minute of three-second retries before showing the error.
     };
     QList<FinishedPart> m_finishedParts;
     bool m_arriving = false;
@@ -323,8 +324,6 @@ private:
     QSet<QString> m_folderChecks;
     // The last save has to wait for another window.
     bool m_busy = false;
-    // The list is there and could not be written. The next save may work.
-    bool m_saveFailed = false;
     QString m_destination;
     bool m_television = false;
     bool m_answered = false;
