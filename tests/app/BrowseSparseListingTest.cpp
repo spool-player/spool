@@ -1,3 +1,4 @@
+#include "app/BrowseIndex.h"
 #include "app/BrowseSessionController.h"
 #include "provider/ItemStateLedger.h"
 
@@ -19,6 +20,7 @@
 #include <limits>
 #include <random>
 #include <set>
+#include <utility>
 
 using Spool::BrowseIndexEntry;
 using Spool::BrowseSessionController;
@@ -179,6 +181,56 @@ int seek(FakeServer& server, const QString& prefix, int *fetches)
     require(!server.session.seeking(), "seek settles");
     *fetches = server.served - before;
     return settledRow;
+}
+
+// Films in two alphabets, Latin first, as a server without letter counts
+// sorts them. `latin` of the 3,000 are Latin.
+std::vector<QString> mixedTitles(int latin, bool descending)
+{
+    std::vector<QString> titles;
+    const auto fill = [&titles](int count, char16_t first, int letters) {
+        for (int i = 0; i < count; ++i)
+            titles.push_back(QChar(static_cast<char16_t>(first + i * letters / count))
+                + QStringLiteral("film %1").arg(i, 5, 10, QLatin1Char('0')));
+    };
+    fill(latin, u'A', 26);
+    // Without the last letters, and few of the first: far from any prior.
+    fill(40, u'А', 4);
+    fill(3000 - latin - 40, u'Д', 20);
+    if (descending)
+        std::reverse(titles.begin(), titles.end());
+    return titles;
+}
+
+// Steps through every letter offered and requires each to end on its own first title.
+void everyLetterLeadsHome(FakeServer& server, int most)
+{
+    BrowseSessionController& session = server.session;
+    int shown = 0;
+    QObject::connect(&session, &BrowseSessionController::seekMoved, &session, [&shown](int row, bool) { shown = row; });
+    std::set<QString> tried;
+    for (bool found = true; std::exchange(found, false);) {
+        for (const QVariant& value : session.alphabet()) {
+            const QString label = value.toMap().value(QStringLiteral("label")).toString();
+            if (label == QLatin1String("#") || !tried.insert(label).second)
+                continue;
+            found = true;
+            shown = value.toMap().value(QStringLiteral("row")).toInt();
+            const int before = server.served;
+            if (session.seekLetter(label)) {
+                SpoolTests::waitForEvent([&] { return !session.seeking() || !server.requests.empty(); }, 5000);
+                server.deliverAll();
+            }
+            require(!session.seeking() && server.served - before <= most, "a letter is found in a few fetches");
+            const auto first = std::find_if(server.titles.begin(), server.titles.end(),
+                [&](const QString& title) { return Spool::BrowseIndex::labelFor(title) == label; });
+            require(first != server.titles.end() ? shown == std::distance(server.titles.begin(), first)
+                                                 : label.at(0).script() == QChar::Script_Latin,
+                "a letter leads to its first title");
+            break;
+        }
+    }
+    require(tried.size() > 10, "the letters are learnt on the way");
 }
 
 std::vector<BrowseIndexEntry> serverIndex(const std::vector<QString>& ascending)
@@ -518,6 +570,28 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         }
         require(session.labelAt(1777) == titles[1777].left(1).toUpper() || !titles[1777].at(0).isLetter(),
             "an unloaded row is labelled by the exact index");
+    }
+
+    // A server without letter counts and a library not, or not only, in Latin.
+    for (const bool descending : { false, true }) {
+        for (const int latin : { 0, 700, 2900 }) {
+            Spool::ItemStateLedger sessionLedger;
+            BrowseSessionController session(&sessionLedger, nullptr);
+            FakeServer server(session, mixedTitles(latin, descending));
+            openLibrary(session, server.titles, descending);
+            session.setExactIndex({}, session.cacheKey());
+            server.awaitRequest();
+            server.deliverAll();
+            const auto letters = session.alphabet();
+            require(!letters.isEmpty(), "both ends of the listing tell which alphabets it is in");
+            if (latin == 0)
+                require(std::ranges::none_of(letters,
+                            [](const QVariant& letter) {
+                                return letter.toMap().value("label").toString().at(0).script() == QChar::Script_Latin;
+                            }),
+                    "a library without Latin titles offers no Latin letters");
+            everyLetterLeadsHome(server, 10);
+        }
     }
 
     // A listing without positions keeps paging from the top.

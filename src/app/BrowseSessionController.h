@@ -182,6 +182,10 @@ public:
     // loading only the rows it needs to find it. False when this listing
     // cannot seek by name; the page then searches what is loaded.
     Q_INVOKABLE bool seekPrefix(const QString& text);
+    // Moves to where a letter of `alphabet` begins. False when its row there
+    // is already the answer; otherwise that is a first guess, put right from
+    // the rows it brings.
+    Q_INVOKABLE bool seekLetter(const QString& label);
     Q_INVOKABLE void cancelSeek();
     BrowseDescriptor descriptor() const
     {
@@ -339,6 +343,7 @@ private:
     QString m_seekKey;
     int m_seekSteps = 0;
     int m_seekWaitingFor = -1;
+    QTimer m_seekTimer;
     int m_alphabetRevision = 0;
 };
 

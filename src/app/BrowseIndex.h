@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -17,6 +18,8 @@ namespace Spool {
 // letter is known pins that letter's span, and the unknown stretches between
 // pinned rows are shared out by the same prior. A jump to an estimated
 // letter therefore loads the rows that make the next estimate better.
+// The alphabet itself is learnt too: A to Z are offered once a Latin title
+// has been seen, and a letter of another script once one of its own has.
 class BrowseIndex final {
 public:
     struct Letter {
@@ -47,8 +50,10 @@ public:
 
     // Letters in listing order with the row each starts at. Letters with no
     // rows are left out when exact and kept (zero width) when estimated.
+    // Empty while no row says which alphabet the listing is in.
     const std::vector<Letter>& letters() const;
-    // The letter a row is under, known or estimated.
+    // The letter a row is under, known or estimated; empty where the rows
+    // around it do not tell.
     QString labelAt(int row) const;
     // First row of a letter, or of the nearest letter after it in listing
     // order when it has none; -1 when the letter is unknown to the index.
@@ -59,11 +64,20 @@ public:
     // "#" for anything that does not start with a letter; letters are
     // upper-cased with accents removed, so "Émilie" files under "E".
     static QString labelFor(const QString& sortName);
+    // Whether two labels are letters of one alphabet, or both "#".
+    static bool sameAlphabet(const QString& left, const QString& right);
     // Lower-cased, accent-free comparison form of a sort name or typed text.
     static QString sortKey(const QString& text);
 
 private:
+    struct Seen {
+        int first = -1;
+        int last = -1;
+    };
+
     void rebuild() const;
+    // A to Z and "#", over the rows [begin, end) that Latin titles can span.
+    void estimateLatin(int begin, int end) const;
     int labelIndex(const QString& label) const;
 
     int m_count = 0;
@@ -71,11 +85,15 @@ private:
     // Ascending labels and the rows of each, from the server.
     QStringList m_exactLabels;
     std::vector<int> m_exactCounts;
-    // Per ascending estimate label: first and last observed row, or -1.
-    std::vector<int> m_firstSeen;
-    std::vector<int> m_lastSeen;
+    // "#", then A to Z: the first and last row seen of each.
+    std::vector<Seen> m_latin;
+    // Every other letter seen, whatever its script.
+    std::map<QString, Seen> m_others;
     mutable bool m_dirty = true;
     mutable std::vector<Letter> m_letters;
+    // The first and last row seen under A to Z.
+    mutable int m_latinFirst = 0;
+    mutable int m_latinLast = -1;
 };
 
 } // namespace Spool

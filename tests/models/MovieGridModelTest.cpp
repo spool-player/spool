@@ -276,6 +276,10 @@ void browseIndex()
     for (bool descending : { false, true }) {
         for (int count : { 1, 3, 1000 }) {
             index.reset(count, descending);
+            require(index.letters().empty() && index.labelAt(0).isEmpty(),
+                "a listing of which no row is known claims no alphabet");
+            index.observe(0, descending ? "Zebra" : "123");
+            index.observe(count - 1, "Middle");
             require(!index.exact() && index.descending() == descending && index.letters().size() == 27
                     && index.letters().front().label == (descending ? "Z" : "#"),
                 "estimated listings include all buckets in listing order even with zero-width letters");
@@ -307,6 +311,7 @@ void browseIndex()
         require(index.letters().back().row == 0, "scaled boundaries clamp to the last valid row");
     }
     index.reset(100, false);
+    index.observe(99, "Zebra");
     const int initialB = index.rowForLabel("B");
     require(initialB > 0 && initialB < index.rowForLabel("Z"), "unobserved estimates distribute rows across letters");
     index.observe(9, "Apple");
@@ -334,6 +339,60 @@ void browseIndex()
     index.setExact({ { "", 5 }, { "A", 0 } });
     require(!index.exact() && index.letters().size() == 27, "empty exact metadata falls back to estimates");
 }
+
+QStringList labels(const BrowseIndex& index)
+{
+    QStringList result;
+    for (const auto& letter : index.letters())
+        result.push_back(letter.label);
+    return result;
+}
+
+void otherAlphabets()
+{
+    const auto text = [](const char *utf8) { return QString::fromUtf8(utf8); };
+    BrowseIndex index;
+    index.reset(1000, false);
+    index.observe(0, "12");
+    require(index.letters().empty(), "digits alone are no index");
+    index.observe(5, text("Анна"));
+    index.observe(60, text("Борис"));
+    index.observe(999, text("Ясень"));
+    require(labels(index) == QStringList({ "#", text("А"), text("Б"), text("Я") }),
+        "a Cyrillic library offers the letters seen, and no Latin ones");
+    require(index.rowForLabel(text("Б")) == 60 && index.labelAt(30).isEmpty() && index.labelAt(500).isEmpty()
+            && index.labelAt(999) == text("Я"),
+        "rows between two letters seen are under neither for sure");
+    index.observe(80, text("Борода"));
+    require(index.labelAt(70) == text("Б"), "a row between two of one letter is under it");
+
+    index.reset(1000, false);
+    index.observe(0, "Apple");
+    index.observe(90, "Dune");
+    index.observe(300, text("Анна"));
+    index.observe(999, text("Ясень"));
+    require(index.letters().size() == 29 && index.rowForLabel("Z") < 300 && index.rowForLabel("Z") > 90
+            && index.rowForLabel(text("А")) == 300,
+        "in a mixed library A to Z share only the rows before the other alphabet");
+    index.observe(100, text("Émile"));
+    index.observe(95, text("Østers"));
+    index.observe(50, text("Ωμέγα"));
+    require(
+        !labels(index).contains(text("Ω")) && !labels(index).contains(text("Ø")) && index.rowForLabel(text("А")) == 300,
+        "one letter among the Latin titles starts no section");
+
+    index.reset(1000, true);
+    index.observe(0, text("Ясень"));
+    index.observe(700, text("Анна"));
+    index.observe(999, "Apple");
+    require(labels(index).mid(0, 3) == QStringList({ text("Я"), text("А"), "Z" }) && index.rowForLabel("Z") > 700,
+        "descending, the other alphabet comes first");
+
+    index.reset(1000, false);
+    index.observe(0, text("七人の侍"));
+    index.observe(999, text("龍"));
+    require(index.letters().empty() && index.labelAt(500).isEmpty(), "titles in Han characters have no letter bar");
+}
 } // namespace
 
 SPOOL_TEST_MAIN("movie-grid-model")
@@ -342,5 +401,6 @@ SPOOL_TEST_MAIN("movie-grid-model")
     sparseModel();
     denseAndMutationSignals();
     browseIndex();
+    otherAlphabets();
     return 0;
 }
