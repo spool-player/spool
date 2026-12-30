@@ -831,6 +831,10 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(personRows.at(3).toMap().value("title") == "Guest Show · Episodes"
             && personRows.at(4).toMap().value("title") == "Guest Show · Specials",
         "unnumbered guest episodes follow numbered seasons and precede specials");
+    QSet<QString> rowKeys;
+    for (const QVariant& row : personRows)
+        rowKeys.insert(row.toMap().value(QStringLiteral("key")).toString());
+    require(rowKeys.size() == 5 && !rowKeys.contains(QString()), "every row has a key of its own");
     require(guestSeason && guestSeason->rowCount() == 2, "guest season did not retain its matching episodes");
 
     PagedMovieItems playlistPage;

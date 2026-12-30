@@ -302,6 +302,7 @@ TestCase {
                 content.personItemRows = [
                             {
                                 model: rows,
+                                key: "movies",
                                 title: "Films",
                                 kind: "poster"
                             }
@@ -961,6 +962,7 @@ TestCase {
                                 itemType: "Movie"
                             }
                         ],
+                        key: "movies",
                         title: "Films",
                         kind: "poster"
                     }
@@ -970,7 +972,7 @@ TestCase {
         shell.pushRoute("search")
         shell.popRoute("home")
         compare(shell.route, "personDetails")
-        compare(JSON.parse(shell.routeArgs.rowKey), ["credit0", 0, "fixture:film"])
+        compare(JSON.parse(shell.routeArgs.rowKey), ["movies", 0, "fixture:film"])
     }
 
     function test_tvWaitForDetails() {

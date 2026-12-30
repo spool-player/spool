@@ -127,6 +127,8 @@ private:
     // A quiet refresh keeps what is on screen and says nothing when it fails.
     void fetchDetailItem(const QString& itemId, bool quiet);
     struct PersonItemSection {
+        // Names the row to the way back, whatever else comes and goes.
+        QString key;
         QString title;
         QString kind;
         std::unique_ptr<MovieGridModel> model;

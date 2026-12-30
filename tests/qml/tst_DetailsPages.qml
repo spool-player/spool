@@ -905,6 +905,7 @@ TestCase {
         const model = Qt.createQmlObject("import QtQuick; ListModel {}", testCase)
         ids.forEach(row => model.append(card(row, "Movie")))
         return {
+            "key": title,
             "title": title,
             "kind": "poster",
             "model": model
@@ -965,6 +966,32 @@ TestCase {
         content.personItemRows = credits()
         wait(50)
         compare(personPage.currentMediaItem().movieId, "a", "another person's page starts at its first title")
+    }
+
+    // An earlier row goes, and the title with it: its own row is still there.
+    function test_aPersonsRowIsKnownByMoreThanItsNumber() {
+        shellFixture.show("personDetails", {
+                              "personId": "someone"
+                          })
+        personPage = createTemporaryObject(personComponent, testCase)
+        personPage.forceActiveFocus()
+        const list = findChild(personPage, "personCredits")
+        content.personItemRows = [creditRow("Season 1", ["a", "b"]), creditRow("Season 2", ["c", "d"]), creditRow("Season 3",
+                                                                                                                  ["e", "f"])]
+        tryCompare(list, "currentSection", 0)
+        press(personPage, Qt.Key_Down)
+        tryVerify(() => list.currentSection === 1 && list.currentRow().activeFocus)
+        verify(waitForPolish(personPage.Window.window))
+        press(personPage, Qt.Key_Right)
+        compare(personPage.currentMediaItem().movieId, "d")
+        shellFixture.pushRoute("itemDetails", titleArgs("d", "similar"))
+        content.personItemRows = []
+        shellFixture.pop()
+        personPage.forceActiveFocus()
+        wait(0)
+        content.personItemRows = [creditRow("Season 2", ["c"]), creditRow("Season 3", ["e", "f"])]
+        wait(50)
+        compare(personPage.currentMediaItem().movieId, "c")
     }
 
     function test_personPageSaysWhatFailed() {

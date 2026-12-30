@@ -26,7 +26,7 @@ FocusScope {
             const row = source[index]
             const episodeRow = String((row && row.kind) || "") === "landscape"
             result.push({
-                            "key": "credit" + index,
+                            "key": String((row && row.key) || ""),
                             "title": String((row && row.title) || ""),
                             "model": row ? row.model : null,
                             "kind": episodeRow ? "landscape" : "poster",
