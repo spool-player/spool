@@ -15,6 +15,11 @@
 
 namespace Spool {
 
+struct PlaybackPlace {
+    PastPlay::Known held;
+    bool current = false;
+};
+
 class PlaybackReporter final : public QObject {
     Q_OBJECT
 
@@ -43,9 +48,8 @@ public:
     // The system may end the app from here on without another word. A place the
     // source has yet to take is handed on through reached() until it has it.
     void keepPlace();
-    // Read the source at a pause or seek. On later reports return nothing
-    // if a different play has taken its place.
-    using CheckPlace = std::function<QCoro::Task<std::optional<PastPlay::Known>>(PastPlay, bool)>;
+    // A session giving way needs the source's position to close safely.
+    using CheckPlace = std::function<QCoro::Task<PlaybackPlace>(PastPlay, bool)>;
     void setCheckPlace(CheckPlace check)
     {
         m_checkPlace = std::move(check);
@@ -114,6 +118,8 @@ private:
             return kept && startReported;
         }
         bool progressInFlight = false;
+        // Another play took the place while paused. The local player stays open.
+        bool gaveWay = false;
         bool stopPending = false;
         bool stopFailed = false;
         bool watched = false;
@@ -130,6 +136,7 @@ private:
     void sendProgress();
     QCoro::Task<PlaybackReply> tryProgress(ReportPtr report, PlaybackSession session, qint64 positionTicks, bool paused,
         double playbackRate, int volume, bool muted);
+    QCoro::Task<void> giveWay(ReportPtr report, PlaybackPlace place);
     void sendStopIfReady(const ReportPtr& report);
     void sendStop(const ReportPtr& report, int attempt);
     QCoro::Task<std::optional<PlaybackReply>> tryStop(ReportPtr report, int attempt);

@@ -88,6 +88,8 @@ public:
     QMap<QString, Item> items;
     std::function<QJsonArray(const QJsonArray&)> pastPlays;
     QString batchError;
+    QList<qint64> releases;
+    QList<qint64> restarts;
     QStringList writes; // "played:m1", "position:m1", "stop:m1"
     QHash<QString, QList<QString>> dates;
     bool away = false;
@@ -147,6 +149,8 @@ private:
             if (item.playedAtMs && item.dated)
                 row.insert("datePlayed", dateOf(item.playedAtMs));
             body = QJsonDocument(row).toJson(QJsonDocument::Compact);
+        } else if (what == "release" || what == "restart") {
+            (what == "release" ? releases : restarts).append(query.queryItemValue("ticks").toLongLong());
         } else if (what != "libraries") {
             // The reports of a play that goes on are not listed.
             if (what != "start" && what != "progress")
@@ -228,7 +232,9 @@ export function createSource(config) {
         },
         details(args, host) { return ask(host, 'item', {id: args.itemId}).then(item => ({item})); },
         report(args, host) {
-            return ask(host, args.event, {id: args.itemId, ticks: args.positionTicks, at: args.deviceAt}).then(() => ({}));
+            const event = args.event === 'stop' && args.failed && args.playSessionId ? 'release'
+                : args.event === 'start' && args.transition === 'restart' ? 'restart' : args.event;
+            return ask(host, event, {id: args.itemId, ticks: args.positionTicks, at: args.deviceAt}).then(() => ({}));
         },
         favorite(args, host) { return ask(host, 'favorite', {id: args.itemId, value: args.value}); },
         played(args, host) { return ask(host, 'played', {id: args.itemId, value: args.value,
@@ -2356,6 +2362,53 @@ void pausedOnAnotherDevice()
     }
 }
 
+void giveUpSession()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    auto *reporter = run.player->reporter();
+    PlaybackSession film;
+    film.itemId = run.id("film");
+    film.itemType = "Movie";
+    film.playSessionId = "session";
+    film.runtimeTicks = server.runtime;
+    for (const QString action : { "stop", "tick", "seek", "unpause" }) {
+        server.items["film"] = {};
+        server.releases.clear();
+        server.restarts.clear();
+        reporter->start(film, 1, 100, false);
+        reporter->reportProgress(12 * kSecond, true, 1, 100, false, "pause");
+        waitUntil([&] { return server.items["film"].position == 12 * kSecond; }, "the paused session is open");
+        server.items["film"] = { 45 * kSecond };
+        const bool resume = action == "seek" || action == "unpause";
+        if (action != "stop") {
+            reporter->reportProgress(12 * kSecond, true, 1, 100, false);
+            waitUntil([&] { return !server.releases.empty() && !run.hub->inFlightRequests(); },
+                "a stale heartbeat closes the old session before its idle timeout");
+            int reads = 0;
+            server.onRequest = [&](const QString& request) { reads += request == "item:film"; };
+            for (int i = 0; i < 360; ++i)
+                reporter->reportProgress(12 * kSecond, true, 1, 100, false);
+            if (resume) {
+                reporter->reportProgress(8 * kSecond, action == "seek", 1, 100, false, action);
+                waitUntil([&] { return server.items["film"].position == 8 * kSecond; }, "the new local place counts");
+            }
+            reporter->stop((resume ? 8 : 12) * kSecond, false);
+            waitUntil([&] { return !reporter->holdsStop(film.itemId); }, "the local stop settles");
+            server.onRequest = {};
+            require(resume || reads == 0, "a closed session needs no more heartbeat reads");
+        } else {
+            reporter->stop(12 * kSecond, false);
+            waitUntil([&] { return !reporter->holdsStop(film.itemId); }, "the stale stop settles");
+        }
+        require(server.releases == QList<qint64> { 45 * kSecond }, "one failed stop carries only the source position");
+        require(server.restarts == (resume ? QList<qint64> { 8 * kSecond } : QList<qint64> {}),
+            "only a local seek or unpause reopens the same play without another counted start");
+        require(server.items["film"].position == (resume ? 8 : 45) * kSecond, "the latest place survives");
+    }
+}
+
 void retryAfterAnotherPlay()
 {
     QTemporaryDir directory;
@@ -2366,6 +2419,7 @@ void retryAfterAnotherPlay()
     film.itemId = run.id("film");
     film.itemType = "Movie";
     film.runtimeTicks = server.runtime;
+    film.playSessionId = "session";
     server.refuses["stop"] = 503;
     reporter->start(film, 1, 100, false);
     reporter->stop(12 * kSecond, false);
@@ -2375,6 +2429,7 @@ void retryAfterAnotherPlay()
     waitUntil([&] { return !reporter->holdsStop(film.itemId); }, "the retry settles");
     require(server.items["film"].position == 45 * kSecond && server.writes == QStringList { "stop:film" },
         "retrying a refused stop cannot rewind a second device");
+    require(server.releases == QList<qint64> { 45 * kSecond }, "the retry closes the stale session");
     waitUntil([&] { return run.waiting().isEmpty(); }, "the superseded stop also leaves the outbox");
 }
 
@@ -2391,6 +2446,7 @@ void playOutboxShutdown(QGuiApplication& application)
         require(checkpoints > 0, "going inactive saves the playing position before the app is hidden");
         run.player->stop();
     }
+    giveUpSession();
     pausedOnAnotherDevice();
     retryAfterAnotherPlay();
     quitting(application);

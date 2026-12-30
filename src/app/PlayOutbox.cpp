@@ -4,6 +4,7 @@
 #include "../common/AsyncTask.h"
 #include "../common/FileLock.h"
 #include "../common/UserErrorFormatter.h"
+#include "../player/PlaybackReporter.h"
 #include "../provider/SourceHub.h"
 #include "UserItemStateController.h"
 
@@ -781,23 +782,24 @@ bool PlayOutbox::mayTell(const PastPlay& play, Mark mark) const
            });
 }
 
-QCoro::Task<std::optional<PastPlay::Known>> PlayOutbox::checkPlace(PastPlay play, bool newPause)
+QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
 {
     const QPointer<PlayOutbox> guard(this);
     const QString account = m_sources->ownerOf(play.itemId);
     const QStringList ids { play.itemId };
     const auto held = co_await m_sources->fetchSourceItems(ids);
     if (!guard || held.empty())
-        co_return std::nullopt;
-    const auto state = stateOf(held.front());
+        co_return PlaybackPlace {};
+    const auto& item = held.front();
     // Some sources only keep the stop, others already have our pause.
     // A session at that very place still needs its heartbeat and stop.
     if (newPause
-        || (!play.played && isSamePosition(*state.resumeTicks, play.positionTicks)
-            && (!held.front().played || play.known.played.value_or(false)))
-        || leadsOver({ account, play }, held.front()))
-        co_return state;
-    co_return std::nullopt;
+        || (!play.played && isSamePosition(placeOf(item), play.positionTicks)
+            && (!item.played || play.known.played.value_or(false)))
+        || leadsOver({ account, play }, item))
+        co_return PlaybackPlace { stateOf(item), true };
+    // Preserve even a small offset the player would round to the beginning.
+    co_return PlaybackPlace { { item.played, item.resumeTicks, item.datePlayed }, false };
 }
 
 bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const

@@ -24,6 +24,7 @@ class FileLock;
 class SourceHub;
 class UserItemStateController;
 class MovieItem;
+struct PlaybackPlace;
 
 // The plays a source has yet to hear of, kept across restarts: a film watched
 // offline, or a last report that did not get through. The latest play of an
@@ -49,7 +50,7 @@ public:
     void keepMark(const QString& itemId, Mark mark, bool value, qint64 at);
     void clearMark(const QString& itemId, Mark mark);
     // A live retry must give way to the same changes as a saved stop.
-    QCoro::Task<std::optional<PastPlay::Known>> checkPlace(PastPlay play, bool newPause);
+    QCoro::Task<PlaybackPlace> checkPlace(PastPlay play, bool newPause);
     // Tells every source that can be asked now.
     void send();
     // Nothing is sent while something plays, whose own play may still be here.

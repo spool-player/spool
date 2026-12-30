@@ -127,6 +127,9 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     if (!m_report || !m_report->active || !m_api)
         return;
 
+    if (m_report->gaveWay && paused && reason != QStringLiteral("seek") && !m_newPause)
+        return;
+
     // A fresh snapshot supersedes the retry, even if it is another pause.
     m_progressRetryTimer.stop();
     m_pendingPositionTicks = positionTicks;
@@ -182,7 +185,7 @@ quint64 PlaybackReporter::stop(
 
 void PlaybackReporter::keepPlace()
 {
-    if (!m_report || !m_report->active
+    if (!m_report || !m_report->active || m_report->gaveWay
         || (m_report->known.resumeTicks && isSamePosition(*m_report->known.resumeTicks, m_report->movedToTicks)))
         return;
     m_report->placeKept = true;
@@ -212,15 +215,36 @@ bool PlaybackReporter::contextCurrent(const ReportPtr& report) const
     return m_api && report->context && m_api->reportingContext(report->session.itemId) == report->context.data();
 }
 
+QCoro::Task<void> PlaybackReporter::giveWay(ReportPtr report, PlaybackPlace place)
+{
+    // A silent session can time out and save its last heartbeat. End it
+    // without credit. A timeline may save the offset even on failure.
+    const QPointer<PlaybackReporter> guard(this);
+    if (!report->session.playSessionId.isEmpty() && place.held.resumeTicks) {
+        auto session = report->session;
+        session.report.transition.clear();
+        co_await m_api->reportPlaybackStopped(session, *place.held.resumeTicks, true, report->stopPlaybackRate);
+    }
+    report->gaveWay = true;
+    if (guard && report == m_report && report->pausedAtMs && !m_newPause)
+        emit placeTaken(report->session.itemId);
+}
+
 QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr report, int attempt)
 {
+    if (report->gaveWay)
+        co_return std::nullopt;
     if ((attempt > 1 || report->pausedAtMs) && m_checkPlace && report->kept && !report->session.live
         && hasPlace(report->session, report->stopPositionTicks)) {
         const QPointer<PlaybackReporter> guard(this);
-        const auto current = co_await m_checkPlace(pastPlay(*report), false);
+        const auto place = co_await m_checkPlace(pastPlay(*report), false);
         if (!guard || !contextCurrent(report))
             throw std::runtime_error("source_changed");
-        if (!current || !report->waiting.isEmpty())
+        if (!place.current) {
+            co_await giveWay(report, place);
+            co_return std::nullopt;
+        }
+        if (!report->waiting.isEmpty())
             co_return std::nullopt;
     }
     co_return co_await m_api->reportPlaybackStopped(
@@ -301,6 +325,8 @@ void PlaybackReporter::noteReached(const ReportPtr& report, qint64 positionTicks
 void PlaybackReporter::sayReached(const ReportPtr& report)
 {
     const auto& session = report->session;
+    if (report->gaveWay)
+        return;
     const bool place = hasPlace(session, std::max(report->movedToTicks, report->stopPositionTicks));
     // Songs have only a completion, dated at the end, never a place.
     if (session.itemType == u"Audio" && !place && report->stopPending && report->watched && !report->stopFailed
@@ -414,12 +440,16 @@ QCoro::Task<PlaybackReply> PlaybackReporter::tryProgress(ReportPtr report, Playb
     const bool newPause = std::exchange(m_newPause, false);
     if (paused && m_checkPlace && report->kept && !session.live && hasPlace(session, positionTicks)) {
         const QPointer<PlaybackReporter> guard(this);
-        const auto held = co_await m_checkPlace(pastPlay(*report), newPause);
-        if (!guard || !contextCurrent(report) || !held)
+        const auto place = co_await m_checkPlace(pastPlay(*report), newPause);
+        if (!guard || !contextCurrent(report))
             co_return PlaybackReply {};
+        if (!place.current) {
+            co_await giveWay(report, place);
+            co_return PlaybackReply {};
+        }
         if (newPause) {
-            report->known = { .played = held->played, .resumeTicks = held->resumeTicks };
-            report->session.datePlayed = held->datePlayed;
+            report->known = { .played = place.held.played, .resumeTicks = place.held.resumeTicks };
+            report->session.datePlayed = place.held.datePlayed;
         }
         // An unpause or seek during the read already has its own report.
         if (report != m_report || m_progressPending)
@@ -435,6 +465,26 @@ void PlaybackReporter::sendProgress()
         || !contextCurrent(report))
         return;
 
+    if (report->gaveWay) {
+        // A tick may have queued behind the close. Only actual movement
+        // reopens a server session, as a continuation of the same play.
+        if (m_pendingPaused && !m_newPause) {
+            m_progressPending = false;
+            return;
+        }
+        report->gaveWay = false;
+        if (!report->session.playSessionId.isEmpty()) {
+            report->session.startTimeTicks = m_pendingPositionTicks;
+            report->session.report = m_pendingDetails;
+            report->session.report.transition = QStringLiteral("restart");
+            m_startPlaybackRate = m_pendingPlaybackRate;
+            m_startVolume = m_pendingVolume;
+            m_startMuted = m_pendingMuted;
+            report->startReported = false;
+            sendStart();
+            return;
+        }
+    }
     report->progressInFlight = true;
     m_progressPending = false;
     const qint64 positionTicks = m_pendingPositionTicks;
