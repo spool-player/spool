@@ -47,6 +47,7 @@ class TlsTrustController final : public QObject {
     Q_PROPERTY(QString pendingAuthority READ pendingAuthority NOTIFY pendingChanged)
     Q_PROPERTY(QString pendingFingerprint READ pendingFingerprint NOTIFY pendingChanged)
     Q_PROPERTY(QString pendingIssuer READ pendingIssuer NOTIFY pendingChanged)
+    Q_PROPERTY(bool checkClock READ checkClock NOTIFY pendingChanged)
     Q_PROPERTY(QString pendingErrors READ pendingErrors NOTIFY pendingChanged)
     Q_PROPERTY(QString pendingSource READ pendingSource NOTIFY pendingChanged)
     Q_PROPERTY(QVariantList rememberedCertificates READ rememberedCertificates NOTIFY rememberedCertificatesChanged)
@@ -58,6 +59,7 @@ public:
     QString pendingAuthority() const;
     QString pendingFingerprint() const;
     QString pendingIssuer() const;
+    bool checkClock() const;
     QString pendingErrors() const;
     QString pendingSource() const;
     QVariantList rememberedCertificates() const;

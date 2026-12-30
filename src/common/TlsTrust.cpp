@@ -2,8 +2,10 @@
 #include "../platform/PlatformPaths.h"
 
 #include <QCryptographicHash>
+#include <QDate>
 #include <QDir>
 #include <QFileInfo>
+#include <QLocale>
 #include <QMetaObject>
 #include <QMutexLocker>
 #include <QNetworkAccessManager>
@@ -109,6 +111,17 @@ QString TlsTrustController::pendingFingerprint() const
 QString TlsTrustController::pendingIssuer() const
 {
     return m_current ? m_current->certificate.issuerDisplayName() : QString();
+}
+
+bool TlsTrustController::checkClock() const
+{
+    if (!m_current)
+        return false;
+    const auto built = QLocale::c().toDate(QString::fromLatin1(__DATE__).simplified(), QStringLiteral("MMM d yyyy"));
+    return std::ranges::any_of(m_current->errors, [built](const QSslError& error) {
+        return error.error() == QSslError::CertificateNotYetValid
+            || (error.error() == QSslError::CertificateExpired && QDate::currentDate() < built);
+    });
 }
 
 QString TlsTrustController::pendingErrors() const

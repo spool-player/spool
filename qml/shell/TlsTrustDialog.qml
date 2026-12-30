@@ -68,7 +68,9 @@ FocusScope {
 
             AppText {
                 Layout.fillWidth: true
-                text: qsTr("Certificate trust required")
+                objectName: "clockWarning"
+                text: root.trustController.checkClock ? qsTr("Check the date and time on this device.") : qsTr(
+                                                            "Certificate trust required")
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
@@ -128,10 +130,12 @@ FocusScope {
                 }
             }
 
-            RowLayout {
+            GridLayout {
+                columns: Metrics.mobileLayout ? 1 : 3
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(8)
-                spacing: Metrics.scaled(10)
+                columnSpacing: Metrics.scaled(10)
+                rowSpacing: Metrics.scaled(10)
 
                 ActionButton {
                     id: cancelButton
