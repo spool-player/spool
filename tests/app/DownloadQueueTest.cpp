@@ -26,6 +26,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QtEndian>
 #include <atomic>
 #include <csignal>
 #include <functional>
@@ -501,6 +502,36 @@ int answersTest(int argc, char **argv)
         downloads = at.manager("crash");
         at.waitForState(*downloads, "crash", "complete");
         require(downloaded(*downloads) == at.film, "nothing of the old version is left in the new one");
+    }
+    // Spool ends with a whole file that the saved list still calls unfinished.
+    for (const bool validator : { true, false }) {
+        for (const bool damaged : { false, true }) {
+            const QString name = QString("whole-%1-%2").arg(validator).arg(damaged);
+            at.answers[name] = [&, name](const QJsonObject&) {
+                QJsonObject plan = at.plan(name);
+                plan.insert("size", QString::number(at.film.size()));
+                return plan;
+            };
+            at.files[name] = { at.film, true, validator, 64 };
+            auto downloads = at.manager(name);
+            at.start(*downloads, name);
+            waitUntil([&] { return at.field(*downloads, name, "received").toLongLong() == 64; }, "a part arrives");
+            downloads.reset();
+            at.files[name].holdAt = -1;
+            // As long as it should be, but its last box reaches past the end.
+            const QByteArray torn = at.film.chopped(8).insert(qFromBigEndian<quint32>(at.film.constData()),
+                QByteArray("\0\0\0\x08"
+                           "free",
+                    8));
+            QFile part(savedRow(at.root.filePath(name)).value("temporary").toString());
+            require(part.open(QIODevice::WriteOnly) && part.write(damaged ? torn : at.film) == at.film.size(),
+                "the rest arrives before Spool ends");
+            part.close();
+            downloads = at.manager(name);
+            at.waitForState(*downloads, name, "complete");
+            require(downloaded(*downloads) == at.film, "the finished file is the film");
+            require(at.fetched[name] >= 2 == damaged, "and only a damaged one is loaded again");
+        }
     }
     // The only version left is taken without a question, and from its beginning.
     {

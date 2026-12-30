@@ -857,6 +857,16 @@ namespace {
     {
         return DownloadManager::tr("The version you chose is no longer there. Choose another.");
     }
+    QCoro::Task<MediaLength> lengthOf(QString part)
+    {
+        return Async::deferred(Async::driveTask([part = std::move(part)] {
+            QFile file(part);
+            const bool open = part.startsWith(QStringLiteral("content://"))
+                ? AndroidDownloadStorage::openFile(QUrl(part), file, QIODevice::ReadOnly)
+                : file.open(QIODevice::ReadOnly);
+            return open && !file.isSequential() ? mediaLength(file) : MediaLength {};
+        }));
+    }
     QString untrustedNotice()
     {
         return UserErrorFormatter::format(QStringLiteral("tls_error"), UserErrorFormatter::Context::Download);
@@ -2549,6 +2559,12 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
     }
     // A card absent at startup may hold a different prefix from our last checkpoint.
     job->received = job->file.size();
+    // All of it is here: Spool ended before the list said so.
+    if (job->received > 0 && job->received == job->total) {
+        job->prefix = job->file.read(256);
+        checkWhole(job);
+        return;
+    }
     // Appending without a usable validator risks mixing different representations.
     if (job->received > 0 && job->etag.isEmpty() && job->lastModified.isEmpty()) {
         if (!job->file.resize(0)) {
@@ -2731,17 +2747,30 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
             finish(job);
     });
 }
+void DownloadManager::checkWhole(const std::shared_ptr<Job>& job)
+{
+    const QPointer<DownloadManager> guard(this);
+    lengthOf(job->temporary).then([guard, job, generation = job->generation](const MediaLength& length) {
+        if (!guard || job->stopped || job->generation != generation)
+            return;
+        if (!length.broken && !job->wrongContainer()) {
+            guard->finish(job);
+            return;
+        }
+        const bool emptied = job->file.resize(0);
+        job->file.close();
+        if (!emptied) {
+            guard->finish(job, tr("Could not restart the partial download."));
+            return;
+        }
+        auto plan = std::move(job->plan);
+        guard->transfer(job, std::move(plan));
+    });
+}
 void DownloadManager::checkLength(const std::shared_ptr<Job>& job)
 {
-    auto measured = Async::driveTask([part = job->temporary] {
-        QFile file(part);
-        const bool open = part.startsWith(QStringLiteral("content://"))
-            ? AndroidDownloadStorage::openFile(QUrl(part), file, QIODevice::ReadOnly)
-            : file.open(QIODevice::ReadOnly);
-        return open && !file.isSequential() ? mediaLength(file) : MediaLength {};
-    });
     const QPointer<DownloadManager> guard(this);
-    Async::deferred(std::move(measured)).then([guard, job, generation = job->generation](const MediaLength& length) {
+    lengthOf(job->temporary).then([guard, job, generation = job->generation](const MediaLength& length) {
         if (!guard || job->stopped || job->generation != generation)
             return;
         // A file that ends where either its own header or the library says is
