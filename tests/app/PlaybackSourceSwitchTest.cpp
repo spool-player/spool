@@ -2,6 +2,7 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "app/AppController.h"
+#include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "models/MovieGridModel.h"
 #include "platform/NativeAppWindow.h"
@@ -1392,6 +1393,124 @@ void keptChoices(Fixture& f)
     provider->setCapabilities(flags);
 }
 
+// A place in the last part of the longer cut lies behind the end of the shorter
+// one, whose length the rows give. It counts until the file that plays is known.
+void placesInTheLongerCut(Fixture& f)
+{
+    constexpr qint64 place = 1'100'000'000;
+    const QString beyond = QString::number(place);
+    Converted c(f);
+    const QVariantMap files { { "versions", true }, { "otherCut", true } };
+    const QVariantMap bareRow { { "versions", true }, { "otherCut", true }, { "movieRow", true } };
+    const auto film = f.hub->scoped(f.first, "a");
+    const auto last = [&] { return f.resolves(f.first).last().toMap(); };
+    const auto resumes = [&](const QString& file, const char *what) {
+        if (last().value("variantId") != file || last().value("positionTicks") != beyond)
+            std::cerr << "asked for " << last().value("variantId").toString().toStdString() << " at "
+                      << last().value("positionTicks").toString().toStdString() << "\n";
+        require(last().value("variantId") == file && last().value("positionTicks") == beyond, what);
+    };
+    c.answer(files);
+    f.opens([&] { c.play(film); }, "the shorter cut plays");
+    c.settles("the longer one can be chosen");
+    f.opens([&] { f.app->selectVersion(film, "small-a", true, false); }, "choose the longer cut");
+    c.stop();
+
+    auto *home = f.app->home()->resumeItems();
+    for (const auto& row : { bareRow, files }) {
+        c.answer(row);
+        MovieGridModel model { nullptr };
+        std::vector<MovieItem> items { row.contains("movieRow")
+                ? QCoro::waitFor(f.hub->fetchItemsByIds({ film })).front()
+                : QCoro::waitFor(f.hub->fetchItemDetails(film)) };
+        items.front().resumeTicks = place;
+        model.setMovies(items);
+        f.opens([&] { f.app->playFromModel(&model, 0, false); }, "the film goes on from a row");
+        resumes("small-a", "a row keeps the place in the longer cut");
+        c.stop();
+        // What Stop leaves behind, for Home and the queue.
+        f.app->itemState()->recordPlaybackStopped(items.front(), film, place, false, {}, 0);
+        require(home->rowCount() > 0 && home->movieAt(0).id == film && home->movieAt(0).resumeTicks == place,
+            "the film stays in Continue watching");
+        f.opens([&] { f.app->playFromModel(home, 0, false); }, "the film goes on from Home");
+        resumes("small-a", "Home keeps the place in the longer cut");
+        c.stop();
+        f.app->itemState()->recordPlaybackStopped(items.front(), film, place, false, {}, 0);
+        f.opens([&] { f.app->playFromModel(f.app->playQueue(), 0, false); }, "the film goes on from the queue");
+        resumes("small-a", "the queue keeps the place after a stop");
+        c.stop();
+    }
+    c.answer(files);
+    f.opens([&] { f.app->playItemIdFrom(film, place, 1'000'000'000); }, "the film goes on from its page");
+    resumes("small-a", "the page keeps it too");
+    c.stop();
+
+    {
+        c.answer(bareRow);
+        auto items = QCoro::waitFor(f.hub->fetchItemsByIds({ film }));
+        items.front().resumeTicks = place;
+        MovieGridModel model { nullptr };
+        model.setMovies(items);
+        RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
+        remote.setForeground(true);
+        remote.setChooserVisible(true);
+        waitUntil([&] { return remote.targets().size() > 1 && !remote.busy(); }, "the remote targets are listed");
+        remote.setChooserVisible(false);
+        remote.selectTarget(f.hub->scoped(f.first, "tv"));
+        waitUntil([&] { return !remote.busy() && !remote.selectedTargetId().isEmpty(); }, "the device connects");
+        f.app->attachRemoteTargets(&remote);
+        f.app->playFromModel(&model, 0, false);
+        waitUntil([&] { return !remote.commandBusy(); }, "the other device answers");
+        require(QCoro::waitFor(f.hub->call(f.first, "transfer")).value("positionTicks").toString() == beyond,
+            "another device is told the place as it is");
+        f.app->attachRemoteTargets(nullptr);
+        remote.selectTarget({});
+    }
+
+    // Without a choice the shorter cut plays, and ends before that place.
+    c.answer(files);
+    f.opens([&] { c.play(film); }, "the film plays again");
+    c.settles("automatic can be chosen");
+    f.opens([&] { f.app->selectVersion(film, {}, true, false); }, "back to automatic");
+    c.stop();
+    for (const auto& row : { bareRow, files }) {
+        c.answer(row);
+        std::vector<MovieItem> items { row.contains("movieRow")
+                ? QCoro::waitFor(f.hub->fetchItemsByIds({ film })).front()
+                : QCoro::waitFor(f.hub->fetchItemDetails(film)) };
+        items.front().resumeTicks = place;
+        MovieGridModel model { nullptr };
+        model.setMovies(items);
+        f.opens([&] { f.app->playFromModel(&model, 0, false); }, "the shorter cut plays from a row");
+        require(last().value("positionTicks") == "0", "from the start, as it has no such place");
+        c.stop();
+    }
+
+    // The next episode follows the choice made for its series.
+    f.opens([&] { c.play(c.episode); }, "an episode plays");
+    c.settles("its longer cut can be chosen");
+    f.opens([&] { f.app->selectVersion(c.episode, "small-episode", true, false); }, "an episode's longer cut plays");
+    c.stop();
+    for (const bool listed : { true, false }) {
+        auto mode = files;
+        mode.insert("unlisted", !listed);
+        c.answer(mode);
+        auto items = QCoro::waitFor(f.hub->fetchItemsByIds({ c.next }));
+        items.front().resumeTicks = place;
+        MovieGridModel model { nullptr };
+        model.setMovies(items);
+        f.app->itemState()->recordPlaybackStopped(items.front(), c.next, place, false, {}, 0);
+        f.opens([&] { f.app->playFromModel(&model, 0, false); }, "the next episode goes on");
+        resumes("small-episode2", "a series choice keeps the place");
+        c.stop();
+        f.app->itemState()->recordPlaybackStopped(f.app->playQueue()->currentItem(), c.next, place, false, {}, 0);
+        const int row = f.app->playQueue()->currentIndex();
+        f.opens([&] { f.app->playFromModel(f.app->playQueue(), row, false); }, "the queue goes on after a stop");
+        resumes("small-episode2", "and so does the queue");
+        c.stop();
+    }
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("playback-source-switch")
@@ -1401,6 +1520,11 @@ SPOOL_TEST_MAIN("playback-source-switch")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
+    {
+        // Home leaves out an account whose server failed, as this one's does later.
+        Fixture cuts;
+        placesInTheLongerCut(cuts);
+    }
     Fixture f;
     const QString a = f.hub->scoped(f.first, QStringLiteral("a"));
     const QString b = f.hub->scoped(f.second, QStringLiteral("b"));

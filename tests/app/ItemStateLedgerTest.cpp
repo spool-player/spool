@@ -49,6 +49,22 @@ void singleItem()
         setItemUserState(spoken, spoken.id, { .resumeTicks = position * second });
         require(spoken.resumeTicks == (kept ? position * second : 0), "and takes the place its source tells");
     }
+    // The files of a row can be longer than the row says.
+    for (const int count : { -1, 1, 2 }) {
+        auto cuts = movie("cuts");
+        cuts.itemType = "Movie";
+        cuts.versionCount = count;
+        setItemUserState(cuts, cuts.id, { .resumeTicks = 3500 * second });
+        require(cuts.resumeTicks == (count == 1 ? 0 : 3500 * second), "a place in an unlisted longer file stays");
+        cuts.resumeTicks = 0;
+        cuts.versionCount = 2;
+        cuts.mediaSources.resize(2);
+        cuts.mediaSources[1].runtimeTicks = 4000 * second;
+        setItemUserState(cuts, cuts.id, { .resumeTicks = 3500 * second });
+        require(cuts.resumeTicks == 3500 * second, "and in a listed one");
+        setItemUserState(cuts, cuts.id, { .resumeTicks = 4000 * second });
+        require(!cuts.resumeTicks, "but not behind the end of the longest");
+    }
     MovieItem item = movie("film");
     item.resumeTicks = 60 * second;
     const MovieItem fromSource = item;

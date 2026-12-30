@@ -83,11 +83,8 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
         ids.append(item.id);
     }
     qint64 ticks = positionTicks.value_or(0);
-    if (!positionTicks && !fromStart) {
-        const MovieItem& item = items[size_t(startIndex)];
-        if (keepsPlace(item.itemType, item.runtimeTicks, item.resumeTicks))
-            ticks = normalizedResumeTicks(item.resumeTicks, item.runtimeTicks);
-    }
+    if (!positionTicks && !fromStart)
+        ticks = placeOf(items[size_t(startIndex)]);
     const auto selection = *target;
     // What starts here meanwhile is newer than this.
     const auto press = m_press.current();

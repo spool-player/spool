@@ -465,13 +465,10 @@ public:
         // A caller without a track negotiation may still supply the full list.
         if (item.mediaSources.size() > 1) {
             const auto file = item.mediaSources.at(m_hub->versions(item).first());
-            const auto resumeRuntime = m_hub->resumeRuntime(item);
+            item.resumeTicks = m_hub->startIn(item, file.runtimeTicks);
             item.mediaSources = { file };
-            if (file.runtimeTicks > 0) {
-                if (!SourceRanking::sameRuntime(resumeRuntime, file.runtimeTicks))
-                    item.resumeTicks = 0;
+            if (file.runtimeTicks > 0)
                 item.runtimeTicks = file.runtimeTicks;
-            }
         }
         item.id = rawId(item.id);
         item.seriesId = rawId(item.seriesId);
@@ -1403,6 +1400,15 @@ qint64 SourceHub::resumeRuntime(const MovieItem& item) const
     const int picked = pickedVersion(item);
     const qint64 runtime = picked < 0 ? 0 : item.mediaSources.at(picked).runtimeTicks;
     return runtime > 0 ? runtime : item.runtimeTicks;
+}
+
+qint64 SourceHub::startIn(const MovieItem& item, qint64 runtime) const
+{
+    const qint64 timeline = resumeRuntime(item);
+    if (runtime <= 0)
+        runtime = timeline;
+    const bool holds = SourceRanking::sameRuntime(timeline, runtime) && (runtime <= 0 || item.resumeTicks < runtime);
+    return holds ? item.resumeTicks : 0;
 }
 
 bool SourceHub::hasVersionChoice(const MovieItem& item) const

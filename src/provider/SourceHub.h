@@ -161,6 +161,8 @@ public:
     void loadVersionChoices(const QString& saved);
     void chooseVersion(const MovieItem& item, int index, DatabaseManager *database);
     qint64 resumeRuntime(const MovieItem& item) const;
+    // Where the item starts in the file of this length that plays, once all its files are listed.
+    qint64 startIn(const MovieItem& item, qint64 runtime) const;
     bool hasVersionChoice(const MovieItem& item) const;
     bool needsVersionDetails(const MovieItem& item) const;
     int pickedVersion(const MovieItem& item) const;

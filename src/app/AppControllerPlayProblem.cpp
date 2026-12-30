@@ -415,9 +415,8 @@ bool AppController::callOffPlay()
 std::optional<PlayAttempt::Position> AppController::knownPosition(MovieItem item) const
 {
     m_ledger->overlay(item);
-    return isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks)
-        ? std::optional(PlayAttempt::Position { item.resumeTicks, item.runtimeTicks })
-        : std::nullopt;
+    const qint64 place = placeOf(item);
+    return place ? std::optional(PlayAttempt::Position { place, item.runtimeTicks }) : std::nullopt;
 }
 
 void AppController::noteAttemptItem(const MovieItem& item)

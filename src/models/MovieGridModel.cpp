@@ -345,7 +345,7 @@ bool MovieGridModel::removeUnresumable()
     bool removed = false;
     for (int row = rowCount() - 1; row >= 0; --row) {
         const MovieItem& movie = m_movies[static_cast<size_t>(row)];
-        if (isMeaningfulResumePosition(movie.resumeTicks, movie.runtimeTicks))
+        if (placeOf(movie))
             continue;
 
         beginRemoveRows({}, row, row);

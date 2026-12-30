@@ -136,7 +136,11 @@ private:
                        .toJson(QJsonDocument::Compact);
         } else if (what == "item") {
             const Item item = items.value(id);
-            QJsonObject row { { "id", id }, { "title", "Film " + id }, { "type", id == "song" ? "Audio" : "Movie" },
+            QJsonObject row { { "id", id }, { "title", "Film " + id },
+                { "type",
+                    id == "song" ? "Audio"
+
+                                 : "Movie" },
                 { "runtimeTicks", QString::number(runtime) }, { "played", item.played },
                 { "resumeTicks", QString::number(item.position) } };
             if (item.playedAtMs && item.dated)
@@ -1532,6 +1536,35 @@ void podcast()
         "and gets the place of a long podcast");
 }
 
+// The viewer watched the longer cut, whose end the server's length does not reach.
+void longerCut()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.away = true;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        const auto add = [&](const QString& id, const Server::Item& holds, qint64 known, bool checkpoint) {
+            server.items[id] = holds;
+            auto play = run.at(id, 75, now() - kMinuteMs);
+            play.runtimeTicks = 90 * kSecond;
+            if (known)
+                play.known.resumeTicks = known * kSecond;
+            run.outbox().add(play, 1, checkpoint);
+        };
+        add("further", { 80 * kSecond }, 0, false);
+        add("behind", { 70 * kSecond }, 70, false);
+        add("ahead", { 80 * kSecond }, 5, true);
+        require(run.waiting().size() == 3, "all three places reached disk");
+    }
+    server.away = false;
+    Run next(directory, server);
+    next.backUntil([&] { return next.waiting().isEmpty(); }, "the places settle");
+    require(server.writes == QStringList { "position:behind" } && server.items["behind"].position == 75 * kSecond,
+        "a place further into the longer cut stays, an earlier one moves on");
+}
+
 // Two episodes in one file, whose start only names the first.
 void doubleEpisode()
 {
@@ -2191,6 +2224,7 @@ void playOutboxHistory(QGuiApplication&)
     signedOut();
     bounds();
     podcast();
+    longerCut();
     doubleEpisode();
     accountLeaves();
     unknownAccount();
