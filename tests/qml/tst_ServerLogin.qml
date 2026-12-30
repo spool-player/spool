@@ -289,6 +289,7 @@ TestCase {
     }
 
     function test_addressFocusAfterConsentFailure() {
+        Theme.textEntryFollowsFocus = false
         const view = startProbe(["http://fixture.invalid"], ["network_error"])
         tryVerify(() => !!prompt.item)
         const go = findItem(prompt.item, item => item.text === "Go on without encryption" && item.clicked)
