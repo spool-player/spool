@@ -60,6 +60,8 @@ struct BrowseDescriptor {
     QString collectionType;
     QString seriesId;
     QString seasonId;
+    // The song this album was opened from.
+    QString openedFrom;
 
     static BrowseDescriptor library(QString libraryId, QString collectionType, QString name = {});
     static BrowseDescriptor folderChildren(QString folderId, QString name = {});

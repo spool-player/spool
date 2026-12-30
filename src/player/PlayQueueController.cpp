@@ -922,7 +922,8 @@ QVariantMap PlayQueueController::get(int index) const
 
 bool PlayQueueController::albumInOrder() const
 {
-    if (m_shuffled || m_entries.size() < 2 || m_entries.front().albumId.isEmpty())
+    // The loose songs of a folder share an ID, but no name.
+    if (m_shuffled || m_entries.size() < 2 || m_entries.front().albumId.isEmpty() || m_entries.front().album.isEmpty())
         return false;
     // A provider can supply disc/track numbers in the season/episode fields.
     // Otherwise its natural queue order is the only order we have.
@@ -1158,13 +1159,34 @@ void PlayQueueController::clear()
     emitQueueStateChanged(previousCurrent);
 }
 
-bool PlayQueueController::playNow(const std::vector<MovieItem>& items, int startIndex, bool userQueued)
+bool PlayQueueController::playNow(const std::vector<MovieItem>& items, int startIndex, bool userQueued, bool more)
 {
-    return replaceQueue(items, startIndex, userQueued, false);
+    return replaceQueue(items, startIndex, userQueued, false, more);
+}
+
+bool PlayQueueController::holdsList(const std::vector<MovieItem>& items, bool more) const
+{
+    std::vector<const MovieItem *> held;
+    for (size_t row = 0; row < m_entries.size(); ++row) {
+        if (!m_userQueued[row])
+            held.push_back(&m_entries[row]);
+    }
+    if (held.empty() || items.empty())
+        return false;
+    // A song can start before the rest of its album is here.
+    const auto ofAlbum = [&](const MovieItem& item) {
+        return item.itemType == u"Audio" && !item.albumId.isEmpty() && item.albumId == items.front().albumId;
+    };
+    if (std::ranges::all_of(items, ofAlbum)
+        && std::ranges::all_of(held, [&](const MovieItem *item) { return ofAlbum(*item); }))
+        return true;
+    return (more ? held.size() >= items.size() : held.size() == items.size())
+        && std::equal(items.begin(), items.end(), held.begin(),
+            [](const MovieItem& item, const MovieItem *other) { return item.id == other->id; });
 }
 
 bool PlayQueueController::replaceQueue(
-    const std::vector<MovieItem>& items, int startIndex, bool userQueued, bool keepWaiting)
+    const std::vector<MovieItem>& items, int startIndex, bool userQueued, bool keepWaiting, bool more)
 {
     if (startIndex < 0 || startIndex >= static_cast<int>(items.size())
         || !isQueueable(items[static_cast<size_t>(startIndex)])) {
@@ -1196,9 +1218,11 @@ bool PlayQueueController::replaceQueue(
     cancelEpisodeSuccessors();
     const int previousCurrent = currentIndex();
     if (!keepWaiting) {
-        ++m_listId;
+        const bool sameList = !userQueued && holdsList(nextEntries, more);
+        if (!sameList)
+            ++m_listId;
         replaceVisibleRows();
-        if (!userQueued)
+        if (!userQueued && !sameList)
             m_repeatMode = QStringLiteral("RepeatNone");
     }
     beginResetModel();

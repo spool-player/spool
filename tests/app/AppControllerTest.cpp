@@ -160,7 +160,7 @@ export function createSource(configuration, sourceHost) {
         describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, segments: true, groupPlayback: true, search: true}}; },
         groupJoin() { return {}; },
         groupSend(args) {
-            if (args.action === 'setQueue') queues.push(args.itemIds.length);
+            if (args.action === 'setQueue' || args.action === 'queue') queues.push(args.itemIds.length);
             return {};
         },
         clock() { return {received: Date.now(), sent: Date.now()}; },
@@ -3433,6 +3433,132 @@ void lateAlbumTrack()
         "a song beyond the first two pages has the right neighbours");
 }
 
+void songBeyondTheLimit()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 5300 } }));
+    f.set("m5200", { { "type", "Audio" }, { "albumId", "album" } });
+    MovieGridModel shelf(f.ledger);
+    shelf.setMovies(QCoro::waitFor(f.hub->fetchItemsByIds({ f.scoped("m5200") })));
+    f.app->playFromModel(&shelf, 0);
+    waitUntil([&] { return f.queue().size() > 1 && f.queue().last() == "m5299"; }, "a song far down finds its folder");
+    const auto rows = f.queue();
+    const int at = f.app->playQueue()->currentIndex();
+    require(f.current() == "m5200" && rows.size() <= 5000 && at >= 1000 && rows.at(at - 1) == "m5199"
+            && rows.at(at + 1) == "m5201",
+        "the songs around it join the queue");
+}
+
+void queueingSaysSo()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 205 } }));
+    QStringList said;
+    QObject observer;
+    QObject::connect(
+        f.app.get(), &AppController::toastMessage, &observer, [&](const QString& text, bool) { said.append(text); });
+    MovieItem list;
+    list.id = f.scoped("list");
+    list.title = "Long List";
+    list.itemType = "Playlist";
+    f.hold("page3");
+    f.app->addToQueueFromItem(list);
+    f.app->addToQueueFromItem(list);
+    waitUntil([&] { return f.heldCalls("page3") > 0; }, "a long list is on its way");
+    require(said == QStringList { AppController::tr("Adding %1…").arg("Long List") }, "the press is answered at once");
+    f.release("page3");
+    waitUntil([&] { return f.queue().size() >= 205; }, "the list is queued");
+    SpoolTests::waitForEvent([] { return false; }, 300);
+    require(f.queue().size() == 205, "a second press while it loads adds nothing");
+    require(said.size() == 2 && said.last() == AppController::tr("Added to the queue."), "its end is said");
+    f.app->addToQueueFromItem(list);
+    waitUntil([&] { return f.queue().size() == 410; }, "it can be added again afterwards");
+}
+
+void queueHasRoomFor(bool group)
+{
+    Fixture f;
+    const int limit = group ? 1000 : 5000;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", limit + 150 } }));
+    QStringList said;
+    QObject observer;
+    QObject::connect(
+        f.app.get(), &AppController::toastMessage, &observer, [&](const QString& text, bool) { said.append(text); });
+    if (group) {
+        f.app->group()->joinGroup(f.scoped("room"));
+        waitUntil([&] { return f.app->group()->enabled(); }, "the group joins");
+    }
+    MovieItem list;
+    list.id = f.scoped("list");
+    list.itemType = "Playlist";
+    f.app->addToQueueFromItem(list);
+    const auto cut = AppController::tr("The queue is full. Only the first %1 were added.").arg(limit);
+    waitUntil([&] { return said.contains(cut); }, "a list that is too long says so");
+    if (group) {
+        waitUntil([&] { return !f.stats().value("queues").toList().isEmpty(); }, "the group hears of it");
+        require(f.stats().value("queues").toList() == QVariantList { limit }, "a group gets no more than it can hold");
+        return;
+    }
+    require(f.queue().size() == limit && f.queue().last() == "m4999", "the queue ends at its limit");
+    f.app->addToQueueFromItem(list);
+    waitUntil([&] { return f.app->property("errorText").toString() == AppController::tr("The queue is full."); },
+        "a full queue takes no more");
+    require(f.queue().size() == limit, "and stays as it is");
+}
+
+void lostPageOfAList()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 305 } }));
+    f.hold("page3");
+    const auto before = f.browses();
+    MovieItem list;
+    list.id = f.scoped("list");
+    list.itemType = "Playlist";
+    f.app->addToQueueFromItem(list);
+    waitUntil([&] { return f.heldCalls("page3") == 1; }, "the third page is on its way");
+    f.position(0, true);
+    f.release("page3");
+    waitUntil([&] { return f.stats().value("browses").toList().mid(before).contains(300); }, "the fourth page fails");
+    f.position(0, false);
+    waitUntil([&] { return f.queue().size() == 305; }, "a lost page is asked for again");
+    QString error;
+    try {
+        QCoro::waitFor(f.hub->fetchPlayableList("deadbeef:list", "Playlist", "test"));
+    } catch (const std::exception& problem) {
+        error = QString::fromUtf8(problem.what());
+    }
+    require(error == "source_unavailable", "a list of an account that is gone is not an empty one");
+}
+
+void sameListAgain()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 105 } }));
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows("m5"); }, "the playlist opens");
+    auto *queue = f.app->playQueue();
+    f.app->playFromModel(f.app->browse()->items(), 5);
+    waitUntil([&] { return f.queue().size() == 105 && !f.busy(); }, "the playlist plays");
+    queue->setRepeatMode("RepeatAll");
+    f.app->playFromModel(f.app->browse()->items(), 7);
+    waitUntil([&] { return f.queue().size() == 105 && f.current() == "m7" && !f.busy(); }, "another row plays");
+    require(queue->repeatMode() == "RepeatAll" && !queue->shuffled(), "another row of the same list keeps repeat");
+    queue->setShuffled(true);
+    f.app->playFromModel(f.app->browse()->items(), 9);
+    waitUntil([&] { return f.queue().size() == 105 && f.current() == "m9" && !f.busy(); }, "a third row plays");
+    require(queue->repeatMode() == "RepeatAll" && queue->shuffled(), "and shuffle");
+    f.app->playModel(f.app->browse()->items(), false);
+    waitUntil([&] { return f.queue().size() == 105 && f.current() == "m0" && !f.busy(); }, "Play starts the list");
+    require(!queue->shuffled(), "the Play button plays in order");
+    queue->setShuffled(true);
+    MovieGridModel shelf(f.ledger);
+    shelf.setMovies(f.movies(1));
+    f.app->playFromModel(&shelf, 0);
+    waitUntil([&] { return f.queue().size() == 1 && !f.busy(); }, "a film alone plays");
+    require(queue->repeatMode() == "RepeatNone" && !queue->shuffled(), "another list ends both");
+}
+
 void seriesRewatch()
 {
     Fixture f;
@@ -3521,6 +3647,12 @@ void appBrowseAndQueue(QGuiApplication&)
     stopDuringShuffle();
     longGroupPlaylist();
     lateAlbumTrack();
+    songBeyondTheLimit();
+    queueingSaysSo();
+    queueHasRoomFor(false);
+    queueHasRoomFor(true);
+    lostPageOfAList();
+    sameListAgain();
     sleepTimerDeadlines();
     episodeDelays();
     minimizedQueueGap();

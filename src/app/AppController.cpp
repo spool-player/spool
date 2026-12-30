@@ -1312,12 +1312,15 @@ void AppController::playRow(MovieGridModel *model, int index)
     const bool collection = model == m_browse->items()
         ? m_browse->descriptor().kind == BrowseKind::Playlist || m_browse->descriptor().kind == BrowseKind::BoxSet
         : model == m_content->detailSeasons() && m_content->detailItem().itemType == QStringLiteral("BoxSet");
-    if (item.itemType == QStringLiteral("Audio") && !item.albumId.isEmpty() && !ordered)
-        playList({ item }, 0, false, { BrowseDescriptor::folderChildren(item.albumId), {}, 0, item.id });
-    else if (ordered && (!episode || collection) && !isBrowseContainer(item))
-        playList(model->movies(), index, false, listPages(model));
-    else
+    if (item.itemType == QStringLiteral("Audio") && !item.albumId.isEmpty() && !ordered) {
+        auto album = BrowseDescriptor::folderChildren(item.albumId);
+        album.openedFrom = item.id;
+        playList({ item }, 0, {}, { std::move(album), {}, 0, item.id });
+    } else if (ordered && (!episode || collection) && !isBrowseContainer(item)) {
+        playList(model->movies(), index, {}, listPages(model));
+    } else {
         playQueuedItem(item);
+    }
 }
 
 // Whether the list a track was picked out of is one the user assembled or
@@ -1387,7 +1390,8 @@ void AppController::takeListStep()
         playQueueStep(false, true, step.afterEnd, step.asker);
 }
 
-void AppController::playList(const std::vector<MovieItem>& items, int start, bool shuffled, ListPages pages)
+void AppController::playList(
+    const std::vector<MovieItem>& items, int start, std::optional<bool> shuffled, ListPages pages)
 {
     const bool group = inGroup();
     const int limit = group ? kGroupRows : kQueueRows;
@@ -1407,8 +1411,10 @@ void AppController::playList(const std::vector<MovieItem>& items, int start, boo
     if (group || (m_attempt->destination && !m_attempt->destination->targetId.isEmpty())) {
         batch = items;
         lookUp(group ? tr("Updating the group’s queue…") : tr("Loading item for playback…"));
-    } else if (!playQueuedItems(items, start, shuffled)) {
+    } else if (!playQueuedItems(items, start, shuffled, true)) {
         return;
+    } else {
+        shuffled = m_playQueue->shuffled();
     }
     m_listInGroup = group;
     const auto generation = m_listGeneration.next();
@@ -1433,17 +1439,19 @@ void AppController::playList(const std::vector<MovieItem>& items, int start, boo
         [this](const std::exception_ptr&) { cancelListPages(); }, "queue pages");
 }
 
-QCoro::Task<void> AppController::loadListPages(
-    ListPages pages, RequestGeneration::Token generation, std::vector<MovieItem> batch, int start, bool shuffled)
+QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneration::Token generation,
+    std::vector<MovieItem> batch, int start, std::optional<bool> shuffled)
 {
     const bool publish = !batch.empty();
     const int limit = inGroup() ? kGroupRows : kQueueRows;
     const QPointer<AppController> guard(this);
     QSet<QString> seen;
     std::vector<MovieItem> earlier;
+    // A song can stand further down than the queue is long. Then only the last rows before it stay.
+    int dropped = 0;
     int emptyPages = 0;
     bool failed = false;
-    while (pages.offset < limit) {
+    while (!pages.track.isEmpty() || pages.offset - dropped < limit) {
         if (pages.cursor) {
             if (pages.cursor->isEmpty() || seen.contains(*pages.cursor))
                 break;
@@ -1458,7 +1466,9 @@ QCoro::Task<void> AppController::loadListPages(
             }
             try {
                 page = co_await m_catalog->fetchBrowsePage(pages.descriptor, pages.offset,
-                    std::min(kLibraryPageSize, limit - pages.offset), {}, pages.cursor, QueueScope);
+                    pages.track.isEmpty() ? std::min(kLibraryPageSize, limit - pages.offset + dropped)
+                                          : kLibraryPageSize,
+                    {}, pages.cursor, QueueScope);
                 failed = false;
                 break;
             } catch (const std::exception&) {
@@ -1480,7 +1490,13 @@ QCoro::Task<void> AppController::loadListPages(
             const auto track = std::find_if(page.items.begin(), page.items.end(),
                 [&pages](const MovieItem& item) { return item.id == pages.track; });
             earlier.insert(earlier.end(), page.items.begin(), track);
-            if (track != page.items.end()) {
+            const bool found = track != page.items.end();
+            if (int(earlier.size()) >= limit || (found && dropped > 0)) {
+                const int over = std::max(0, int(earlier.size()) - limit / 2);
+                earlier.erase(earlier.begin(), earlier.begin() + over);
+                dropped += over;
+            }
+            if (found) {
                 if (publish) {
                     start = int(earlier.size());
                     batch.insert(batch.begin(), earlier.begin(), earlier.end());
@@ -1489,12 +1505,14 @@ QCoro::Task<void> AppController::loadListPages(
                 }
                 pages.track.clear();
                 page.items.erase(page.items.begin(), track + 1);
+                if (const int over = pages.offset - dropped - limit; over > 0)
+                    page.items.resize(page.items.size() - size_t(std::min<int>(over, page.items.size())));
             }
         }
         if (pages.track.isEmpty()) {
             if (!guard || !m_listGeneration.isCurrent(generation))
                 co_return;
-            if (publish || shuffled) {
+            if (publish || shuffled.value_or(false)) {
                 auto& pending = publish ? batch : m_shuffledPages;
                 pending.insert(pending.end(), page.items.begin(), page.items.end());
             } else {
@@ -1513,7 +1531,7 @@ QCoro::Task<void> AppController::loadListPages(
         showToast(tr("Could not load the rest of the queue."), true);
     if (!guard || !m_listGeneration.isCurrent(generation))
         co_return;
-    if (!publish && shuffled) {
+    if (!publish && shuffled.value_or(false)) {
         appendShuffledPages();
         if (guard && m_listGeneration.isCurrent(generation))
             takeListStep();
@@ -2157,10 +2175,11 @@ void AppController::loadBrowseIndex()
         });
 }
 
-bool AppController::playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool shuffled)
+bool AppController::playQueuedItems(
+    const std::vector<MovieItem>& items, int startIndex, std::optional<bool> shuffled, bool more)
 {
     if (dispatchRemotePlay(m_attempt->destination, items, startIndex, m_attempt->fromStart,
-            shuffled ? QStringLiteral("shuffle") : QStringLiteral("now"), m_attempt->startTicks))
+            shuffled.value_or(false) ? QStringLiteral("shuffle") : QStringLiteral("now"), m_attempt->startTicks))
         return false;
     if (m_attempt->fromHistory() && inGroup()) {
         endAttempt();
@@ -2169,7 +2188,8 @@ bool AppController::playQueuedItems(const std::vector<MovieItem>& items, int sta
     }
     // playNow records who owns the new queue, even when it replaces loose files.
     m_playQueue->setPersistenceEnabled(!inGroup());
-    if (!m_playQueue->playNow(items, startIndex)) {
+    const auto list = m_playQueue->listId();
+    if (!m_playQueue->playNow(items, startIndex, false, more)) {
         endAttempt();
         showErrorToast(tr("Spool couldn’t add this to the queue. Refresh the list and try again."));
         return false;
@@ -2177,7 +2197,7 @@ bool AppController::playQueuedItems(const std::vector<MovieItem>& items, int sta
     // Shuffled once this list is the queue, so a play that goes no further
     // leaves the old queue's order alone, and before playback starts, so the
     // session and a group's queue are shuffled from the first request.
-    m_playQueue->setShuffled(shuffled);
+    m_playQueue->setShuffled(shuffled.value_or(m_playQueue->shuffled() && m_playQueue->listId() == list));
     startQueuedPlayback();
     return true;
 }

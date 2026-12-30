@@ -2123,6 +2123,7 @@ QCoro::Task<PagedMovieItems> SourceHub::fetchBrowsePage(BrowseDescriptor descrip
     descriptor.id = rawId(descriptor.id);
     descriptor.seriesId = rawId(descriptor.seriesId);
     descriptor.seasonId = rawId(descriptor.seasonId);
+    descriptor.openedFrom = rawId(descriptor.openedFrom);
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
     PagedMovieItems page = co_await provider->catalog()->fetchBrowsePage(

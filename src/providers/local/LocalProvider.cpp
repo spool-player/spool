@@ -1186,7 +1186,8 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(BrowseDescriptor des
         const auto selected = wholeLibrary
                 || (descriptor.kind == BrowseKind::FolderChildren && descriptor.id == QLatin1String(kLibraryId))
             ? browseRecords(queryOptions)
-            : children(descriptor.id, descriptor.kind == BrowseKind::SeasonEpisodes && descriptor.seasonId.isEmpty());
+            : children(descriptor.id, descriptor.kind == BrowseKind::SeasonEpisodes && descriptor.seasonId.isEmpty(),
+                  descriptor.openedFrom);
         page.totalRecordCount = static_cast<int>(selected.size());
         const int endIndex = startIndex + std::min(limit, std::max(0, page.totalRecordCount - startIndex));
         for (int index = startIndex; index < endIndex; ++index)
@@ -1209,15 +1210,25 @@ QCoro::Task<MovieItem> LocalProvider::fetchItemDetails(QString itemId, QString)
     throw std::runtime_error("No such file in the library.");
 }
 
-std::vector<const LocalProvider::Record *> LocalProvider::children(const QString& id, bool allEpisodes) const
+std::vector<const LocalProvider::Record *> LocalProvider::children(
+    const QString& id, bool allEpisodes, const QString& openedFrom) const
 {
     std::vector<const Record *> rows;
     if (id.isEmpty())
         return rows;
     if (!m_roots.isEmpty() && !allEpisodes) {
-        for (const auto& entry : m_records)
-            if (entry.item.albumId == id)
-                rows.push_back(&entry);
+        // One song can be here in two formats.
+        QHash<QString, const Record *> chosen;
+        const auto size = [](const Record *entry) { return entry->item.mediaSources.front().size; };
+        for (const auto& entry : m_records) {
+            if (entry.item.albumId != id)
+                continue;
+            rows.push_back(&entry);
+            auto& best = chosen[entry.item.title];
+            if (!best || entry.item.id == openedFrom || (best->item.id != openedFrom && size(&entry) > size(best)))
+                best = &entry;
+        }
+        std::erase_if(rows, [&](const Record *entry) { return chosen.value(entry->item.title) != entry; });
         std::stable_sort(rows.begin(), rows.end(),
             [](const Record *a, const Record *b) { return trackNameLess(a->item.title, b->item.title); });
         return rows;

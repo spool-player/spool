@@ -500,15 +500,17 @@ private:
         QString track;
     };
     ListPages listPages(MovieGridModel *model) const;
-    void playList(const std::vector<MovieItem>& items, int start, bool shuffled, ListPages pages);
-    QCoro::Task<void> loadListPages(
-        ListPages pages, RequestGeneration::Token generation, std::vector<MovieItem> batch, int start, bool shuffled);
+    // Without `shuffled` the list that plays stays as it is, and another starts in order.
+    void playList(const std::vector<MovieItem>& items, int start, std::optional<bool> shuffled, ListPages pages);
+    QCoro::Task<void> loadListPages(ListPages pages, RequestGeneration::Token generation, std::vector<MovieItem> batch,
+        int start, std::optional<bool> shuffled);
     void cancelListPages();
     void takeListStep();
     void appendShuffledPages();
     void playEpisodeWithContext(const MovieItem& episode, int direction);
     void playQueuedItem(const MovieItem& item);
-    bool playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool shuffled = false);
+    bool playQueuedItems(
+        const std::vector<MovieItem>& items, int startIndex, std::optional<bool> shuffled = false, bool more = false);
     void startQueuedPlayback();
     void playQueueCurrent();
     // The queue's current item, resuming where it was asked to.
