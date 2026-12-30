@@ -78,6 +78,17 @@ SPOOL_TEST_MAIN("provider-ui-context")
     waitFor([&] { return granted.has_value(); });
     require(!*granted, "a manifest cannot override refusal");
 
+    engine.globalObject().setProperty("privateLogin", engine.newQObject(privateLogin));
+    engine.evaluate(QStringLiteral(R"JS(
+        var refusal = "";
+        privateLogin.allowOrigin("http://public.test").catch(reason => refusal = reason);
+    )JS"));
+    waitFor([&] { return !registry.networkConsent().isEmpty(); });
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), false);
+    waitFor([&] { return !engine.globalObject().property("refusal").toString().isEmpty(); });
+    require(engine.globalObject().property("refusal").toString() == "origin_denied",
+        "declining one server address denies that origin without cancelling login");
+
     QTcpServer loginServer;
     require(loginServer.listen(QHostAddress::LocalHost), "login origin listener opens");
     int originHits = 0;
@@ -126,7 +137,6 @@ SPOOL_TEST_MAIN("provider-ui-context")
             forwardedPayloads.append(value);
         });
     });
-    engine.globalObject().setProperty("privateLogin", engine.newQObject(privateLogin));
     engine.evaluate(QStringLiteral(R"JS(
         var privateLoginDone = false, publicLoginResult = '';
         privateLogin.request('setupPrivate', {account: 'ui-linked', group: 'other-server', label: 'Private'})

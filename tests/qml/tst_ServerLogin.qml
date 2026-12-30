@@ -113,7 +113,7 @@ TestCase {
                 provider.consent = null
             }
             onDismissed: {
-                provider.consent.reject("cancelled")
+                provider.consent.reject("origin_denied")
                 provider.consent = null
             }
         }
@@ -334,6 +334,7 @@ TestCase {
         if (data.fallback) {
             prompt.item.activate()
             tryCompare(view, "busy", false)
+            compare(view.error, "")
             compare(view.step, "server")
             compare(provider.probes.length, 1)
             return

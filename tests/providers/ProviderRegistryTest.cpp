@@ -1039,6 +1039,11 @@ void savedAccountDetailFollowsDescribe()
                 QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), QUrl("http://127.0.0.1:9")));
                 QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), QUrl("https://extra.test")));
             }
+            if (key == "lengthy") {
+                for (const auto *url :
+                    { "https://wrong.test", "http://127.0.0.1:9", "https://remote.test", "https://relay.test" })
+                    QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), QUrl(url)));
+            }
             complete(login, key, detail, configuration);
             waitUntil(
                 [&] { return !added.isEmpty() && registry.sourceRunning(added); }, "the signed-in account starts");
@@ -1050,7 +1055,23 @@ void savedAccountDetailFollowsDescribe()
                 { QStringLiteral("describeDetail"), email } });
         require(detailOf(registry, alex) == QStringLiteral("alex@example.com · 2 add-ons (2 skipped)"),
             "a sign-in keeps the line its own result gave, whatever its account describes");
-        lengthy = signIn(QStringLiteral("lengthy"), longLine, { { QStringLiteral("token"), QStringLiteral("l") } });
+        const auto connections = [](QStringList addresses) {
+            QVariantList result;
+            for (const auto& uri : addresses)
+                result.append(QVariantMap { { "uri", uri } });
+            return result;
+        };
+        lengthy = signIn(QStringLiteral("lengthy"), longLine,
+            { { "token", "l" }, { "server", "https://remote.test" },
+                { "connections",
+                    connections({ "http://127.0.0.1:9", "https://remote.test:443", "https://relay.test",
+                        "https://unapproved.test" }) } });
+        require(registry.accountOriginAllowed(lengthy, QUrl("http://127.0.0.1:9"))
+                && registry.accountOriginAllowed(lengthy, QUrl("https://remote.test"))
+                && registry.accountOriginAllowed(lengthy, QUrl("https://relay.test"))
+                && !registry.accountOriginAllowed(lengthy, QUrl("https://unapproved.test"))
+                && !registry.accountOriginAllowed(lengthy, QUrl("https://wrong.test")),
+            "a server keeps its approved home, remote and relay addresses only");
         wrapped = signIn(QStringLiteral("wrapped"), multiLine, { { QStringLiteral("token"), QStringLiteral("w") } });
         require(detailOf(registry, lengthy) == QString(256, QLatin1Char('x')), "a sign-in's line is bounded");
         require(detailOf(registry, wrapped) == oneLine,
@@ -1075,6 +1096,16 @@ void savedAccountDetailFollowsDescribe()
                 && !registry.accountOriginAllowed(alex, QUrl("https://wrong.test"))
                 && !registry.accountOriginAllowed(alex, QUrl("http://127.0.0.1:9")),
             "a reconnect discards the previous address and unsuccessful attempts");
+        auto *changed = qobject_cast<ProviderUiContext *>(registry.beginSetup("fixture.test", lengthy, "reconnect"));
+        QCoro::waitFor(registry.allowSetupOrigin(changed->sourceId(), replacement));
+        complete(changed, "lengthy", longLine,
+            { { "token", "renewed" }, { "server", replacement.toString() },
+                { "connections", connections({ replacement.toString(), "https://relay.test" }) } });
+        waitUntil([&] { return registry.accountOriginAllowed(lengthy, replacement); }, "the changed server starts");
+        require(registry.accountOriginAllowed(lengthy, QUrl("https://relay.test"))
+                && !registry.accountOriginAllowed(lengthy, QUrl("https://remote.test"))
+                && !registry.accountOriginAllowed(lengthy, QUrl("http://127.0.0.1:9")),
+            "reconnecting drops stale alternatives and keeps the chosen server's remaining relay");
         require(detailOf(registry, alex) == QStringLiteral("Reconnected line"),
             "a reconnect keeps the line its own result gave, whatever its account describes");
     }

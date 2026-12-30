@@ -405,6 +405,25 @@ namespace {
         return origin;
     }
 
+    // A server can have several routes (home, remote, relay). Configuration
+    // identifies which grants belong together, never grants access by itself.
+    QList<QUrl> serverOrigins(const QVariantMap& configuration)
+    {
+        QList<QUrl> result;
+        const auto add = [&](const QVariant& address) {
+            const auto origin = checkedOrigin(QUrl(address.toString(), QUrl::StrictMode));
+            if (!origin.isEmpty() && !result.contains(origin))
+                result.append(origin);
+        };
+        add(configuration.value(QStringLiteral("server")));
+        if (result.isEmpty())
+            return result;
+        const auto connections = configuration.value(QStringLiteral("connections")).toList();
+        for (const auto& connection : connections)
+            add(connection.toMap().value(QStringLiteral("uri")));
+        return result;
+    }
+
     QUrl grantOrigin(const QUrl& url)
     {
         const auto origin = checkedOrigin(url);
@@ -3459,7 +3478,7 @@ QCoro::Task<void> ProviderRegistry::allowSetupOrigin(QString draftId, QUrl url)
             throw std::runtime_error("source_changed");
         if (place != HomeNetwork::Place::Home
             && !co_await requestNetworkConsent(draftId, {}, QStringLiteral("signIn"), origin))
-            throw std::runtime_error("cancelled");
+            throw std::runtime_error("origin_denied");
         if (!current())
             throw std::runtime_error("source_changed");
     }
@@ -3741,19 +3760,19 @@ QString ProviderRegistry::admit(const Running& draft, const QVariantMap& result,
     candidate.origins = draft.origins;
     for (const QString& origin : m_modules[moduleId].manifest.origins)
         candidate.origins.removeAll(QUrl(origin));
-    // Only the selected server survives probing. A configuration cannot grant
-    // an address the draft was never allowed to reach.
-    const auto selected
-        = checkedOrigin(QUrl(candidate.configuration.value(QStringLiteral("server")).toString(), QUrl::StrictMode));
-    if (!selected.isEmpty() && candidate.origins.contains(selected)) {
-        candidate.origins = { selected };
+    auto selected = serverOrigins(candidate.configuration);
+    if (!selected.isEmpty() && candidate.origins.contains(selected.first())) {
+        selected.removeIf([&](const QUrl& origin) { return !candidate.origins.contains(origin); });
         if (context.value(QStringLiteral("purpose")).toString() == QStringLiteral("reconnect")) {
-            const QUrl previous(context.value(QStringLiteral("serverOrigin")).toString());
+            auto previous = serverOrigins(existing->configuration);
+            if (previous.isEmpty())
+                previous.append(context.value(QStringLiteral("serverOrigin")).toUrl());
             for (const auto& origin : existing->origins) {
-                if (origin != previous && origin != selected)
-                    candidate.origins.append(origin);
+                if (!previous.contains(origin) && !selected.contains(origin))
+                    selected.append(origin);
             }
         }
+        candidate.origins = std::move(selected);
     }
     const QString id = candidate.id;
     if (removingAccount(id))

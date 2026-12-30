@@ -42,7 +42,9 @@ FocusScope {
     }
 
     function approveServer(candidate) {
-        return provider.allowOrigin(candidate)
+        return provider.allowOrigin(candidate).catch(reason => {
+            throw reason === "origin_denied" ? "cancelled" : reason
+        })
     }
     property var server: ({})
     property var servers: []
