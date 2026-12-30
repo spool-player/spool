@@ -26,6 +26,9 @@ TestCase {
     AccountsFixture {
         id: accounts
     }
+    TestScreenshot {
+        id: screenshot
+    }
     property var registry
 
     QtObject {
@@ -1328,6 +1331,134 @@ TestCase {
         shell.showToastAction("Subtitle appearance reset", "Undo", function () {})
         verify(waitForPolish(shell.Window.window))
         return shell.playbackTarget.overlay
+    }
+
+    function test_watchedOnAnotherDevice_data() {
+        return [
+                    {
+                        tag: "tv",
+                        size: [1920, 1080]
+                    },
+                    {
+                        tag: "phone",
+                        size: [412, 915]
+                    },
+                    {
+                        tag: "desktop",
+                        size: [1280, 720]
+                    }
+                ]
+    }
+
+    // Play waits for the viewer to say where the film goes on.
+    function test_watchedOnAnotherDevice(data) {
+        const tv = data.tag === "tv"
+        const coarse = Metrics.coarsePointer
+        Spool.Platform.isTV = tv
+        Spool.Platform.touchscreen = data.tag === "phone"
+        Spool.Platform.hasDesktopPointer = data.tag === "desktop"
+        Metrics.keyboardFocusActive = tv
+        host.anchors.fill = undefined
+        host.width = data.size[0]
+        host.height = data.size[1]
+        host.scale = Math.min(1, testCase.width / host.width, testCase.height / host.height)
+        host.transformOrigin = Item.TopLeft
+        try {
+            const shell = openHome()
+            Player.mediaKind = "video"
+            Player.sessionActive = Player.visible = Player.fileLoaded = Player.paused = true
+            tryVerify(() => shell.playbackTarget?.overlay && shell.playbackTarget.activeFocus)
+            const loader = findChild(shell, "placeQuestion")
+            const ask = question => {
+                Player.placeAnswer = ""
+                Player.placeQuestion = question
+                tryVerify(() => loader.item && shell.activeTarget === loader.item)
+                tryVerify(() => loader.item.buttons.length === 2 && (!tv || loader.item.buttons[0].activeFocus))
+                verify(waitForPolish(shell.Window.window))
+                compare(loader.item.Accessible.name, loader.item.title)
+            }
+            const labels = () => loader.item.buttons.map(button => button.text)
+            // The first moment ignores a press meant for the player.
+            const press = index => {
+                tryVerify(() => {
+                    if (!loader.item)
+                        return true
+                    if (tv)
+                        keyClick(Qt.Key_Return)
+                    else if (data.tag === "phone")
+                        touchTap(loader.item.buttons[index])
+                    else
+                        mouseClick(loader.item.buttons[index])
+                    return !loader.item
+                })
+                tryVerify(() => shell.playbackTarget.activeFocus, 5000, "the player has the keyboard again")
+            }
+
+            const elsewhere = {
+                seconds: 2700,
+                hereSeconds: 720,
+                finished: false
+            }
+            ask(elsewhere)
+            compare(loader.item.title, "Watched on another device")
+            compare(labels(), ["Continue at 45:00", "Stay at 12:00"])
+            screenshot.save(testCase, host, data.tag)
+            press(0)
+            compare(Player.placeAnswer, "there")
+
+            ask(elsewhere)
+            if (tv) {
+                keyClick(Qt.Key_Down)
+                verify(loader.item.buttons[1].activeFocus)
+            }
+            press(1)
+            compare(Player.placeAnswer, "here")
+
+            ask(elsewhere)
+            keyClick(Qt.Key_Back)
+            tryVerify(() => !loader.item)
+            compare(Player.placeAnswer, "later")
+            verify(Player.visible && Player.paused, "Back leaves the film paused")
+
+            ask({
+                    seconds: 0,
+                    hereSeconds: 3720,
+                    finished: true
+                })
+            compare(loader.item.title, "Finished on another device")
+            compare(labels(), ["Stay at 1:02:00", "Close"])
+            screenshot.save(testCase, host, data.tag + "-finished")
+            press(0)
+            compare(Player.placeAnswer, "here")
+            ask({
+                    seconds: 0,
+                    hereSeconds: 3720,
+                    finished: true
+                })
+            if (tv)
+                keyClick(Qt.Key_Down)
+            tryVerify(() => {
+                if (!Player.visible)
+                    return true
+                tv ? keyClick(Qt.Key_Return) : data.tag === "phone" ? touchTap(loader.item.buttons[1]) : mouseClick(
+                                                                          loader.item.buttons[1])
+                return !Player.visible
+            }, 5000, "Close leaves the player")
+        } finally {
+            Player.placeQuestion = ({})
+            host.active = false
+            host.scale = 1
+            host.anchors.fill = testCase
+            Metrics.coarsePointer = coarse
+            Spool.Platform.isTV = true
+            Spool.Platform.touchscreen = Spool.Platform.hasDesktopPointer = false
+        }
+    }
+
+    function touchTap(item) {
+        const touch = touchEvent(item)
+        touch.press(1, item).commit()
+        touch.release(1, item).commit()
     }
 
     function test_dropOverPlayingVideoKeepsKeyboardFocus() {
