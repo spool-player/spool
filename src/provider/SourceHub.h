@@ -170,6 +170,8 @@ public:
     bool hasVersionChoice(const MovieItem& item) const;
     bool needsVersionDetails(const MovieItem& item) const;
     int pickedVersion(const MovieItem& item) const;
+    bool accountReachable(const QString& accountId) const;
+    // A built-in source with no saved account: the downloads on this device.
     bool onDevice(const QString& accountId) const;
     // `audio` is the track remembered for the series.
     QList<int> versions(const MovieItem& item, bool automatic = false,
@@ -444,8 +446,6 @@ private:
     QString speedDescription(const Entry& entry) const;
     void syncBrowse();
     void rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates);
-    bool accountReachable(const QString& accountId) const;
-    // A built-in source with no saved account: the downloads on this device.
     // originOf, or the built-in source's own name.
     QVariantMap sourceOrigin(const QString& scopedId) const;
     QStringList choiceIds(const QString& scopedId) const;

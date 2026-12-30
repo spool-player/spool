@@ -2666,6 +2666,11 @@ export function createSource(config, sourceHost) {
             "server output is stored exactly, not a playlist or client encode");
         require(downloads.offlineItemId(completedId).startsWith(hub.scoped("spool-downloads", "")),
             "offline id crosses the existing scoped provider seam");
+        require(downloads.playbackCopy(movie).isEmpty(), "a conversion stays on disk at home");
+        downloads.setMetered(true);
+        require(downloads.playbackCopy(movie) == downloads.offlineItemId(completedId),
+            "mobile data prefers the conversion");
+        downloads.setMetered(false);
         require(downloads.lastTransferProgressMs() < 0, "a completed transfer releases sleep");
         const QString cancelItem = hub.scoped(account, "cancel");
         downloads.start(cancelItem, hub.downloadOptions(cancelItem).front().toMap());
@@ -3090,6 +3095,7 @@ export function createSource(config, sourceHost) {
             "completed download persists across restart without the account");
         waitUntil([&] { return !restarted.offlineItemId(completedId).isEmpty(); }, "restore the finished film's mount");
         const QString offline = restarted.offlineItemId(completedId);
+        require(restarted.playbackCopy(movie) == offline, "a conversion plays while its source is away");
         {
             LocalProvider local(
                 "spool-downloads", {}, nullptr, restarted.libraryFiles(), root.filePath("offline-state"));

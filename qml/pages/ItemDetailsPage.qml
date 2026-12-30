@@ -1363,7 +1363,7 @@ FocusScope {
         if (hasProgress)
             App.playItemIdFrom(other, Number(item.resumeTicks), Number(item.runtimeTicks))
         else
-            App.playItemId(other, false)
+            App.playItemId(other, false, true)
     }
 
     function closeSourcePicker() {
@@ -1387,7 +1387,7 @@ FocusScope {
         if (!sourceFromStart && hasProgress && itemId !== String(item.movieId || ""))
             App.playItemIdFrom(itemId, Number(item.resumeTicks), Number(item.runtimeTicks))
         else
-            playItem(itemId, sourceFromStart)
+            playItem(itemId, sourceFromStart, true)
     }
 
     function closeSeasonPicker() {
@@ -1607,9 +1607,10 @@ FocusScope {
         playItem(itemId, fromStart)
     }
 
-    function playItem(itemId, fromStart) {
+    function playItem(itemId, fromStart, explicitSource) {
         const own = itemId === RoutePolicy.itemIdFor(routeItem)
-        ItemActivation.playItem(App, itemId, own ? actionEntryId : "", itemModel, selectedIndex, fromStart)
+        ItemActivation.playItem(App, itemId, own ? actionEntryId : "", itemModel, selectedIndex, fromStart,
+                                explicitSource)
     }
 
     function playDetailContext(shuffled) {
@@ -2528,6 +2529,17 @@ FocusScope {
                                 onActivated: root.runIssueAction(root.lookupAccountIssue, false)
                             }
                         }
+                    }
+
+                    Text {
+                        objectName: "detailPlaysFromDevice"
+                        Layout.fillWidth: true
+                        visible: root.showPrimaryAction && DownloadStatus.phase(root.downloadJob) === "done" && App.playsFromDevice(String(
+                                                                                                                                        root.item.movieId))
+                        text: qsTr("Plays from this device")
+                        color: Theme.textSecondary
+                        font.pixelSize: Metrics.scaled(18)
+                        wrapMode: Text.Wrap
                     }
 
                     Flow {

@@ -157,12 +157,12 @@ function playKind(item) {
 // The list may have changed since the item was shown, so its row is found
 // again by ID; an item that has left the list is fetched and played alone.
 // `entryId` tells one copy in a playlist from another.
-function playItem(app, itemId, entryId, model, index, fromStart) {
+function playItem(app, itemId, entryId, model, index, fromStart, explicitSource) {
     const row = RoutePolicy.modelIndexForItemId(model, itemId, index, entryId)
     if (row >= 0)
-        app.playFromModel(model, row, fromStart === true)
+        app.playFromModel(model, row, fromStart === true, explicitSource === true)
     else
-        app.playItemId(itemId, fromStart === true)
+        app.playItemId(itemId, fromStart === true, explicitSource === true)
 }
 
 function play(item, entryId, app, model, index, fromStart) {

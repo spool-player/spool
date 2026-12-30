@@ -223,6 +223,7 @@ export function createSource(config) {
             return Promise.all(args.ids.map(id => ask(host, 'item', {id}))).then(items => ({items, exhausted: true}));
         },
         details(args, host) { return ask(host, 'item', {id: args.itemId}).then(item => ({item})); },
+        resolve(args, host) { return ask(host, 'resolve', {id: args.itemId}); },
         report(args, host) {
             return ask(host, args.event, {id: args.itemId, ticks: args.positionTicks, at: args.deviceAt}).then(() => ({}));
         },
@@ -472,6 +473,33 @@ void downloadedState()
     run.outbox().remove(origin);
     QCoro::waitFor(run.hub->fetchItemDetails(origin));
     require(!local().played && local().resumeTicks == 20 * kSecond, "the source takes over after delivery");
+    PlayAttempt attempt;
+    require(attempt.allowsDownload(false) && !attempt.allowsDownload(true), "watch together keeps its source");
+    attempt.destination = RemoteTargetsController::Selection { "elsewhere", "source", 1 };
+    require(!attempt.allowsDownload(false), "another device uses its own source");
+    attempt.destination.reset();
+    attempt.explicitSource = true;
+    require(!attempt.allowsDownload(false), "a source picked on the page wins");
+    attempt = { .asker = PlayAttempt::Asker::Queue };
+    require(attempt.allowsDownload(false), "the next episode chooses again");
+    attempt.asker = PlayAttempt::Asker::Device;
+    require(!attempt.allowsDownload(false), "a remote command plays what it named");
+    run.hub->loadVersionChoices(
+        QJsonDocument(QJsonObject { { run.account, QJsonObject { { origin, "other" } } } }).toJson());
+    require(!run.app->playsFromDevice(origin), "an explicit version wins");
+    run.hub->loadVersionChoices({});
+    require(run.app->playsFromDevice(origin), "an original plays locally at home");
+    run.app->playItemId(origin);
+    waitUntil([&] { return run.player->playbackItemId() == film; }, "Play uses the original download");
+    run.player->stop();
+    require(!run.app->playsFromDevice(run.id("another")), "the next title needs its own copy");
+    int resolves = 0;
+    server.onRequest = [&](const QString& what) { resolves += what == "resolve:m1"; };
+    require(QFile::remove(directory.filePath("film0.wav")), "the downloaded file disappears");
+    run.app->playItemId(origin);
+    waitUntil([&] { return resolves > 0; }, "an unreadable download falls through to its source");
+    require(resolves == 1, "the source is tried once");
+    server.onRequest = {};
 }
 
 // What the server holds is worth one request as a download opens, not more: it

@@ -6,6 +6,7 @@ import "../../qml/primitives" as Primitives
 import "../../qml/primitives/ItemTypes.js" as ItemTypes
 import "../../qml/shell/RoutePolicy.js" as RoutePolicy
 import "../../qml/theme" as ThemeModule
+import "ScreenshotUtils.js" as Screenshots
 import "SurfaceTestUtils.js" as Utils
 
 TestCase {
@@ -78,6 +79,9 @@ TestCase {
         }
         function playFromModel(model, index, fromStart) {
             testCase.plays.push(["playFromModel", index, Boolean(fromStart)])
+        }
+        function playsFromDevice(itemId) {
+            return itemId === "01234567:detail-film"
         }
         function playItemId(itemId, fromStart) {
             testCase.plays.push(["playItemId", itemId, Boolean(fromStart)])
@@ -1370,131 +1374,165 @@ TestCase {
         verify(!page.overflowOpen)
     }
 
-    function test_downloadButtonStates_data() {
-        return [
-                    {
-                        tag: "queued",
-                        icon: "downloading",
-                        name: "Waiting to download"
-                    },
-                    {
-                        tag: "no connection",
-                        state: "queued",
-                        waiting: "network",
-                        icon: "downloading",
-                        name: "Waiting for a connection"
-                    },
-                    {
-                        tag: "mobile data",
-                        state: "queued",
-                        waiting: "wifi",
-                        icon: "downloading",
-                        name: "Waiting for Wi-Fi without a data limit"
-                    },
-                    {
-                        tag: "preparing",
-                        icon: "downloading",
-                        name: "Preparing download"
-                    },
-                    {
-                        tag: "downloading",
-                        icon: "downloading",
-                        name: "Downloading, 42%"
-                    },
-                    {
-                        tag: "paused",
-                        icon: "pause_circle",
-                        name: "Download paused"
-                    },
-                    {
-                        tag: "failed",
-                        icon: "error",
-                        name: "Download failed",
-                        color: ThemeModule.Theme.errorText
-                    },
-                    {
-                        tag: "complete",
-                        icon: "download_done",
-                        name: "Downloaded",
-                        color: ThemeModule.Theme.accent
-                    }
-                ]
+    function test_playsFromDevice_data() {
+        return Screenshots.sizes.filter(size => size.name !== "fold").map(size => ({
+            tag: size.name,
+            size: size
+        }))
     }
-    function test_downloadButtonStates(data) {
+
+        function test_playsFromDevice(data) {
+        const size = data.size
+        const baseline = ThemeModule.Metrics.baselinePx
+        Screenshots.applySize(ThemeModule.Metrics, size, testCase)
+        const film = Object.assign(downloadFilm(), {
+        year: 2026,
+        runtimeTicks: 54000000000,
+        resumeTicks: 12000000000,
+        playActionLabel: "Resume",
+        overview: "A gardener returns to the orchard where she grew up."
+    })
+        downloads.jobs = [
+        {
+        id: "job",
+        itemId: film.movieId,
+        state: "complete"
+    }
+        ]
+        openDetails(film, size.width, size.height)
+        const note = findChild(page, "detailPlaysFromDevice")
+        tryVerify(() => note.visible && note.height > 0)
+        compare(note.text, "Plays from this device")
+        Screenshots.save(testCase, page, size.name)
+        ThemeModule.Metrics.baselinePx = baseline
+    }
+
+        function test_downloadButtonStates_data() {
+        return [
+        {
+        tag: "queued",
+        icon: "downloading",
+        name: "Waiting to download"
+    },
+        {
+        tag: "no connection",
+        state: "queued",
+        waiting: "network",
+        icon: "downloading",
+        name: "Waiting for a connection"
+    },
+        {
+        tag: "mobile data",
+        state: "queued",
+        waiting: "wifi",
+        icon: "downloading",
+        name: "Waiting for Wi-Fi without a data limit"
+    },
+        {
+        tag: "preparing",
+        icon: "downloading",
+        name: "Preparing download"
+    },
+        {
+        tag: "downloading",
+        icon: "downloading",
+        name: "Downloading, 42%"
+    },
+        {
+        tag: "paused",
+        icon: "pause_circle",
+        name: "Download paused"
+    },
+        {
+        tag: "failed",
+        icon: "error",
+        name: "Download failed",
+        color: ThemeModule.Theme.errorText
+    },
+        {
+        tag: "complete",
+        icon: "download_done",
+        name: "Downloaded",
+        color: ThemeModule.Theme.accent
+    }
+        ]
+    }
+        function test_downloadButtonStates(data) {
         // A finished file stays reachable with downloads turned off.
         downloads.enabled = false
         downloads.jobs = [
-                    {
-                        id: "job",
-                        itemId: "01234567:detail-film",
-                        state: data.state || data.tag,
-                        waiting: data.waiting || "",
-                        received: 42,
-                        total: 100
-                    }
-                ]
+        {
+        id: "job",
+        itemId: "01234567:detail-film",
+        state: data.state || data.tag,
+        waiting: data.waiting || "",
+        received: 42,
+        total: 100
+    }
+        ]
         openDetails(downloadFilm())
         const button = findChild(page, "detailDownloadAction")
         verify(button.visible)
         compare(button.iconName, data.icon)
         compare(button.accessibleName, data.name)
         if (data.color)
-            compare(button.iconColor, data.color)
+        compare(button.iconColor, data.color)
+        compare(findChild(page, "detailPlaysFromDevice").visible, data.tag === "complete")
         page.activateDownload()
         compare(plays, [["openDownloads", "01234567:detail-film"]])
     }
 
-    // The backdrop of a source that sends its token as a header has no
-    // address Qt can load.
-    function test_protectedBackdropLoads() {
+        // The backdrop of a source that sends its token as a header has no
+        // address Qt can load.
+        function test_protectedBackdropLoads() {
         const film = {
-            "movieId": "01234567:protected-film",
-            "itemType": "Movie",
-            "title": "Horizon Drift",
-            "posterTag": "poster",
-            "backdropTag": "backdrop",
-            "playable": true
-        }
+        "movieId": "01234567:protected-film",
+        "itemType": "Movie",
+        "title": "Horizon Drift",
+        "posterTag": "poster",
+        "backdropTag": "backdrop",
+        "playable": true
+    }
         const lanes = [
-                  {
-                      "w": 1440,
-                      "h": 900,
-                      "art": "detailBackdrop"
-                  },
-                  {
-                      "w": 412,
-                      "h": 915,
-                      "art": "detailCompactArt"
-                  }
-              ]
+        {
+        "w": 1440,
+        "h": 900,
+        "art": "detailBackdrop"
+    },
+        {
+        "w": 412,
+        "h": 915,
+        "art": "detailCompactArt"
+    }
+        ]
         for (const lane of lanes) {
-            openDetails(film, lane.w, lane.h, 100)
-            const picture = findChild(page, lane.art)
-            verify(picture)
-            tryCompare(picture, "status", Image.Ready)
-            page.destroy()
-        }
+        openDetails(film, lane.w, lane.h, 100)
+        const picture = findChild(page, lane.art)
+        verify(picture)
+        tryCompare(picture, "status", Image.Ready)
+        page.destroy()
+    }
     }
 
-    function test_artworkVisibleOnEveryLaneAndUnchangedAt1080p() {
+        function test_artworkVisibleOnEveryLaneAndUnchangedAt1080p() {
         const film = {
-            "movieId": "01234567:detail-movie",
-            "itemType": "Movie",
-            "title": "Horizon Drift",
-            "year": 2025,
-            "posterTag": "poster",
-            "backdropTag": "backdrop",
-            "playable": true
-        }
+        "movieId": "01234567:detail-movie",
+        "itemType": "Movie",
+        "title": "Horizon Drift",
+        "year": 2025,
+        "posterTag": "poster",
+        "backdropTag": "backdrop",
+        "playable": true
+    }
 
         // Compact lane (412x915): a loaded item with no artwork shows no empty header.
         const bareFilm = {
-            "movieId": "01234567:detail-bare",
-            "itemType": "Movie",
-            "title": "Horizon Drift",
-            "year": 2025,
-            "playable": true
-        }
+        "movieId": "01234567:detail-bare",
+        "itemType": "Movie",
+        "title": "Horizon Drift",
+        "year": 2025,
+        "playable": true
+    }
         openDetails(bareFilm, 412, 915, 100)
         const compactArt = findChild(page, "detailCompactHeader")
         const titleItem = findChild(page, "detailTitle")
@@ -1511,15 +1549,15 @@ TestCase {
         content.detailItemBusy = true
         shellFixture.route = "itemDetails"
         shellFixture.routeArgs = {
-            "itemId": bareFilm.movieId,
-            "itemType": bareFilm.itemType,
-            "title": bareFilm.title,
-            "snapshot": bareFilm
-        }
+        "itemId": bareFilm.movieId,
+        "itemType": bareFilm.itemType,
+        "title": bareFilm.title,
+        "snapshot": bareFilm
+    }
         page = createTemporaryObject(detailsComponent, testCase, {
-                                         "width": testCase.width,
-                                         "height": testCase.height
-                                     })
+        "width": testCase.width,
+        "height": testCase.height
+    })
         verify(page)
         page.forceActiveFocus()
         const loadingHeader = findChild(page, "detailCompactHeader")
@@ -1530,9 +1568,9 @@ TestCase {
         verify(loadingTitle !== null)
         const titleYBefore = loadingTitle.mapToItem(page, 0, 0).y
         content.detailItem = Object.assign({}, bareFilm, {
-                                               "backdropTag": "backdrop",
-                                               "posterTag": "poster"
-                                           })
+        "backdropTag": "backdrop",
+        "posterTag": "poster"
+    })
         content.detailItemBusy = false
         tryVerify(() => page.compactHeaderArt.length > 0)
         verify(loadingHeader.visible)
@@ -1545,15 +1583,15 @@ TestCase {
         content.detailItemBusy = true
         shellFixture.route = "itemDetails"
         shellFixture.routeArgs = {
-            "itemId": bareFilm.movieId,
-            "itemType": bareFilm.itemType,
-            "title": bareFilm.title,
-            "snapshot": bareFilm
-        }
+        "itemId": bareFilm.movieId,
+        "itemType": bareFilm.itemType,
+        "title": bareFilm.title,
+        "snapshot": bareFilm
+    }
         page = createTemporaryObject(detailsComponent, testCase, {
-                                         "width": testCase.width,
-                                         "height": testCase.height
-                                     })
+        "width": testCase.width,
+        "height": testCase.height
+    })
         verify(page)
         const pendingHeader = findChild(page, "detailCompactHeader")
         const pendingTitle = findChild(page, "detailTitle")
@@ -1566,31 +1604,31 @@ TestCase {
 
         // Regular lanes: tablet (1024x768), phone landscape (915x412), desktop 150% (1440x900 @ 150).
         const regularCases = [
-                  {
-                      "w": 1024,
-                      "h": 768,
-                      "zoom": 100
-                  },
-                  {
-                      "w": 915,
-                      "h": 412,
-                      "zoom": 100
-                  },
-                  {
-                      "w": 1440,
-                      "h": 900,
-                      "zoom": 150
-                  }
-              ]
+        {
+        "w": 1024,
+        "h": 768,
+        "zoom": 100
+    },
+        {
+        "w": 915,
+        "h": 412,
+        "zoom": 100
+    },
+        {
+        "w": 1440,
+        "h": 900,
+        "zoom": 150
+    }
+        ]
         for (const viewport of regularCases) {
-            openDetails(film, viewport.w, viewport.h, viewport.zoom)
-            const sideArt = findChild(page, "detailStillCard")
-            verify(sideArt !== null && sideArt.visible, viewport.w + "x" + viewport.h + "@" + viewport.zoom
-                   + " must show side art")
+        openDetails(film, viewport.w, viewport.h, viewport.zoom)
+        const sideArt = findChild(page, "detailStillCard")
+        verify(sideArt !== null && sideArt.visible, viewport.w + "x" + viewport.h + "@" + viewport.zoom
+        + " must show side art")
 
-            verify(sideArt.width > 0 && sideArt.height > 0, "side art must have non-zero size")
-            page.destroy()
-        }
+        verify(sideArt.width > 0 && sideArt.height > 0, "side art must have non-zero size")
+        page.destroy()
+    }
 
         // Wide 1440x900 @ 100%.
         openDetails(film, 1440, 900, 100)
@@ -1612,29 +1650,29 @@ TestCase {
         compare(wideCard.height, 411)
     }
 
-    function test_episodeDetailsSingleHeadingAndFocusableBreadcrumbs() {
+        function test_episodeDetailsSingleHeadingAndFocusableBreadcrumbs() {
         seasonOptionsModel.append({
-                                      "movieId": "01234567:detail-s1",
-                                      "itemType": "Season",
-                                      "title": "Season 1"
-                                  })
+        "movieId": "01234567:detail-s1",
+        "itemType": "Season",
+        "title": "Season 1"
+    })
         seasonOptionsModel.append({
-                                      "movieId": "01234567:detail-s2",
-                                      "itemType": "Season",
-                                      "title": "Season 2"
-                                  })
+        "movieId": "01234567:detail-s2",
+        "itemType": "Season",
+        "title": "Season 2"
+    })
         const episode = {
-            "movieId": "01234567:detail-ep1",
-            "itemType": "Episode",
-            "title": "Winter Crossing",
-            "seriesId": "01234567:detail-series",
-            "seriesName": "Harbor Line",
-            "seasonId": "01234567:detail-s1",
-            "seasonNumber": 1,
-            "episodeNumber": 1,
-            "thumbTag": "thumb",
-            "playable": true
-        }
+        "movieId": "01234567:detail-ep1",
+        "itemType": "Episode",
+        "title": "Winter Crossing",
+        "seriesId": "01234567:detail-series",
+        "seriesName": "Harbor Line",
+        "seasonId": "01234567:detail-s1",
+        "seasonNumber": 1,
+        "episodeNumber": 1,
+        "thumbTag": "thumb",
+        "playable": true
+    }
         openDetails(episode, 1440, 900, 100)
 
         const titleItem = findChild(page, "detailTitle")
@@ -1661,7 +1699,7 @@ TestCase {
         press(page, Qt.Key_Up)
         verify(seriesLink.activeFocus || seasonLink.activeFocus, "Up from actions reaches breadcrumb links")
         if (seasonLink.activeFocus)
-            press(page, Qt.Key_Left)
+        press(page, Qt.Key_Left)
         verify(seriesLink.activeFocus, "seriesLink is focusable")
         page.activate()
         compare(seriesOpens.length, 1)
@@ -1682,36 +1720,36 @@ TestCase {
         // Resident page reuse: switching from a Movie (breadcrumbs hidden) back
         // to an Episode must reveal both breadcrumb links without a visibility deadlock.
         const film = {
-            "movieId": "01234567:detail-film-reuse",
-            "itemType": "Movie",
-            "title": "Horizon Drift",
-            "playable": true
-        }
+        "movieId": "01234567:detail-film-reuse",
+        "itemType": "Movie",
+        "title": "Horizon Drift",
+        "playable": true
+    }
         content.detailItem = film
         shellFixture.routeArgs = {
-            "itemId": film.movieId,
-            "itemType": "Movie",
-            "title": film.title,
-            "snapshot": film
-        }
+        "itemId": film.movieId,
+        "itemType": "Movie",
+        "title": film.title,
+        "snapshot": film
+    }
         tryCompare(seriesLink, "visible", false)
         compare(seasonLink.visible, false)
 
         content.detailItem = episode
         shellFixture.routeArgs = {
-            "itemId": episode.movieId,
-            "itemType": "Episode",
-            "title": episode.title,
-            "seriesId": episode.seriesId,
-            "seriesName": episode.seriesName,
-            "seasonId": episode.seasonId,
-            "snapshot": episode
-        }
+        "itemId": episode.movieId,
+        "itemType": "Episode",
+        "title": episode.title,
+        "seriesId": episode.seriesId,
+        "seriesName": episode.seriesName,
+        "seasonId": episode.seasonId,
+        "snapshot": episode
+    }
         tryCompare(seriesLink, "visible", true)
         compare(seasonLink.visible, true)
     }
 
-    function test_personPageOpenedFromCastCardKeepsSamePortrait() {
+        function test_personPageOpenedFromCastCardKeepsSamePortrait() {
         const movieWithCast = ArtworkModel.get(0)
         verify(movieWithCast.people && movieWithCast.people.length > 0)
         const person = movieWithCast.people[0]
@@ -1725,9 +1763,9 @@ TestCase {
         compare(personOpens.length, 1)
 
         personPage = createTemporaryObject(personComponent, testCase, {
-                                               "width": 1440,
-                                               "height": 900
-                                           })
+        "width": 1440,
+        "height": 900
+    })
         verify(personPage)
         const portraitCard = findChild(personPage, "personPortraitCard")
         verify(portraitCard !== null)
@@ -1739,38 +1777,38 @@ TestCase {
         compare(portraitCard.imageUrl, cardUrl)
     }
 
-    function test_progressSingleTechnicalStripAndIconButtonFocusRing() {
+        function test_progressSingleTechnicalStripAndIconButtonFocusRing() {
         similarModel.append({
-                                "movieId": "01234567:detail-similar-1",
-                                "itemType": "Movie",
-                                "title": "Glass Harbor",
-                                "year": 2023,
-                                "posterTag": "poster",
-                                "playable": true
-                            })
+        "movieId": "01234567:detail-similar-1",
+        "itemType": "Movie",
+        "title": "Glass Harbor",
+        "year": 2023,
+        "posterTag": "poster",
+        "playable": true
+    })
         content.detailInfo = {
-            "date": "15 Jun 2025",
-            "runtime": "1:30",
-            "resolution": "4K UHD",
-            "hdr": "HDR10"
-        }
+        "date": "15 Jun 2025",
+        "runtime": "1:30",
+        "resolution": "4K UHD",
+        "hdr": "HDR10"
+    }
         content.itemInfoById = {
-            "01234567:detail-similar-1": {
-                "resolution": "1080p",
-                "runtime": "1:45"
-            }
-        }
+        "01234567:detail-similar-1": {
+        "resolution": "1080p",
+        "runtime": "1:45"
+    }
+    }
         const resumingFilm = {
-            "movieId": "01234567:detail-resuming",
-            "itemType": "Movie",
-            "title": "Horizon Drift",
-            "year": 2025,
-            "runtimeTicks": 1200000000,
-            "resumeTicks": 600000000,
-            "posterTag": "poster",
-            "backdropTag": "backdrop",
-            "playable": true
-        }
+        "movieId": "01234567:detail-resuming",
+        "itemType": "Movie",
+        "title": "Horizon Drift",
+        "year": 2025,
+        "runtimeTicks": 1200000000,
+        "resumeTicks": 600000000,
+        "posterTag": "poster",
+        "backdropTag": "backdrop",
+        "playable": true
+    }
 
         // Wide lane (side art shown): progress appears once, under artwork, NOT under Resume.
         openDetails(resumingFilm, 1440, 900, 100)
@@ -1784,7 +1822,7 @@ TestCase {
 
         page.focusNamedZone("similar")
         tryVerify(() => page.focusZone === "similar" && techBar.visible && techBar.info && techBar.info.resolution
-                        === "1080p")
+        === "1080p")
 
         // Compact lane (no side art progress bar): progress appears once, under Resume.
         setViewport(412, 915, 100)
@@ -1798,35 +1836,35 @@ TestCase {
         iconBtn.forceActiveFocus()
         tryCompare(iconBtn, "activeFocus", true)
         verify(iconBtn.background.border.width >= ThemeModule.Theme.focusBorderWidth,
-               "focused IconButton must show focus ring even when chromeless")
+        "focused IconButton must show focus ring even when chromeless")
         compare(iconBtn.background.border.color, ThemeModule.Theme.accent)
         const glyph = Utils.find(iconBtn.contentItem, item => item.iconColor !== undefined)
         verify(glyph !== null)
         verify(glyph.iconColor !== ThemeModule.Theme.accent,
-               "focused unselected IconButton must not tint icon like selected 'on' state")
+        "focused unselected IconButton must not tint icon like selected 'on' state")
 
         iconBtn.selected = true
         compare(glyph.iconColor, ThemeModule.Theme.accent)
     }
 
-    // The menu is a sheet on a phone. Thrown away, it must take the keyboard's
-    // place in it along, and a short one must still reach its last row.
-    function test_overflowSheetLeavesNothingBehind() {
+        // The menu is a sheet on a phone. Thrown away, it must take the keyboard's
+        // place in it along, and a short one must still reach its last row.
+        function test_overflowSheetLeavesNothingBehind() {
         ThemeModule.Metrics.mobileLayout = true
         ThemeModule.Metrics.coarsePointer = true
         const links = []
         for (let i = 0; i < 12; ++i)
-            links.push({
-                           "name": "Site " + i,
-                           "url": "https://example.invalid/" + i
-                       })
+        links.push({
+        "name": "Site " + i,
+        "url": "https://example.invalid/" + i
+    })
         openDetails({
-                        "movieId": "01234567:detail-links",
-                        "itemType": "Movie",
-                        "title": "Horizon Drift",
-                        "externalUrls": links,
-                        "playable": true
-                    }, 412, 500, 100)
+        "movieId": "01234567:detail-links",
+        "itemType": "Movie",
+        "title": "Horizon Drift",
+        "externalUrls": links,
+        "playable": true
+    }, 412, 500, 100)
         page.toggleOverflow()
         tryCompare(page, "focusZone", "overflow")
         const scroller = findChild(page, "detailOverflowScroller") || findChild(testCase, "detailOverflowScroller")
@@ -1842,15 +1880,15 @@ TestCase {
         // What cannot be taken back is last on a phone, and where it was for a
         // remote or a mouse.
         page.providerActions = [
-                    {
-                        id: "delete",
-                        label: "Delete from server"
-                    },
-                    {
-                        id: "like",
-                        label: "Like"
-                    }
-                ]
+        {
+        id: "delete",
+        label: "Delete from server"
+    },
+        {
+        id: "like",
+        label: "Like"
+    }
+        ]
         const labels = () => page.overflowOptions().map(option => option.label)
         compare(labels().filter(label => label !== "Like").pop(), "Delete from server")
         verify(labels().indexOf("Like") < labels().indexOf("Media info"))
@@ -1862,7 +1900,7 @@ TestCase {
 
         let panel = scroller
         while (panel && panel.sheetDismissed === undefined)
-            panel = panel.parent
+        panel = panel.parent
         verify(panel)
         panel.sheetDismissed()
         compare(page.overflowOpen, false)
@@ -1881,226 +1919,226 @@ TestCase {
         compare(page.focusZone, "actions", "opening it a moment ago changes nothing later")
     }
 
-    function detailsFlickable(rootPage) {
+        function detailsFlickable(rootPage) {
         const flicks = allItems(rootPage, item => item.contentY !== undefined && item.contentHeight !== undefined
-                                                  && item.flicking !== undefined)
+        && item.flicking !== undefined)
         return flicks.length > 0 ? flicks[0] : null
     }
 
-    function focusedTrackRow(rootPage, trackIndex) {
+        function focusedTrackRow(rootPage, trackIndex) {
         const rows = allItems(rootPage, item => item.objectName === "albumTrackRow" && item.visible)
         for (let i = 0; i < rows.length; ++i) {
-            if (rows[i].item && String(rows[i].item.movieId || "") === "01234567:detail-track-" + trackIndex)
-                return rows[i]
-        }
+        if (rows[i].item && String(rows[i].item.movieId || "") === "01234567:detail-track-" + trackIndex)
+        return rows[i]
+    }
         return null
     }
 
-    function test_albumTracksEntryScrollsFocusedRowIntoViewOnAllLanes() {
+        function test_albumTracksEntryScrollsFocusedRowIntoViewOnAllLanes() {
         for (let i = 0; i < 60; ++i) {
-            seasonsModel.append({
-                                    "movieId": "01234567:detail-track-" + i,
-                                    "itemType": "Audio",
-                                    "title": "Track " + (i + 1),
-                                    "albumArtist": "Klara Lin",
-                                    "episodeNumber": i + 1,
-                                    "runtimeTicks": 1800000000,
-                                    "year": 2025,
-                                    "albumId": "01234567:detail-album",
-                                    "albumPrimaryImageTag": "cover",
-                                    "playable": true
-                                })
-        }
+        seasonsModel.append({
+        "movieId": "01234567:detail-track-" + i,
+        "itemType": "Audio",
+        "title": "Track " + (i + 1),
+        "albumArtist": "Klara Lin",
+        "episodeNumber": i + 1,
+        "runtimeTicks": 1800000000,
+        "year": 2025,
+        "albumId": "01234567:detail-album",
+        "albumPrimaryImageTag": "cover",
+        "playable": true
+    })
+    }
         similarModel.append({
-                                "movieId": "01234567:detail-similar-album",
-                                "itemType": "MusicAlbum",
-                                "title": "Related Album",
-                                "year": 2024,
-                                "posterTag": "cover",
-                                "playable": false
-                            })
+        "movieId": "01234567:detail-similar-album",
+        "itemType": "MusicAlbum",
+        "title": "Related Album",
+        "year": 2024,
+        "posterTag": "cover",
+        "playable": false
+    })
         const album = {
-            "movieId": "01234567:detail-album",
-            "itemType": "MusicAlbum",
-            "title": "Long Concert",
-            "albumArtist": "Klara Lin",
-            "year": 2025,
-            "posterTag": "cover",
-            "playable": false
-        }
+        "movieId": "01234567:detail-album",
+        "itemType": "MusicAlbum",
+        "title": "Long Concert",
+        "albumArtist": "Klara Lin",
+        "year": 2025,
+        "posterTag": "cover",
+        "playable": false
+    }
         const lanes = [
-                  {
-                      "w": 412,
-                      "h": 915,
-                      "name": "compact"
-                  },
-                  {
-                      "w": 1024,
-                      "h": 768,
-                      "name": "regular"
-                  },
-                  {
-                      "w": 1440,
-                      "h": 900,
-                      "name": "wide"
-                  }
-              ]
+        {
+        "w": 412,
+        "h": 915,
+        "name": "compact"
+    },
+        {
+        "w": 1024,
+        "h": 768,
+        "name": "regular"
+    },
+        {
+        "w": 1440,
+        "h": 900,
+        "name": "wide"
+    }
+        ]
         for (const viewport of lanes) {
-            openDetails(album, viewport.w, viewport.h, 100)
-            const flick = detailsFlickable(page)
-            verify(flick !== null)
-            // Materialise rows once so we can set remembered indices cleanly.
-            press(page, Qt.Key_Down)
-            tryVerify(() => page.focusZone === "context" && page.contextRow !== null)
+        openDetails(album, viewport.w, viewport.h, 100)
+        const flick = detailsFlickable(page)
+        verify(flick !== null)
+        // Materialise rows once so we can set remembered indices cleanly.
+        press(page, Qt.Key_Down)
+        tryVerify(() => page.focusZone === "context" && page.contextRow !== null)
 
-            for (const remembered of [0, 30, 59]) {
-                // Enter from above (actions row at top of page).
-                page.contextRow.currentIndex = remembered
-                page.focusDefaultAction()
-                tryVerify(() => page.focusZone === "actions" && flick.contentY <= 1)
-                press(page, Qt.Key_Down)
-                let row = null
-                tryVerify(() => {
-                    if (page.focusZone !== "context" || page.contextRow.currentIndex !== remembered)
-                        return false
-                    row = focusedTrackRow(page, remembered)
-                    if (!row || row.height <= 0)
-                        return false
-                    const rect = row.mapToItem(flick, 0, 0)
-                    return rect.y >= -1 && rect.y + row.height <= flick.height + 1
-                }, 2000, viewport.name + " from above index " + remembered + " must be fully visible")
+        for (const remembered of [0, 30, 59]) {
+        // Enter from above (actions row at top of page).
+        page.contextRow.currentIndex = remembered
+        page.focusDefaultAction()
+        tryVerify(() => page.focusZone === "actions" && flick.contentY <= 1)
+        press(page, Qt.Key_Down)
+        let row = null
+        tryVerify(() => {
+        if (page.focusZone !== "context" || page.contextRow.currentIndex !== remembered)
+        return false
+        row = focusedTrackRow(page, remembered)
+        if (!row || row.height <= 0)
+        return false
+        const rect = row.mapToItem(flick, 0, 0)
+        return rect.y >= -1 && rect.y + row.height <= flick.height + 1
+    }, 2000, viewport.name + " from above index " + remembered + " must be fully visible")
 
-                // Enter from below (similar row below the track list).
-                page.focusNamedZone("similar")
-                tryVerify(() => page.focusZone === "similar" && flick.contentY > 100, 2000, viewport.name
-                + " entering similar below tracks must scroll down")
-                press(page, Qt.Key_Up)
-                row = null
-                tryVerify(() => {
-                    if (page.focusZone !== "context" || page.contextRow.currentIndex !== remembered)
-                        return false
-                    row = focusedTrackRow(page, remembered)
-                    if (!row || row.height <= 0)
-                        return false
-                    const rect = row.mapToItem(flick, 0, 0)
-                    return rect.y >= -1 && rect.y + row.height <= flick.height + 1
-                }, 2000, viewport.name + " from below index " + remembered + " must be fully visible")
-            }
-            page.destroy()
-        }
+        // Enter from below (similar row below the track list).
+        page.focusNamedZone("similar")
+        tryVerify(() => page.focusZone === "similar" && flick.contentY > 100, 2000, viewport.name
+        + " entering similar below tracks must scroll down")
+        press(page, Qt.Key_Up)
+        row = null
+        tryVerify(() => {
+        if (page.focusZone !== "context" || page.contextRow.currentIndex !== remembered)
+        return false
+        row = focusedTrackRow(page, remembered)
+        if (!row || row.height <= 0)
+        return false
+        const rect = row.mapToItem(flick, 0, 0)
+        return rect.y >= -1 && rect.y + row.height <= flick.height + 1
+    }, 2000, viewport.name + " from below index " + remembered + " must be fully visible")
+    }
+        page.destroy()
+    }
     }
 
-    // The controller loads the next page as the last rows come into view.
-    function test_longListsTellWhichRowIsShown_data() {
+        // The controller loads the next page as the last rows come into view.
+        function test_longListsTellWhichRowIsShown_data() {
         return [
-                    {
-                        tag: "collection",
-                        type: "BoxSet",
-                        child: "Movie",
-                        title: "Collection"
-                    },
-                    {
-                        tag: "album",
-                        type: "MusicAlbum",
-                        child: "Audio",
-                        title: "Tracks"
-                    }
-                ]
+        {
+        tag: "collection",
+        type: "BoxSet",
+        child: "Movie",
+        title: "Collection"
+    },
+        {
+        tag: "album",
+        type: "MusicAlbum",
+        child: "Audio",
+        title: "Tracks"
+    }
+        ]
     }
 
-    function test_longListsTellWhichRowIsShown(data) {
+        function test_longListsTellWhichRowIsShown(data) {
         for (let i = 0; i < 60; ++i)
-            seasonsModel.append({
-                                    "movieId": "01234567:detail-track-" + i,
-                                    "itemType": data.child,
-                                    "title": "Title " + (i + 1),
-                                    "year": 2025,
-                                    "playable": true
-                                })
+        seasonsModel.append({
+        "movieId": "01234567:detail-track-" + i,
+        "itemType": data.child,
+        "title": "Title " + (i + 1),
+        "year": 2025,
+        "playable": true
+    })
         content.detailContextTotal = 250
         content.nearestRow = -1
         openDetails({
-                        "movieId": "01234567:detail-long",
-                        "itemType": data.type,
-                        "title": "Long List",
-                        "playable": false
-                    }, 1024, 768, 100)
+        "movieId": "01234567:detail-long",
+        "itemType": data.type,
+        "title": "Long List",
+        "playable": false
+    }, 1024, 768, 100)
         compare(page.contextRowTitle(), data.title + " · 250")
         press(page, Qt.Key_Down)
         tryVerify(() => page.focusZone === "context" && page.contextRow !== null)
         tryVerify(() => content.nearestRow >= 0 && content.nearestRow < 30)
         page.contextRow.currentIndex = 59
         if (data.type === "MusicAlbum")
-            page.contextRow.positionCurrentTrackRow()
+        page.contextRow.positionCurrentTrackRow()
         tryVerify(() => content.nearestRow >= 59)
         content.detailContextTotal = 0
         compare(page.contextRowTitle(), data.title, "no count is shown while it is not known")
     }
 
-    function test_technicalStripScrollAndFocusThroughRowsNoBindingLoop() {
+        function test_technicalStripScrollAndFocusThroughRowsNoBindingLoop() {
         similarModel.append({
-                                "movieId": "01234567:detail-sim-1",
-                                "itemType": "Movie",
-                                "title": "SIM1",
-                                "year": 2023,
-                                "posterTag": "poster",
-                                "playable": true
-                            })
+        "movieId": "01234567:detail-sim-1",
+        "itemType": "Movie",
+        "title": "SIM1",
+        "year": 2023,
+        "posterTag": "poster",
+        "playable": true
+    })
         similarModel.append({
-                                "movieId": "01234567:detail-sim-2",
-                                "itemType": "Movie",
-                                "title": "SIM2",
-                                "year": 2024,
-                                "posterTag": "poster",
-                                "playable": true
-                            })
+        "movieId": "01234567:detail-sim-2",
+        "itemType": "Movie",
+        "title": "SIM2",
+        "year": 2024,
+        "posterTag": "poster",
+        "playable": true
+    })
         trailersModel.append({
-                                 "movieId": "01234567:detail-trailer-1",
-                                 "itemType": "Video",
-                                 "title": "Official Trailer",
-                                 "year": 2025,
-                                 "thumbTag": "thumb",
-                                 "playable": true
-                             })
+        "movieId": "01234567:detail-trailer-1",
+        "itemType": "Video",
+        "title": "Official Trailer",
+        "year": 2025,
+        "thumbTag": "thumb",
+        "playable": true
+    })
         content.detailInfo = {
-            "resolution": "4K UHD",
-            "hdr": "HDR10"
-        }
+        "resolution": "4K UHD",
+        "hdr": "HDR10"
+    }
         content.itemInfoById = {
-            "01234567:detail-sim-1": {
-                "resolution": "1080p"
-            },
-            "01234567:detail-sim-2": {
-                "resolution": "720p"
-            }
-        }
+        "01234567:detail-sim-1": {
+        "resolution": "1080p"
+    },
+        "01234567:detail-sim-2": {
+        "resolution": "720p"
+    }
+    }
         const film = {
-            "movieId": "01234567:detail-loop-film",
-            "itemType": "Movie",
-            "title": "Horizon Drift",
-            "year": 2025,
-            "overview":
-            "A long multi-line overview describing an expedition across distant seas, strange weather, quiet harbors, and forgotten lighthouses along the northern coast.",
-            "genres": ["Drama", "Sci-Fi"],
-            "studios": ["Northlight Pictures"],
-            "people": [
-                {
-                    "id": "01234567:dir-1",
-                    "name": "Avery Chen",
-                    "type": "Director",
-                    "role": ""
-                },
-                {
-                    "id": "01234567:wri-1",
-                    "name": "Samira Patel",
-                    "type": "Writer",
-                    "role": ""
-                }
-            ],
-            "posterTag": "poster",
-            "backdropTag": "backdrop",
-            "playable": true
-        }
+        "movieId": "01234567:detail-loop-film",
+        "itemType": "Movie",
+        "title": "Horizon Drift",
+        "year": 2025,
+        "overview":
+        "A long multi-line overview describing an expedition across distant seas, strange weather, quiet harbors, and forgotten lighthouses along the northern coast.",
+        "genres": ["Drama", "Sci-Fi"],
+        "studios": ["Northlight Pictures"],
+        "people": [
+        {
+        "id": "01234567:dir-1",
+        "name": "Avery Chen",
+        "type": "Director",
+        "role": ""
+    },
+        {
+        "id": "01234567:wri-1",
+        "name": "Samira Patel",
+        "type": "Writer",
+        "role": ""
+    }
+        ],
+        "posterTag": "poster",
+        "backdropTag": "backdrop",
+        "playable": true
+    }
         // Compact height keeps rows below initial fold until scrolled in.
         openDetails(film, 412, 420, 100)
         const flick = detailsFlickable(page)
@@ -2113,9 +2151,9 @@ TestCase {
         // to the activation boundary so toggling the technical bar exercises the
         // flick height -> loader active -> focused item chain.
         tryVerify(() => {
-            flick.contentY = Math.max(0, flick.contentHeight - flick.height)
-            return page.trailersRow !== null && page.similarRow !== null
-        })
+        flick.contentY = Math.max(0, flick.contentHeight - flick.height)
+        return page.trailersRow !== null && page.similarRow !== null
+    })
 
         const loader = page.similarRow.parent ? page.similarRow.parent.parent : null
         verify(loader !== null)
@@ -2147,38 +2185,38 @@ TestCase {
         tryVerify(() => page.focusZone === "actions" && techBar.visible && techBar.info.resolution === "4K UHD")
     }
 
-    function test_albumTracksVirtualized300TracksAndRowsBelowReachable() {
+        function test_albumTracksVirtualized300TracksAndRowsBelowReachable() {
         for (let i = 0; i < 300; ++i) {
-            seasonsModel.append({
-                                    "movieId": "01234567:detail-track-" + i,
-                                    "itemType": "Audio",
-                                    "title": "Track " + (i + 1),
-                                    "albumArtist": "Klara Lin",
-                                    "episodeNumber": i + 1,
-                                    "runtimeTicks": 1800000000,
-                                    "year": 2025,
-                                    "albumId": "01234567:detail-big-album",
-                                    "albumPrimaryImageTag": "cover",
-                                    "playable": true
-                                })
-        }
+        seasonsModel.append({
+        "movieId": "01234567:detail-track-" + i,
+        "itemType": "Audio",
+        "title": "Track " + (i + 1),
+        "albumArtist": "Klara Lin",
+        "episodeNumber": i + 1,
+        "runtimeTicks": 1800000000,
+        "year": 2025,
+        "albumId": "01234567:detail-big-album",
+        "albumPrimaryImageTag": "cover",
+        "playable": true
+    })
+    }
         similarModel.append({
-                                "movieId": "01234567:detail-below-1",
-                                "itemType": "MusicAlbum",
-                                "title": "Next Album",
-                                "year": 2025,
-                                "posterTag": "cover",
-                                "playable": false
-                            })
+        "movieId": "01234567:detail-below-1",
+        "itemType": "MusicAlbum",
+        "title": "Next Album",
+        "year": 2025,
+        "posterTag": "cover",
+        "playable": false
+    })
         const album = {
-            "movieId": "01234567:detail-big-album",
-            "itemType": "MusicAlbum",
-            "title": "Complete Anthology",
-            "albumArtist": "Klara Lin",
-            "year": 2025,
-            "posterTag": "cover",
-            "playable": false
-        }
+        "movieId": "01234567:detail-big-album",
+        "itemType": "MusicAlbum",
+        "title": "Complete Anthology",
+        "albumArtist": "Klara Lin",
+        "year": 2025,
+        "posterTag": "cover",
+        "playable": false
+    }
         openDetails(album, 1440, 900, 100)
         const flick = detailsFlickable(page)
         verify(flick !== null)
@@ -2187,67 +2225,67 @@ TestCase {
         tryVerify(() => page.focusZone === "context" && focusedTrackRow(page, 0) !== null)
         const initialDelegates = allItems(page, item => item.objectName === "albumTrackRow").length
         verify(initialDelegates > 0 && initialDelegates < 60, "300-track album must virtualise delegates (got "
-               + initialDelegates + ")")
+        + initialDelegates + ")")
 
         // Scroll to the middle of the album: track 150 appears, delegate count stays bounded.
         flick.contentY = Math.round(flick.contentHeight * 0.5)
         tryVerify(() => focusedTrackRow(page, 150) !== null)
         const midDelegates = allItems(page, item => item.objectName === "albumTrackRow").length
         verify(midDelegates > 0 && midDelegates < 60, "middle viewport must keep delegates bounded (got "
-               + midDelegates + ")")
+        + midDelegates + ")")
 
         // Navigate to the final track, verify it is visible and Down reaches the row below.
         page.contextRow.currentIndex = 299
         page.focusNamedZone("context")
         tryVerify(() => {
-            const last = focusedTrackRow(page, 299)
-            if (!last)
-                return false
-            const rect = last.mapToItem(flick, 0, 0)
-            return rect.y >= -1 && rect.y + last.height <= flick.height + 1
-        }, 2000, "final track must be scrolled fully into view")
+        const last = focusedTrackRow(page, 299)
+        if (!last)
+        return false
+        const rect = last.mapToItem(flick, 0, 0)
+        return rect.y >= -1 && rect.y + last.height <= flick.height + 1
+    }, 2000, "final track must be scrolled fully into view")
         const endDelegates = allItems(page, item => item.objectName === "albumTrackRow").length
         verify(endDelegates > 0 && endDelegates < 60, "end viewport must keep delegates bounded (got " + endDelegates
-               + ")")
+        + ")")
 
         press(page, Qt.Key_Down)
         tryVerify(() => {
-            if (page.focusZone !== "similar" || !page.similarRow || !page.similarRow.activeFocus)
-                return false
-            const simRect = page.similarRow.mapToItem(flick, 0, 0)
-            return simRect.y < flick.height && simRect.y + page.similarRow.height > 0
-        }, 2000, "row below 300 tracks must stay reachable and scroll into view")
+        if (page.focusZone !== "similar" || !page.similarRow || !page.similarRow.activeFocus)
+        return false
+        const simRect = page.similarRow.mapToItem(flick, 0, 0)
+        return simRect.y < flick.height && simRect.y + page.similarRow.height > 0
+    }, 2000, "row below 300 tracks must stay reachable and scroll into view")
     }
 
-    function test_albumFocusSurvivesRemovedTracksAndLaneChange() {
+        function test_albumFocusSurvivesRemovedTracksAndLaneChange() {
         for (let i = 0; i < 60; ++i) {
-            seasonsModel.append({
-                                    "movieId": "01234567:detail-track-" + i,
-                                    "itemType": "Audio",
-                                    "title": "Track " + (i + 1),
-                                    "episodeNumber": i + 1,
-                                    "runtimeTicks": 1800000000,
-                                    "playable": true
-                                })
-        }
+        seasonsModel.append({
+        "movieId": "01234567:detail-track-" + i,
+        "itemType": "Audio",
+        "title": "Track " + (i + 1),
+        "episodeNumber": i + 1,
+        "runtimeTicks": 1800000000,
+        "playable": true
+    })
+    }
         const album = {
-            "movieId": "01234567:detail-shrinking-album",
-            "itemType": "MusicAlbum",
-            "title": "Shrinking Album",
-            "year": 2025,
-            "playable": false
-        }
+        "movieId": "01234567:detail-shrinking-album",
+        "itemType": "MusicAlbum",
+        "title": "Shrinking Album",
+        "year": 2025,
+        "playable": false
+    }
         openDetails(album, 412, 915, 100)
         // The first load starts the selection at the first track.
         tryVerify(() => page.loadedDetailKey.length > 0)
         const flick = detailsFlickable(page)
         const focusedRowVisible = index => {
-            const row = focusedTrackRow(page, index)
-            if (!row || !row.highlighted)
-                return false
-            const y = row.mapToItem(flick, 0, 0).y
-            return y >= -1 && y + row.height <= flick.height + 1
-        }
+        const row = focusedTrackRow(page, index)
+        if (!row || !row.highlighted)
+        return false
+        const y = row.mapToItem(flick, 0, 0).y
+        return y >= -1 && y + row.height <= flick.height + 1
+    }
         press(page, Qt.Key_Down)
         tryVerify(() => page.focusZone === "context" && focusedRowVisible(0))
         page.contextRow.currentIndex = 45
@@ -2267,36 +2305,36 @@ TestCase {
         tryVerify(() => focusedRowVisible(10))
     }
 
-    function test_multiDiscAlbumShowsDiscNumbersAndSingleDiscOmitsThem() {
+        function test_multiDiscAlbumShowsDiscNumbersAndSingleDiscOmitsThem() {
         // Single-disc album with seasonNumber === 1 must not prefix "1-".
         for (let i = 1; i <= 2; ++i) {
-            seasonsModel.append({
-                                    "movieId": "01234567:detail-single-" + i,
-                                    "itemType": "Audio",
-                                    "title": "Single Track " + i,
-                                    "albumArtist": "Klara Lin",
-                                    "seasonNumber": 1,
-                                    "episodeNumber": i,
-                                    "runtimeTicks": 1800000000,
-                                    "playable": true
-                                })
-        }
+        seasonsModel.append({
+        "movieId": "01234567:detail-single-" + i,
+        "itemType": "Audio",
+        "title": "Single Track " + i,
+        "albumArtist": "Klara Lin",
+        "seasonNumber": 1,
+        "episodeNumber": i,
+        "runtimeTicks": 1800000000,
+        "playable": true
+    })
+    }
         const album = {
-            "movieId": "01234567:detail-disc-album",
-            "itemType": "MusicAlbum",
-            "title": "Double Concerto",
-            "albumArtist": "Klara Lin",
-            "year": 2025,
-            "posterTag": "cover",
-            "playable": false
-        }
+        "movieId": "01234567:detail-disc-album",
+        "itemType": "MusicAlbum",
+        "title": "Double Concerto",
+        "albumArtist": "Klara Lin",
+        "year": 2025,
+        "posterTag": "cover",
+        "playable": false
+    }
         openDetails(album, 1440, 900, 100)
         press(page, Qt.Key_Down)
         let rows = []
         tryVerify(() => {
-            rows = allItems(page, item => item.objectName === "albumTrackRow" && item.visible)
-            return rows.length === 2
-        })
+        rows = allItems(page, item => item.objectName === "albumTrackRow" && item.visible)
+        return rows.length === 2
+    })
         compare(rows[0].leadingText, "1")
         compare(rows[1].leadingText, "2")
         page.destroy()
@@ -2304,49 +2342,49 @@ TestCase {
         // Two-disc album: tracks carry disc numbers in seasonNumber (1 and 2).
         seasonsModel.clear()
         const multiTracks = [
-                  {
-                      "id": "d1t1",
-                      "disc": 1,
-                      "track": 1,
-                      "title": "Opening"
-                  },
-                  {
-                      "id": "d1t2",
-                      "disc": 1,
-                      "track": 2,
-                      "title": "Interlude"
-                  },
-                  {
-                      "id": "d2t1",
-                      "disc": 2,
-                      "track": 1,
-                      "title": "Second Movement"
-                  },
-                  {
-                      "id": "d2t2",
-                      "disc": 2,
-                      "track": 2,
-                      "title": "Finale"
-                  }
-              ]
+        {
+        "id": "d1t1",
+        "disc": 1,
+        "track": 1,
+        "title": "Opening"
+    },
+        {
+        "id": "d1t2",
+        "disc": 1,
+        "track": 2,
+        "title": "Interlude"
+    },
+        {
+        "id": "d2t1",
+        "disc": 2,
+        "track": 1,
+        "title": "Second Movement"
+    },
+        {
+        "id": "d2t2",
+        "disc": 2,
+        "track": 2,
+        "title": "Finale"
+    }
+        ]
         for (const t of multiTracks) {
-            seasonsModel.append({
-                                    "movieId": "01234567:detail-" + t.id,
-                                    "itemType": "Audio",
-                                    "title": t.title,
-                                    "albumArtist": "Klara Lin",
-                                    "seasonNumber": t.disc,
-                                    "episodeNumber": t.track,
-                                    "runtimeTicks": 1800000000,
-                                    "playable": true
-                                })
-        }
+        seasonsModel.append({
+        "movieId": "01234567:detail-" + t.id,
+        "itemType": "Audio",
+        "title": t.title,
+        "albumArtist": "Klara Lin",
+        "seasonNumber": t.disc,
+        "episodeNumber": t.track,
+        "runtimeTicks": 1800000000,
+        "playable": true
+    })
+    }
         openDetails(album, 1440, 900, 100)
         press(page, Qt.Key_Down)
         tryVerify(() => {
-            rows = allItems(page, item => item.objectName === "albumTrackRow" && item.visible)
-            return rows.length === 4
-        })
+        rows = allItems(page, item => item.objectName === "albumTrackRow" && item.visible)
+        return rows.length === 4
+    })
         rows.sort((a, b) => a.y - b.y)
         compare(rows[0].leadingText, "1-1")
         compare(rows[1].leadingText, "1-2")
@@ -2354,17 +2392,17 @@ TestCase {
         compare(rows[3].leadingText, "2-2")
     }
 
-    function test_libraryListRowShowsTrackYear() {
+        function test_libraryListRowShowsTrackYear() {
         const audioItem = {
-            "movieId": "01234567:detail-audio-row",
-            "itemType": "Audio",
-            "title": "Prelude for Rain",
-            "year": 2025
-        }
+        "movieId": "01234567:detail-audio-row",
+        "itemType": "Audio",
+        "title": "Prelude for Rain",
+        "year": 2025
+    }
         const row = createTemporaryObject(mediaListRowComponent, testCase, {
-                                              "item": audioItem,
-                                              "kind": "square"
-                                          })
+        "item": audioItem,
+        "kind": "square"
+    })
         verify(row !== null)
         compare(row.subtitleText(), "2025")
         compare(accessibilityProbe.inspect(row).childCount, 0)
@@ -2372,12 +2410,12 @@ TestCase {
         row.downloadMark = "done"
         compare(accessibilityProbe.inspect(row).name, "Prelude for Rain · 2025 · Playing · Downloaded")
         row.item = {
-            title: "First Light",
-            itemType: "Episode",
-            seriesName: "Harbour",
-            episodeCode: "S01E01",
-            played: true
-        }
+        title: "First Light",
+        itemType: "Episode",
+        seriesName: "Harbour",
+        episodeCode: "S01E01",
+        played: true
+    }
         row.current = false
         row.downloadMark = ""
         compare(accessibilityProbe.inspect(row).name, "First Light · Harbour · S01E01 · Watched")
@@ -2389,62 +2427,61 @@ TestCase {
         compare(row.subtitleText(), "")
     }
 
-    function test_seasonDetailsShowsWrappedHeadingAndPickerLink() {
+        function test_seasonDetailsShowsWrappedHeadingAndPickerLink() {
         seasonOptionsModel.append({
-                                      "movieId": "01234567:detail-s1",
-                                      "itemType": "Season",
-                                      "title": "Season 1: The Northern Coastal Spur Beyond the Strait"
-                                  })
+        "movieId": "01234567:detail-s1",
+        "itemType": "Season",
+        "title": "Season 1: The Northern Coastal Spur Beyond the Strait"
+    })
         seasonOptionsModel.append({
-                                      "movieId": "01234567:detail-s2",
-                                      "itemType": "Season",
-                                      "title": "Season 2"
-                                  })
+        "movieId": "01234567:detail-s2",
+        "itemType": "Season",
+        "title": "Season 2"
+    })
         const season = {
-            "movieId": "01234567:detail-s1",
-            "itemType": "Season",
-            "title": "Season 1: The Northern Coastal Spur Beyond the Strait",
-            "seriesId": "01234567:detail-series",
-            "seriesName": "Harbor Line: An Unusually Long Multi-Part Documentary Series",
-            "seasonNumber": 1,
-            "year": 2023,
-            "overview": "Season 1 overview.",
-            "posterTag": "poster",
-            "playable": true
-        }
+        "movieId": "01234567:detail-s1",
+        "itemType": "Season",
+        "title": "Season 1: The Northern Coastal Spur Beyond the Strait",
+        "seriesId": "01234567:detail-series",
+        "seriesName": "Harbor Line: An Unusually Long Multi-Part Documentary Series",
+        "seasonNumber": 1,
+        "year": 2023,
+        "overview": "Season 1 overview.",
+        "posterTag": "poster",
+        "playable": true
+    }
         openDetails(season, 400, 920, 100)
 
         for (const vp of [[400, 920], [850, 760], [1920, 1080]]) {
-            setViewport(vp[0], vp[1], 100)
-            verify(waitForPolish(page.Window.window))
-            const seriesLink = findChild(page, "detailSeriesLink")
-            const seasonLink = findChild(page, "detailSeasonLink")
-            verify(seriesLink !== null && seriesLink.visible, "series link visible at " + vp[0] + "x" + vp[1])
-            verify(seasonLink !== null && seasonLink.visible, "season heading link visible at " + vp[0] + "x" + vp[1])
-            verify(seasonLink.width > 40 && seasonLink.width <= page.copyWidth + 40,
-                   "season link width must stay bounded at " + vp[0] + "x" + vp[1] + " (got " + seasonLink.width + ")")
-            compare(seasonLink.dropdown, true)
+        setViewport(vp[0], vp[1], 100)
+        verify(waitForPolish(page.Window.window))
+        const seriesLink = findChild(page, "detailSeriesLink")
+        const seasonLink = findChild(page, "detailSeasonLink")
+        verify(seriesLink !== null && seriesLink.visible, "series link visible at " + vp[0] + "x" + vp[1])
+        verify(seasonLink !== null && seasonLink.visible, "season heading link visible at " + vp[0] + "x" + vp[1])
+        verify(seasonLink.width > 40 && seasonLink.width <= page.copyWidth + 40,
+        "season link width must stay bounded at " + vp[0] + "x" + vp[1] + " (got " + seasonLink.width + ")")
+        compare(seasonLink.dropdown, true)
 
-            const heroTexts = visibleTexts(findChild(page, "detailHeroCopy"))
-            const heading = heroTexts.find(t => t.text === season.title)
-            verify(heading !== undefined && heading.width > 40, "season heading text must render at " + vp[0] + "x"
-                   + vp[1])
-            verify(heading.font.pixelSize >= page.detailTitlePx - 1, "season heading uses title font size")
-            compare(heading.maximumLineCount, 2, "season heading wraps up to two lines")
-            if (vp[0] === 400)
-                compare(heading.lineCount, 2, "long season title wraps to two lines on narrow screen")
+        const heroTexts = visibleTexts(findChild(page, "detailHeroCopy"))
+        const heading = heroTexts.find(t => t.text === season.title)
+        verify(heading !== undefined && heading.width > 40, "season heading text must render at " + vp[0] + "x" + vp[1])
+        verify(heading.font.pixelSize >= page.detailTitlePx - 1, "season heading uses title font size")
+        compare(heading.maximumLineCount, 2, "season heading wraps up to two lines")
+        if (vp[0] === 400)
+        compare(heading.lineCount, 2, "long season title wraps to two lines on narrow screen")
 
-            const seriesBottom = seriesLink.mapToItem(page, 0, seriesLink.height).y
-            const seasonTop = seasonLink.mapToItem(page, 0, 0).y
-            const seasonBottom = seasonLink.mapToItem(page, 0, seasonLink.height).y
-            const metaText = heroTexts.find(t => t.text.indexOf("2023") >= 0)
-            verify(metaText !== undefined, "metadata line visible")
-            const metaTop = metaText.mapToItem(page, 0, 0).y
-            verify(seasonTop >= seriesBottom - 4, "season heading sits below series breadcrumb at " + vp[0] + "x"
-                   + vp[1] + " (seriesBottom=" + seriesBottom + ", seasonTop=" + seasonTop + ")")
-            verify(metaTop >= seasonBottom - 2 && metaTop - seasonBottom <= 32, "no empty gap above metadata line (gap="
-                   + (metaTop - seasonBottom) + ")")
-        }
+        const seriesBottom = seriesLink.mapToItem(page, 0, seriesLink.height).y
+        const seasonTop = seasonLink.mapToItem(page, 0, 0).y
+        const seasonBottom = seasonLink.mapToItem(page, 0, seasonLink.height).y
+        const metaText = heroTexts.find(t => t.text.indexOf("2023") >= 0)
+        verify(metaText !== undefined, "metadata line visible")
+        const metaTop = metaText.mapToItem(page, 0, 0).y
+        verify(seasonTop >= seriesBottom - 4, "season heading sits below series breadcrumb at " + vp[0] + "x" + vp[1] + " (seriesBottom="
+        + seriesBottom + ", seasonTop=" + seasonTop + ")")
+        verify(metaTop >= seasonBottom - 2 && metaTop - seasonBottom <= 32, "no empty gap above metadata line (gap=" + (
+        metaTop - seasonBottom) + ")")
+    }
 
         // Activating the multi-season heading opens the season picker.
         const seasonLink = findChild(page, "detailSeasonLink")
@@ -2459,51 +2496,51 @@ TestCase {
         // Single-season series shows the heading text without a picker link.
         seasonOptionsModel.clear()
         seasonOptionsModel.append({
-                                      "movieId": "01234567:detail-s1",
-                                      "itemType": "Season",
-                                      "title": "Season 1: The Northern Coastal Spur Beyond the Strait"
-                                  })
+        "movieId": "01234567:detail-s1",
+        "itemType": "Season",
+        "title": "Season 1: The Northern Coastal Spur Beyond the Strait"
+    })
         tryCompare(seasonLink, "visible", false)
         const titleItem = findChild(page, "detailTitle")
         verify(titleItem !== null && titleItem.visible, "single-season page shows plain heading")
         compare(titleItem.maximumLineCount, 2)
     }
 
-    function test_albumTrackRowsInReaderOrder_data() {
+        function test_albumTrackRowsInReaderOrder_data() {
         return [
-                    {
-                        tag: "already active",
-                        active: true
-                    },
-                    {
-                        tag: "start on the page",
-                        active: false
-                    }
-                ]
+        {
+        tag: "already active",
+        active: true
+    },
+        {
+        tag: "start on the page",
+        active: false
+    }
+        ]
     }
 
-    function test_albumTrackRowsInReaderOrder(data) {
+        function test_albumTrackRowsInReaderOrder(data) {
         accessibilityProbe.setReaderActive(data.active)
         for (let i = 1; i <= 40; ++i)
-            seasonsModel.append({
-                                    "movieId": "01234567:detail-track-" + i,
-                                    "itemType": "Audio",
-                                    "title": "Track " + (i < 10 ? "0" + i : String(i)),
-                                    "albumArtist": "Klara Lin",
-                                    "episodeNumber": i,
-                                    "runtimeTicks": 1200000000,
-                                    "albumId": "01234567:detail-album",
-                                    "playable": true
-                                })
+        seasonsModel.append({
+        "movieId": "01234567:detail-track-" + i,
+        "itemType": "Audio",
+        "title": "Track " + (i < 10 ? "0" + i : String(i)),
+        "albumArtist": "Klara Lin",
+        "episodeNumber": i,
+        "runtimeTicks": 1200000000,
+        "albumId": "01234567:detail-album",
+        "playable": true
+    })
         const album = {
-            "movieId": "01234567:detail-album",
-            "itemType": "MusicAlbum",
-            "title": "Nocturnes in Glass",
-            "albumArtist": "Klara Lin",
-            "year": 2025,
-            "posterTag": "cover",
-            "playable": false
-        }
+        "movieId": "01234567:detail-album",
+        "itemType": "MusicAlbum",
+        "title": "Nocturnes in Glass",
+        "albumArtist": "Klara Lin",
+        "year": 2025,
+        "posterTag": "cover",
+        "playable": false
+    }
         openDetails(album, 412, 915, 100)
         tryVerify(() => page.contextRow && page.contextRow.rowStride !== undefined)
         const flick = detailsFlickable(page)
@@ -2511,27 +2548,27 @@ TestCase {
         verify(row)
         const siblings = row.parent.children.slice()
         if (!data.active) {
-            compare(row.Accessible.name, "")
-            flick.contentY = Math.round((flick.contentHeight - flick.height) / 3)
-            wait(100)
-            compare(row.Accessible.name, "")
-            accessibilityProbe.setReaderActive(true)
-        }
+        compare(row.Accessible.name, "")
+        flick.contentY = Math.round((flick.contentHeight - flick.height) / 3)
+        wait(100)
+        compare(row.Accessible.name, "")
+        accessibilityProbe.setReaderActive(true)
+    }
         for (const fraction of [0.33, 0, 0.5, 1, 0.25]) {
-            flick.contentY = Math.round(fraction * Math.max(0, flick.contentHeight - flick.height))
-            wait(100)
-            const expected = allItems(page, item => item.objectName === "albumTrackRow").filter(row => {
-                const y = row.mapToItem(flick, 0, 0).y
-                return row.visible && y < flick.height && y + row.height > 0
-            }).sort((a, b) => a.y - b.y).map(row => row.item.title)
-            verify(expected.length > 0)
-            const names = accessibilityProbe.names(page.Window.window).filter(name => /Track [0-9]+/.test(name))
-            compare(names.map(name => name.match(/Track [0-9]+/)[0]), expected)
-            verify(names.every(name => name.includes("Klara Lin") && name.includes("2:00")))
-            compare(row.parent.children.slice(), siblings, "reader order never changes the visual stack")
-        }
+        flick.contentY = Math.round(fraction * Math.max(0, flick.contentHeight - flick.height))
+        wait(100)
+        const expected = allItems(page, item => item.objectName === "albumTrackRow").filter(row => {
+        const y = row.mapToItem(flick, 0, 0).y
+        return row.visible && y < flick.height && y + row.height > 0
+    }).sort((a, b) => a.y - b.y).map(row => row.item.title)
+        verify(expected.length > 0)
+        const names = accessibilityProbe.names(page.Window.window).filter(name => /Track [0-9]+/.test(name))
+        compare(names.map(name => name.match(/Track [0-9]+/)[0]), expected)
+        verify(names.every(name => name.includes("Klara Lin") && name.includes("2:00")))
+        compare(row.parent.children.slice(), siblings, "reader order never changes the visual stack")
+    }
         accessibilityProbe.setReaderActive(false)
         tryCompare(row.Accessible, "name", "")
         accessibilityProbe.setReaderActive(true)
     }
-}
+    }

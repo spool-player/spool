@@ -3947,6 +3947,28 @@ QString DownloadManager::offlineItemId(const QString& id) const
         QString::fromLatin1(QCryptographicHash::hash(canonical.toUtf8(), QCryptographicHash::Sha256).toHex()));
 }
 
+QString DownloadManager::originalSeries(const QString& itemId) const
+{
+    const auto job = liveJobFor({ itemId }, {}, {});
+    return job ? job->metadata.value(QStringLiteral("seriesId")).toString() : QString();
+}
+
+QString DownloadManager::playbackCopy(const QString& itemId) const
+{
+    const auto job = liveJobFor({ itemId }, {}, {});
+    if (!job || job->state != QStringLiteral("complete") || job->unavailable || !m_sources)
+        return {};
+    MovieItem item;
+    item.id = itemId;
+    item.seriesId = job->metadata.value(QStringLiteral("seriesId")).toString();
+    if (m_sources->hasVersionChoice(item))
+        return {};
+    if (converted(*job) && !m_metered && !m_sources->offline()
+        && m_sources->accountReachable(m_sources->accountOf(itemId)))
+        return {};
+    return offlineItemId(job->id);
+}
+
 QString DownloadManager::finishedCopy(const QString& itemId) const
 {
     const auto job = indexed(Key::Item, itemId, {}, [&](const Job& row) {
