@@ -259,6 +259,7 @@ struct MovieItem {
     Q_PROPERTY(QString endDate MEMBER endDate)
     Q_PROPERTY(QString status MEMBER status)
     Q_PROPERTY(QList<Spool::PersonItem> people MEMBER people)
+    Q_PROPERTY(int versionCount MEMBER versionCount)
     Q_PROPERTY(QList<Spool::MediaSourceInfo> mediaSources MEMBER mediaSources)
     Q_PROPERTY(QList<Spool::ExternalUrlInfo> externalUrls MEMBER externalUrls)
     Q_PROPERTY(QString channelNumber MEMBER channelNumber)

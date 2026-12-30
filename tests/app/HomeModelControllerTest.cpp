@@ -467,7 +467,7 @@ void testLockedRemoval(const QString& path)
             "a viewer whose ID starts alike is not shown the removed viewer's titles");
         session.home.refresh(QCoro::waitFor(session.hub.fetchLibraries()));
         // Earlier builds saved Home under the short IDs, which cannot say whose it is.
-        database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), 18,
+        database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), 19,
             payload(library(SourceHub::scoped(stays, "lib")), movie(SourceHub::scoped(stays, "unknown"))));
         database.flush();
         require(saved().size() == 3, "all three wait for the next start");
@@ -514,9 +514,11 @@ void testCacheAndFailures()
     LibraryListModel libraries;
     HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
     const auto shelf = library(QStringLiteral("lib"));
-    const auto warm = movie(QStringLiteral("warm"));
+    auto warm = movie(QStringLiteral("warm"));
+    warm.versionCount = 2;
     require(!home.applyCachedPayload({}), "empty cache is ignored");
     require(home.applyCachedPayload(payload(shelf, warm)), "cached playback and latest shelves hydrate");
+    require(home.resumeItems()->get(0).versionCount == 2, "a cached Home row still advertises multiple files");
     auto *retained = rowModel(home.latestLibraryRows().front());
     catalog.failResume = catalog.failLatest = true;
     catalog.next = { movie(QStringLiteral("fresh-next")) };
