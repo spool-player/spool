@@ -25,6 +25,7 @@
 #include <QProcess>
 #endif
 #include <QSaveFile>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
@@ -203,13 +204,13 @@ public:
     // even when a selector crashes or the watchdog has to kill it.
     bool prepareEnvironment()
     {
-        if (!prepareDataHome(dataHome))
+        if (!prepareDataHome(dataHome) || !settings.isValid())
             return false;
-        if (dataHome) {
-            auto environment = QProcessEnvironment::systemEnvironment();
+        auto environment = QProcessEnvironment::systemEnvironment();
+        if (dataHome)
             environment.insert(QStringLiteral("XDG_DATA_HOME"), dataHome->path());
-            setProcessEnvironment(environment);
-        }
+        environment.insert(QStringLiteral("SPOOL_TEST_SETTINGS_DIR"), settings.path());
+        setProcessEnvironment(environment);
         return true;
     }
     bool ownershipReady() const
@@ -239,6 +240,7 @@ public:
 
 private:
     std::optional<QTemporaryDir> dataHome;
+    QTemporaryDir settings;
     qint64 treePid = 0;
 #ifdef Q_OS_WIN
     struct JobHandle {
@@ -394,8 +396,16 @@ int fixture(const QString& name, int argc, char **argv)
             QThread::msleep(20);
         }
     }
-    if (name.startsWith(QStringLiteral("fixture-pass-")))
-        std::cout << qgetenv("XDG_DATA_HOME").constData() << '\n';
+    if (name.startsWith(QStringLiteral("fixture-pass-"))) {
+        QCoreApplication app(argc, argv);
+        QSettings settings;
+        SpoolTests::require(settings.allKeys().isEmpty(), "selector starts with empty settings");
+        settings.setValue(QStringLiteral("fixture"), name);
+        settings.sync();
+        SpoolTests::require(settings.status() == QSettings::NoError && settings.format() == QSettings::IniFormat,
+            "selector settings are writable INI files");
+        std::cout << qgetenv("XDG_DATA_HOME").constData() << '\n' << settings.fileName().toStdString() << '\n';
+    }
     QThread::msleep(120);
     if (name == QStringLiteral("fixture-fail")) {
         // Model a teardown crash if require runs exit handlers.
@@ -419,6 +429,35 @@ bool save(const QString& path, const QJsonObject& state)
 }
 
 std::optional<QTemporaryDir> selectorDataHome;
+std::optional<QTemporaryDir> selectorSettings;
+
+bool prepareSelector()
+{
+    if (!useDataHome(selectorDataHome))
+        return false;
+    // The supervisor owns the directory for a child and its descendants.
+    // Standalone selectors and each batch entry own theirs here.
+    QString path = qEnvironmentVariable("SPOOL_TEST_SETTINGS_DIR");
+    if (path.isEmpty()) {
+        selectorSettings.emplace();
+        if (!selectorSettings->isValid())
+            return false;
+        path = selectorSettings->path();
+#ifdef Q_OS_WIN
+        if (_wputenv_s(L"SPOOL_TEST_SETTINGS_DIR", path.toStdWString().c_str()) != 0)
+            return false;
+#else
+        if (!qputenv("SPOOL_TEST_SETTINGS_DIR", QFile::encodeName(path)))
+            return false;
+#endif
+    }
+    QCoreApplication::setOrganizationName(QStringLiteral("SpoolTests"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, path);
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, path);
+    return true;
+}
+
 QString receiptPath;
 QJsonObject receipt;
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
@@ -625,7 +664,8 @@ int runBatch(const char *program, const QString& selectors, const QString& direc
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
         nativeStage("selector-entry");
 #endif
-        if (!useDataHome(selectorDataHome))
+        qunsetenv("SPOOL_TEST_SETTINGS_DIR");
+        if (!prepareSelector())
             return 2;
         std::string argument0(program);
         // The credentials consumer echoes the launch nonce in its own receipt.
@@ -652,6 +692,7 @@ int runBatch(const char *program, const QString& selectors, const QString& direc
 #endif
         finishReceipt();
         selectorDataHome.reset();
+        selectorSettings.reset();
     }
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
     SpoolTests::cleanupMobileFixtures();
@@ -1008,6 +1049,7 @@ extern "C" int __lsan_do_recoverable_leak_check() __attribute__((weak));
     cleanupMobileFixtures();
 #endif
     selectorDataHome.reset();
+    selectorSettings.reset();
     std::cout.flush();
     std::cerr.flush();
     std::fflush(nullptr);
@@ -1134,7 +1176,7 @@ static int runTests(int argc, char **argv)
         return supervise(app);
 #endif
     }
-    if (!useDataHome(selectorDataHome))
+    if (!prepareSelector())
         return 2;
     if (selectorIndex >= argc)
         return 2;

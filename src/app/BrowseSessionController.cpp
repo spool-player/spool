@@ -1175,6 +1175,7 @@ void BrowseSessionController::setFilterOptions(const QVariantMap& options)
 
 void BrowseSessionController::clearBrowseIdentity()
 {
+    ++m_visit;
     m_gridSearch.reset();
     resetPaging();
     m_libraryId.clear();

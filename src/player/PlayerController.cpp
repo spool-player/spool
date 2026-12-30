@@ -2551,6 +2551,8 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
             return failLoad(tr("mpv could not open the local playlist or files."));
         return sendPlaylistEdit();
     }
+    if (MpvOptionProfile::forcesHls(session) && mpv_hook_add(handle, 0, "on_preloaded", 0) < 0)
+        return failLoad(tr("libmpv rejected the playback settings."));
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
     m_levelling = MpvOptionProfile::levelling(
         m_volumeLevelling, m_mediaKind == QLatin1String("audio"), session.albumInOrder, session.loudness);
@@ -4855,7 +4857,7 @@ void PlayerController::emitPlaybackCheckpoint(qint64 positionTicks, bool watched
     emit playbackCheckpoint(m_session.itemId, positionTicks, knownRuntimeTicks(), watched);
 }
 
-void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool explicitStop, bool fileMissing)
+void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool explicitStop, int httpStatus)
 {
     m_pendingTransportLoads.clear();
     Diagnostics::Phase phase(QStringLiteral("player"), QStringLiteral("stop_progress_reporting"),
@@ -4934,7 +4936,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
             emit pictureFailed(m_errorText, retryTicks);
         else
             emit playbackLoadFailed(
-                session.itemId, retryTicks, m_errorText, codecFailure, retryMute, paused, fileMissing);
+                session.itemId, retryTicks, m_errorText, codecFailure, retryMute, paused, httpStatus);
     }
 }
 
@@ -5149,7 +5151,12 @@ void PlayerController::handleMpvEvent(
     switch (event->event_id) {
     case MPV_EVENT_HOOK: {
         const auto *hook = static_cast<mpv_event_hook *>(event->data);
-        if (strcmp(hook->name, "on_loaded") == 0) {
+        if (strcmp(hook->name, "on_preloaded") == 0) {
+            // The film's demuxer is open. Let lavf detect each separate subtitle
+            // or audio file before FILE_LOADED starts adding tracks.
+            mpv_set_property_string(handle, "file-local-options/demuxer-lavf-format", "");
+            mpv_hook_continue(handle, hook->id);
+        } else if (strcmp(hook->name, "on_loaded") == 0) {
             MpvOptionProfile::guardReplayGain(handle);
             mpv_hook_continue(handle, hook->id);
         } else {
@@ -5160,7 +5167,7 @@ void PlayerController::handleMpvEvent(
     case MPV_EVENT_START_FILE: {
         m_filterFailureLogged = false;
         m_certificateFailureLogged = false;
-        m_missingFileLogged = false;
+        m_httpErrorLogged = 0;
         const auto *start = static_cast<mpv_event_start_file *>(event->data);
         const qint64 entryId = start ? start->playlist_entry_id : -1;
         postMpvEvent(generation, [this, entryId] {
@@ -5977,9 +5984,9 @@ void PlayerController::handleMpvEvent(
         // The hook may have been drained above or may arrive on a later wait.
         // Only a possible filter retry needs to run behind the queued END_FILE.
         m_deferPlaylistHook = endFileError == MPV_ERROR_NOTHING_TO_PLAY && m_filterFailureLogged;
-        const bool missing = m_missingFileLogged && endFileError == MPV_ERROR_LOADING_FAILED;
+        const int status = endFileError == MPV_ERROR_LOADING_FAILED ? m_httpErrorLogged : 0;
         const bool badCert = m_certificateFailureLogged && endFileError == MPV_ERROR_LOADING_FAILED;
-        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId, badCert, missing]() {
+        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId, badCert, status]() {
             const bool rejectedAtStartup = std::exchange(m_restoreAudioTrackAfterFilterFailure, false);
             if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && rejectedAtStartup && m_audioFilterRetryEntry != entryId) {
                 // Reuse the entry and core, including the original start,
@@ -6071,7 +6078,7 @@ void PlayerController::handleMpvEvent(
             const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
             scheduleMpvTeardown();
             stopProgressReporting(
-                failed, completed, false, missing && !m_fileLoaded && !live && isHttpUrl(m_session.url));
+                failed, completed, false, !m_fileLoaded && !live && isHttpUrl(m_session.url) ? status : 0);
             if (generation != m_mpvEventGeneration)
                 return;
             if (interrupted) {
@@ -6102,7 +6109,7 @@ void PlayerController::handleMpvEvent(
         if (text.startsWith("TLS certificate verification failed.") && qstrcmp(message->prefix, "curl") == 0)
             m_certificateFailureLogged = true;
         if (qstrcmp(message->prefix, "curl") == 0 && text.startsWith("HTTP error "))
-            m_missingFileLogged = text == "HTTP error 404" || text == "HTTP error 410";
+            m_httpErrorLogged = text.mid(qstrlen("HTTP error ")).toInt();
         text = withoutHeaders(std::move(text), headers);
         if (static_cast<int>(message->log_level) <= m_mpvLogLevelRank.load(std::memory_order_relaxed))
             qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();

@@ -593,7 +593,8 @@ unset EXTRA_PLATFORM_PLUGINS
 bundle_wayland_plugins
 prune_appdir
 # Keep the fcitx libraries searchable while normalizing plugin RPATHs.
-fcitx="$(nix build --no-link --print-out-paths "$APP_ROOT#appimage-fcitx")"
+# The host's nix may be linked against an older glibc than the libraries here.
+fcitx="$(env -u LD_LIBRARY_PATH nix build --no-link --print-out-paths "$APP_ROOT#appimage-fcitx")"
 cp "$fcitx/lib/qt-6/plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so" \
   "$APPDIR/usr/plugins/platforminputcontexts/"
 append_library_path "$fcitx/lib"
@@ -610,7 +611,8 @@ audit_image_formats
 
 # libxkbcommon and Xlib otherwise look in the build machine's store.
 mkdir -p "$APPDIR/usr/share/X11"
-cp -RL "$(dirname "$x11_lib")/../share/X11/locale" "$APPDIR/usr/share/X11/"
+# The store is read-only. Its modes would keep an extracted bundle from being deleted.
+cp -RL --no-preserve=mode "$(dirname "$x11_lib")/../share/X11/locale" "$APPDIR/usr/share/X11/"
 
 rm -f "$DWARFS_IMAGE" "$ARTIFACT_DIR/$OUTPUT.tmp"
 mkdwarfs \

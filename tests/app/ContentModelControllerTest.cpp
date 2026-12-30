@@ -575,6 +575,22 @@ void follow(Spool::UserItemStateController& state, HomeModelController& home, Co
         &content, &ContentModelController::loadedDuringChange, &state, &UserItemStateController::noteSourceChanges);
 }
 
+void aStoppedBookIsContinued()
+{
+    TestCatalog catalog;
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
+    Spool::LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+    MovieItem book;
+    book.id = QStringLiteral("account01:book");
+    book.itemType = QStringLiteral("AudioBook");
+    book.runtimeTicks = 30'000'000'000;
+    home.notePlaybackStopped(book, 6'000'000'000, false, {});
+    require(home.resumeItems()->count() == 1 && home.resumeItems()->get(0).id == book.id,
+        "a book stopped half way is on Home at once");
+}
+
 // What this session recorded for an item outranks the source only until the
 // source reports a change to it. Another device's progress has to reach Home
 // and the open details page, and resume from the right place.
@@ -1014,6 +1030,22 @@ SPOOL_TEST_MAIN("content-model-controller")
         controller.loadDetailRowsNear(249);
         QCoreApplication::processEvents();
         require(catalog.longListPages == asked, "a list that is complete asks for nothing more");
+
+        controller.loadDetailRows({}, {}, {}, {});
+        controller.loadDetailRows("long-list", type, {}, {});
+        require(waitForDetailRowsIdle(controller, 1000), "the long list opens again");
+        require(controller.loadDetailRowsPast(20), "a title that moved is looked for");
+        waitUntil([&] { return rows->rowCount() == 200; }, "on the next page");
+        require(!controller.loadDetailRowsPast(20), "and no further than that");
+        catalog.longListFails = true;
+        int told = 0;
+        const auto changed
+            = QObject::connect(&controller, &ContentModelController::detailRowsChanged, &controller, [&] { ++told; });
+        require(controller.loadDetailRowsPast(150), "one from further on is looked for longer");
+        waitUntil([&] { return told > 0; }, "a page that fails says so");
+        require(!controller.loadDetailRowsPast(150), "and ends it");
+        catalog.longListFails = false;
+        QObject::disconnect(changed);
     }
 
     Spool::LibraryListModel libraries;
@@ -1492,6 +1524,7 @@ SPOOL_TEST_MAIN("content-model-controller")
             "resume shelf must deduplicate split episode items sharing mediaFileId");
     }
 
+    aStoppedBookIsContinued();
     sourceChangesReplaceLocalState();
     changesDuringDetailLoad();
     splitRefresh(true);

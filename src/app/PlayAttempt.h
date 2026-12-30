@@ -78,6 +78,7 @@ struct PlayAttempt {
     Stage stage = Stage::LookingUp;
     bool grouped = false; // the group has it, or will; over with the group
     bool rejoining = false; // it had played, and is on its way back
+    bool askedAgain = false; // for a stream that the server failed to open
     Destination destination = {};
     std::optional<SourceSwitch> switchingFrom = {};
     QString playedId = {}; // the item that plays for it, usually the same

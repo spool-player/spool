@@ -69,6 +69,7 @@ namespace {
         QDeadlineTimer until;
     };
     QHash<QUrl, Route> routes;
+    QFuture<ProxyDecision> stalled;
     quint64 network = 0;
 
     template <typename T, typename Callback> void whenReady(const QFuture<T>& future, QObject *context, Callback found)
@@ -127,7 +128,7 @@ static Route proxyFor(const QUrl& url, Purpose purpose)
         answer->start();
         route = routes.insert(
             url, { answer, purpose, QDeadlineTimer(proxyWaitMs, Qt::PreciseTimer), QDeadlineTimer(60000) });
-    } else if (purpose == Purpose::Other || route->purpose == Purpose::Playback
+    } else if (purpose != Purpose::Playback || route->purpose == Purpose::Playback
         || route->answer->future().isFinished()) {
         return *route;
     }
@@ -246,6 +247,10 @@ QFuture<Place> locate(const QUrl& url, Purpose purpose)
     request->start();
     {
         QMutexLocker locker(&mutex);
+        // The one proxy worker is still stuck. Don't charge the same
+        // timeout to each poster in turn. Existing routes can still work.
+        if (purpose == Purpose::Artwork && stalled.isRunning() && routes.value(url).until.hasExpired())
+            return QtFuture::makeReadyValueFuture(Place::Unknown);
         locating.insert(request);
     }
     const auto settle = [request](Place place) {
@@ -275,8 +280,10 @@ QFuture<Place> locate(const QUrl& url, Purpose purpose)
             {
                 QMutexLocker locker(&mutex);
                 auto active = routes.find(url);
-                if (active != routes.end() && active->answer == answer)
+                if (active != routes.end() && active->answer == answer) {
                     active->wait = QDeadlineTimer();
+                    stalled = answer->future();
+                }
             }
             settle(Place::Unknown);
         });
@@ -299,6 +306,7 @@ void networkChanged()
         QMutexLocker locker(&mutex);
         answers.clear();
         ++network;
+        stalled = {};
         routes.clear();
         previous.swap(locating);
         for (const auto& request : std::as_const(pending))

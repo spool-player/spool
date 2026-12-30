@@ -5,6 +5,7 @@
 // socket and item actions. live-jellyfin and live-emby run it.
 
 #include "LiveServerSession.h"
+#include "ProviderUnderTest.h"
 #include "cache/DatabaseManager.h"
 #include "provider/PlaybackSource.h"
 
@@ -25,7 +26,9 @@ struct Client {
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
         require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "database opens");
         registryOwner = std::make_unique<ProviderRegistry>(&database);
-        registryOwner->setInstallDirectory(directory.filePath(QStringLiteral("providers")));
+        const QString installs = directory.filePath(QStringLiteral("providers"));
+        SpoolTests::installProvidersUnderTest(database, installs);
+        registryOwner->setInstallDirectory(installs);
         registryOwner->setRuntimeEnvironment({ { "id", deviceId }, { "name", "Spool live test" }, { "app", "Spool" },
                                                  { "version", "0.0.0" }, { "platform", "linux" }, { "locale", "en" } },
             {});

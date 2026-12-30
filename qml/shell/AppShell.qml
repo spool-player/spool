@@ -950,7 +950,7 @@ KeyRouter {
     function showGridPlace() {
         const page = routeStack.activeItem
         if (page && page.returnToPlace)
-            page.returnToPlace(Number(routeArgs.focusIndex || 0))
+            page.returnToPlace(Number(routeArgs.focusIndex || 0), routeArgs.rowKey)
     }
 
     function popRoute(fallback) {
@@ -969,6 +969,18 @@ KeyRouter {
         rememberPlace()
         Router.push(nextRoute, argsFor(nextRoute, args))
         navigationTarget = routeStack
+        InputKeys.focus(routeStack)
+    }
+
+    // `open` can put a folder in place of the list on screen, which is then a
+    // place of its own for Back.
+    function openFromGrid(open) {
+        rememberPlace()
+        const visit = Browse.visit
+        open()
+        if (Browse.visit === visit)
+            return
+        Router.push("libraryGrid", argsFor("libraryGrid"))
         InputKeys.focus(routeStack)
     }
 

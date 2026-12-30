@@ -8,6 +8,7 @@ import "../primitives/ItemTypes.js" as ItemTypes
 import "LibraryNavigation.js" as LibraryNavigation
 import "LibraryFilters.js" as LibraryFilters
 import "../shell/ItemActivation.js" as ItemActivation
+import "../shell/RoutePolicy.js" as RoutePolicy
 
 FocusScope {
     id: root
@@ -132,8 +133,7 @@ FocusScope {
     readonly property bool browseLoadFailed: Boolean(Browse.loadFailed)
     readonly property bool showingLoadError: grid.count === 0 && !browseLoading && browseLoadFailed
     readonly property string loadErrorText: showingLoadError ? String(Browse.loadError || "") : ""
-    readonly property string browseIdentity: String(Browse.viewKind || "") + "|" + String(Browse.libraryId || "") + "|"
-                                             + String(Browse.containerId || "") + "|" + String(Browse.title || "")
+    readonly property int visit: Number(Browse.visit || 0)
     // Fixed descriptor-backed pages reuse this grid but have no library
     // switcher, sort, or filter controls.
     readonly property bool isFixedBrowseView: ["genre", "studio", "playlist", "boxset", "folder", "artist", "search"].indexOf(
@@ -142,12 +142,13 @@ FocusScope {
                                     closeMenus()
     onVisibleChanged: if (!visible)
                           resetOpenMenus(false)
-    onBrowseIdentityChanged: {
+    onVisitChanged: {
         // Another listing starts at its top; the way back names its row after
         // this. Its rows may take the place of these without a gap. A page
         // that is being made has its row from the route.
         if (made) {
             savedIndex = 0
+            returnId = ""
             awaitingRow = scrolledAway = false
             Qt.callLater(grid.restoreIndex)
         }
@@ -177,6 +178,9 @@ FocusScope {
     // A finger or the wheel has left the selected row behind: savedIndex is
     // the first row in view instead.
     property bool scrolledAway: false
+    // The card a search was left on. A server that answers late can put others
+    // before it, so it is found again until the viewer moves.
+    property string returnId: ""
     readonly property int placeIndex: awaitingRow || scrolledAway ? savedIndex : Math.max(0, grid.currentIndex)
     property bool navigationFocusVisible: true
     property bool pointerNavigationPending: false
@@ -186,6 +190,8 @@ FocusScope {
                                    })
     Component.onCompleted: {
         made = true
+        if (search && shell)
+            returnId = String(shell.routeArgs.rowKey || "")
         syncStableGridHeight()
         if (activeFocus)
             InputKeys.focus(showingLoadError ? loadErrorPlaceholder.actionButton : grid)
@@ -301,25 +307,43 @@ FocusScope {
             return
         scrolledAway = !grid.selectionInView()
         savedIndex = scrolledAway ? row : grid.currentIndex
+        checkpointRoute()
     }
 
     function rememberPlace() {
         followPointer()
+        returnId = search && placeIndex < grid.count ? RoutePolicy.itemIdFor(Browse.items.get(placeIndex)) : ""
         Router.checkpoint(Object.assign({
-                                            focusIndex: placeIndex
+                                            focusIndex: placeIndex,
+                                            rowKey: returnId
                                         }, App.browsePlace()))
     }
 
     // The listing this route was left on has replaced a later one: go to the
     // row it was left at, now or once its rows arrive.
-    function returnToPlace(index) {
+    function returnToPlace(index, id) {
         savedIndex = Math.max(0, index)
+        returnId = search ? String(id || "") : ""
         scrolledAway = false
         gridReveal.reset()
         grid.restoreIndex()
     }
 
+    Connections {
+        target: root.search
+        function onResultsChanged() {
+            const row = root.returnId.length > 0 ? RoutePolicy.modelIndexForItemId(Browse.items, root.returnId,
+                                                                                   root.savedIndex) : -1
+            if (row < 0 || row === grid.currentIndex)
+                return
+            root.savedIndex = row
+            root.scrolledAway = false
+            grid.restoreIndex()
+        }
+    }
+
     function stopAwaitingRow() {
+        returnId = ""
         if (!awaitingRow)
             return
         awaitingRow = false
@@ -1079,6 +1103,12 @@ FocusScope {
                 grid.restoreIndex()
             }
         }
+        // Changing the sort or filters can give the same row a new random
+        // order. Save it now, while this visit is still on screen.
+        function onReloadRequested() {
+            if (root.visible && root.shell && root.shell.route === "libraryGrid")
+                Router.checkpoint(App.browsePlace())
+        }
         function onSeekMoved(row, settled) {
             root.jumpToRow(row)
         }
@@ -1148,12 +1178,16 @@ FocusScope {
         savedIndex = index
         const item = Browse.items ? (Browse.items.get(index) || ({})) : ({})
         // browseRoute is empty because this page already is the browse route:
-        // playing a container here should not push another one on top.
-        ItemActivation.open(item, {
-                                "source": "movies",
-                                "returnRoute": "libraryGrid",
-                                "browseRoute": ""
-                            }, App, hasShell() ? shell : null, Browse.items, index)
+        // openFromGrid() says whether a container is another list.
+        const open = () => ItemActivation.open(item, {
+                                                   "source": "movies",
+                                                   "returnRoute": "libraryGrid",
+                                                   "browseRoute": ""
+                                               }, App, hasShell() ? shell : null, Browse.items, index)
+        if (hasShell() && ItemActivation.isContainer(item))
+            shell.openFromGrid(open)
+        else
+            open()
     }
 
     function currentCard() {
@@ -1770,6 +1804,7 @@ FocusScope {
                     onScrolled: root.beginPointerNavigation(gridWheelHandler)
                     flickable: grid
                 }
+                onMovementEnded: root.followPointer()
                 onDraggingChanged: if (dragging)
                                        root.beginPointerNavigation(null)
                 LetterScrollBar {

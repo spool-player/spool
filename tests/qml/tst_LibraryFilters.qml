@@ -28,7 +28,9 @@ TestCase {
     QtObject {
         id: app
         function browsePlace() {
-            return {}
+            return {
+                browseSeed: Browse.query.sortBy === "Random" ? "shuffled" : ""
+            }
         }
     }
     QtObject {
@@ -232,6 +234,51 @@ TestCase {
                         <= grid.contentY + grid.height + 1, 5000, "the row is on screen")
     }
 
+    function test_randomOrderSavedWithoutLeavingTheGrid() {
+        ArtworkFixture.install("App", app)
+        ArtworkFixture.install("Router", router)
+        const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0)
+        browse.setSort("SortName", "Ascending")
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        const page = createTemporaryObject(component, testCase, {
+                                               width: testCase.width,
+                                               height: testCase.height,
+                                               shell: {
+                                                   route: "libraryGrid",
+                                                   routeArgs: {}
+                                               }
+                                           })
+        router.kept = {}
+        page.activateSortEntry({
+                                   value: "Random"
+                               })
+        tryVerify(() => router.kept.browseSeed === "shuffled")
+    }
+
+    function test_flickSavedWithoutLeavingTheGrid() {
+        const page = openPagedList(180, 130)
+        page.shell = {
+            route: "libraryGrid",
+            routeArgs: {}
+        }
+        const grid = findChild(page, "libraryResultsGrid")
+        router.kept = {}
+        grid.currentIndex = 0
+        tryVerify(() => router.kept.focusIndex === 0)
+        page.beginPointerNavigation(null)
+        grid.positionViewAtIndex(130, GridView.Center)
+        tryVerify(() => grid.topLeftVisibleIndex() > 60)
+        tryVerify(() => router.kept.focusIndex === grid.topLeftVisibleIndex())
+        const place = router.kept.focusIndex
+        page.visible = false
+        const restored = openPagedList(180, 0)
+        restored.returnToPlace(place)
+        const again = findChild(restored, "libraryResultsGrid")
+        while (again.count <= place)
+            answerPage()
+        tryCompare(again, "currentIndex", place)
+    }
+
     function test_placeOfAPointer_data() {
         return [
                     {
@@ -354,6 +401,117 @@ TestCase {
         while (grid.count <= 130)
             answerPage("the way back reads on to its row")
         tryCompare(grid, "currentIndex", 130)
+    }
+
+    function openSearch(routeArgs) {
+        ArtworkFixture.install("App", app)
+        ArtworkFixture.install("Router", router)
+        ArtworkFixture.prepareSearch(nativeWindow, settings)
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        const page = createTemporaryObject(component, testCase, {
+                                               width: testCase.width,
+                                               height: testCase.height,
+                                               shell: {
+                                                   route: "libraryGrid",
+                                                   routeArgs: routeArgs || {}
+                                               }
+                                           })
+        verify(page)
+        page.forceActiveFocus()
+        return page
+    }
+    readonly property var firstAnswer: ["f0", "f1", "f2", "f3", "f4", "f5"]
+    readonly property var allAnswers: ["g0", "f0", "g1", "f1", "f2", "g2", "f3", "f4", "f5"]
+
+    function test_aLateServerLeavesTheCardOfASearch_data() {
+        return [
+                    {
+                        tag: "while its page is open",
+                        expected: 6
+                    },
+                    {
+                        tag: "searched again on return",
+                        again: true,
+                        expected: 6
+                    },
+                    {
+                        tag: "on a page made anew",
+                        again: true,
+                        rebuilt: true,
+                        expected: 6
+                    },
+                    {
+                        tag: "unless the viewer moved on",
+                        moved: true,
+                        expected: 4
+                    },
+                    {
+                        tag: "from the first answer to the last",
+                        again: true,
+                        last: ["f3"],
+                        expected: 0
+                    }
+                ]
+    }
+    function test_aLateServerLeavesTheCardOfASearch(data) {
+        let page = openSearch()
+        let grid = findChild(page, "libraryResultsGrid")
+        ArtworkFixture.answerSearch(firstAnswer)
+        tryCompare(grid, "count", 6)
+        grid.currentIndex = 3
+        page.rememberPlace()
+        const place = router.kept
+        if (data.again) {
+            if (data.rebuilt) {
+                page.destroy()
+                wait(0)
+                page = openSearch(place)
+                grid = findChild(page, "libraryResultsGrid")
+            } else {
+                ArtworkFixture.openSearch()
+                page.returnToPlace(place.focusIndex, place.rowKey)
+            }
+            ArtworkFixture.answerSearch(["f0", "f1", "f2", "f4", "f5"])
+            wait(50)
+        }
+        if (data.moved) {
+            page.routeKey(Qt.Key_Right, "press", false)
+            page.routeKey(Qt.Key_Right, "release", false)
+            tryCompare(grid, "currentIndex", 4)
+        }
+        ArtworkFixture.answerSearch(data.last || allAnswers)
+        wait(50)
+        tryCompare(grid, "currentIndex", data.expected)
+        page.rememberPlace()
+        compare(router.kept.focusIndex, data.expected)
+    }
+
+    function test_aListingOfTheSameNameStartsAtItsTop_data() {
+        return [
+                    {
+                        tag: "genre"
+                    },
+                    {
+                        tag: "folder"
+                    }
+                ]
+    }
+    function test_aListingOfTheSameNameStartsAtItsTop(data) {
+        const page = openPagedList(180, 0)
+        const grid = findChild(page, "libraryResultsGrid")
+        ArtworkFixture.openTwin(data.tag, "01234567:one")
+        answerPage()
+        tryCompare(grid, "count", 50)
+        wait(0)
+        grid.currentIndex = 30
+        ArtworkFixture.reloadPagedList(true)
+        answerPage()
+        wait(50)
+        compare(grid.currentIndex, 30, "a refresh is the same visit")
+        ArtworkFixture.openTwin(data.tag, "89abcdef:two")
+        answerPage()
+        tryCompare(grid, "count", 50)
+        tryCompare(grid, "currentIndex", 0)
     }
 
     function test_aNewPageStartsAtItsRoutesRow() {

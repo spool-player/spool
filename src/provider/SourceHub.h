@@ -180,27 +180,33 @@ public:
     void setTrackPreferences(std::function<SubtitlePreferences()> preferences);
     // Home has its own query scope; it never changes enabled accounts or
     // the sources used by browsing, search, playback and remote control.
+    struct HomeRow {
+        std::vector<MovieItem> items;
+        // Accounts that have not answered; the items they had are among these.
+        QSet<QString> unanswered = {};
+    };
     struct HomeQuery {
         QStringList hiddenModuleIds; // Empty means every currently authorized browsing source.
         std::vector<MovieItem> previous = {};
-        std::shared_ptr<QSet<QString>> failedAccounts = {};
-        // Told the row as it stands while an account is late with its part,
-        // which is `previous` until then.
-        std::function<void(std::vector<MovieItem>)> partial = {};
-        // The library listing has waited for that account already.
-        bool knownLate = false;
+        // Told the row as it stands while an account is late with its part.
+        std::function<void(HomeRow)> partial = {};
+        // Accounts the last library listing went without.
+        QSet<QString> unlisted = {};
     };
     QVariantList homeProviderChoices() const;
     QVariantMap homeProviderStatus(const QStringList& hiddenModuleIds) const;
     bool containsHomeItem(const HomeQuery& query, const QString& scopedId) const;
-    // Whether every account behind homeScopeKey() answers. Accounts Home does
-    // not ask (signed out, locked, source missing) have no part in that key.
-    bool homeAccountsReady(const HomeQuery& query, const QSet<QString>& unanswered) const;
+    // Whether an account that has nothing to show can be believed: it is
+    // connected and has listed its libraries.
+    bool homeAccountReady(const QString& accountId, const QSet<QString>& unlisted) const;
+    // Whether that is true of every account behind homeScopeKey(). Accounts Home
+    // does not ask (signed out, locked, source missing) have no part in that key.
+    bool homeAccountsReady(const HomeQuery& query) const;
     // Names those accounts in full: a saved Home must never open for another
     // viewer whose scoped IDs start the same.
     QString homeScopeKey(const HomeQuery& query) const;
-    QCoro::Task<std::vector<MovieItem>> fetchHomeResumeItems(HomeQuery query, int limit = 24);
-    QCoro::Task<std::vector<MovieItem>> fetchHomeNextUpEpisodes(HomeQuery query, int limit = 24);
+    QCoro::Task<HomeRow> fetchHomeResumeItems(HomeQuery query, int limit = 24);
+    QCoro::Task<HomeRow> fetchHomeNextUpEpisodes(HomeQuery query, int limit = 24);
     void setVideoPreviewsEnabled(bool enabled);
 
     // Menu policy is fetched only on opening; results are tied to this request.
@@ -483,7 +489,7 @@ private:
 
     std::vector<Provider *> homeSources(const HomeQuery& query) const;
     void updateHomeAccounts();
-    template <typename Fetch> QCoro::Task<std::vector<MovieItem>> gatherHome(HomeQuery query, Fetch fetch, int limit);
+    template <typename Fetch> QCoro::Task<HomeRow> gatherHome(HomeQuery query, Fetch fetch, int limit);
     ProviderRegistry *m_registry;
     std::function<bool(const QUrl&)> m_openBrowser;
     std::function<void()> m_pendingBrowserDownload;
