@@ -426,6 +426,9 @@ void syncPolicyRejectsUnsafeAndUnsupportedValues()
 {
     require(QString::fromUtf8(requiredSpec("playback/rememberSeriesAudioTrack").description).contains("this device"),
         QStringLiteral("the track switch explains where the selection stays"));
+    require(
+        requiredSpec(QStringLiteral("playback/watchedThresholdPercent")).syncPolicy == SettingSyncPolicy::DeviceOptIn,
+        QStringLiteral("each device decides when to mark watched unless the viewer opts in"));
     const auto& font = requiredSpec(QStringLiteral("subtitles/font"));
     require(settingSyncPolicy(font, QStringLiteral("system:Example")) == SettingSyncPolicy::DeviceOptIn,
         QStringLiteral("installed font values must require explicit consent"));

@@ -63,7 +63,9 @@ def main():
     # own XDG_RUNTIME_DIR for Wayland clients.
     if os.name == "posix":
         with tempfile.TemporaryDirectory(prefix="sp-", dir="/tmp", ignore_cleanup_errors=True) as runtime:
-            environment.update(TMPDIR=runtime, XDG_RUNTIME_DIR=runtime)
+            # Without a server's name libpulse forks to start one of its own.
+            # Fork handlers of a driver unloaded meanwhile then crash the test.
+            environment.update(TMPDIR=runtime, XDG_RUNTIME_DIR=runtime, PULSE_SERVER=f"unix:{runtime}/no-sound")
             return run_phases(args, build, ctest, environment)
     return run_phases(args, build, ctest, environment)
 

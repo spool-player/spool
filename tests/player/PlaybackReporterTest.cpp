@@ -68,7 +68,7 @@ public:
     {
         co_return PlaybackSession {};
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString, QString) override
     {
         co_return std::vector<MediaSegment> {};
     }

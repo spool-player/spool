@@ -391,6 +391,8 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
     completes(film);
     LocalProvider local("spool-downloads", {}, nullptr, downloads->libraryFiles(), root.filePath("titled-state"));
     local.scan();
+    require(QCoro::waitFor(local.fetchItemDetails(SourceHub::rawId(downloads->offlineItemId(id(film))))).played,
+        "the offline film keeps its tick");
     const auto position = [&] {
         return QCoro::waitFor(local.fetchItemDetails(SourceHub::rawId(downloads->offlineItemId(id(film))))).resumeTicks;
     };
@@ -471,6 +473,15 @@ SPOOL_TEST_MAIN("download-manager")
         episode.title = "Rain";
         require(DownloadName::parts(episode, {}, 0) == QStringList { "Shows", "Show", "Show E05 Rain" },
             "an unknown season adds neither a folder nor a season code");
+        MovieItem chapter;
+        chapter.itemType = "AudioBook";
+        chapter.albumArtist = "Ada Penn";
+        chapter.album = "The Long Tide";
+        chapter.episodeNumber = 3;
+        chapter.title = "Harbour";
+        require(
+            DownloadName::parts(chapter, {}, 0) == QStringList { "Music", "Ada Penn", "The Long Tide", "03 Harbour" },
+            "a book's chapters are kept together, in their order");
         MovieItem movie;
         movie.title = QString(68, QLatin1Char('t'));
         movie.year = 2026;
@@ -535,6 +546,7 @@ SPOOL_TEST_MAIN("download-manager")
             socket->deleteLater();
         }
     });
+    QPointer<QTcpSocket> markerRequest;
     int authenticated = 0;
     bool transcodeRequested = false;
     int createdSessions = 0;
@@ -563,6 +575,10 @@ SPOOL_TEST_MAIN("download-manager")
                     return;
                 }
                 socket->setProperty("answered", true);
+                if (request.startsWith("GET /hold-markers")) {
+                    markerRequest = socket;
+                    return;
+                }
                 if (request.startsWith("GET /picture")) {
                     QImage picture(16, 16, QImage::Format_RGB32);
                     picture.fill(Qt::blue);
@@ -714,7 +730,7 @@ SPOOL_TEST_MAIN("download-manager")
     require(database.initialize(root.filePath("cache.sqlite")), "download database initializes");
     auto package = ProviderFixture::package();
     auto manifest = QJsonDocument::fromJson(package.files["manifest.json"]).object();
-    manifest.insert("capabilities", QJsonArray { "downloads", "downloadTranscode" });
+    manifest.insert("capabilities", QJsonArray { "downloads", "downloadTranscode", "segments" });
     manifest.insert("optionalCapabilities", QJsonArray { "browserDownload" });
     manifest.insert("origins", QJsonArray { origin });
     package.files["manifest.json"] = QJsonDocument(manifest).toJson();
@@ -722,10 +738,17 @@ SPOOL_TEST_MAIN("download-manager")
     package.files["logic/provider.mjs"] = R"JS(
 export function createSource(config, sourceHost) {
     let seriesAttempts = 0;
+    const probed = new Set();
     return {
         describe: function() {
             if (config.offline) throw new Error('network_error');
-            return {capabilities: {downloads:true, downloadTranscode:true, browserDownload:!config.legacy}};
+            return {capabilities: {downloads:true, downloadTranscode:true, segments:true, browserDownload:!config.legacy}};
+        },
+        segments: function(args, host) {
+            if (args.itemId.startsWith('slow-markers-'))
+                return host.http(config.origin + '/hold-markers').then(() => ({segments: []}));
+            return {segments:[{id:"one", type:"Intro", startTicks:"1000", endTicks:"2000"},
+                              {id:"two", type:"Credits", startTicks:"8000000", endTicks:"9000000"}]};
         },
         details: function(args) {
             if (args.itemId === 'late-series') {
@@ -749,8 +772,12 @@ export function createSource(config, sourceHost) {
                 return {item:{id:args.itemId,title:'Fallen Garden',type:'Movie',year:2003}};
             if (args.itemId === 'queue-track')
                 return {item:{id:args.itemId,title:'Prelude for Rain',type:'Audio',albumArtist:'Klara Lin'}};
+            if (args.itemId.startsWith('resume-chapter-'))
+                return {item:{id:args.itemId,title:'Chapter One',type:'AudioBook'}};
+            if (args.itemId === 'queue-book')
+                return {item:{id:args.itemId,title:'The Long Tide',type:'AudioBook',albumArtist:'Ada Penn'}};
             const episode = args.itemId.indexOf('queue-show-') === 0;
-            return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:episode ? 'Episode' : 'Movie',seriesName:episode ? 'Orbital Watch' : '',runtimeTicks:'10000000'}};
+            return {item:{id:args.itemId,title:'Offline ' + args.itemId,played:args.itemId === 'resume-titled',type:episode ? 'Episode' : 'Movie',seriesName:episode ? 'Orbital Watch' : '',runtimeTicks:'10000000'}};
         },
         browse: function(args) {
             if (args.parentId === 'many')
@@ -781,6 +808,10 @@ export function createSource(config, sourceHost) {
             return {url:config.origin + '/private-link', signedIn:args.itemId !== 'public'};
         },
         download: function(args, host) {
+            if (args.itemId.startsWith("probe-") && !probed.has(args.itemId)) {
+                probed.add(args.itemId);
+                throw new Error(args.itemId.slice(6));
+            }
             if (args.itemId === 'wrong-format')
                 return {url:config.origin + '/original.mp4',container:'mkv',headers:{Authorization:'Download account-secret'}};
             if (args.itemId === 'queue-wrong-format')
@@ -883,6 +914,37 @@ export function createSource(config, sourceHost) {
         require(questions == 2 && opened == 3, "unsafe links never reach the browser");
     }
 #endif
+    {
+        QObject context;
+        QSet<QString> answered;
+        QObject::connect(
+            &hub, &SourceHub::downloadSupportReady, &context, [&](const QString& id) { answered.insert(id); });
+        const auto song = hub.scoped(account, "track");
+        const auto refused = hub.scoped(account, "refused-download_unavailable");
+        const auto choice = hub.scoped(account, "picker-track");
+        for (const auto& id : { song, refused, choice })
+            require(hub.downloadOptions(id, "Audio").isEmpty(), "a song waits for the source's answer");
+        waitUntil([&] { return answered.size() == 3; }, "download support answers");
+        require(!hub.downloadOptions(song, "Audio").isEmpty() && hub.downloadOptions(refused, "Audio").isEmpty()
+                && !hub.downloadOptions(choice, "Audio").isEmpty(),
+            "only the source decides which songs it offers");
+        for (const auto error : { "network_error", "timeout", "sign_in_required", "http_503" }) {
+            const auto id = hub.scoped(account, "probe-" + QString::fromLatin1(error));
+            require(hub.downloadOptions(id, "Audio").isEmpty(), "the first answer is pending");
+            // A lookup when the menu opens again can ask the source again.
+            waitUntil([&] { return !hub.downloadOptions(id, "Audio").isEmpty(); },
+                "a transient failure cannot hide a song for the rest of the session");
+        }
+        const auto changed = hub.scoped(account, "probe-download_unavailable");
+        hub.downloadOptions(changed, "Audio");
+        waitUntil([&] { return answered.contains(changed); }, "the source refuses a song");
+        require(hub.downloadOptions(changed, "Audio").isEmpty(), "a refusal stays until support changes");
+        emit registry.capabilitiesChanged(account);
+        waitUntil(
+            [&] { return !hub.downloadOptions(changed, "Audio").isEmpty(); }, "a capability change forgets refusals");
+        emit registry.accountChanged({ account, AccountPhase::Running, AccountPhase::NeedsSignIn });
+        require(hub.downloadOptions(song, "Audio").isEmpty(), "sign-in changes forget earlier answers");
+    }
 #ifdef Q_OS_TVOS
     {
         // televisionFolders() has no removable storage on tvOS.
@@ -898,6 +960,28 @@ export function createSource(config, sourceHost) {
         return 0;
     }
 #endif
+    {
+        DownloadManager manager(&hub, root.filePath("slow-markers"), nullptr, nullptr, DownloadManager::localStorage());
+        for (const auto action : { "finish", "cancel", "remove" }) {
+            const auto id = hub.scoped(account, "slow-markers-" + QString::fromLatin1(action));
+            manager.start(id, hub.downloadOptions(id).front().toMap());
+            waitUntil([&] { return markerRequest; }, "the marker request reaches the server");
+            const auto job = manager.statusFor(id).value("id").toString();
+            if (QString::fromLatin1(action) == "finish") {
+                require(SpoolTests::waitForCondition(
+                            [&] { return manager.statusFor(id).value("state") == "complete"; }, 8000),
+                    "a silent marker server cannot hold the file");
+                manager.remove(job);
+            } else if (QString::fromLatin1(action) == "cancel") {
+                manager.cancel(job);
+                require(manager.statusFor(id).value("state") == "cancelled", "cancel works during marker lookup");
+            } else {
+                manager.remove(job);
+                require(manager.statusFor(id).isEmpty(), "removal works during marker lookup");
+            }
+            waitUntil([&] { return !markerRequest; }, "the unused marker request is closed");
+        }
+    }
     reclaimedDownloads(hub, movie);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Selectable);
     movedDownloadFolder(hub, movie, DownloadManager::Storage::Private);
@@ -1541,6 +1625,22 @@ export function createSource(config, sourceHost) {
             waitUntil(
                 [&] { return stateOf(item) == "complete" || stateOf(item) == "failed"; }, "document transfer ends");
         };
+        folder("books");
+        const auto firstBook = beginDocument("resume-chapter-one");
+        const auto secondBook = beginDocument("resume-chapter-two");
+        ended(firstBook);
+        ended(secondBook);
+        require(stateOf(firstBook) == "complete" && stateOf(secondBook) == "complete",
+            "two concurrent chapters both finish in the picked folder");
+        const auto firstPath = manifestRow(idFor(firstBook)).value("path").toString();
+        const auto secondPath = manifestRow(idFor(secondBook)).value("path").toString();
+        require(firstPath != secondPath && readFile(firstPath) == media && readFile(secondPath) == media,
+            "same-named chapters without album data have separate documents");
+        downloads.reset();
+        downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
+        require(completedBytes(firstBook) == media && completedBytes(secondBook) == media,
+            "both chapters survive restart and removing one leaves the other intact");
+
         folder("external");
         const QString external = beginDocument("resume-external");
         ended(external);
@@ -1661,11 +1761,12 @@ export function createSource(config, sourceHost) {
         folder("full");
         const QString full = beginDocument("resume-full");
         const QString behind = beginDocument("queue-document-behind");
-        ended(full);
+        waitUntil([&] { return stateOf(full) == "paused"; }, "the full document store pauses the transfer");
         require(downloads->statusFor(full).value("error").toString().contains("Not enough space")
                 && stateOf(behind) == "paused" && requests["/queue-document-behind.mp4"].isEmpty(),
             "a full document store pauses queued work and explains the lack of space");
         downloads->cancel(idFor(busy));
+        downloads->cancel(idFor(full));
         downloads->cancel(idFor(behind));
         downloads->clearFinished();
         queueRequests.clear();
@@ -1861,8 +1962,8 @@ export function createSource(config, sourceHost) {
 
         const QString noSpaceItem = hub.scoped(account, "resume-no-space");
         downloads->start(noSpaceItem, hub.downloadOptions(noSpaceItem).front().toMap());
-        waitUntil([&] { return downloads->statusFor(noSpaceItem).value("state") == "failed"; },
-            "known oversized download fails its storage preflight");
+        waitUntil([&] { return downloads->statusFor(noSpaceItem).value("state") == "paused"; },
+            "known oversized download waits after its storage preflight");
         require(downloads->statusFor(noSpaceItem)
                     .value("error")
                     .toString()
@@ -2061,8 +2162,9 @@ export function createSource(config, sourceHost) {
             },
             "two transfers run when the server goes away");
         server.close();
-        queuedSockets.value("/queue-away-0.mp4")->abort();
         queuedSockets.value("/queue-away-1.mp4")->abort();
+        waitUntil([&] { return field(items[1], "state") == "queued"; }, "the second transfer disconnects first");
+        queuedSockets.value("/queue-away-0.mp4")->abort();
         waitUntil(
             [&] {
                 return std::all_of(items.cbegin(), items.cend(),
@@ -2074,15 +2176,16 @@ export function createSource(config, sourceHost) {
         away.exec();
         require(toasts.isEmpty() && queueRequests.size() == 2 && field(items[2], "state") != "failed",
             "a lost server fails nothing and reports nothing");
+        // Serve whichever two come back first. Holding both open until a particular
+        // file starts can leave that file waiting for a free slot forever.
+        for (int index = 0; index < 3; ++index)
+            released.insert("/queue-away-" + QByteArray::number(index) + ".mp4");
         require(server.listen(QHostAddress::LocalHost, port), "the server comes back");
         for (int index = 0; index < 3; ++index) {
             const QByteArray path = "/queue-away-" + QByteArray::number(index) + ".mp4";
-            waitUntil([&] { return bool(queuedSockets.value(path)); }, "each download goes on by itself");
+            waitUntil([&] { return field(items[index], "state") == "complete"; }, "each download goes on by itself");
             require(index == 2 || requests[path].back().value("range").toByteArray() == "bytes=64-",
                 "what had arrived is not fetched again");
-            queuedSockets.value(path)->write(media.mid(index == 2 ? 64 : 128));
-            queuedSockets.value(path)->disconnectFromHost();
-            waitUntil([&] { return field(items[index], "state") == "complete"; }, "each download finishes");
         }
         for (const QString& item : items)
             downloads.remove(field(item, "id").toString());
@@ -2156,11 +2259,12 @@ export function createSource(config, sourceHost) {
                 && field(behind[1], "state") == "queued",
             "all three downloads wait before the space check");
         downloads.setMetered(false);
-        waitUntil([&] { return field(oversized, "state") == "failed"; }, "a download that cannot fit fails");
-        require(field(running, "state") == "downloading" && field(behind[0], "state") == "paused"
-                && field(behind[1], "state") == "paused",
-            "a full disk pauses what waits and leaves what runs");
-        require(toasts == QStringList { "Not enough space. 2 downloads paused." }, "a full disk is said once");
+        waitUntil([&] { return field(oversized, "state") == "paused"; }, "a download that cannot fit is paused");
+        waitUntil([&] { return field(behind[0], "state") == "downloading"; }, "what fits behind it goes on");
+        require(field(running, "state") == "downloading" && field(behind[1], "state") == "queued",
+            "and the rest keeps its turn");
+        require(
+            toasts == QStringList { "Not enough space for Offline resume-no-space. It is paused." }, "it is said once");
         downloads.cancelAll();
         downloads.clearFinished();
     }
@@ -2235,6 +2339,7 @@ export function createSource(config, sourceHost) {
             { "queue-episode", QString::fromUtf8("Orbital Watch · S01E02 · Station Keeping") },
             { "queue-film", "Fallen Garden (2003)" },
             { "queue-track", QString::fromUtf8("Klara Lin · Prelude for Rain") },
+            { "queue-book", QString::fromUtf8("Ada Penn · The Long Tide") },
         };
         for (const auto& [name, label] : labels) {
             const QString item = begin(name);
@@ -2242,15 +2347,10 @@ export function createSource(config, sourceHost) {
             require(downloads.statusFor(item).value("title") == label, "a row says what the file is without artwork");
             downloads.cancel(downloads.statusFor(item).value("id").toString());
         }
-        const QList<std::pair<QString, QString>> refusals {
-            { "refused-download_forbidden", "This server does not let this account download." },
-            { "refused-http_401", "Sign in again to download this." },
-        };
-        for (const auto& [name, sentence] : refusals) {
-            const QString item = begin(name);
-            waitUntil([&] { return downloads.statusFor(item).value("state") == "failed"; }, "a refusal fails");
-            require(downloads.statusFor(item).value("error") == sentence, "a refused download says why");
-        }
+        const QString refused = begin("refused-download_forbidden");
+        waitUntil([&] { return downloads.statusFor(refused).value("state") == "failed"; }, "a refusal fails");
+        require(downloads.statusFor(refused).value("error") == "This server does not let this account download.",
+            "a refused download says why");
         for (int index = 0; index < 4; ++index)
             begin(QStringLiteral("queue-bulk-%1").arg(index));
         int changes = 0;
@@ -2360,10 +2460,17 @@ export function createSource(config, sourceHost) {
             downloads.remove(job.toMap().value("id").toString());
         require(downloads.markFor(pilot).isEmpty(), "deleting a title takes its mark");
     }
+    // Give each list its own internal storage, an offered destination on phones.
+    const auto previousHome = qgetenv("SPOOL_DATA_HOME");
+    const auto songFolder = [&](const QString& name) {
+        const QString home = root.filePath(name);
+        qputenv("SPOOL_DATA_HOME", home.toUtf8());
+        return home + "/downloads";
+    };
     // The songs of a list share their saves, and none is on this device before the saved list names it.
     {
         const QString songs = root.filePath("song-ledger");
-        const QString folder = root.filePath("song-files");
+        const QString folder = songFolder("song-files");
         require(QDir().mkpath(folder), "a folder for songs");
         auto first
             = std::make_unique<DownloadManager>(&hub, songs, nullptr, nullptr, DownloadManager::Storage::Selectable);
@@ -2468,7 +2575,7 @@ export function createSource(config, sourceHost) {
     // The list cannot be saved for a while, but the folder of the songs still takes files.
     {
         const QString songs = root.filePath("full-ledger");
-        const QString folder = root.filePath("full-files");
+        const QString folder = songFolder("full-files");
         require(QDir().mkpath(folder), "a folder for songs");
         const auto many = hub.scoped(account, "many");
         const auto song = [&](int i) { return hub.scoped(account, QStringLiteral("queue-many-%1").arg(i)); };
@@ -2576,6 +2683,7 @@ export function createSource(config, sourceHost) {
         }
         writable(songs, true);
     }
+    qputenv("SPOOL_DATA_HOME", previousHome);
     const int resumableReleases = releases;
     const int resumableRequests = authenticated;
     {
@@ -2664,6 +2772,11 @@ export function createSource(config, sourceHost) {
             "server output is stored exactly, not a playlist or client encode");
         require(downloads.offlineItemId(completedId).startsWith(hub.scoped("spool-downloads", "")),
             "offline id crosses the existing scoped provider seam");
+        require(downloads.playbackCopy(movie).isEmpty(), "a conversion stays on disk at home");
+        downloads.setMetered(true);
+        require(downloads.playbackCopy(movie) == downloads.offlineItemId(completedId),
+            "mobile data prefers the conversion");
+        downloads.setMetered(false);
         require(downloads.lastTransferProgressMs() < 0, "a completed transfer releases sleep");
         const QString cancelItem = hub.scoped(account, "cancel");
         downloads.start(cancelItem, hub.downloadOptions(cancelItem).front().toMap());
@@ -3088,6 +3201,7 @@ export function createSource(config, sourceHost) {
             "completed download persists across restart without the account");
         waitUntil([&] { return !restarted.offlineItemId(completedId).isEmpty(); }, "restore the finished film's mount");
         const QString offline = restarted.offlineItemId(completedId);
+        require(restarted.playbackCopy(movie) == offline, "a conversion plays while its source is away");
         {
             LocalProvider local(
                 "spool-downloads", {}, nullptr, restarted.libraryFiles(), root.filePath("offline-state"));
@@ -3098,6 +3212,10 @@ export function createSource(config, sourceHost) {
             const auto session = QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
             require(QUrl(session.url).isLocalFile() && hub.playback()->mediaRequestHeaders().isEmpty(),
                 "offline playback uses only the local file with no stale account headers");
+            const auto markers = QCoro::waitFor(hub.playback()->fetchMediaSegments(offline));
+            require(markers.size() == 2 && markers.front().type == "Intro" && markers.front().startTicks == 1000
+                    && markers.back().kind() == MediaSegment::Kind::Outro && markers.back().endTicks == 9000000,
+                "skip markers survive a restart without the source");
             decodeOffline(session.url);
             QCoro::waitFor(hub.setItemPlaybackPosition(offline, 5000000));
             hub.removeSource("spool-downloads");

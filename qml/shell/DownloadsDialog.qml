@@ -24,8 +24,8 @@ OverlayDialog {
     property bool inputActive: true
     property bool choosingAgain: false
     property string selectedJobId: ""
-    // What is being asked about: "", "cancel", "delete", "remove", "cancelAll"
-    // or "removeEnded". The first three are about confirmedJob.
+    // What is being asked about: "", "pause", "cancel", "delete", "remove",
+    // "cancelAll" or "removeEnded". The first four are about confirmedJob.
     property string confirming: ""
     property var confirmedJob: ({})
     // The title whose actions are open, on a phone.
@@ -62,7 +62,9 @@ OverlayDialog {
     // A phone has no room for one title's buttons under the list of all.
     readonly property bool rowMenus: sheet && listingAll
     readonly property var unfinishedJobs: root.jobs.filter(DownloadStatus.unfinished)
+    readonly property int pausedCount: unfinishedJobs.filter(job => job.state === "paused").length
     readonly property int endedCount: root.jobs.filter(DownloadStatus.ended).length
+    readonly property int failedCount: root.jobs.filter(job => job.state === "failed" && !job.elsewhere).length
     readonly property var offered: listing ? DownloadStatus.offers(selectedJob, root.downloads.enabled) : []
     readonly property Item exitButton: sheet ? sheetCloseButton : closeButton
     readonly property string selectedState: String(selectedJob.state || "")
@@ -136,6 +138,8 @@ OverlayDialog {
             return ""
         if (job.waiting === "signIn")
             return "signIn"
+        if (job.waiting === "credentials")
+            return "unlock"
         if (phase === "paused")
             return "resume"
         if (phase === "failed" || job.state === "cancelled")
@@ -156,9 +160,11 @@ OverlayDialog {
     // One of DownloadStatus.offers.
     function act(action, job) {
         // What is lost for good is asked about, when there is anything.
-        if (action === "delete" || (action === "remove" && job.missing === "drive") || ((action === "cancel" || action === "remove")
-                                                                                        && DownloadStatus.partial(job)
-                                                                                        > 0))
+        if (action === "delete" || (action === "pause" && job.restarts) || (action === "remove" && job.missing
+                                                                            === "drive") || ((action === "cancel"
+                                                                                              || action === "remove")
+                                                                                             && DownloadStatus.partial(
+                                                                                                 job) > 0))
             confirm(action, job)
         else if (action === "signIn")
             root.signIn(job.accountId)
@@ -262,6 +268,16 @@ OverlayDialog {
         return String(error || "").replace(/\s+/g, " ").trim().slice(0, 160)
     }
 
+    function optionSize(option) {
+        if (severalEpisodes)
+            return ""
+        const about = downloads.selectionAbout
+        if (option.mode === "original")
+            return about.size > 0 ? Format.bytes(about.size) : ""
+        const bytes = Number(about.runtimeTicks) / 10000000 * Number(option.maxBitrate) / 8
+        return bytes > 0 ? qsTr("about %1").arg(Format.bytes(bytes)) : ""
+    }
+
     function statusText(job) {
         const received = Format.bytes(job.received)
         if (job.elsewhere)
@@ -272,16 +288,21 @@ OverlayDialog {
         case "paused":
             if (job.error)
                 return conciseError(job.error)
+            if (job.restarts)
+                return qsTr("Paused · %1").arg(DownloadStatus.restartNotice())
             return Number(job.total) > 0 ? qsTr("Paused · %1 of %2").arg(received).arg(Format.bytes(job.total)) : qsTr(
                                                "Paused · %1 received").arg(received)
         case "preparing":
-            return qsTr("Preparing…")
+            return DownloadStatus.waiting(job) || qsTr("Preparing…")
         case "downloading":
-            return Number(job.total) > 0 ? qsTr("%1% · %2 of %3").arg(Math.min(100, Math.floor(Number(job.received)
-                                                                                               / Number(job.total)
-                                                                                               * 100))).arg(
-                                               received).arg(Format.bytes(job.total)) : qsTr(
-                                               "%1 received · Downloading…").arg(received)
+            if (Number(job.total) > 0)
+                return qsTr("%1% · %2 of %3").arg(DownloadStatus.percent(job)).arg(received).arg(Format.bytes(
+                                                                                                     job.total))
+
+            if (Number(job.estimated) > 0)
+                return qsTr("%1% · %2 of about %3").arg(DownloadStatus.percent(job)).arg(received).arg(Format.bytes(
+                                                                                                           job.estimated))
+            return qsTr("%1 received · Downloading…").arg(received)
         case "complete":
             return job.missing === "drive" ? conciseError(job.error) : job.missing ? qsTr("Failed · %1").arg(conciseError(
                                                                                                                  job.error)) :
@@ -321,9 +342,8 @@ OverlayDialog {
     function focusJobAction() {
         if (!inputActive)
             return
-        InputKeys.focus([signInButton, pauseButton, resumeButton, cancelButton, playButton, retryButton].find(button
-                                                                                                              => button.visible)
-                        || exitButton)
+        InputKeys.focus([signInButton, unlockButton, pauseButton, resumeButton, cancelButton, playButton,
+                         retryButton].find(button => button.visible) || exitButton)
     }
 
     function chooseDestination() {
@@ -356,9 +376,9 @@ OverlayDialog {
             controls.push(destinationChoices.itemAt(index))
         if (list.count > 0)
             controls.push(list)
-        controls.push(signInButton, downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton,
-                      chooseVersionButton, playButton, removeButton, cancelAllButton, removeEndedButton,
-                      openFolderButton, exitButton)
+        controls.push(signInButton, unlockButton, downloadNowButton, pauseButton, resumeButton, cancelButton,
+                      retryButton, keepButton, chooseVersionButton, playButton, removeButton, resumeAllButton,
+                      cancelAllButton, retryAllButton, removeEndedButton, openFolderButton, exitButton)
         const available = controls.filter(control => control && control.visible && control.enabled)
         const index = available.indexOf(current)
         if (index >= 0)
@@ -424,6 +444,7 @@ OverlayDialog {
             answerDestination(false)
         } else if (confirming) {
             const asked = {
+                "pause": pauseButton,
                 "cancel": cancelButton,
                 "delete": removeButton,
                 "remove": removeButton,
@@ -476,8 +497,10 @@ OverlayDialog {
     })
     onSelectedStateChanged: {
         const current = root.Window.window ? root.Window.window.activeFocusItem : null
-        if (current === signInButton || current === cancelButton || current === retryButton || current === playButton
-                || current === pauseButton || current === resumeButton)
+        if (current === signInButton || current === unlockButton || current === cancelButton || current === retryButton
+                || current === keepButton || current === playButton || current === pauseButton || current
+                === resumeButton)
+
             Qt.callLater(focusJobAction)
     }
     Component.onCompleted: {
@@ -554,7 +577,7 @@ OverlayDialog {
     Note {
         Layout.fillWidth: true
         visible: !root.editingDestination && root.selecting && root.options.length === 1
-        text: visible ? String(root.options[0].label) : ""
+        text: visible ? [root.options[0].label, root.optionSize(root.options[0])].filter(Boolean).join(" · ") : ""
         wrapMode: Text.WordWrap
     }
 
@@ -683,7 +706,8 @@ OverlayDialog {
             }
             readonly property bool active: !modelData.elsewhere && (modelData.state === "preparing" || modelData.state
                                                                     === "downloading")
-            readonly property bool unknown: active && (modelData.state === "preparing" || Number(modelData.total) <= 0)
+            readonly property bool unknown: active && (modelData.state === "preparing" || DownloadStatus.percent(
+                                                           modelData) < 0)
             // The button beside the row is not part of it: each has its own taps.
             width: list.width - (root.rowMenus && !section ? rowMenuButton.width : 0)
             rowHeight: Metrics.scaled(root.folderBrowsing ? 56 : root.selecting ? 76 : active ? 100 : 80)
@@ -691,7 +715,7 @@ OverlayDialog {
             section: job && modelData.section === true
             label: root.folderBrowsing || root.selecting ? String(modelData.label) : String(headed && modelData.titleInSeries
                                                                                             || modelData.title)
-            detail: job ? root.statusText(modelData) : ""
+            detail: job ? root.statusText(modelData) : root.selecting ? root.optionSize(modelData) : ""
             detailLines: job ? 3 : 1
             iconName: root.folderBrowsing ? "folder" : job ? DownloadStatus.icon(modelData) : "download"
             // A finger leaves no focus behind, and the buttons below act on
@@ -700,7 +724,9 @@ OverlayDialog {
             selectionShown: Metrics.keyboardFocusActive ? highlighted : list.currentIndex === index && job &&
                                                           !root.rowMenus
             Accessible.name: section ? modelData.spoken : label
-            Accessible.description: root.selecting && modelData.mode === "original" ? qsTr("Original file") : detail
+            Accessible.description: !detail && root.selecting && modelData.mode === "original" ? qsTr("Original file") :
+                                                                                                 detail
+
             // Crossing the list to reach a button must not change which title
             // the button is for.
             onHovered: if (!job)
@@ -758,8 +784,7 @@ OverlayDialog {
                 Accessible.name: root.statusText(downloadRow.modelData)
                 Accessible.description: qsTr("Download progress")
                 Rectangle {
-                    width: parent.width * Math.max(0, Math.min(1, Number(downloadRow.modelData.received) / Math.max(1, Number(
-                                                                                                                        downloadRow.modelData.total))))
+                    width: parent.width * Math.max(0, DownloadStatus.percent(downloadRow.modelData)) / 100
                     height: parent.height
                     radius: parent.radius
                     color: Theme.accent
@@ -815,6 +840,11 @@ OverlayDialog {
             action: "signIn"
         }
         JobButton {
+            id: unlockButton
+            objectName: "unlockDownloadButton"
+            action: "unlock"
+        }
+        JobButton {
             id: downloadNowButton
             objectName: "downloadNowButton"
             action: "now"
@@ -839,6 +869,11 @@ OverlayDialog {
             id: retryButton
             action: "retry"
         }
+        JobButton {
+            id: keepButton
+            objectName: "keepDownloadButton"
+            action: "keep"
+        }
         ActionButton {
             id: chooseVersionButton
             visible: root.downloads.enabled && root.listing && !!root.itemId && root.selectedJob.state === "failed"
@@ -859,11 +894,31 @@ OverlayDialog {
             onClicked: Qt.callLater(root.focusAfterRemoval)
         }
         ActionButton {
+            id: resumeAllButton
+            objectName: "resumeAllDownloadsButton"
+            visible: root.listingAll && root.downloads.enabled && root.pausedCount > 1
+            text: qsTr("Resume all")
+            onClicked: {
+                root.downloads.resumeAll()
+                Qt.callLater(root.focusInitial)
+            }
+        }
+        ActionButton {
             id: cancelAllButton
             objectName: "cancelAllDownloadsButton"
             visible: root.listingAll && root.unfinishedJobs.length > 1
             text: qsTr("Cancel all")
             onClicked: root.confirm("cancelAll", null)
+        }
+        ActionButton {
+            id: retryAllButton
+            objectName: "retryAllDownloadsButton"
+            visible: root.listingAll && root.downloads.enabled && root.failedCount > 1
+            text: qsTr("Try all again")
+            onClicked: {
+                root.downloads.retryAll()
+                Qt.callLater(root.focusInitial)
+            }
         }
         ActionButton {
             id: removeEndedButton
@@ -978,6 +1033,7 @@ OverlayDialog {
             focusConfirm: destination
             title: ({
                         "destination": qsTr("Where should downloads go?"),
+                        "pause": qsTr("Pause download?"),
                         "cancel": qsTr("Cancel download?"),
                         "delete": qsTr("Delete downloaded file?"),
                         "remove": qsTr("Remove this download?"),
@@ -987,6 +1043,8 @@ OverlayDialog {
             message: {
                 if (destination)
                     return qsTr("Use a folder only if other apps or a computer should open them too.")
+                if (question === "pause")
+                    return DownloadStatus.restartNotice()
                 if (listOnly)
                     return qsTr(
                                 "Only the list entry will be removed. The file will stay on the drive if it reconnects.")
@@ -1003,6 +1061,7 @@ OverlayDialog {
             }
             confirmText: ({
                               "destination": qsTr("Keep in Spool"),
+                              "pause": qsTr("Pause"),
                               "cancel": qsTr("Cancel download"),
                               "delete": qsTr("Delete file"),
                               "remove": qsTr("Remove"),
@@ -1011,9 +1070,10 @@ OverlayDialog {
                           })[question] || ""
             alternativeText: destination ? qsTr("Use a folder") : ""
             onAlternativeChosen: root.answerDestination(true)
-            cancelText: destination ? "" : question === "cancel" || question === "cancelAll" ? qsTr("Keep downloading") :
-                                                                                               qsTr("Cancel")
-            destructive: !destination
+            cancelText: destination ? "" : ["pause", "cancel", "cancelAll"].includes(question) ? qsTr(
+                                                                                                     "Keep downloading") :
+                                                                                                 qsTr("Cancel")
+            destructive: !destination && question !== "pause"
             onAccepted: {
                 if (destination) {
                     root.answerDestination(false)
@@ -1027,6 +1087,8 @@ OverlayDialog {
                     root.downloads.cancelAll()
                 else if (question === "removeEnded")
                     root.downloads.clearFinished(keepFiles)
+                else if (question === "pause")
+                    root.downloads.pause(id)
                 else if (question === "cancel")
                     root.downloads.cancel(id)
                 else

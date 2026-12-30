@@ -493,14 +493,19 @@ bool MpvOptionProfile::onlyVideoInFolder(const QString& path)
     return found;
 }
 
+bool MpvOptionProfile::forcesHls(const PlaybackSession& session)
+{
+    return session.playMethod.compare(QStringLiteral("Transcode"), Qt::CaseInsensitive) == 0
+        && QUrl(session.url).path().endsWith(QStringLiteral(".m3u8"), Qt::CaseInsensitive);
+}
+
 QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
 {
     QByteArrayList options;
     // Jellyfin's HLS master manifest is a non-seekable HTTP response. Tell
     // lavf what it is up front so mpv does not repeatedly probe and seek the
     // small manifest back to byte zero before HLS can open its media playlist.
-    if (session.playMethod.compare(QStringLiteral("Transcode"), Qt::CaseInsensitive) == 0
-        && QUrl(session.url).path().endsWith(QStringLiteral(".m3u8"), Qt::CaseInsensitive))
+    if (forcesHls(session))
         options.append(QByteArrayLiteral("demuxer=lavf,demuxer-lavf-format=hls,initial-audio-sync=no"));
     // A live stream is one unending response from a tuner. A second parallel
     // range request would open, and hold, a second tuner stream.
@@ -518,7 +523,8 @@ bool MpvOptionProfile::needsVideoSurface(const PlaybackSession& session)
 {
     // An audio item's embedded cover may be reported as a video stream.
     // Artwork belongs to the now-playing UI, not a native video output.
-    if (session.itemType.compare(QStringLiteral("Audio"), Qt::CaseInsensitive) == 0)
+    if (session.itemType.compare(QStringLiteral("Audio"), Qt::CaseInsensitive) == 0
+        || session.itemType.compare(QStringLiteral("AudioBook"), Qt::CaseInsensitive) == 0)
         return false;
     bool hasAudio = false;
     for (const MediaStreamInfo& stream : session.mediaStreams) {

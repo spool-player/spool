@@ -189,7 +189,7 @@ public:
         auto future = answer->future();
         co_return co_await qCoro(future).takeResult();
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString, QString) override
     {
         co_return {};
     }
@@ -1190,7 +1190,9 @@ void stepsAcrossTheLoadedEnd()
         source.second.finish();
         live.enterDigit(3, false);
         live.commitNumber();
-        require(tuned == QStringList { "23" }, "only the number is tuned");
+        // The page still has to land: the fake source must outlive it.
+        settle([&] { return !live.loading(); }, 2000);
+        require(!live.loading() && tuned == QStringList { "23" }, "only the number is tuned");
     }
     for (const bool fails : { false, true }) {
         FakeLiveTv source;

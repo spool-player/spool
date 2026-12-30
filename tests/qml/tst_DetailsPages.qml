@@ -6,6 +6,7 @@ import "../../qml/primitives" as Primitives
 import "../../qml/primitives/ItemTypes.js" as ItemTypes
 import "../../qml/shell/RoutePolicy.js" as RoutePolicy
 import "../../qml/theme" as ThemeModule
+import "ScreenshotUtils.js" as Screenshots
 import "SurfaceTestUtils.js" as Utils
 
 TestCase {
@@ -43,6 +44,7 @@ TestCase {
             return 0
         }
         property var versions: []
+        signal downloadSupportReady(string id)
         function downloadOptions() {
             return versions
         }
@@ -78,6 +80,10 @@ TestCase {
         }
         function playFromModel(model, index, fromStart) {
             testCase.plays.push(["playFromModel", index, Boolean(fromStart)])
+        }
+        signal playbackSourcesChanged
+        function playsFromDevice(itemId) {
+            return itemId === "01234567:detail-film"
         }
         function playItemId(itemId, fromStart) {
             testCase.plays.push(["playItemId", itemId, Boolean(fromStart)])
@@ -146,6 +152,21 @@ TestCase {
         }
         function loadDetailRowsNear(index) {
             nearestRow = Math.max(nearestRow, index)
+        }
+        // The rest of a long collection, a page each time somebody asks.
+        property var laterPages: []
+        property int pagesAsked: 0
+        function loadDetailRowsPast(index) {
+            if (laterPages.length === 0)
+                return false
+            ++pagesAsked
+            return true
+        }
+        function answerPage() {
+            const ids = laterPages[0]
+            laterPages = laterPages.slice(1)
+            ids.forEach(id => seasonsModel.append(testCase.card(id, "Movie")))
+            detailRowsChanged()
         }
         function loadDetailRows() {
         }
@@ -851,6 +872,69 @@ TestCase {
         compare(page.focusZone, "actions")
     }
 
+    function test_backReadsOnToTheCardThatLedAway_data() {
+        return [
+                    {
+                        tag: "to its page",
+                        moves: ""
+                    },
+                    {
+                        tag: "until a key",
+                        moves: "key"
+                    },
+                    {
+                        tag: "until a finger",
+                        moves: "finger"
+                    },
+                    {
+                        tag: "to the end",
+                        moves: "",
+                        gone: true
+                    }
+                ]
+    }
+    function test_backReadsOnToTheCardThatLedAway(data) {
+        const pages = [["a", "b", "c"], ["d", "e", "f"], data.gone ? ["g"] : ["g", "h", "i"]]
+        clearTitle()
+        openDetails(answerTitle("film", pages[0].concat(pages[1], ["g", "h", "i"]), "context"))
+        tryVerify(() => page.contextRow && page.contextRow.count === 9)
+        page.focusNamedZone("context")
+        page.contextRow.currentIndex = 7
+        shellFixture.pushRoute("itemDetails", titleArgs("other", "context"))
+        clearTitle()
+        wait(0)
+        answerTitle("other", ["x"], "context")
+        clearTitle()
+        content.laterPages = pages.slice(1)
+        content.pagesAsked = 0
+        shellFixture.pop()
+        wait(0)
+        answerTitle("film", pages[0], "context")
+        tryVerify(() => content.pagesAsked > 0, 5000, "the next page is asked for")
+        verify(page.focusZone !== "context", "no other card stands in for it")
+        content.answerPage()
+        wait(50)
+        const asked = content.pagesAsked
+        verify(asked > 1, "and the one after")
+        if (data.moves === "key")
+            press(page, Qt.Key_Right)
+        else if (data.moves === "finger") {
+            const touch = touchEvent(page.contextRow)
+            touch.press(0, page.contextRow, 300, page.contextRow.height / 2).commit()
+            for (let x = 280; x >= 100; x -= 20)
+                touch.move(0, page.contextRow, x, page.contextRow.height / 2).commit()
+            touch.release(0, page.contextRow, 100, page.contextRow.height / 2).commit()
+        }
+        content.answerPage()
+        if (data.moves) {
+            wait(100)
+            compare(content.pagesAsked, asked)
+            verify(page.focusZone !== "context", "somebody who has moved on is left there")
+        } else {
+            checkPlace("context", data.gone ? 6 : 7, "Back finds the card")
+        }
+    }
+
     function test_theSameTitleTwiceKeepsTwoPlaces() {
         const ids = ["a", "b", "c", "d", "e", "f"]
         clearTitle()
@@ -1264,6 +1348,18 @@ TestCase {
         page.focusActionIndex(actions.indexOf(button))
         page.activate()
         compare(plays, [["download", "01234567:detail-film", "Original"]], "one version starts at once")
+        plays = []
+        content.detailItem = Object.assign(downloadFilm(), {
+                                               mediaSources: [
+                                                   {
+                                                       size: 2147483648
+                                                   }
+                                               ]
+                                           })
+        tryVerify(() => page.item.mediaSources?.length === 1)
+        page.activateDownload()
+        compare(plays, [["openDownloads", "01234567:detail-film"]], "show the known size before saving")
+        content.detailItem = downloadFilm()
 
         plays = []
         downloads.askDestination = true
@@ -1370,6 +1466,46 @@ TestCase {
         verify(!page.overflowOpen)
     }
 
+    function test_playsFromDevice_data() {
+        return [
+                    {
+                        tag: "phone",
+                        size: Screenshots.sizes[0]
+                    },
+                    {
+                        tag: "tv",
+                        size: Screenshots.sizes[2]
+                    }
+                ]
+    }
+
+    function test_playsFromDevice(data) {
+        const size = data.size
+        const baseline = ThemeModule.Metrics.baselinePx
+        const film = Object.assign(downloadFilm(), {
+                                       year: 2026,
+                                       runtimeTicks: 54000000000,
+                                       resumeTicks: 12000000000,
+                                       playActionLabel: "Resume",
+                                       overview: "A gardener returns to the orchard where she grew up."
+                                   })
+        downloads.jobs = [
+                    {
+                        id: "job",
+                        itemId: film.movieId,
+                        state: "complete"
+                    }
+                ]
+        openDetails(film, size.width, size.height)
+        Screenshots.applySize(ThemeModule.Metrics, size, testCase)
+        const note = findChild(page, "detailPlaysFromDevice")
+        tryVerify(() => note.visible && note.height > 0)
+        compare(note.text, "20m of 1h 30m / 1h 10m left / Plays from this device")
+        Screenshots.save(testCase, page, size.name)
+        Screenshots.resetMetrics(ThemeModule.Metrics, testCase)
+        ThemeModule.Metrics.baselinePx = baseline
+    }
+
     function test_downloadButtonStates_data() {
         return [
                     {
@@ -1440,6 +1576,9 @@ TestCase {
         compare(button.accessibleName, data.name)
         if (data.color)
             compare(button.iconColor, data.color)
+        compare(findChild(page, "detailPlaysFromDevice").visible, data.tag === "complete")
+        if (data.tag === "complete")
+            compare(findChild(page, "detailPlaysFromDevice").text, "Plays from this device")
         page.activateDownload()
         compare(plays, [["openDownloads", "01234567:detail-film"]])
     }

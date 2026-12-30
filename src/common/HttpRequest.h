@@ -45,6 +45,8 @@ int status(const QNetworkReply *reply);
 bool httpErrorResponse(const QNetworkReply *reply);
 bool timedOut(const QNetworkReply *reply);
 QString failure(const QNetworkReply *reply);
+// The pause a server asked for with a refusal, in milliseconds.
+std::optional<qint64> retryAfter(const QNetworkReply *reply);
 // Use only for replayable requests. attempt is the zero-based failed attempt.
 std::optional<int> retryDelay(const QNetworkReply *reply, int attempt);
 

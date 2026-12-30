@@ -82,6 +82,10 @@ FocusScope {
             root.actionsProblem = problem
             root.refreshMenu()
         }
+        function onDownloadSupportReady(id) {
+            if (root.opened && id === root.itemId)
+                root.refreshMenu()
+        }
         function onCapabilitySupportChanged(accountId) {
             if (root.opened && !root.libraryContext)
                 root.loadProviderActions()
@@ -260,7 +264,8 @@ FocusScope {
             const severalEpisodes = itemType === "Season" || itemType === "Series"
             if (Downloads.supported && (queueable || severalEpisodes) && (Downloads.statusFor(itemId, fileItems).id || (
                                                                               Downloads.enabled
-                                                                              && Sources.downloadOptions(itemId).length
+                                                                              && Sources.downloadOptions(itemId,
+                                                                                                         itemType).length
                                                                               > 0)))
                 options.push({
                                  action: "download",
@@ -270,7 +275,8 @@ FocusScope {
                                                                                                                    qsTr("Download…"),
                                  checked: false
                              })
-            if (queueable && ["Movie", "Episode", "Audio"].includes(itemType) && Sources.canDownloadInBrowser(itemId))
+            if (queueable && ["Movie", "Episode", "Audio", "AudioBook"].includes(itemType) && Sources.canDownloadInBrowser(
+                        itemId))
                 options.push({
                                  action: "browserDownload",
                                  icon: "open_in_new",

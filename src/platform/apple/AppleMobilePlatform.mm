@@ -119,7 +119,6 @@ std::unique_ptr<ScreenSaverBackend> createPlatformScreenSaverBackend() { return 
 bool configurePlatformEnvironment(const QString&)
 {
     NSSetUncaughtExceptionHandler(&spoolLogUncaughtObjectiveCException);
-    qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
     return true;
 }
 QSurfaceFormat platformSurfaceFormat()

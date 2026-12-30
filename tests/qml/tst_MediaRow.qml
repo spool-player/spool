@@ -693,17 +693,46 @@ TestCase {
         compare(opened, ["c"])
     }
 
-    function test_focusWaitsForTheFinger() {
+    function test_focusWaitsForTheFinger_data() {
+        return [
+                    {
+                        tag: "mouse",
+                        touch: false
+                    },
+                    {
+                        tag: "touch",
+                        touch: true
+                    }
+                ]
+    }
+
+    function test_focusWaitsForTheFinger(data) {
         const fixture = movieRow(["a", "b", "c", "d"], 1)
+        fixture.router.width = 440
+        const opened = []
+        fixture.router.stack.activated.connect((section, index, item) => opened.push(item.movieId))
         verify(waitForPolish(fixture.row.Window.window))
         const area = findChild(fixture.row, "mediaRowPointerArea")
-        mousePress(area, 40, 24)
+        const view = area.parent
+        tryVerify(() => view.indexAt(view.contentX + 40, view.contentY + 24) === 0)
+        const touch = data.touch ? touchEvent(area) : null
+        if (touch)
+            touch.press(0, area, 40, 24).commit()
+        else
+            mousePress(area, 40, 24)
+        verify(area.pressed)
         fixture.entries.move(1, 3, 1)
+        // Let the view follow the moved delegate before the release.
+        view.forceLayout()
         wait(0)
         compare(fixture.row.currentIndex, 1)
-        mouseRelease(area, 40, 24)
+        if (touch)
+            touch.release(0, area, 40, 24).commit()
+        else
+            mouseRelease(area, 40, 24)
         tryCompare(fixture.row, "currentIndex", 0)
         compare(fixture.row.itemAt(0).movieId, "a")
+        compare(opened, ["a"])
     }
 
     // Under a finger the row stays where it was pushed.

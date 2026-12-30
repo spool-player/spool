@@ -67,7 +67,7 @@ public:
         MovieItem item, bool forceTranscode, bool autoAdvance = false, StreamChoice streams = {})
         = 0;
     // Intro and credit markers; empty for a source without them.
-    virtual QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString itemId) = 0;
+    virtual QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString itemId, QString scope = {}) = 0;
 
     // Every episode of a series in play order, so the queue can continue
     // past the one the viewer started.

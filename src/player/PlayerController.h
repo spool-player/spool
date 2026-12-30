@@ -548,8 +548,9 @@ signals:
     void pictureFailed(const QString& message, qint64 positionTicks);
     void playbackSeekInsideStream();
     void playbackSeekOutsideStream(const QString& itemId, qint64 positionTicks);
+    // `httpStatus` is the answer that kept the stream from opening, or 0.
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
-        bool retryableCodecFailure, std::optional<bool> retryMute, bool paused, bool fileMissing = false);
+        bool retryableCodecFailure, std::optional<bool> retryMute, bool paused, int httpStatus = 0);
     // What the viewer waits for changed: see awaitedTracks().
     void awaitedTracksChanged(TrackKind kind);
     // The server was asked for a track and sent another.
@@ -758,7 +759,7 @@ private:
     void reportRefreshedPosition();
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(
-        bool failed = false, bool reachedEnd = false, bool explicitStop = false, bool fileMissing = false);
+        bool failed = false, bool reachedEnd = false, bool explicitStop = false, int httpStatus = 0);
     bool catchUp(int limitMs);
     bool readLanding();
     bool watchedOnStop(bool explicitStop, bool failed) const;
@@ -831,7 +832,7 @@ private:
     // Owned by the mpv event thread, from START_FILE through the end hook.
     bool m_filterFailureLogged = false;
     bool m_certificateFailureLogged = false;
-    bool m_missingFileLogged = false;
+    int m_httpErrorLogged = 0;
     bool m_deferPlaylistHook = false;
     quint64 m_playGeneration = 0;
     mpv_handle *m_idleMpvHandle = nullptr;

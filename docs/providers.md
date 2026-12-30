@@ -117,8 +117,8 @@ transfers. See `sdk/README.md` for the exact operation and picker contract.
 Download negotiation scopes also own pending provider pickers. Cancelling a
 download closes only its picker and rejects stale answers before any second
 server operation; ordinary playback and concurrent download pickers are unchanged.
-Closing the provider's own choice screen also produces a terminal Cancelled job,
-not a server failure. Preparing status covers both viewer choice and negotiation.
+Closing the provider's own choice screen cancels a download that has nothing yet and
+pauses any other, with what had arrived. An open question holds no place in the queue. Preparing status covers both viewer choice and negotiation.
 
 Library grids request rendered artwork only for tiles intersecting the viewport.
 Buffered and pooled delegates do not occupy the render queue; scrolling cancels

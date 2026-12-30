@@ -215,7 +215,8 @@ public:
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
 export function createSource(configuration, host) {
     const actions = [];
-    let answerClock = false;
+    let heldClock = null;
+    let releaseClock = null;
     let refusing = false;
     let holdingSends = false;
     let heldSends = [];
@@ -314,10 +315,16 @@ export function createSource(configuration, host) {
         serverKnows() { return {ignored: server.ignored, entry: server.entry, ready: server.ready,
             mistaken: mistaken, happened: happened}; },
         refuse(args) { refusing = args.value; return {}; },
-        answerClock(args) { answerClock = args.value; return {}; },
+        holdClock() { heldClock = new Promise(resolve => releaseClock = resolve); return {}; },
+        releaseClock() { releaseClock(); return {}; },
         clock() {
             if (refusing === true) throw new Error('http_503');
-            const now = answerClock ? Date.now() : 0; return {received: now, sent: now}; },
+            if (!heldClock) return {received: 0, sent: 0};
+            return heldClock.then(() => {
+                const now = Date.now();
+                return {received: now, sent: now};
+            });
+        },
         stats() { return {actions: actions, pending: pending.length, completed: completed}; },
         holdItems() { held = true; return {}; },
         findItems() { held = false; return this.releaseItems(); },
@@ -1060,7 +1067,7 @@ void groupClockJump()
         { std::pair { 3'600'000, 1000 }, std::pair { -3'600'000, 1000 }, std::pair { 3'600'000, 3'600'000 } }) {
         Fixture f;
         f.join();
-        f.set("answerClock", true);
+        QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdClock")));
         Access::drift(*f.group, *f.player, 200);
         Access::wake(*f.group, wall, steady);
         require(f.player->positionSeconds() == 10 && f.group->clockOffsetMs() == 0 && !f.group->playbackDiffValid()
@@ -1068,6 +1075,7 @@ void groupClockJump()
             "a clock jump drops the old command and offset without moving the film");
         f.command("seek", 200'000'000);
         require(f.player->positionSeconds() == 10, "a new command waits for a fresh clock sample");
+        QCoro::waitFor(f.hub->call(f.account, QStringLiteral("releaseClock")));
         waitUntil([&] { return f.player->positionSeconds() == 20; }, "the server answers and the new seek lands");
     }
 }

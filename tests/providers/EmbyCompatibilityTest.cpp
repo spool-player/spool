@@ -1,4 +1,5 @@
 #include "ProviderCompatibilityVideo.h"
+#include "ProviderUnderTest.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
@@ -36,7 +37,9 @@ SPOOL_TEST_MAIN("emby-provider-compatibility")
     DatabaseManager database;
     require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "open the private database");
     ProviderRegistry registry(&database);
-    registry.setInstallDirectory(directory.filePath(QStringLiteral("providers")));
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    SpoolTests::installProvidersUnderTest(database, installs);
+    registry.setInstallDirectory(installs);
     registry.setRuntimeEnvironment(
         { { "id", "spool-emby-client" }, { "name", "Spool compatibility" }, { "app", "Spool" }, { "version", "0.0.0" },
             { "platform", "linux" }, { "locale", "en" } },

@@ -42,6 +42,10 @@ public:
     void begin(const QStringList& itemIds);
     // A checkpoint belongs to a running stream until its stop replaces it.
     void add(PastPlay play, quint64 reportId = 0, bool checkpoint = false);
+    bool pending(const QString& id)
+    {
+        return (m_database && !m_loaded) || entryOf(id) != m_entries.end();
+    }
     void remove(const QString& itemId);
     // Hearts and watched marks can both wait for the same title.
     enum class Mark { None, Played, Favorite };

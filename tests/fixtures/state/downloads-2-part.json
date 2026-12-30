@@ -1,0 +1,40 @@
+{
+  "version": 2,
+  "destination": "/example/downloads",
+  "jobs": [
+    {
+      "id": "99999999-9999-4999-8999-999999999999",
+      "itemId": "0123abcd:episode-5",
+      "title": "Tide",
+      "option": {
+        "label": "Original",
+        "mode": "original"
+      },
+      "destination": "/example/downloads",
+      "etag": "",
+      "lastModified": "",
+      "path": "",
+      "temporary": "",
+      "metadata": {
+        "title": "Tide",
+        "type": "Episode",
+        "seriesName": "Example Show",
+        "seasonNumber": 1,
+        "episodeNumber": 5,
+        "coveredItemIds": [
+          "0123abcd:episode-5"
+        ]
+      },
+      "batch": "",
+      "anyNetwork": false,
+      "state": "paused",
+      "error": "",
+      "received": "0",
+      "total": "-1",
+      "answer": {
+        "variantId": "edition-2"
+      },
+      "partOf": "cf0f18793ba5712c5efe371d8acd68e7"
+    }
+  ]
+}

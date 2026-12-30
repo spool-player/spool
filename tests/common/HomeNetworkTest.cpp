@@ -246,8 +246,11 @@ try {
     require(slow->started.tryAcquire(1, SpoolTests::kHangGuardMs), "the system proxy stalls");
     const bool bounded = SpoolTests::waitForCondition([&] { return stalled.isFinished(); }, 6000);
     const auto retry = HomeNetwork::locate(uncached);
+    const auto next = HomeNetwork::locate(QUrl("http://films.test/next"), HomeNetwork::Purpose::Artwork);
+    const bool skipped = next.isFinished() && next.result() == Place::Unknown;
     slow->resume.release();
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    require(skipped, "a hung proxy does not cost another timeout for each poster in the row");
     require(bounded && stalled.result() == Place::Unknown && retry.isFinished() && retry.result() == Place::Unknown,
         "a stalled proxy releases the guard as Unknown, even for a poster resuming its fetch");
 

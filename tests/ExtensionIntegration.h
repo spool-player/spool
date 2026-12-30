@@ -62,9 +62,17 @@ public:
     {
         insert("visible", false);
     }
+    // A folder of the list on screen, which takes that list's place.
+    Q_INVOKABLE void playFromModel(QObject *, int)
+    {
+        insert(QStringLiteral("visit"), value(QStringLiteral("visit")).toInt() + 1);
+    }
     Q_INVOKABLE QVariantMap browsePlace() const
     {
-        return {};
+        const int visit = value(QStringLiteral("visit")).toInt();
+        return visit > 0 ? QVariantMap { { QStringLiteral("browseKind"), QStringLiteral("folder") },
+            { QStringLiteral("browseId"), visit } }
+                         : QVariantMap {};
     }
     Q_INVOKABLE bool returnToBrowse(const QVariantMap& place)
     {

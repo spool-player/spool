@@ -26,6 +26,7 @@ void AppController::attachRemoteTargets(RemoteTargetsController *targets)
     m_waitingRemotePlay = {};
     if (!targets)
         return;
+    connect(targets, &RemoteTargetsController::selectionChanged, this, &AppController::playbackSourcesChanged);
     connect(targets, &RemoteTargetsController::busyChanged, this, &AppController::sendWaitingRemotePlay,
         Qt::QueuedConnection);
     connect(targets, &RemoteTargetsController::stopRequested, this, [this] {

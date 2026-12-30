@@ -41,6 +41,17 @@ nix develop .#native -c python tests/e2e/stremio_provider_compatibility.py \
   --spool-tests build/linux-release/app/spool-tests --report /tmp/stremio-compatibility.json
 ```
 
+`live_library_e2e.py` checks what a small synthetic film cannot: a collection of 130 films, random order over the whole library, playlists, albums, songs over the bitrate limit, places, play counts, film versions, downloads, a cut connection, a stopped server, and a person's page across two servers. It is not part of CI. Make its library once, then name the servers to start; Emby and Jellyfin can run together, and so can Plex and Jellyfin. `--steps` limits the run to some checks. Downloads from Plex are skipped, because a server that is not signed in at plex.tv allows none.
+
+```sh
+nix develop .#native -c python tests/e2e/make_live_library.py /tmp/live-library
+nix develop .#native -c python tests/e2e/live_library_e2e.py --library /tmp/live-library \
+  --jellyfin-bin "$jellyfin/bin/jellyfin" --emby-bin "$emby/bin/emby-server" \
+  --spool-tests build/linux-release/app/spool-tests --report /tmp/live-library.json
+```
+
+Set `SPOOL_TEST_PROVIDER_PACKAGES` to a directory of `.szo` files to run any of the upstream selectors with those provider packages instead of the bundled ones. Their versions must be higher than the bundled versions.
+
 ## Upstream releases
 
 The **Provider compatibility** workflow discovers upstream releases daily on the default branch. A manual run with the version and digest empty performs the same scan. The scan supports Jellyfin, Emby, and Plex and waits for an official Linux x86-64 image before dispatch. Each candidate is tested by image digest using the same app contract and synthetic media as the pinned checks. Each container publishes only a loopback port and is removed when the test finishes.

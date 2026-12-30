@@ -95,6 +95,8 @@ public:
     void flush();
     // The network may be back: waiting downloads try at once.
     void retryWaiting();
+    // Nothing looks for room again while a phone has Spool in the background.
+    void setBackground(bool background);
     static bool mobile();
     bool canChooseFolder() const
     {
@@ -156,12 +158,22 @@ public:
     Q_INVOKABLE void pause(const QString& id);
     Q_INVOKABLE void resume(const QString& id);
     Q_INVOKABLE void cancel(const QString& id);
+    // Reads its account's saved sign-in again, once the credential store is open.
+    Q_INVOKABLE void unlock(const QString& id);
     Q_INVOKABLE void retry(const QString& id);
+    // Takes a whole file that is shorter than the library says.
+    Q_INVOKABLE void keep(const QString& id);
+    // Every failed or every paused download at once.
+    Q_INVOKABLE void retryAll();
+    Q_INVOKABLE void resumeAll();
     Q_INVOKABLE void remove(const QString& id, bool listOnly = false);
     Q_INVOKABLE void setDestination(const QUrl& folder);
     Q_INVOKABLE void resetDestination();
     Q_INVOKABLE void chooseFolder();
     Q_INVOKABLE QString offlineItemId(const QString& id) const;
+    QString playbackCopy(const QString& itemId) const;
+    QString originalSeries(const QString& itemId) const;
+    QString finishedCopy(const QString& itemId) const;
     // The items this file holds where it was downloaded from, the one chosen first.
     QStringList originItemIds(const QString& offlineItemId) const;
     Q_INVOKABLE QVariantMap statusFor(const QString& itemId, const QStringList& coveredItemIds = {}) const;
@@ -174,6 +186,7 @@ signals:
     void enabledChanged();
     void openedChanged();
     void libraryChanged();
+    void downloadStateRead(const QString& id, bool played, qint64 resumeTicks);
     void pictureReady(const QString& id, const QString& path, bool backdrop);
     void toastRequested(const QString& message, bool isError);
     // News of downloads the viewer may want to look at.
@@ -190,9 +203,12 @@ private:
         bool connected = true;
         bool writable = true;
         QHash<QString, qint64> partSizes;
+        bool undecided = false;
     };
     enum class Probe { Refresh, Choose, Restore };
-    QFuture<Mount> inspectMount(const QString& folder, Probe probe = Probe::Refresh) const;
+    // Without the files it may end undecided.
+    QFuture<Mount> inspectMount(const QString& folder, Probe probe = Probe::Refresh, bool withFiles = true) const;
+    QCoro::Task<Mount> lookAtDrive(QString folder);
     QCoro::Task<void> selectFolder(QString path, Probe probe = Probe::Choose);
     bool saveDestination(const QString& path);
     QCoro::Task<void> refreshDrive(QString folder);
@@ -206,8 +222,12 @@ private:
     std::shared_ptr<Job> addJob(const QString& itemId, const QVariantMap& option, const QVariantMap& about);
     // Announces bytes received, a few times a second.
     void notifyChanged();
+    // The same when only these downloads changed their state or their items.
+    void notifyChanged(const QList<std::shared_ptr<Job>>& jobs);
+    void announceChange();
     void reportProgress();
     void updateMarks();
+    void updateMarks(const QList<std::shared_ptr<Job>>& jobs);
     // Whether a title's account can hand over files: now, once its source has
     // started, or not at all.
     enum class Account { Ready, Starting, Gone };
@@ -216,16 +236,41 @@ private:
     QString waitingFor(const Job& job) const;
     // Back into the queue at its own place, keeping what it has.
     void requeue(const std::shared_ptr<Job>& job);
-    // Its server could not be reached. Every download of that account waits
+    // Its source has a question. False when it cannot be put now: the download
+    // then waits or is paused. `followed`: the source had an answer to go by.
+    bool mayAsk(const std::shared_ptr<Job>& job, bool followed);
+    // Whether this download's question has to wait for another one.
+    bool otherQuestions(const Job& job) const;
+    void answered(const std::shared_ptr<Job>& job, const QVariantMap& answer, bool lasting);
+    // Pauses the download, or calls it off if it had not begun.
+    void questionClosed(const std::shared_ptr<Job>& job);
+    void startSoon();
+    // Its server could not be reached, or answered that it cannot work now and
+    // perhaps for how long. Every download of that account waits
     // while one at a time finds out whether it is back.
-    void waitForConnection(const std::shared_ptr<Job>& job);
+    void waitForConnection(const std::shared_ptr<Job>& job, bool answered = false, qint64 pauseMs = 0);
     // The server answered and then broke off. Goes on where it stopped, unless
     // that keeps happening without a byte of progress.
     void connectionBroke(const std::shared_ptr<Job>& job);
-    void holdAccount(const std::shared_ptr<Job>& job, int milliseconds);
+    void holdAccount(const std::shared_ptr<Job>& job, int milliseconds, bool answered = false);
+    // For this long nothing of the account starts, unless it is told to wait longer still.
+    void pauseAccount(const QString& account, qint64 milliseconds);
+    void endPause(const QString& account);
     void connected(const Job& job);
-    // Nothing more fits: the queue behind this download is paused with it.
-    void stopForSpace(const std::shared_ptr<Job>& job, qint64 needed, qint64 available);
+    bool endHold(const Job& job);
+    // False when nobody is being asked about a certificate. No `server`: any of the account's.
+    bool waitForCertificate(const std::shared_ptr<Job>& job, const QUrl& server);
+    void certificateDecided(const QString& authority, bool trusted);
+    // Pauses a download that does not fit. Smaller ones may go on.
+    // `sized`: it says how much it needs, so it can go on by itself when that is free.
+    void stopForSpace(const std::shared_ptr<Job>& job, const QString& reason, bool sized = false);
+    // What the other running downloads still need on a drive.
+    qint64 promisedOn(const QString& drive, const Job& except) const;
+    // Goes on with paused downloads that fit by now.
+    void lookForRoom();
+    // Whether what has arrived is of no use for going on.
+    static bool startsOver(const Job& job);
+    static bool converted(const Job& job);
     void writeFailed(const std::shared_ptr<Job>& job);
     std::shared_ptr<Job> nextQueued() const;
     bool waitsForWifi(const Job& job) const;
@@ -238,6 +283,12 @@ private:
     bool pauseJob(const std::shared_ptr<Job>& job);
     bool cancelJob(const std::shared_ptr<Job>& job);
     bool removeJob(const std::shared_ptr<Job>& job, bool listOnly);
+    bool resumeJob(const std::shared_ptr<Job>& job);
+    void resumeJobs(const QList<std::shared_ptr<Job>>& jobs);
+    // Makes an ended download one that can be resumed.
+    bool mayRetry(const std::shared_ptr<Job>& job);
+    void retryJobs(const QList<std::shared_ptr<Job>>& jobs);
+    QList<std::shared_ptr<Job>> jobsIn(const QString& state) const;
     using DocumentFolders = QHash<QString, QList<std::shared_ptr<Job>>>;
     void checkAvailability(const std::shared_ptr<Job>& job, DocumentFolders *folders = nullptr);
     // Reading a folder of thousands of files takes a while. It is read once for
@@ -248,7 +299,12 @@ private:
     // Saves and announces what the calls above changed, then starts what may.
     void settle();
     bool discardPartial(const std::shared_ptr<Job>& job);
+    static DownloadVolume volumeOf(const QString& folder, VolumeLookup lookup);
+    // Whether what is still to come fits. If not, the download is over or waits.
     bool checkSpace(const std::shared_ptr<Job>& job);
+    bool hasRoom(const std::shared_ptr<Job>& job, const DownloadVolume& volume, bool underWay = false);
+    // The same while it is on its way, without waiting here for a slow drive.
+    void measureRoom(const std::shared_ptr<Job>& job);
     // Releasing an acquired plan must not depend on the manager's lifetime:
     // the provider hub owns the acquisition and its normal release path.
     static QCoro::Task<void> release(SourceHub *sources, DownloadPlan plan);
@@ -257,13 +313,22 @@ private:
     void savePicture(const QString& owner, const QString& path, bool backdrop,
         const ArtworkSource::ImageResource& resource, int width);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
+    void transferEnded(const std::shared_ptr<Job>& job);
     void startOver(const std::shared_ptr<Job>& job);
+    // A part of the known size: takes it as finished, or loads a damaged one again.
+    void checkWhole(const std::shared_ptr<Job>& job);
+    // The server named no size: finishes the download if the file is as long as it should be.
+    void checkLength(const std::shared_ptr<Job>& job);
     void consume(const std::shared_ptr<Job>& job);
-    void finish(
-        const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false, int pausedForSpace = 0);
+    void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false);
+    // The account may not download: the rest of a batch none of which was
+    // allowed so far ends with this one.
+    void refuse(const std::shared_ptr<Job>& job, const QString& error);
+    // Whether another title of the batch has asked its source and has no answer yet.
+    bool undecided(const QString& batch, const QString& except = {}) const;
     void publish(const std::shared_ptr<Job>& job, bool retry = false);
     void moveIntoPlace(const std::shared_ptr<Job>& job, int attempt, bool retry);
-    void reportFinished(const std::shared_ptr<Job>& job, int pausedForSpace);
+    void reportFinished(const std::shared_ptr<Job>& job);
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     QJsonObject list() const;
     // Saves what this window changed since it last read or saved the list.
@@ -296,9 +361,16 @@ private:
         bool hold(const MovieItem& item) const;
     };
     LiveFiles liveFiles() const;
-    static void mergeFile(Job& job, const QStringList& itemIds, const QString& mediaFileId);
+    // What downloads are looked up by, so that a song does not walk through all the others.
+    enum class Key { Item, File, Path, Folder, Group, Year };
+    // To be called when one of these has changed. An old entry may stay: the download itself is asked too.
+    void index(const Job& job);
+    template <typename Matches>
+    std::shared_ptr<Job> indexed(Key kind, const QString& value, const QString& except, Matches matches) const;
+    void mergeFile(Job& job, const QStringList& itemIds, const QString& mediaFileId);
     QString defaultDestination() const;
     QPointer<SourceHub> m_sources;
+    QPointer<TlsTrustController> m_trust;
     QString m_dataRoot;
     const Storage m_storage;
     FileLock m_transfers;
@@ -306,6 +378,15 @@ private:
     // Runs until this window owns the transfers and its last change is saved.
     QTimer *m_tryAgain;
     QTimer *m_saveTimer;
+    QTimer *m_roomTimer;
+    bool m_lookingForRoom = false;
+    bool m_lookForRoomAgain = false;
+    // Paused downloads that go on when there is room, and the folders the viewer
+    // was told are full.
+    QSet<QString> m_noSpace;
+    QSet<QString> m_fullFolders;
+    bool m_background = false;
+    QList<std::shared_ptr<Job>> m_arrived;
     // Complete parts that get their name after the next save that succeeds.
     struct FinishedPart {
         std::shared_ptr<Job> job;
@@ -314,7 +395,6 @@ private:
         int savesLeft = 20; // A minute of three-second retries before showing the error.
     };
     QList<FinishedPart> m_finishedParts;
-    bool m_arriving = false;
     QJsonObject m_saved;
     QJsonObject m_mounts;
     QSet<QString> m_checkingDrives;
@@ -343,11 +423,25 @@ private:
     QSet<QString> m_fetchingPictures;
     QHash<QString, MovieItem> m_shows;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
+    mutable QMultiHash<std::pair<Key, QString>, QString> m_index;
+    // Made anew at the next look-up when it is not.
+    mutable bool m_indexed = false;
     QStringList m_order;
     QStringList m_queue;
+    // Downloads with a transfer or an account at work, and those among them
+    // whose question is on screen.
+    QSet<QString> m_running;
+    QSet<QString> m_asking;
+    // The one download of a batch that may ask, and what it was told.
+    QHash<QString, QString> m_askedBatches;
+    // Batches one title of which was refused while another still asks.
+    QSet<QString> m_refusedBatches;
+    QHash<QString, QVariantMap> m_batchAnswers;
     static constexpr int maximumActiveDownloads = 2;
+    static constexpr int maximumQuestions = 2;
     static constexpr int progressIntervalMs = 200;
     static constexpr int gatheredSaveMs = 5000;
+    static constexpr int roomIntervalMs = 30'000;
     // Tries in a row that brought nothing although the server could be reached.
     static constexpr int maximumDrops = 3;
     static constexpr int listVersion = 2;
@@ -375,13 +469,25 @@ private:
         int misses = 0;
         // Nothing of this account starts until its next try is due.
         bool resting = false;
+        // The server answered.
+        bool answered = false;
         int round = 0;
-        // The last download that tried, so that one title's own trouble does
-        // not keep the others from trying.
-        QString tried;
+        // What tried since, the last one at the end. Everything else gets its
+        // turn first, so that the trouble of some titles keeps no other waiting.
+        QStringList tried;
+        void tries(const QString& id)
+        {
+            tried.removeAll(id);
+            tried.append(id);
+        }
     };
     QHash<QString, Hold> m_holds;
+    // How long an account's server asked to be left alone. Only the time ends
+    // it, or the viewer: the answers under way meanwhile do not.
+    QHash<QString, QTimer *> m_pauses;
     int m_holdRound = 0;
+    // Accounts that wait until the viewer decides about the certificate of this server.
+    QHash<QString, QString> m_untrusted;
     bool m_metered = false;
     bool m_allowMobileData = false;
 };

@@ -11,6 +11,8 @@ function about(item) {
     const source = (item.mediaSources || []).find(source => source.streams?.length)
     const video = source && source.streams.find(stream => stream.type === "Video")
     return {
+        "size": item.mediaSources?.length === 1 ? Number(item.mediaSources[0].size || 0) : 0,
+        "runtimeTicks": Number(item.runtimeTicks || 0),
         "videoHeight": video ? Number(video.height) : 0,
         "title": String(item.title || ""),
         "type": String(item.itemType || ""),
@@ -35,7 +37,7 @@ function phase(job) {
 }
 
 function percent(job) {
-    const total = Number(job && job.total)
+    const total = Number(job && (job.total > 0 ? job.total : job.estimated))
     return total > 0 ? Math.min(100, Math.floor(Number(job.received) / total * 100)) : -1
 }
 
@@ -45,8 +47,16 @@ function waiting(job) {
         return qsTr("In your other Spool window")
     if (job.waiting === "drive")
         return job.error || qsTr("Plug in the drive to continue.")
+    if (job.waiting === "choice")
+        return qsTr("Waiting for your choice")
+    if (job.waiting === "server")
+        return qsTr("Waiting for the server")
     if (job.waiting === "signIn")
         return qsTr("Waiting for sign-in")
+    if (job.waiting === "credentials")
+        return qsTr("Unlock your credential store to continue.")
+    if (job.waiting === "certificate")
+        return qsTr("Waiting until you trust the server’s certificate")
     if (job.waiting === "account")
         return qsTr("Waiting for the account to open")
     // Also true on a hotspot, which is Wi-Fi with somebody's data limit.
@@ -67,11 +77,18 @@ function partial(job) {
     return unfinished(job) || ended(job) ? Number(job.received) || 0 : 0
 }
 
+// Said before a pause and while it lasts.
+function restartNotice() {
+    return qsTr("A converted download starts again from the beginning.")
+}
+
 const actions = {
     "signIn": { "label": QT_TR_NOOP("Sign in again"), "icon": "login" },
+    "unlock": { "label": QT_TR_NOOP("Try again"), "icon": "refresh" },
     "now": { "label": QT_TR_NOOP("Download now"), "icon": "download" },
     "pause": { "label": QT_TR_NOOP("Pause"), "icon": "pause" },
     "resume": { "label": QT_TR_NOOP("Resume"), "icon": "play_arrow" },
+    "keep": { "label": QT_TR_NOOP("Keep it"), "icon": "check" },
     "retry": { "label": QT_TR_NOOP("Try again"), "icon": "refresh" },
     "play": { "label": QT_TR_NOOP("Play offline"), "icon": "play_arrow" },
     "cancel": { "label": QT_TR_NOOP("Cancel download"), "icon": "close" },
@@ -94,10 +111,12 @@ function offers(job, enabled) {
     const here = state === "complete" && job.missing !== "file"
     return [
         job.waiting === "signIn" && "signIn",
+        job.waiting === "credentials" && "unlock",
         job.waiting === "wifi" && "now",
         unfinished(job) && state !== "paused" && "pause",
         enabled && state === "paused" && "resume",
         enabled && (ended(job) || (state === "complete" && !here)) && "retry",
+        enabled && job.keep && "keep",
         here && !job.missing && "play",
         unfinished(job) ? "cancel" : here && !job.missing ? "delete" : "remove"
     ].filter(Boolean)
@@ -156,7 +175,7 @@ function label(job) {
     case "queued":
         return waiting(job) || qsTr("Waiting to download")
     case "preparing":
-        return qsTr("Preparing download")
+        return waiting(job) || qsTr("Preparing download")
     case "downloading":
         return percent(job) >= 0 ? qsTr("Downloading, %1%").arg(percent(job)) : qsTr("Downloading")
     case "paused":

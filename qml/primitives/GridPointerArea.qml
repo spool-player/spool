@@ -28,6 +28,15 @@ Item {
     height: view.height
     z: 3
 
+    // A model move can take the current item off screen. Following its
+    // highlight would scroll another card under the finger before release.
+    Binding {
+        target: root.view
+        property: "highlightFollowsCurrentItem"
+        value: false
+        when: root.pressed
+    }
+
     TouchTapHandler {
         id: tap
         acceptedButtons: Qt.LeftButton | Qt.RightButton

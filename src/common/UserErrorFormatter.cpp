@@ -117,13 +117,22 @@ namespace {
     // viewer can do about the rest. Empty leaves the general sentence.
     QString downloadSentence(const QString& text, UserErrorFormatter::Family family)
     {
-        if (text == QLatin1String("download_forbidden") || text == QLatin1String("download_not_permitted"))
+        if (text == QLatin1String("download_forbidden") || text == QLatin1String("download_not_permitted")
+            || text == QLatin1String("download_permission_denied"))
             return UserErrorFormatter::tr("This server does not let this account download.");
-        // Also what a server reached only through a relay answers.
         if (text == QLatin1String("download_unavailable"))
-            return UserErrorFormatter::tr(
-                "The server offers no download for this right now. A connection through a relay cannot download.");
-        if (text == QLatin1String("download_transcode_forbidden"))
+            return UserErrorFormatter::tr("The server offers no download for this right now.");
+        if (text == QLatin1String("download_over_relay"))
+            return UserErrorFormatter::tr("Spool reaches this server only through a relay, which cannot download. "
+                                          "Try again when you are on the server's network.");
+        if (text == QLatin1String("selected_variant_unavailable") || text == QLatin1String("selected_part_unavailable"))
+            return UserErrorFormatter::tr("That version is no longer on the server. Choose another one.");
+        if (text == QLatin1String("quality_unavailable") || text == QLatin1String("download_quality_unavailable"))
+            return UserErrorFormatter::tr("The server cannot convert this to that quality. Choose another version.");
+        if (text == QLatin1String("download_not_finite") || text == QLatin1String("media_head_unsupported"))
+            return UserErrorFormatter::tr("This stream cannot be saved as a file. Choose another one.");
+        if (text == QLatin1String("download_transcode_forbidden")
+            || text == QLatin1String("download_transcode_not_permitted"))
             return UserErrorFormatter::tr(
                 "This server does not let this account convert downloads. Download the original instead.");
         if (text == QLatin1String("download_transcode_unavailable"))

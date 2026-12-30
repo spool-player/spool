@@ -69,6 +69,7 @@ namespace {
         QDeadlineTimer until;
     };
     QHash<QUrl, Route> routes;
+    QFuture<ProxyDecision> stalled;
     quint64 network = 0;
 
     template <typename T, typename Callback> void whenReady(const QFuture<T>& future, QObject *context, Callback found)
@@ -127,7 +128,7 @@ static Route proxyFor(const QUrl& url, Purpose purpose)
         answer->start();
         route = routes.insert(
             url, { answer, purpose, QDeadlineTimer(proxyWaitMs, Qt::PreciseTimer), QDeadlineTimer(60000) });
-    } else if (purpose == Purpose::Other || route->purpose == Purpose::Playback
+    } else if (purpose != Purpose::Playback || route->purpose == Purpose::Playback
         || route->answer->future().isFinished()) {
         return *route;
     }
@@ -178,13 +179,14 @@ void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetwor
         });
 }
 
-static QFuture<Place> resolve(const QUrl& url, const QNetworkProxy& proxy)
+static QFuture<Place> resolve(const QUrl& url, const QNetworkProxy& proxy, bool signIn)
 {
     if (proxy.type() == QNetworkProxy::DefaultProxy)
         return QtFuture::makeReadyValueFuture(Place::Unknown);
     if (proxy.type() != QNetworkProxy::NoProxy)
         return QtFuture::makeReadyValueFuture(Place::Elsewhere);
-    const QString host = plainHost(url);
+    // A mixed DNS answer is local for protecting the LAN, public for sending credentials.
+    const QString host = (signIn ? QStringLiteral("signin:") : QString()) + plainHost(url);
     Lookup lookup;
     Pending request;
     {
@@ -212,11 +214,13 @@ static QFuture<Place> resolve(const QUrl& url, const QNetworkProxy& proxy)
         request->addResult(place);
         request->finish();
     };
-    const auto judge = [settle](const QHostInfo& info) {
+    const auto judge = [settle, signIn](const QHostInfo& info) {
         const auto addresses = info.addresses();
         if (addresses.isEmpty())
             return settle(Place::Unknown);
-        settle(std::ranges::any_of(addresses, localAddress) ? Place::Home : Place::Elsewhere);
+        const bool home
+            = signIn ? std::ranges::all_of(addresses, localAddress) : std::ranges::any_of(addresses, localAddress);
+        settle(home ? Place::Home : Place::Elsewhere);
     };
     // The first tile may disappear before another tile gets the answer.
     QTimer::singleShot(5000, Qt::PreciseTimer, qApp, [settle] { settle(Place::Unknown); });
@@ -229,14 +233,24 @@ static QFuture<Place> resolve(const QUrl& url, const QNetworkProxy& proxy)
 
 QFuture<Place> locate(const QUrl& url, Purpose purpose)
 {
-    if (localHost(url))
+    const bool signIn = purpose == Purpose::SignIn;
+    const QString host = plainHost(url);
+    if (localHost(url) && !(signIn && host.endsWith(QStringLiteral(".local"))))
         return QtFuture::makeReadyValueFuture(Place::Home);
-    if (QHostAddress().setAddress(plainHost(url)))
+    if (signIn && host.contains(QLatin1Char('.')) && !host.endsWith(QStringLiteral(".lan"))
+        && !host.endsWith(QStringLiteral(".home")) && !host.endsWith(QStringLiteral(".internal"))
+        && !host.endsWith(QStringLiteral(".local")))
+        return QtFuture::makeReadyValueFuture(Place::Elsewhere);
+    if (QHostAddress().setAddress(host))
         return QtFuture::makeReadyValueFuture(Place::Elsewhere);
     auto request = std::make_shared<QPromise<Place>>();
     request->start();
     {
         QMutexLocker locker(&mutex);
+        // The one proxy worker is still stuck. Don't charge the same
+        // timeout to each poster in turn. Existing routes can still work.
+        if (purpose == Purpose::Artwork && stalled.isRunning() && routes.value(url).until.hasExpired())
+            return QtFuture::makeReadyValueFuture(Place::Unknown);
         locating.insert(request);
     }
     const auto settle = [request](Place place) {
@@ -248,7 +262,7 @@ QFuture<Place> locate(const QUrl& url, Purpose purpose)
         request->addResult(place);
         request->finish();
     };
-    const auto route = proxyFor(url, purpose);
+    const auto route = proxyFor(url, signIn ? Purpose::Other : purpose);
     const auto proxy = route.answer->future();
     // Share the deadline too. A poster checks again when its wait ends.
     // Once Qt answers, DNS has its own independent limit.
@@ -266,19 +280,21 @@ QFuture<Place> locate(const QUrl& url, Purpose purpose)
             {
                 QMutexLocker locker(&mutex);
                 auto active = routes.find(url);
-                if (active != routes.end() && active->answer == answer)
+                if (active != routes.end() && active->answer == answer) {
                     active->wait = QDeadlineTimer();
+                    stalled = answer->future();
+                }
             }
             settle(Place::Unknown);
         });
     }
-    whenReady(proxy, qApp, [request, url, settle](const ProxyDecision& decision) {
+    whenReady(proxy, qApp, [request, url, settle, signIn](const ProxyDecision& decision) {
         {
             QMutexLocker locker(&mutex);
             if (!locating.contains(request))
                 return;
         }
-        whenReady(resolve(url, decision.proxy), qApp, settle);
+        whenReady(resolve(url, decision.proxy, signIn), qApp, settle);
     });
     return request->future();
 }
@@ -290,6 +306,7 @@ void networkChanged()
         QMutexLocker locker(&mutex);
         answers.clear();
         ++network;
+        stalled = {};
         routes.clear();
         previous.swap(locating);
         for (const auto& request : std::as_const(pending))

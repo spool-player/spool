@@ -36,6 +36,7 @@ TestCase {
 
     QtObject {
         id: trustStub
+        property bool checkClock: false
         property string pendingSource: "TLS fixture"
         property string pendingAuthority: "https://localhost:443"
         property string pendingIssuer: "localhost"
@@ -114,6 +115,16 @@ TestCase {
                                       modifiers: Qt.NoModifier,
                                       isAutoRepeat: false
                                   }, phase))
+    }
+
+    function test_clockWarning() {
+        trustStub.checkClock = true
+        tryCompare(findChild(decisionDialog, "clockWarning"), "text", "Check the date and time on this device.")
+        compare(findChild(decisionDialog, "cancelTrust").kind, "primary")
+
+        decisionDialog.activate()
+        compare(cancelCalls, 1)
+        trustStub.checkClock = false
     }
 
     function test_decisionActionsAndBack() {

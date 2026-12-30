@@ -243,7 +243,7 @@ public:
     {
         co_return {};
     }
-    QCoro::Task<std::vector<Spool::MediaSegment>> fetchMediaSegments(QString) override
+    QCoro::Task<std::vector<Spool::MediaSegment>> fetchMediaSegments(QString, QString) override
     {
         co_return {};
     }

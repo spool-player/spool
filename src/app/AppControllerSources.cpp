@@ -110,7 +110,7 @@ void AppController::selectVersion(const QString& itemId, const QString& file, bo
     const auto& next = item.mediaSources.at(m_provider->versions(item).first());
     const bool same = SourceRanking::sameRuntime(previousRuntime, next.runtimeTicks);
     if (!playing) {
-        playItemId(itemId, fromStart || !same);
+        playItemId(itemId, fromStart || !same, true);
         return;
     }
     if (next.id == m_activeMediaSourceId)

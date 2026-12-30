@@ -393,8 +393,7 @@ namespace {
             QStringLiteral("subtitles/bitmapShadowSpreadGrow"), QStringLiteral("subtitles/bitmapShadowSpreadX"),
             QStringLiteral("subtitles/bitmapShadowSpreadY"),
             QStringLiteral("subtitles/bitmapShadowSpreadOpacityPercent"),
-            QStringLiteral("subtitles/bitmapShadowDither"), QStringLiteral("playback/watchedThresholdPercent"),
-            QStringLiteral("home/hiddenProviderIds") };
+            QStringLiteral("subtitles/bitmapShadowDither"), QStringLiteral("home/hiddenProviderIds") };
         return keys;
     }
 
@@ -404,20 +403,21 @@ namespace {
             QStringLiteral("artwork/downloads"), QStringLiteral("playback/maxStreamingHeight"),
             QStringLiteral("playback/manualStreamingBitrate"), QStringLiteral("playback/maxStreamingBitrateMbps"),
             QStringLiteral("playback/unlimitedLocalBitrate"), QStringLiteral("artwork/jpegQuality"),
-            QStringLiteral("playback/showVolumeSlider"), QStringLiteral("playback/controlFadeDelaySeconds"),
-            QStringLiteral("playback/seekPreviews"), QStringLiteral("playback/accurateTrickplay"),
-            QStringLiteral("playback/trickplayPreviewScalePercent"), QStringLiteral("playback/hardwareDecoding"),
-            QStringLiteral("playback/renderQuality"), QStringLiteral("playback/autoAdjustQuality"),
-            QStringLiteral("playback/forwardCacheSizeMiB"), QStringLiteral("playback/threadedStreaming"),
-            QStringLiteral("playback/maxStreamingThreads"), QStringLiteral("playback/forceStreamingThreads"),
-            QStringLiteral("input/redButton"), QStringLiteral("input/greenButton"),
-            QStringLiteral("input/yellowButton"), QStringLiteral("input/blueButton"),
-            QStringLiteral("updates/automatic"), QStringLiteral("providers/updates"),
-            QStringLiteral("shell/diagnostics"), QStringLiteral("settings/toneMappingVisualization"),
-            QStringLiteral("shell/latencyGuard"), QStringLiteral("shell/latencyOverlay"),
-            QStringLiteral("theme/antialiasedText"), QStringLiteral("theme/renderMode"),
-            QStringLiteral("playback/streamingExplore"), QStringLiteral("playback/manualStreamingMemory"),
-            QStringLiteral("playback/streamingHttpVersion"), QStringLiteral("playback/streamingReceiveWindowMode"),
+            QStringLiteral("playback/watchedThresholdPercent"), QStringLiteral("playback/showVolumeSlider"),
+            QStringLiteral("playback/controlFadeDelaySeconds"), QStringLiteral("playback/seekPreviews"),
+            QStringLiteral("playback/accurateTrickplay"), QStringLiteral("playback/trickplayPreviewScalePercent"),
+            QStringLiteral("playback/hardwareDecoding"), QStringLiteral("playback/renderQuality"),
+            QStringLiteral("playback/autoAdjustQuality"), QStringLiteral("playback/forwardCacheSizeMiB"),
+            QStringLiteral("playback/threadedStreaming"), QStringLiteral("playback/maxStreamingThreads"),
+            QStringLiteral("playback/forceStreamingThreads"), QStringLiteral("input/redButton"),
+            QStringLiteral("input/greenButton"), QStringLiteral("input/yellowButton"),
+            QStringLiteral("input/blueButton"), QStringLiteral("updates/automatic"),
+            QStringLiteral("providers/updates"), QStringLiteral("shell/diagnostics"),
+            QStringLiteral("settings/toneMappingVisualization"), QStringLiteral("shell/latencyGuard"),
+            QStringLiteral("shell/latencyOverlay"), QStringLiteral("theme/antialiasedText"),
+            QStringLiteral("theme/renderMode"), QStringLiteral("playback/streamingExplore"),
+            QStringLiteral("playback/manualStreamingMemory"), QStringLiteral("playback/streamingHttpVersion"),
+            QStringLiteral("playback/streamingReceiveWindowMode"),
             QStringLiteral("playback/maxExtraStreamingMemoryMiB"), QStringLiteral("downloads/enabled"),
             QStringLiteral("subtitles/releaseBitmapMemory") };
         return keys;
@@ -857,12 +857,10 @@ const QVector<SettingSpec>& settingSpecs()
                 .withColourKeys(),
 
             // Only platforms with an in-app installer expose this preference.
-            toggleSpec("updates/automatic", "Updates", "Automatic updates", "", true, SettingTarget::AutomaticUpdates)
-#if defined(SPOOL_WEBOS)
-                .onWebOS(),
-#else
-                .onAndroid(),
-#endif
+            toggleSpec("updates/automatic", "Updates", "Tell me about updates",
+                "Spool checks when it opens and asks before installing an update.", true,
+                SettingTarget::AutomaticUpdates),
+            pageSpec("action/checkUpdates", "Updates", "Check now", "", SettingType::Action),
 
             toggleSpec("downloads/enabled", "Downloads", "Allow downloads",
                 "For a USB drive plugged into this TV. Off by default because the TV’s own storage is small", false,
@@ -944,6 +942,13 @@ const QVector<SettingSpec>& settingSpecs()
             else
                 spec.categoryId = "diagnostics";
             spec.destinationKey = spec.key;
+            if (group == QLatin1String("Updates")) {
+#if defined(SPOOL_WEBOS)
+                spec = spec.onWebOS();
+#else
+                spec = spec.onAndroid();
+#endif
+            }
             if (key == QLatin1String("action/subtitleAppearancePreset"))
                 spec.persisted = false;
             if (group == QLatin1String("Subtitle Appearance"))

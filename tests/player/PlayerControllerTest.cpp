@@ -123,7 +123,7 @@ namespace {
         {
             co_return {};
         }
-        QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+        QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString, QString) override
         {
             co_return {};
         }
@@ -1637,7 +1637,7 @@ public:
     {
         co_return co_await m_source->resolvePlayback(std::move(item), force, advance, streams);
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString id) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString id, QString) override
     {
         co_return co_await m_source->fetchMediaSegments(std::move(id));
     }
@@ -1715,7 +1715,7 @@ public:
     {
         co_return {};
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString, QString) override
     {
         co_return {};
     }
@@ -5406,6 +5406,75 @@ QByteArray filmWithSubtitles(const char *german, const char *english, bool langu
     return film;
 }
 
+// A converted film opens as HLS, but its separate tracks each have their own format.
+void convertedFilmSubtitles(NativeAppWindow& window)
+{
+    QFile film(SpoolTests::fixturePath("tests/media/fixtures/subtitles.ts"));
+    require(film.open(QIODevice::ReadOnly), "the HLS segment opens");
+    const QByteArray segment = film.readAll();
+    LinkServer server;
+    server.answer = [&](const QByteArray& path) -> QByteArray {
+        if (path == "/master.m3u8")
+            return "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nfilm.m3u8\n";
+        if (path == "/film.m3u8")
+            return "#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\nfilm.ts\n#EXT-X-ENDLIST\n";
+        if (path == "/film.ts")
+            return segment;
+        if (path == "/one.srt")
+            return "1\n00:00:00,000 --> 00:00:04,000\nStart\n\n2\n00:00:05,000 --> 00:00:09,000\nMiddle\n\n";
+        if (path == "/two.vtt")
+            return "WEBVTT\n\n00:00:05.000 --> 00:00:09.000\nTranslation\n\n";
+        if (path == "/three.ass")
+            return "[Script Info]\nScriptType: v4.00+\n[Events]\n"
+                   "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                   "Dialogue: 0,0:00:05.00,0:00:09.00,Default,,0,0,0,,Third\n";
+        return {};
+    };
+    PlaybackSession session;
+    session.itemType = QStringLiteral("Movie");
+    session.itemId = session.title = QStringLiteral("converted-film");
+    session.url = server.url(QStringLiteral("master.m3u8")).toString();
+    session.playMethod = QStringLiteral("Transcode");
+    session.runtimeTicks = 12 * 10000000;
+    for (const char *name : { "one.srt", "two.vtt", "three.ass" }) {
+        MediaStreamInfo subtitle;
+        subtitle.type = QStringLiteral("Subtitle");
+        subtitle.index = int(session.mediaStreams.size()) + 1;
+        subtitle.title = QString::fromLatin1(name);
+        subtitle.isExternal = true;
+        subtitle.deliveryUrl = server.url(subtitle.title).toString();
+        session.mediaStreams.append(subtitle);
+    }
+    session.restore({ {}, 1 });
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.play(session, true);
+    waitUntil([&] { return player.fileLoaded() && player.subtitleTracks().size() == 4; },
+        "the HLS film lists Off, SRT, VTT and ASS");
+    const auto line = [&] { return PlayerControllerTestAccess::mpvProperty(player, "sub-text"); };
+    waitUntil([&] { return line() == "Start"; }, "the restored subtitle appears at the start", line);
+    player.seek(6);
+    waitUntil([&] { return line() == "Middle"; }, "the subtitle follows a jump into the film", line);
+    const auto row = [&](const QString& name) {
+        const auto labels = player.subtitleTracks();
+        for (int index = 1; index < labels.size(); ++index)
+            if (labels.at(index).contains(name))
+                return index;
+        return -1;
+    };
+    player.selectSecondarySubtitle(row(QStringLiteral("two.vtt")));
+    waitUntil([&] { return PlayerControllerTestAccess::mpvProperty(player, "secondary-sub-text") == "Translation"; },
+        "the VTT translation appears beside the first subtitle");
+    player.selectSubtitle(row(QStringLiteral("three.ass")));
+    waitUntil([&] { return line() == "Third"; }, "a later choice shows the ASS line", line);
+    const QByteArray sound = QFile::encodeName(SpoolTests::fixturePath("tests/media/fixtures/audio.flac"));
+    const char *add[] = { "audio-add", sound.constData(), "auto", nullptr };
+    require(mpv_command_async(PlayerControllerTestAccess::core(player).lock()->handle(), 0, add) >= 0,
+        "queue a separate sound file");
+    waitUntil([&] { return player.audioTracks().size() == 1; }, "the added FLAC opens as sound");
+    require(server.requested.count("/master.m3u8") == 1, "the master manifest opens just once");
+    player.stop();
+}
+
 void fileMarksDecideAboutSubtitles()
 {
     NativeAppWindow window(QStringLiteral("marked-subtitles-window"));
@@ -5940,6 +6009,7 @@ SPOOL_TEST_MAIN("player-controller")
     QObject::connect(&window, &QQuickWindow::frameSwapped, &window, [&] { ++swaps; }, Qt::DirectConnection);
     window.show();
     waitUntil([&] { return swaps.load() > 0; }, "native player fixture presents its real first frame");
+    convertedFilmSubtitles(window);
     systemProxyForFilm(directory.path(), window);
     {
         PlayerController music(&window, nullptr, nullptr, {});

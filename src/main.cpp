@@ -98,6 +98,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkInformation>
 #include <QPointer>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlError>
@@ -706,6 +707,53 @@ void logQmlWarnings(const QList<QQmlError>& warnings)
 }
 
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+// The shell loads pages on demand. A rendered first frame alone cannot tell
+// us whether a deployment dropped a plugin needed by a later page.
+bool checkDesktopQml(QQmlEngine *engine)
+{
+    int count = 0;
+    for (const auto& root : { QStringLiteral(":/qt/qml/Spool/qml"), QStringLiteral(":/startup") }) {
+        QDirIterator files(root, { QStringLiteral("*.qml") }, QDir::Files, QDirIterator::Subdirectories);
+        if (!files.hasNext()) {
+            logLine("launch test: no QML in %s", qPrintable(root));
+            return false;
+        }
+        while (files.hasNext()) {
+            const QUrl url(QStringLiteral("qrc") + files.next());
+            QQmlComponent component(engine, url);
+            if (!component.isReady()) {
+                logLine("launch test: failed to load %s", qPrintable(url.toString()));
+                logQmlWarnings(component.errors());
+                return false;
+            }
+            ++count;
+        }
+    }
+
+    QQmlComponent page(engine);
+    page.setData(R"(
+        import QtQuick
+        import QtQuick.Controls
+        import QtQuick.Layouts
+        import QtQuick.Dialogs
+        import QtQml
+        import QtQml.Models
+        import Spool
+        ColumnLayout {
+            required property var provider
+            Button {}
+            FileDialog {}
+        }
+    )",
+        QUrl(QStringLiteral("qrc:/ProviderPage.qml")));
+    if (!page.isReady()) {
+        logQmlWarnings(page.errors());
+        return false;
+    }
+    logLine("launch test: loaded %d QML components and a provider page", count);
+    return true;
+}
+
 QIcon applicationIcon(bool playerSelected)
 {
     const QString variant = playerSelected ? QStringLiteral("spool-film") : QStringLiteral("spool");
@@ -991,6 +1039,8 @@ int main(int argc, char **argv)
         qputenv("LC_CTYPE", QByteArrayLiteral("en_US.UTF-8"));
     }
 
+    // Basic is the only Quick Controls style shipped on every platform.
+    qputenv("QT_QUICK_CONTROLS_STYLE", QByteArrayLiteral("Basic"));
     if (!Spool::configurePlatformEnvironment(appRootPath))
         return 1;
     if (!qgetenv("QSG_RENDER_LOOP").isEmpty())
@@ -1173,8 +1223,7 @@ int main(int argc, char **argv)
     QDir().mkpath(cachePath);
     QObject *platformUpdateController = nullptr;
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
-    // QML binds before the shell exists. Android waits for its settings;
-    // the webOS experiment starts its unconditional check in the event loop.
+    // QML binds before the shell exists. Checks wait for settings to load.
     auto updateController = std::make_unique<Spool::UpdateController>(networkAccessManager, cachePath);
     platformUpdateController = updateController.get();
 #endif
@@ -1392,7 +1441,9 @@ int main(int argc, char **argv)
     QObject::connect(controller.get(), &Spool::AppController::woke, &caches, &Spool::Http::ConnectionCaches::reset);
     if (!databaseInitError.isEmpty())
         controller->setStartupError(databaseInitError);
-    controller->setDownloadOrigins([&downloads](const QString& id) { return downloads.originItemIds(id); });
+    controller->attachDownloads(&downloads);
+    QObject::connect(&downloads, &Spool::DownloadManager::downloadStateRead, &offlineLibrary,
+        &Spool::LocalProvider::setDownloadState);
     // The support report's provider sections, read when the viewer opens the
     // export; cleared before the registry, store and settings go away.
     Spool::Diagnostics::Report::setSection(QStringLiteral("providers"), [&providers, &store] {
@@ -1423,6 +1474,11 @@ int main(int argc, char **argv)
     Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
         *controller->watchHistory(), Spool::persistentDataRoot(),
         Spool::appStorageLocation(QStandardPaths::AppLocalDataLocation));
+    QObject::connect(&tlsTrust, &Spool::TlsTrustController::endpointResolved, &providers,
+        [&providers](const QString&, bool trusted) {
+            if (trusted && providers.restored())
+                providers.resume();
+        });
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
@@ -1444,6 +1500,8 @@ int main(int argc, char **argv)
                 downloads.retryWaiting();
             else if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
                 downloads.flush();
+            downloads.setBackground(Spool::DownloadManager::mobile()
+                && (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended));
         });
 #ifdef Q_OS_MACOS
     constexpr bool monitorsDataCost = true;
@@ -1548,15 +1606,20 @@ int main(int argc, char **argv)
         [&database, player = player.get()] { database.setPlaybackActive(player->sessionActive()); });
 #endif
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
-    // Settings own the update preference; platform installers own installation.
+    const auto updateChecks = [updater = updateController.get(), player = player.get(), &providers] {
+        updater->setChecksBlocked(providers.offline() || player->sessionActive());
+    };
+    updateChecks();
+    QObject::connect(&providers, &Spool::ProviderRegistry::offlineChanged, updateController.get(), updateChecks);
+    QObject::connect(
+        player.get(), &Spool::PlayerController::sessionActiveChanged, updateController.get(), updateChecks);
     QObject::connect(controller->settings(), &Spool::SettingsController::automaticUpdatesChanged,
-        updateController.get(), [updater = updateController.get(), &providers](bool enabled) {
-            updater->setAutomaticUpdatesEnabled(enabled && !providers.offline());
+        updateController.get(), &Spool::UpdateController::setAutomaticUpdatesEnabled);
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, updateController.get(),
+        [updater = updateController.get()](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive)
+                updater->checkOnReturn();
         });
-    QObject::connect(&providers, &Spool::ProviderRegistry::offlineChanged, updateController.get(), [&] {
-        updateController->setAutomaticUpdatesEnabled(
-            !providers.offline() && controller->settings()->value(QStringLiteral("updates/automatic")).toBool());
-    });
 #endif
     QObject::connect(controller.get(), &Spool::AppController::clearLogsRequested, &app, [appRootPath]() {
         const std::lock_guard lock(g_logMutex);
@@ -1963,6 +2026,13 @@ int main(int argc, char **argv)
                             app.exit(1);
                             return;
                         }
+#if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+                        if (!checkDesktopQml(window.engine())) {
+                            writeLaunchTestMarker(cachePath, launchTestNonce, "qml_failed", false);
+                            app.exit(1);
+                            return;
+                        }
+#endif
                         writeLaunchTestMarker(cachePath, launchTestNonce, "rendered", true);
                         logLine("launch test: application UI rendered");
                         Spool::Diagnostics::setInstanceState(QStringLiteral("launch_test_rendered"));

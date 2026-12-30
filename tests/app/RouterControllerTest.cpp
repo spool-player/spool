@@ -310,6 +310,16 @@ SPOOL_TEST_MAIN("router-controller")
     });
     require(!signedOut.value("pending").toBool(), "a crash after sign-out cannot restore the last viewer's page");
 
+    const QVariantMap suspended = restoredAfterCrash([](Spool::RouterController& router) {
+        router.push("libraryGrid", { { "browseKind", "library" }, { "browseId", "films" } });
+        router.checkpoint({ { "browseSeed", "shuffled" } });
+        router.checkpoint({ { "focusIndex", 73 } });
+        emit qGuiApp->applicationStateChanged(Qt::ApplicationSuspended);
+    });
+    const auto place = suspended.value("args").toMap();
+    require(place.value("browseSeed") == "shuffled" && place.value("focusIndex") == 73,
+        "after suspension the grid recovers the row and its random order together");
+
     // Focus may lag after a crash; the route may not.
     const QVariantMap pushed = restoredAfterCrash([](Spool::RouterController& router) {
         router.reset(QStringLiteral("home"));

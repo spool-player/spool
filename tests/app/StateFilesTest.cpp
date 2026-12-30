@@ -14,6 +14,7 @@
 #include "cache/DatabaseManager.h"
 #include "cache/StateCopy.h"
 #include "common/FileLock.h"
+#include "common/PrivateFile.h"
 #include "common/StateFile.h"
 #include "diagnostics/Diagnostics.h"
 #include "media/MediaTypes.h"
@@ -406,6 +407,50 @@ void downloadSamples(SourceHub& hub, const QString& directory)
                 && asked.value(u"state"_s) == u"queued"_s && asked.value(u"waiting"_s).toString().isEmpty(),
             "a season's download goes on, on mobile data if it was asked for there");
         require(paused.value(u"state"_s) == u"paused"_s, "what the viewer paused stays paused");
+    }
+
+    write(list, sample("downloads-2-answer.json"));
+    {
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
+        downloads.remove(u"no such download"_s);
+        downloads.resetDestination();
+        const auto row = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
+        require(row.value("answer").toObject() == QJsonObject { { "variantId", "edition-2" } },
+            "the version that was chosen survives a restart and a save");
+    }
+
+    write(list, sample("downloads-2-part.json"));
+    {
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
+        downloads.resetDestination();
+        const auto row = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
+        require(
+            row.value("partOf") == "cf0f18793ba5712c5efe371d8acd68e7", "a part still knows which choice it came from");
+    }
+
+    write(list, sample("downloads-2-space.json"));
+    {
+        const auto full = [](const QString&) {
+            DownloadVolume volume;
+            volume.available = 0;
+            return volume;
+        };
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage(), nullptr, full);
+        downloads.resetDestination();
+        const auto row = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
+        require(row.value("noSpace").toBool() && row.value("shortMs").toInt() == 1'560'000
+                && row.value("state") == "paused",
+            "a download still waits for room, and knows how far its last try got");
+    }
+
+    write(list, sample("downloads-2-whole.json"));
+    {
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
+        require(downloads.statusFor(u"0123abcd:episode-5"_s).value("keep").toBool(),
+            "a whole file that is only short can still be kept");
+        downloads.resetDestination();
+        const auto row = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
+        require(row.value("whole").toBool(), "and that survives another save");
     }
 
     write(list, sample("downloads-2-library.json"));
@@ -1453,9 +1498,8 @@ void noticeReplaced(const QString& directory, bool replace)
     Window second(directory);
     const auto path = first.database.removalNotice();
     if (replace) {
-        QSaveFile file(path);
-        require(file.open(QIODevice::WriteOnly) && file.write("replacement") > 0 && file.commit(),
-            "the notice is replaced atomically");
+        // On Windows the other window reading the notice can block one try.
+        require(savePrivateFile(path, "replacement"), "the notice is replaced atomically");
     } else {
         require(QFile::remove(path), "the notice is deleted");
         SpoolTests::waitUntil([&] { return QFile::exists(path); }, "a window recreates the missing notice");
@@ -2065,9 +2109,8 @@ void downloadNeedsSignIn(const QString& directory, const QDir& folder)
     require(row().value("state") == "queued", "a restored download waits for startup");
     require(row().value("received").toLongLong() == 4, "the restored download finds the partial file");
     QCoro::waitFor(registry.restore());
-    require(registry.phase(account) == AccountPhase::NeedsSignIn, "the restored account lacks credentials");
-    require(row().value("waiting") == "signIn" && row().value("accountId") == account,
-        "a stopped account tells the viewer how to resume the download");
+    require(registry.credentialsUnavailable(account), "the restored account's sign-in cannot be read");
+    require(row().value("waiting") == "credentials", "a stopped account tells the viewer how to resume the download");
     registry.removeAccount(account);
     SpoolTests::waitUntil([&] { return row().value("state") == "failed"; }, "a forgotten account ends the wait");
     require(read(part) == "part", "forgetting the account keeps the partial download");

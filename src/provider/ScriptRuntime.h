@@ -32,6 +32,18 @@ struct LoginNetworkError final : std::runtime_error {
     QString cause;
 };
 
+// A provider's code with what the host saw of the server's last answer.
+struct ProviderFailure final : std::runtime_error {
+    ProviderFailure(const char *code, qint64 retryAfterMs, bool webPage)
+        : std::runtime_error(code)
+        , retryAfterMs(retryAfterMs)
+        , webPage(webPage)
+    {
+    }
+    qint64 retryAfterMs;
+    bool webPage;
+};
+
 // One provider module on its own worker thread and QJSEngine. JS
 // values never leave the worker; results are converted to native values
 // there. The host picks source IDs and the origins each source may reach.

@@ -1056,6 +1056,20 @@ void backShowsTheListingLeft()
         "a playlist returns as an editable list");
     require(!f.app->returnToBrowse({}) && shows(QStringLiteral("playlist"), QStringLiteral("Road trip")),
         "a route with no recorded place changes nothing");
+
+    // The same library again, in another random order: Back has its own.
+    f.app->openLibraryById(f.scoped(QStringLiteral("films")));
+    f.app->browse()->setSort(QStringLiteral("Random"), QStringLiteral("Ascending"));
+    const int visit = f.app->browse()->visit();
+    f.app->refreshLibrary();
+    require(f.app->browse()->visit() == visit, "a refresh is the same visit");
+    const QVariantMap shuffled = f.app->browsePlace();
+    f.app->openLibraryById(f.scoped(QStringLiteral("films")));
+    require(f.app->browse()->visit() != visit, "opened again it is another");
+    require(f.app->browse()->seed() != shuffled.value(QStringLiteral("browseSeed")).toString(), "with another order");
+    require(f.app->returnToBrowse(shuffled)
+            && f.app->browse()->seed() == shuffled.value(QStringLiteral("browseSeed")).toString(),
+        "Back shows the order that was left");
 }
 
 // A genre has no ID to say whose it is. It stays with the server of the title
@@ -1998,6 +2012,20 @@ void laterRowsGetWhatWasAnnounced()
             return true;
         },
         "rows that were on their way show a change nobody described");
+
+    // A source started anew under the same account has as many rows as before.
+    f.set("m1020", { { "title", "On screen" } });
+    f.hold("browse");
+    browse->prefetchVisibleRange(1310, 1340);
+    waitUntil([&] { return f.heldCalls("browse") > 0; }, "the old source is asked for more");
+    f.set("m1320", { { "title", "On its way" } });
+    emit f.hub->contentChanged({});
+    f.release("browse");
+    waitUntil([&] { return browse->items()->movieAt(1320).title == "On its way"; },
+        "what the old source still answers is asked for again");
+    browse->prefetchVisibleRange(1010, 1040);
+    waitUntil([&] { return browse->items()->movieAt(1020).title == "On screen"; },
+        "and so are the rows it had answered, once they are looked at");
 }
 
 // The shelves of Home land together, so one waits for another.
@@ -2215,9 +2243,17 @@ void reconnectsShareOneReading()
     before = calls();
     AppControllerTestAccess::wake(*f.app, 3'600'000);
     const int woken = cost(before);
-    qInfo() << "home calls: reconnect" << reconnected << "wake" << woken;
+    turn(5000);
+    before = calls();
+    AppControllerTestAccess::wake(*f.app, 3'600'000);
+    for (const QString& server : servers)
+        QCoro::waitFor(
+            f.hub->call(server, "announce", { { "type", "userStateStale" }, { "payload", QVariantMap {} } }));
+    const int both = cost(before);
+    qInfo() << "home calls: reconnect" << reconnected << "wake" << woken << "both" << both;
     require(reconnected == 12, "a listing, two feeds and the latest titles of each server");
     require(woken == 12, "and no more after a sleep");
+    require(both == 12, "nor when the servers reconnect as it ends");
 }
 
 // Home is read neither behind a film nor while the next one starts.
@@ -2235,23 +2271,32 @@ void homeWaitsForTheFilm()
     f.app->playQueueItem(0);
     waitUntil([&] { return f.player->playbackStarted(); }, "the first item starts");
     const auto listings = [&] { return f.stats().value("listings").toInt(); };
+    const auto calls = [&] { return f.stats().value("homeCalls").toInt(); };
     const int before = listings();
     f.app->refreshHome();
     waitUntil([&] { return listings() == before + 1 && !home->loading(); }, "Home can be read by hand");
     AppControllerTestAccess::wake(*f.app, 3'600'000);
     AppControllerTestAccess::homeIsDue(*f.app);
     turn(500);
+    const int read = calls();
     require(f.player->visible() && listings() == before + 1, "nothing is read behind a film");
     f.hold("resolve:m1");
     f.player->seek(59.5);
     waitUntil([&] { return f.heldCalls("resolve:m1") == 1 && !f.player->visible(); }, "the next one is asked for");
-    turn(500);
-    require(
-        listings() == before + 1 && AppControllerTestAccess::homeDueIn(*f.app) < 0, "nor is anything while it starts");
+    turn(2000); // Long enough for the items that changed meanwhile.
+    AppControllerTestAccess::homeIsDue(*f.app);
+    turn(100);
+    require(calls() == read && AppControllerTestAccess::homeDueIn(*f.app) < 0, "nor is anything while it starts");
     f.release("resolve:m1");
     waitUntil([&] { return f.player->playbackStarted(); }, "the next one starts");
     f.app->stopPlayback();
-    waitUntil([&] { return listings() == before + 2; }, "Home is read once nothing plays");
+    waitUntil([&] { return !f.player->visible(); }, "the player closes");
+    const int due = AppControllerTestAccess::homeDueIn(*f.app);
+    require(due >= 0 && due <= 5000, "then Home is due");
+    waitUntil([&] { return listings() == before + 2 && !home->loading(); }, "Home is read once nothing plays");
+    turn(1500);
+    qInfo() << "home calls: after films" << calls() - read;
+    require(calls() == read + 4, "its rows with it, and not a second time");
 }
 
 // One slow server holds back only its own part of Home.
@@ -4096,6 +4141,21 @@ void appBrowseAndQueue(QGuiApplication&)
     watchedDuringPlayback(false);
     watchedDuringPlayback(false, true);
     watchedDuringPlayback(true);
+    {
+        Fixture f;
+        MovieGridModel model(nullptr);
+        model.setMovies(f.movies(2));
+        bool cancelled = false;
+        QObject::connect(f.app->playQueue(), &PlayQueueController::queueChanged, &model, [&] {
+            if (!cancelled && f.app->playbackStarting()) {
+                cancelled = true;
+                f.app->stopPlayback();
+            }
+        });
+        f.app->playFromModel(&model, 1);
+        require(cancelled && !f.busy() && !f.app->playbackStarting(), "Stop during queue replacement ends the start");
+    }
+
     {
         Fixture f;
         auto db = QSqlDatabase::addDatabase("QSQLITE", "startup-read");

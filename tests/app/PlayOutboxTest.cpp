@@ -249,6 +249,7 @@ export function createSource(config) {
                 .then(items => ({items: items.filter(item => item.id), exhausted: true}));
         },
         details(args, host) { return ask(host, 'item', {id: args.itemId}).then(item => ({item})); },
+        resolve(args, host) { return ask(host, 'resolve', {id: args.itemId}); },
         report(args, host) {
             const event = args.event === 'stop' && args.failed && args.playSessionId ? 'release'
                 : args.event === 'start' && args.transition === 'restart' ? 'restart' : args.event;
@@ -303,7 +304,9 @@ export function createSource(config) {
         config.close();
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, root });
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
-        app->setDownloadOrigins([this](const QString& id) { return downloads->originItemIds(id); });
+        app->attachDownloads(downloads.get());
+        QObject::connect(
+            downloads.get(), &DownloadManager::downloadStateRead, offline.get(), &LocalProvider::setDownloadState);
         QObject::connect(app.get(), &AppController::toastMessage, [this](const QString&, bool isError) {
             errorToasts += isError;
             notices += !isError;
@@ -409,7 +412,8 @@ export function createSource(config) {
 };
 
 // One finished download for each list: the items its file holds.
-void download(const QTemporaryDir& directory, const std::vector<QStringList>& files, const QString& type = "Movie")
+void download(const QTemporaryDir& directory, const std::vector<QStringList>& files, const QString& type = "Movie",
+    bool converted = false)
 {
     QJsonArray jobs;
     for (const QStringList& ids : files) {
@@ -418,8 +422,9 @@ void download(const QTemporaryDir& directory, const std::vector<QStringList>& fi
         require(QFile::copy(QUrl(SpoolTests::silentAudio<60>().url).toLocalFile(), directory.filePath(name + ".wav")),
             "download fixture copies");
         jobs.append(QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) },
-            { "itemId", ids.front() }, { "title", "Film" }, { "destination", directory.path() },
-            { "path", directory.filePath(name + ".wav") }, { "state", "complete" }, { "batch", "season" },
+            { "option", QJsonObject { { "mode", converted ? "transcoded" : "original" } } }, { "itemId", ids.front() },
+            { "title", "Film" }, { "destination", directory.path() }, { "path", directory.filePath(name + ".wav") },
+            { "state", "complete" }, { "batch", "season" },
             { "metadata",
                 QJsonObject { { "title", "Film" }, { "type", type }, { "runtimeTicks", "600000000" },
                     { "coveredItemIds", QJsonArray::fromStringList(ids) } } } });
@@ -477,6 +482,78 @@ void progressAcrossTransferHandoff()
         require(QCoro::waitFor(reopened.fetchItemDetails(SourceHub::rawId(id))).resumeTicks == 30 * kSecond,
             "the last position survives a changed file list and shutdown");
     }
+}
+
+void startsOffline()
+{
+    QTemporaryDir directory;
+    Server server;
+    QString origin;
+    {
+        Run run(directory, server);
+        run.waitForSavedSignIn();
+        origin = run.id("m1");
+    }
+    download(directory, { { origin } }, "Movie", true);
+    Run run(directory, server, true);
+    const QString film = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
+    require(run.hub->offline() && run.app->playsFromDevice(origin), "offline mode prefers a converted file");
+    run.app->playItemId(origin);
+    waitUntil([&] { return run.player->playbackItemId() == film; }, "the source need not start to play its download");
+    run.player->stop();
+}
+
+void downloadedState()
+{
+    QTemporaryDir directory;
+    Server server;
+    QString origin;
+    {
+        Run run(directory, server);
+        origin = run.id("m1");
+    }
+    download(directory, { { origin } });
+    Run run(directory, server);
+    const QString film = run.downloads->offlineItemId(run.downloads->statusFor(origin).value("id").toString());
+    const auto local = [&] { return QCoro::waitFor(run.hub->fetchItemDetails(film)); };
+    server.items["m1"].position = 20 * kSecond;
+    QCoro::waitFor(run.hub->fetchItemDetails(origin));
+    require(local().resumeTicks == 20 * kSecond, "the finished download takes the server position");
+    run.outbox().setHeld(true);
+    QCoro::waitFor(run.hub->setItemPlayed(film, true));
+    run.outbox().add({ origin, QDateTime::currentMSecsSinceEpoch(), 0, 60 * kSecond, true });
+    QCoro::waitFor(run.hub->fetchItemDetails(origin));
+    require(local().played && !local().resumeTicks, "an older answer cannot undo the waiting offline tick");
+    run.outbox().remove(origin);
+    QCoro::waitFor(run.hub->fetchItemDetails(origin));
+    require(!local().played && local().resumeTicks == 20 * kSecond, "the source takes over after delivery");
+    PlayAttempt attempt;
+    require(attempt.allowsDownload(false) && !attempt.allowsDownload(true), "watch together keeps its source");
+    attempt.destination = RemoteTargetsController::Selection { "elsewhere", "source", 1 };
+    require(!attempt.allowsDownload(false), "another device uses its own source");
+    attempt.destination.reset();
+    attempt.explicitSource = true;
+    require(!attempt.allowsDownload(false), "a source picked on the page wins");
+    attempt = { .asker = PlayAttempt::Asker::Queue };
+    require(attempt.allowsDownload(false), "the next episode chooses again");
+    attempt.asker = PlayAttempt::Asker::Device;
+    require(!attempt.allowsDownload(false), "a remote command plays what it named");
+    run.hub->loadVersionChoices(
+        QJsonDocument(QJsonObject { { run.account, QJsonObject { { origin, "other" } } } }).toJson());
+    require(!run.app->playsFromDevice(origin), "an explicit version wins");
+    run.hub->loadVersionChoices({});
+    require(run.app->playsFromDevice(origin), "an original plays locally at home");
+    run.app->playItemId(origin);
+    waitUntil([&] { return run.player->playbackItemId() == film; }, "Play uses the original download");
+    run.player->stop();
+    require(!run.app->playsFromDevice(run.id("another")), "the next title needs its own copy");
+    int resolves = 0;
+    server.onRequest = [&](const QString& what) { resolves += what == "resolve:m1"; };
+    require(QFile::remove(directory.filePath("film0.wav")), "the downloaded file disappears");
+    run.app->playItemId(origin);
+    waitUntil([&] { return resolves > 0; }, "an unreadable download falls through to its source");
+    require(resolves == 1, "the source is tried once");
+    server.onRequest = {};
 }
 
 // What the server holds is worth one request as a download opens, not more: it
@@ -2429,6 +2506,8 @@ void playOutboxHistory(QGuiApplication&)
     markUnanswered(false);
     markUnanswered(true);
     markBeforeTheClock();
+    startsOffline();
+    downloadedState();
     refusedReads(false);
     datedPlays();
     sharedPlay();

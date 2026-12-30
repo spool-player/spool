@@ -36,6 +36,10 @@ TestCase {
         property var pendingListResolve: null
         property int closes: 0
         function request(operation, args) {
+            if (operation === "checkFolder")
+                return Promise.resolve({
+                                           available: args.path !== "/missing"
+                                       })
             if (operation === "discover")
                 return Promise.resolve({
                                            servers: discovered
@@ -578,9 +582,40 @@ TestCase {
         view.save()
         compare(provider.completions.length, 0)
         view.addFolder("/media/one")
+        tryCompare(view, "folders", ["/media/one"])
         view.addFolder("/media/two")
+        tryCompare(view, "folders", ["/media/one", "/media/two"])
         view.addFolder("/media/one")
         view.save()
+        tryVerify(() => provider.completions.length === 1)
+        compare(provider.completions[0].configuration.folders, ["/media/one", "/media/two"])
+    }
+    function test_saveTypedFolder() {
+        const view = form(localFolders)
+        const editor = accessibleItem(view, "Folder path")
+        verify(editor)
+        editor.text = " /media/one "
+        view.save()
+        tryVerify(() => provider.completions.length === 1)
+        compare(provider.completions[0].configuration.folders, ["/media/one"])
+    }
+    function test_saveSecondFolder() {
+        provider.arguments = {
+            configuration: {
+                folders: ["/media/one"]
+            }
+        }
+        const view = form(localFolders)
+        const editor = accessibleItem(view, "Folder path")
+        verify(editor)
+        editor.text = "/missing"
+        view.save()
+        tryVerify(() => view.error.length > 0 || provider.completions.length > 0)
+        compare(provider.completions.length, 0)
+        compare(editor.text, "/missing")
+        editor.text = "/media/two"
+        view.save()
+        tryVerify(() => provider.completions.length === 1)
         compare(provider.completions[0].configuration.folders, ["/media/one", "/media/two"])
     }
     function test_addToCollectionCreateButtonAndEnter() {

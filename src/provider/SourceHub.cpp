@@ -550,12 +550,12 @@ public:
             entry.itemId = scoped(account, entry.itemId);
         co_return session;
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString itemId) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString itemId, QString scope) override
     {
         PlaybackSource *playback = sourceFor(itemId);
         if (!playback)
             co_return {};
-        co_return co_await playback->fetchMediaSegments(rawId(itemId));
+        co_return co_await playback->fetchMediaSegments(rawId(itemId), std::move(scope));
     }
     QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString seriesId) override
     {
@@ -687,6 +687,27 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent, std::function<
     connect(registry, &ProviderRegistry::modulesChanged, this, &SourceHub::homeProvidersChanged);
     connect(this, &SourceHub::browseSourcesChanged, this, &SourceHub::homeProvidersChanged);
     updateHomeAccounts();
+    connect(this, &SourceHub::capabilitySupportChanged, this, [this](const QString& account) {
+        auto entry = m_entries.find(prefixOf(account));
+        if (entry != m_entries.end()) {
+            entry->downloadSupport.clear();
+            ++entry->downloadRevision;
+        }
+    });
+    connect(this, &SourceHub::accountChanged, this, [this](const AccountTransition& change) {
+        if (change.from == AccountPhase::NeedsSignIn || change.to == AccountPhase::NeedsSignIn)
+            emit capabilitySupportChanged(change.accountId);
+    });
+    const auto retrySongs = [this](const QString& account) {
+        const auto entry = m_entries.constFind(prefixOf(account));
+        if (entry == m_entries.cend())
+            return;
+        const auto songs = entry->downloadSupport.keys(Entry::Offer::Retry);
+        for (const auto& id : songs)
+            emit downloadSupportReady(id);
+    };
+    connect(this, &SourceHub::sourceAvailable, this, retrySongs);
+    connect(this, &SourceHub::catalogueRead, this, retrySongs);
     const auto supportChanged = [this](const QString& account) {
         if (account == m_itemActionsAccount)
             cancelItemActions();
@@ -780,11 +801,65 @@ void SourceHub::answerBrowserDownload(bool accepted)
         open();
 }
 
-QVariantList SourceHub::downloadOptions(const QString& itemId) const
+QVariantList SourceHub::downloadOptions(const QString& itemId, const QString& kind)
 {
     const Provider *provider = owner(itemId);
     if (!provider || !accountEnabled(provider->id()) || !provider->capabilities().testFlag(Downloads))
         return {};
+    if (kind == QStringLiteral("Audio") || kind == QStringLiteral("AudioBook")) {
+        // Ask only for an original. Never start a conversion or open a picker to build a menu.
+        using Offer = Entry::Offer;
+        auto& entry = m_entries[prefixOf(provider->id())];
+        auto& support = entry.downloadSupport;
+        if (support.value(itemId, Offer::Retry) == Offer::Retry) {
+            if (support.size() >= 128) {
+                support.clear();
+                ++entry.downloadRevision;
+            }
+            support.insert(itemId, Offer::Checking);
+            DownloadRequest request;
+            request.itemId = itemId;
+            request.ask = [] { return false; };
+            const auto ready
+                = [this, itemId, source = QPointer(owner(itemId)), revision = entry.downloadRevision](Offer offer) {
+                      if (!source || owner(itemId) != source)
+                          return;
+                      auto& current = m_entries[prefixOf(source->id())];
+                      if (revision != current.downloadRevision)
+                          return;
+                      current.downloadSupport.insert(itemId, offer);
+                      // Do not wake a binding just to have it repeat a failed request.
+                      if (offer != Offer::Retry)
+                          emit downloadSupportReady(itemId);
+                  };
+            Async::runScoped(
+                this, negotiateDownload(request, QStringLiteral("download-support")),
+                [this, ready](const DownloadPlan& plan) {
+                    if (!plan.cleanup.isEmpty())
+                        Async::runScoped(
+                            this, releaseDownload(plan.cleanup), [] { }, [](const std::exception_ptr&) { },
+                            "download support cleanup");
+                    ready(plan.url.isEmpty() ? Offer::Retry : Offer::Available);
+                },
+                [ready](const std::exception_ptr& error) {
+                    // A choice of editions is itself an offer.
+                    const QString code = exceptionMessage(error);
+                    if (code == QStringLiteral("download_cancelled"))
+                        ready(Offer::Available);
+                    else if (code == QStringLiteral("download_unavailable")
+                        || code == QStringLiteral("download_forbidden")
+                        || code == QStringLiteral("download_permission_denied")
+                        || code == QStringLiteral("download_not_permitted"))
+                        ready(Offer::Refused);
+                    else
+                        ready(Offer::Retry);
+                },
+                "download support");
+            return {};
+        }
+        if (support.value(itemId) != Offer::Available)
+            return {};
+    }
     QVariantList options { QVariantMap {
         { QStringLiteral("label"), tr("Original") }, { QStringLiteral("mode"), QStringLiteral("original") } } };
     if (provider->capabilities().testFlag(DownloadTranscode)) {
@@ -916,6 +991,7 @@ void SourceHub::addSource(Provider *provider)
     if (restored.measuredBitrate > 200'000'000 || m_registry->speedTestRecent(accountId))
         restored.speedState = Entry::SpeedState::Complete;
     connect(provider, &Provider::capabilitiesChanged, this, [this, accountId, provider] {
+        emit capabilitySupportChanged(accountId);
         if (!provider->capabilities().testFlag(Provider::SpeedTest)) {
             if (m_speedTestAccount == accountId)
                 cancelSpeedTest();
@@ -1021,6 +1097,21 @@ bool SourceHub::accountEnabled(const QString& accountId) const
 bool SourceHub::signInExpired(const QString& accountId) const
 {
     return m_registry->signInExpired(accountId);
+}
+
+bool SourceHub::credentialsUnavailable(const QString& accountId) const
+{
+    return m_registry->credentialsUnavailable(accountId);
+}
+
+void SourceHub::retryAccount(const QString& accountId)
+{
+    m_registry->retryAccount(accountId);
+}
+
+bool SourceHub::originAllowed(const QString& accountId, const QUrl& url) const
+{
+    return m_registry->accountOriginAllowed(accountId, url);
 }
 
 qint64 SourceHub::serverClockOffset(const QString& accountId) const
@@ -1324,14 +1415,18 @@ bool SourceHub::containsHomeItem(const HomeQuery& query, const QString& scopedId
         && !query.hiddenModuleIds.contains(m_homeAccountModules.value(entry->accountId));
 }
 
-bool SourceHub::homeAccountsReady(const HomeQuery& query, const QSet<QString>& unanswered) const
+bool SourceHub::homeAccountReady(const QString& accountId, const QSet<QString>& unlisted) const
+{
+    const Provider *provider = source(accountId);
+    return provider && provider->ready() && !unlisted.contains(accountId)
+        && (onDevice(accountId) || m_accountConnectionStates.value(accountId) == QStringLiteral("active"));
+}
+
+bool SourceHub::homeAccountsReady(const HomeQuery& query) const
 {
     const auto asked = homeSources(query);
-    return std::all_of(asked.cbegin(), asked.cend(), [&](const Provider *provider) {
-        return provider->ready() && !unanswered.contains(provider->id())
-            && (onDevice(provider->id())
-                || m_accountConnectionStates.value(provider->id()) == QStringLiteral("active"));
-    });
+    return std::all_of(asked.cbegin(), asked.cend(),
+        [&](const Provider *provider) { return homeAccountReady(provider->id(), query.unlisted); });
 }
 
 QString SourceHub::homeScopeKey(const HomeQuery& query) const
@@ -1342,8 +1437,7 @@ QString SourceHub::homeScopeKey(const HomeQuery& query) const
     return keys.join(QLatin1Char('+'));
 }
 
-template <typename Fetch>
-QCoro::Task<std::vector<MovieItem>> SourceHub::gatherHome(HomeQuery query, Fetch fetch, int limit)
+template <typename Fetch> QCoro::Task<SourceHub::HomeRow> SourceHub::gatherHome(HomeQuery query, Fetch fetch, int limit)
 {
     using Rows = Async::Gathering<std::vector<MovieItem>>;
     const QPointer<SourceHub> guard(this);
@@ -1354,32 +1448,34 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::gatherHome(HomeQuery query, Fetch
         accounts.emplace_back(provider->id(), provider);
     const auto rows = std::make_shared<Rows>(asked.size());
     const auto merged = [&] {
+        HomeRow row;
         std::vector<std::vector<MovieItem>> lists;
         for (size_t index = 0; index < accounts.size(); ++index) {
             const auto& [accountId, provider] = accounts[index];
             const auto& answer = rows->answers()[index];
             auto& list = lists.emplace_back();
-            if (answer.arrived && !answer.error) {
-                // A viewer can be withdrawn while its request is in flight.
-                if (provider && source(accountId) == provider
-                    && containsHomeItem(query, scoped(accountId, QStringLiteral("home"))))
-                    list = scopedRows(answer.value, accountId, read);
-                continue;
-            }
             for (const auto& item : query.previous) {
                 if (accountOf(item.id) == accountId)
                     list.push_back(item);
             }
+            // Its source can be replaced while the request is in flight.
+            if (answer.arrived && !answer.error && provider && source(accountId) == provider
+                && (list.empty() || !answer.value.empty() || homeAccountReady(accountId, query.unlisted)))
+                list = scopedRows(answer.value, accountId, read);
+            else
+                row.unanswered.insert(accountId);
         }
+        // A viewer can be withdrawn in that time too.
         for (auto& items : lists)
             std::erase_if(items, [this, &query](const MovieItem& item) { return !containsHomeItem(query, item.id); });
-        return interleave(std::move(lists), limit);
+        row.items = interleave(std::move(lists), limit);
+        return row;
     };
     std::vector<QCoro::Task<void>> pending;
     for (size_t index = 0; index < asked.size(); ++index)
         pending.push_back(Rows::receive(rows, index, fetch(asked[index])));
     if (query.partial && !rows->complete()) {
-        Rows::tellLate(rows, this, query.knownLate ? Async::kKnownLateMs : Async::kLateMs, [&] {
+        Rows::tellLate(rows, this, query.unlisted.isEmpty() ? Async::kLateMs : Async::kKnownLateMs, [&] {
             const auto& answers = rows->answers();
             for (size_t index = 0; guard && index < answers.size() && !rows->complete(); ++index) {
                 if (answers[index].arrived && !answers[index].error && accounts[index].first != kDownloadsAccount) {
@@ -1401,20 +1497,18 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::gatherHome(HomeQuery query, Fetch
         } catch (const std::exception& error) {
             qWarning().noquote() << "hub: Home feed unavailable from"
                                  << failureSource(guard, accounts[index].first, error);
-            if (query.failedAccounts)
-                query.failedAccounts->insert(accounts[index].first);
         }
     }
     co_return merged();
 }
 
-QCoro::Task<std::vector<MovieItem>> SourceHub::fetchHomeResumeItems(HomeQuery query, int limit)
+QCoro::Task<SourceHub::HomeRow> SourceHub::fetchHomeResumeItems(HomeQuery query, int limit)
 {
     return gatherHome(
         std::move(query), [limit](Provider *provider) { return provider->catalog()->fetchResumeItems(limit); }, limit);
 }
 
-QCoro::Task<std::vector<MovieItem>> SourceHub::fetchHomeNextUpEpisodes(HomeQuery query, int limit)
+QCoro::Task<SourceHub::HomeRow> SourceHub::fetchHomeNextUpEpisodes(HomeQuery query, int limit)
 {
     return gatherHome(
         std::move(query), [limit](Provider *provider) { return provider->catalog()->fetchNextUpEpisodes(limit); },
