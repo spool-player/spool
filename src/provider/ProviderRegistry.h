@@ -245,6 +245,13 @@ public:
     {
         return m_expired.contains(accountId);
     }
+    // Its saved sign-in cannot be read, as while the credential store is locked.
+    bool credentialsUnavailable(const QString& accountId) const
+    {
+        return m_unavailableConfigurations.contains(accountId);
+    }
+    // Starts every enabled account that does not run, as when the network returns.
+    void resume();
     // The server's clock minus this device's, in ms, or zero.
     qint64 serverClockOffset(const QString& accountId) const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
@@ -378,6 +385,8 @@ private:
         quint64 generation = 0;
         QPointer<Provider> provider;
         QList<QUrl> origins;
+        // Those of a sign-in that the viewer was asked about, and allowed.
+        QList<QUrl> askedOrigins;
         bool draft = false;
         // Being stopped: attached for a last report, but no longer in use.
         bool leaving = false;
@@ -460,7 +469,6 @@ private:
     void setConnection(Connection next);
     void updateOffline();
     void shareApprovedServers();
-    void resume();
     QCoro::Task<void> startEnabled();
     QCoro::Task<void> startRestored(QStringList ids);
     // Adds the stored configuration to each account, or marks it unavailable.

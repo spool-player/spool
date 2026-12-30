@@ -1,10 +1,12 @@
 #include "ProviderUiContext.h"
 
+#include "../common/AsyncTask.h"
 #include "MediaDomain.h"
 
 #include "ProviderRegistry.h"
 #include "ScriptRuntime.h"
 
+#include <QFileInfo>
 #include <QJSEngine>
 #include <QQmlEngine>
 #include <QThread>
@@ -193,6 +195,21 @@ QJSValue ProviderUiContext::begin(const QString& operation, const QVariantMap& a
     if (list)
         m_listRequest = id;
     QPointer<ProviderUiContext> guard(this);
+    // Only native forms may inspect local paths. A network mount can block.
+    if (!list && operation == QStringLiteral("checkFolder")) {
+        const auto *owner = m_registry->module(m_moduleId);
+        if (owner && owner->native) {
+            const QString folder = arguments.value(QStringLiteral("path")).toString();
+            Async::background([folder] {
+                const QUrl url(folder);
+                const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : folder);
+                return info.isDir() && info.isReadable();
+            }).then(this, [this, id](bool available) {
+                settle(id, { { QStringLiteral("available"), available } }, true);
+            });
+            return result;
+        }
+    }
     const QString scope = m_role == QStringLiteral("login") && operation == QStringLiteral("discoverMore")
         ? m_scope + QStringLiteral("-lan")
         : m_scope;

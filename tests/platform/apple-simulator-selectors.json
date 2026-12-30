@@ -43,6 +43,7 @@
     "tests/providers/LiveLibraryTest.cpp": "opt-in; needs the media servers that tests/e2e/live_library_e2e.py starts on the host",
     "tests/providers/ProviderStoreTest.cpp": "the one iOS branch opens a picked file through QFile, for a grant that only another app's file carries; a simulator selector has no such file",
     "tests/app/GroupPlaybackControllerTest.cpp": "only skips a host-only case on mobile",
+    "tests/app/DownloadQueueTest.cpp": "answers, waiting, length and room of the queue have no Apple mobile branch; download-manager runs DownloadManager's",
     "tests/app/LiveTvAppTest.cpp": "Live TV playback logic has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
     "tests/app/RouterControllerTest.cpp": "only picks the offscreen platform on the host; the router has no Apple mobile branch",
     "tests/app/PlayOutboxTest.cpp": "keeping and telling plays has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",

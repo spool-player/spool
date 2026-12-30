@@ -24,6 +24,28 @@ FocusScope {
     property Component alternateScreen: null
     property bool alternateActive: false
     property string step: "server"
+    property string tlsCandidate: ""
+    property var trustController: typeof TlsTrust !== "undefined" ? TlsTrust : null
+
+    Connections {
+        target: root.trustController
+        function onEndpointResolved(authority, trusted) {
+            const candidate = root.tlsCandidate
+            if (!candidate || root.closed || authority !== root.trustController.authority(candidate))
+                return
+            root.tlsCandidate = ""
+            if (trusted) {
+                root.busy = false
+                root.connect(candidate)
+            }
+        }
+    }
+
+    function approveServer(candidate) {
+        return provider.allowOrigin(candidate).catch(reason => {
+            throw reason === "origin_denied" ? "cancelled" : reason
+        })
+    }
     property var server: ({})
     property var servers: []
     property bool busy: false
@@ -256,11 +278,14 @@ FocusScope {
     function fail(value) {
         busy = false
         error = errorMessages[value] || SignIn.errorMessage(value)
+        if (step === "server")
+            address.focusRow()
     }
     function connect(input) {
         if (busy || closed || !String(input).trim())
             return
         cancelLocalSearch()
+        tlsCandidate = ""
         const stamp = ++generation
         busy = true
         error = ""
@@ -273,14 +298,25 @@ FocusScope {
             if (!candidates || index >= candidates.length)
                 throw "invalid_server"
             const candidate = candidates[index]
-            return provider.allowOrigin(candidate).then(() => {
+            return approveServer(candidate).then(() => {
                 if (!current())
                     return null
+                tlsCandidate = candidate.startsWith("https://") ? candidate : ""
                 return request("probe", {
-                                   server: candidate
+                                   server: candidate,
+                                   reportRedirect: true
                                }).catch(reason => {
                                    if (!current())
                                        return null
+                                   if (["http_301", "http_302", "http_307", "http_308"].includes(reason))
+                                       return {
+                                           redirect: ""
+                                       }
+                                   if (reason === "http_401" || reason === "http_403")
+                                       throw reason
+                                   if (reason === "tls_error")
+                                       throw reason
+                                   tlsCandidate = ""
                                    if (reason !== "cancelled" && reason !== "origin_denied" && index + 1
                                            < candidates.length)
                                        return attempt(candidates, index + 1)
@@ -293,6 +329,20 @@ FocusScope {
                          }).then(result => attempt(result.servers, 0)).then(result => {
                              if (!current() || !result)
                                  return
+                             if (result.redirect !== undefined) {
+                                 error = SignIn.redirectMessage(tlsCandidate || input, result.redirect)
+                                 tlsCandidate = ""
+                                 busy = false
+                                 return
+                             }
+                             tlsCandidate = ""
+                             const context = provider.arguments && provider.arguments.setupContext
+                             if (context && context.purpose === "reconnect" && context.serverId !== result.id) {
+                                 busy = false
+                                 error = qsTr(
+                                             "This address belongs to a different server. Enter the original server’s address. If the server was set up again, remove this account and add it once more.")
+                                 return
+                             }
                              server = result
                              busy = false
                              step = "account"
@@ -304,7 +354,16 @@ FocusScope {
                                      usernameField.focusRow()
                              })
                          }, reason => {
-                             if (current())
+                             if (!current())
+                                 return
+                             if (reason === "http_401" || reason === "http_403") {
+                                 tlsCandidate = ""
+                                 busy = false
+                                 error = qsTr("Something in front of the server requires its own sign-in.")
+                             } else if (reason === "cancelled") {
+                                 busy = false
+                                 address.focusRow()
+                             } else
                                  fail(reason)
                          })
     }
@@ -323,7 +382,7 @@ FocusScope {
         password.secretVisible = false
         request("authenticate", {
                     server: server.server,
-                    username: name,
+                    username: name.trim(),
                     password: value
                 }).then(account => {
                     if (stamp === generation && !closed) {
@@ -457,6 +516,7 @@ FocusScope {
                 })
     }
     function back() {
+        tlsCandidate = ""
         if (alternateActive) {
             alternateActive = false
             return true
@@ -496,7 +556,10 @@ FocusScope {
             provider.request(setupContextOperation).then(result => {
                 if (!closed && result.server) {
                     address.text = String(result.server)
-                    connect(String(result.server))
+                    if (context.purpose === "reconnect" && context.changeAddress)
+                        address.focusRow()
+                    else
+                        connect(String(result.server))
                 }
             }, fail)
         } else {

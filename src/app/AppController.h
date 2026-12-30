@@ -46,6 +46,7 @@ namespace Spool {
 
 class ArtworkService;
 class Catalog;
+class DownloadManager;
 class GroupPlaybackController;
 class LibraryPrefetchController;
 class PlaybackSource;
@@ -120,11 +121,7 @@ public:
     {
         m_settingsSync = sync;
     }
-    // The items a download holds at the source it came from, the one chosen first.
-    void setDownloadOrigins(std::function<QStringList(const QString& itemId)> origins)
-    {
-        m_downloadOrigins = std::move(origins);
-    }
+    void attachDownloads(DownloadManager *downloads);
     void attachRemoteTargets(RemoteTargetsController *targets);
 
     WatchHistoryModel *watchHistory()
@@ -219,9 +216,10 @@ public:
     Q_INVOKABLE void leavePage();
     // `seed` returns to the random order of an earlier visit.
     Q_INVOKABLE bool openLibraryById(const QString& libraryId, const QString& seed = {});
-    Q_INVOKABLE void playFromModel(QObject *model, int index, bool fromStart = false);
+    Q_INVOKABLE void playFromModel(QObject *model, int index, bool fromStart = false, bool explicitSource = false);
     Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId);
-    Q_INVOKABLE void playItemId(const QString& itemId, bool fromStart = false);
+    Q_INVOKABLE bool playsFromDevice(const QString& itemId) const;
+    Q_INVOKABLE void playItemId(const QString& itemId, bool fromStart = false, bool explicitSource = false);
     // Explicit local launch path: inbound/CLI playback must never be relayed.
     void playLocalItemId(const QString& itemId, bool fromStart = false, bool muted = false);
     // Another copy of a title, from the progress made on the copy shown:
@@ -534,6 +532,9 @@ private:
     bool playQueuedItems(
         const std::vector<MovieItem>& items, int startIndex, std::optional<bool> shuffled = false, bool more = false);
     void startQueuedPlayback();
+    QString playbackCopy(const QString& id) const;
+    bool retryWithoutDownload(const QString& id);
+    QCoro::Task<MovieItem> itemForPlay(QString id, QString copy);
     void playQueueCurrent();
     // The queue's current item, resuming where it was asked to.
     MovieItem queueItemToPlay();
@@ -642,7 +643,7 @@ private:
     LibraryPrefetchController *m_prefetch = nullptr;
     UserItemStateController *m_itemState = nullptr;
     PlayOutbox *m_outbox = nullptr;
-    std::function<QStringList(const QString&)> m_downloadOrigins;
+    DownloadManager *m_downloads = nullptr;
     SearchController *m_search = nullptr;
     LibraryListModel m_libraries;
     bool m_librariesLoading = false;

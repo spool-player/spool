@@ -77,12 +77,19 @@ private:
 QVariant ownScriptValue(
     const QJSValue& value, int maximumNodes = 50000, qsizetype maximumBytes = 4 * 1024 * 1024, bool jsonData = false);
 
+// What the host saw of the last answer to an operation. A provider's code says
+// neither how long its server asked to wait nor that a web page answered in its place.
+struct ReplyNote {
+    qint64 retryAfterMs = 0;
+    bool webPage = false;
+};
+
 // Result delivery for one operation, type-erased per operation (not per row).
 struct ScriptResultSink {
     virtual ~ScriptResultSink() = default;
     virtual void prepare(const QJSValue& value) = 0;
     virtual void complete() = 0;
-    virtual void reject(const char *code, const char *networkCause = nullptr) = 0;
+    virtual void reject(const char *code, const char *networkCause = nullptr, const ReplyNote& note = {}) = 0;
 };
 
 // What every source may reach and how. Shared by a source's host and its
@@ -132,6 +139,10 @@ public:
     {
         return m_networkCause;
     }
+    const ReplyNote& lastReply() const
+    {
+        return m_lastReply;
+    }
     void probeLocalHttp(const QVariantMap& options, QJSValue resolve, QJSValue reject);
 
 signals:
@@ -145,6 +156,7 @@ private:
     ScriptAccess *m_access;
     const Replay m_replay;
     const char *m_networkCause = nullptr;
+    ReplyNote m_lastReply;
     QHash<QNetworkReply *, QJSValue> m_replies;
     QHash<QTimer *, QJSValue> m_httpRetries;
     // Requests past the concurrency cap wait here, in order, and are dropped

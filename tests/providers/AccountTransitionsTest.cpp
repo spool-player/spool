@@ -1061,10 +1061,10 @@ void phases()
         });
         QCoro::waitFor(registry.restore());
         stands(registry, alice, AccountPhase::Choosing, shown("choose"), "a set that asks");
-        stands(
-            registry, carol, AccountPhase::NeedsSignIn, shown("failed", false, false, true), "unreadable credentials");
+        stands(registry, carol, AccountPhase::Failed, shown("failed"), "unreadable credentials");
+        require(registry.credentialsUnavailable(carol), "which are named as such");
         registry.restartAccount(carol, { { "folders", QStringList { device.directory.path() } } });
-        require(registry.phase(carol) == AccountPhase::NeedsSignIn, "settings cannot replace a missing sign-in");
+        require(registry.credentialsUnavailable(carol), "settings cannot replace a missing sign-in");
     }
     require(CredentialStore::load(carol).isEmpty(), "a settings change never writes over an unreadable sign-in");
     require(QDir(device.installs()).removeRecursively(), "the source is gone");

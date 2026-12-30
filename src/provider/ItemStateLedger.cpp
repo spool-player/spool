@@ -233,7 +233,10 @@ bool ItemStateLedger::overlay(MovieItem& item, const ItemStateRead *read) const
         setItemUserState(item, id, state);
         playback = playback || order > 0;
     }
-    return playback || (m_pendingResume && m_pendingResume(item));
+    playback = playback || (m_pendingResume && m_pendingResume(item));
+    if (read)
+        emit itemRead(item);
+    return playback;
 }
 
 std::vector<MovieItem> ItemStateLedger::joinEpisodes(std::vector<MovieItem> items, const ItemStateRead *read) const

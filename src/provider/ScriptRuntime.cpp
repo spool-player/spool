@@ -211,11 +211,13 @@ namespace {
             m_promise->addResult(std::move(*m_result));
             m_promise->finish();
         }
-        void reject(const char *code, const char *networkCause) override
+        void reject(const char *code, const char *networkCause, const ReplyNote& note) override
         {
-            if (!networkCause)
+            if (!networkCause && note.retryAfterMs <= 0 && !note.webPage)
                 return fail(m_promise, code);
-            m_promise->setException(std::make_exception_ptr(LoginNetworkError(networkCause)));
+            m_promise->setException(networkCause
+                    ? std::make_exception_ptr(LoginNetworkError(networkCause))
+                    : std::make_exception_ptr(ProviderFailure(code, note.retryAfterMs, note.webPage)));
             m_promise->finish();
         }
 

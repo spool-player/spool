@@ -183,11 +183,15 @@ FocusScope {
                                                                          || []) : ({})
     }
     property int downloadSupportRevision: 0
+    readonly property bool playsFromDevice: {
+        void downloadSupportRevision
+        return showPrimaryAction && DownloadStatus.phase(downloadJob) === "done" && App.playsFromDevice(pageItemId)
+    }
     readonly property bool downloadsList: ["Season", "Series", "MusicAlbum", "Playlist"].includes(item.itemType)
     readonly property var downloadOptions: {
         void downloadSupportRevision
         return Downloads.supported && Downloads.enabled && item.movieId && (ItemTypes.isPlayable(item) || downloadsList)
-                ? Sources.downloadOptions(String(item.movieId)) : []
+                ? Sources.downloadOptions(String(item.movieId), String(item.itemType)) : []
     }
     readonly property bool showDownload: item.itemType !== "Series" && (DownloadStatus.phase(downloadJob) !== ""
                                                                         || downloadOptions.length > 0)
@@ -366,6 +370,13 @@ FocusScope {
                                                             actionEntryId)
     }
     Connections {
+        target: App
+        function onPlaybackSourcesChanged() {
+            root.downloadSupportRevision += 1
+        }
+    }
+
+    Connections {
         target: Sources
         function onItemActionsReady(requestId, actions, problem) {
             if (!root.overflowOpen || requestId !== root.providerActionsRequest)
@@ -376,6 +387,10 @@ FocusScope {
                 if (root.overflowOpen && root.focusZone === "overflow")
                     root.focusOverflow(root.overflowIndex)
             })
+        }
+        function onDownloadSupportReady(id) {
+            if (id === root.item.movieId)
+                root.downloadSupportRevision += 1
         }
         function onCapabilitySupportChanged(accountId) {
             root.downloadSupportRevision += 1
@@ -1366,7 +1381,7 @@ FocusScope {
         if (hasProgress)
             App.playItemIdFrom(other, Number(item.resumeTicks), Number(item.runtimeTicks))
         else
-            App.playItemId(other, false)
+            App.playItemId(other, false, true)
     }
 
     function closeSourcePicker() {
@@ -1390,7 +1405,7 @@ FocusScope {
         if (!sourceFromStart && hasProgress && itemId !== String(item.movieId || ""))
             App.playItemIdFrom(itemId, Number(item.resumeTicks), Number(item.runtimeTicks))
         else
-            playItem(itemId, sourceFromStart)
+            playItem(itemId, sourceFromStart, true)
     }
 
     function closeSeasonPicker() {
@@ -1610,9 +1625,10 @@ FocusScope {
         playItem(itemId, fromStart)
     }
 
-    function playItem(itemId, fromStart) {
+    function playItem(itemId, fromStart, explicitSource) {
         const own = itemId === RoutePolicy.itemIdFor(routeItem)
-        ItemActivation.playItem(App, itemId, own ? actionEntryId : "", itemModel, selectedIndex, fromStart)
+        ItemActivation.playItem(App, itemId, own ? actionEntryId : "", itemModel, selectedIndex, fromStart,
+                                explicitSource)
     }
 
     function playDetailContext(shuffled) {
@@ -1633,7 +1649,7 @@ FocusScope {
     // goes; anything already under way opens where it can be paused, played or deleted.
     function activateDownload() {
         if (DownloadStatus.phase(downloadJob) === "" && downloadOptions.length === 1 && !downloadsList &&
-                !Downloads.askDestination)
+                !Downloads.askDestination && !(DownloadStatus.about(item).size > 0))
             Downloads.start(String(item.movieId), downloadOptions[0], DownloadStatus.about(item))
         else if (shell)
             shell.openDownloads(String(item.movieId), downloadAction, false, item)
@@ -2678,9 +2694,19 @@ FocusScope {
                     }
 
                     SecondaryText {
+                        objectName: "detailPlaysFromDevice"
                         Layout.fillWidth: true
-                        visible: !stillPanel.visible && root.hasProgress && root.remainingText().length > 0
-                        text: root.progressText() + " / " + root.remainingText()
+                        visible: text.length > 0
+                        text: {
+                            const parts = []
+                            if ((!stillPanel.visible || root.playsFromDevice) && root.hasProgress && root.remainingText(
+                                        ))
+                                parts.push(root.progressText(), root.remainingText())
+                            if (root.playsFromDevice)
+                                parts.push(qsTr("Plays from this device"))
+                            return parts.join(" / ")
+                        }
+                        wrapMode: Text.WordWrap
                         color: Theme.textMuted
                         font.pixelSize: Metrics.metaSizePx
                     }
@@ -2807,7 +2833,7 @@ FocusScope {
                         anchors.right: parent.right
                         anchors.top: stillCard.bottom
                         anchors.topMargin: 12
-                        visible: root.hasProgress
+                        visible: root.hasProgress && !root.playsFromDevice
 
                         SecondaryText {
                             Layout.fillWidth: true

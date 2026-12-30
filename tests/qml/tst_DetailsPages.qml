@@ -6,6 +6,7 @@ import "../../qml/primitives" as Primitives
 import "../../qml/primitives/ItemTypes.js" as ItemTypes
 import "../../qml/shell/RoutePolicy.js" as RoutePolicy
 import "../../qml/theme" as ThemeModule
+import "ScreenshotUtils.js" as Screenshots
 import "SurfaceTestUtils.js" as Utils
 
 TestCase {
@@ -43,6 +44,7 @@ TestCase {
             return 0
         }
         property var versions: []
+        signal downloadSupportReady(string id)
         function downloadOptions() {
             return versions
         }
@@ -78,6 +80,10 @@ TestCase {
         }
         function playFromModel(model, index, fromStart) {
             testCase.plays.push(["playFromModel", index, Boolean(fromStart)])
+        }
+        signal playbackSourcesChanged
+        function playsFromDevice(itemId) {
+            return itemId === "01234567:detail-film"
         }
         function playItemId(itemId, fromStart) {
             testCase.plays.push(["playItemId", itemId, Boolean(fromStart)])
@@ -1342,6 +1348,18 @@ TestCase {
         page.focusActionIndex(actions.indexOf(button))
         page.activate()
         compare(plays, [["download", "01234567:detail-film", "Original"]], "one version starts at once")
+        plays = []
+        content.detailItem = Object.assign(downloadFilm(), {
+                                               mediaSources: [
+                                                   {
+                                                       size: 2147483648
+                                                   }
+                                               ]
+                                           })
+        tryVerify(() => page.item.mediaSources?.length === 1)
+        page.activateDownload()
+        compare(plays, [["openDownloads", "01234567:detail-film"]], "show the known size before saving")
+        content.detailItem = downloadFilm()
 
         plays = []
         downloads.askDestination = true
@@ -1448,6 +1466,46 @@ TestCase {
         verify(!page.overflowOpen)
     }
 
+    function test_playsFromDevice_data() {
+        return [
+                    {
+                        tag: "phone",
+                        size: Screenshots.sizes[0]
+                    },
+                    {
+                        tag: "tv",
+                        size: Screenshots.sizes[2]
+                    }
+                ]
+    }
+
+    function test_playsFromDevice(data) {
+        const size = data.size
+        const baseline = ThemeModule.Metrics.baselinePx
+        const film = Object.assign(downloadFilm(), {
+                                       year: 2026,
+                                       runtimeTicks: 54000000000,
+                                       resumeTicks: 12000000000,
+                                       playActionLabel: "Resume",
+                                       overview: "A gardener returns to the orchard where she grew up."
+                                   })
+        downloads.jobs = [
+                    {
+                        id: "job",
+                        itemId: film.movieId,
+                        state: "complete"
+                    }
+                ]
+        openDetails(film, size.width, size.height)
+        Screenshots.applySize(ThemeModule.Metrics, size, testCase)
+        const note = findChild(page, "detailPlaysFromDevice")
+        tryVerify(() => note.visible && note.height > 0)
+        compare(note.text, "20m of 1h 30m / 1h 10m left / Plays from this device")
+        Screenshots.save(testCase, page, size.name)
+        Screenshots.resetMetrics(ThemeModule.Metrics, testCase)
+        ThemeModule.Metrics.baselinePx = baseline
+    }
+
     function test_downloadButtonStates_data() {
         return [
                     {
@@ -1518,6 +1576,9 @@ TestCase {
         compare(button.accessibleName, data.name)
         if (data.color)
             compare(button.iconColor, data.color)
+        compare(findChild(page, "detailPlaysFromDevice").visible, data.tag === "complete")
+        if (data.tag === "complete")
+            compare(findChild(page, "detailPlaysFromDevice").text, "Plays from this device")
         page.activateDownload()
         compare(plays, [["openDownloads", "01234567:detail-film"]])
     }

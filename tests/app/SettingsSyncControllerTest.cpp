@@ -409,6 +409,24 @@ void excludedLocalEditSurvivesReEnabling()
         "a change made while a setting was excluded survives re-enabling its sync");
 }
 
+void watchedThresholdStaysOnThisDevice()
+{
+    Server server;
+    const auto key = QStringLiteral("playback/watchedThresholdPercent");
+    const auto account = server.add("threshold", { { "document", document({ { key, entry(80) } }) } });
+    {
+        Replica previous(server, "threshold");
+        QCoro::waitFor(previous.settings->applyValues({ { key, 70 } }, ChangeOrigin::RemoteSync));
+    }
+    Replica resumed(server, "threshold");
+    resumed.start();
+    require(!resumed.state(key).value("enabled").toBool() && resumed.settings->value(key).toInt() == 70,
+        "the last synced threshold stays as this device's starting value");
+    resumed.edit(key, 75);
+    resumed.cycle();
+    require(remoteValue(server.stats(account), key).toInt() == 80, "a local edit leaves the remote threshold alone");
+}
+
 void firstOptInAfterEdit()
 {
     Server server;
@@ -1935,6 +1953,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     unsentEditSurvivesSyncPause();
     pausedEditSurvivesAnotherWindow();
     excludedLocalEditSurvivesReEnabling();
+    watchedThresholdStaysOnThisDevice();
     firstOptInAfterEdit();
     editBeforeOptInIsAnswered();
     newerAccountChoiceDuringPause();

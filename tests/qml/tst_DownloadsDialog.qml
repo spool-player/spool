@@ -65,8 +65,20 @@ TestCase {
                                                                      waiting: ""
                                                                  }) : job)
         }
+        function resumeAll() {
+            calls = calls.concat(["resumeAll"])
+        }
+        function retryAll() {
+            calls = calls.concat(["retryAll"])
+        }
         function remove(id, listOnly) {
             calls = calls.concat([(listOnly ? "forget:" : "remove:") + id])
+        }
+        function unlock(id) {
+            calls = calls.concat(["unlock:" + id])
+        }
+        function keep(id) {
+            calls = calls.concat(["keep:" + id])
         }
         function retry(id) {
             calls = calls.concat(["retry:" + id])
@@ -227,6 +239,30 @@ TestCase {
         verify(dialog.routeKey(Qt.Key_Tab, "press", false) === false)
     }
 
+    // What a conversion has so far is of no use after a pause.
+    function test_pausingAConversionIsAskedAbout() {
+        downloads.jobs = [job("job", "downloading", {
+                                  received: 4096,
+                                  restarts: true
+                              })]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        tryCompare(dialog, "selectedJobId", "job")
+        const pause = findChild(dialog, "pauseDownloadButton")
+        pause.clicked()
+        const question = findChild(dialog, "downloadsQuestion")
+        tryVerify(() => question.item)
+        compare(question.item.title, "Pause download?")
+        compare(question.item.message, "A converted download starts again from the beginning.")
+        compare(downloads.calls, [])
+        dialog.back()
+        tryVerify(() => !question.item)
+        tryCompare(pause, "activeFocus", true)
+        pause.clicked()
+        tryVerify(() => question.item)
+        question.item.accepted()
+        compare(downloads.calls, ["pause:job"])
+    }
+
     // Jobs finishing while a row is still incubating, then the dialog closing,
     // must not make the list cancel a row that no longer exists.
     function test_jobsEndingWhileRowsIncubate() {
@@ -274,6 +310,22 @@ TestCase {
                         calls: []
                     },
                     {
+                        tag: "open question",
+                        job: job("a", "preparing", {
+                                     waiting: "choice"
+                                 }),
+                        status: "Waiting for your choice",
+                        calls: []
+                    },
+                    {
+                        tag: "busy server",
+                        job: job("a", "queued", {
+                                     waiting: "server"
+                                 }),
+                        status: "Waiting for the server",
+                        calls: []
+                    },
+                    {
                         tag: "hidden USB drive",
                         job: job("a", "queued", {
                                      waiting: "drive",
@@ -281,6 +333,15 @@ TestCase {
                                  }),
                         status: usbNotice,
                         calls: []
+                    },
+                    {
+                        tag: "conversion paused",
+                        job: job("a", "paused", {
+                                     received: 4096,
+                                     restarts: true
+                                 }),
+                        status: "Paused · A converted download starts again from the beginning.",
+                        calls: ["resume:a"]
                     },
                     {
                         tag: "hidden USB drive paused",
@@ -429,6 +490,26 @@ TestCase {
         compare(target, "viewer")
     }
 
+    function test_whatElseADownloadWaitsFor() {
+        downloads.jobs = [job("a", "queued", {
+                                  waiting: "credentials"
+                              }), job("b", "queued", {
+                                          waiting: "certificate"
+                                      })]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(1))
+        compare(list.itemAtIndex(0).detail, "Unlock your credential store to continue.")
+        compare(list.itemAtIndex(1).detail, "Waiting until you trust the server’s certificate")
+        const button = findChild(dialog, "unlockDownloadButton")
+        verify(button.visible)
+        InputKeys.focus(button)
+        dialog.activate()
+        compare(downloads.calls, ["unlock:a"])
+        dialog.selectRow(1)
+        verify(!button.visible)
+    }
+
     // A tap plays a finished file, so deleting it needs another way to choose
     // its row.
     function test_holdingARowOnlySelectsIt() {
@@ -454,6 +535,7 @@ TestCase {
                     {
                         label: "SD",
                         mode: "transcoded",
+                        maxBitrate: 8388608,
                         maxHeight: 480
                     },
                     {
@@ -475,6 +557,19 @@ TestCase {
         compare(list.itemAtIndex(0).Accessible.description, "Original file")
         compare(list.itemAtIndex(0).height, list.itemAtIndex(1).height)
         compare(dialog.options[1].label, "SD")
+        downloads.selectionAbout = {
+            videoHeight: 480,
+            size: 2147483648,
+            runtimeTicks: 100000000
+        }
+        tryVerify(() => list.itemAtIndex(0)?.detail === "2.0 GB")
+        compare(list.itemAtIndex(1).detail, "about 10.0 MB")
+        const status = dialog.statusText({
+                                             state: "downloading",
+                                             received: 5242880,
+                                             estimated: 10485760
+                                         })
+        verify(status.includes("50%") && status.includes("about 10.0 MB"), status)
     }
 
     function test_firstDestination() {
@@ -586,6 +681,40 @@ TestCase {
         downloads.jobs = [job("a", "queued"), job("c", "complete")]
         verify(!cancelAll.visible, "one download has its own Cancel")
         verify(!removeFailed.visible)
+    }
+
+    function test_aWholeFileCanBeKept() {
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const keep = findChild(dialog, "keepDownloadButton")
+        downloads.jobs = [job("a", "failed")]
+        verify(!keep.visible, "nothing to keep")
+        downloads.jobs = [job("a", "failed", {
+                                  keep: true
+                              })]
+        tryVerify(() => keep.visible)
+        compare(keep.text, "Keep it")
+        keep.clicked()
+        compare(downloads.calls, ["keep:a"])
+    }
+
+    function test_wholeListGoesOnAtOnce() {
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const retryAll = findChild(dialog, "retryAllDownloadsButton")
+        const resumeAll = findChild(dialog, "resumeAllDownloadsButton")
+        downloads.jobs = [job("a", "failed"), job("b", "cancelled"), job("c", "paused")]
+        verify(!retryAll.visible, "one failed download has its own Try again")
+        verify(!resumeAll.visible, "one paused download has its own Resume")
+        downloads.jobs = [job("a", "paused"), job("b", "queued"), job("c", "paused")]
+        verify(resumeAll.visible)
+        resumeAll.clicked()
+        compare(downloads.calls, ["resumeAll"])
+        downloads.calls = []
+        downloads.jobs = [job("a", "failed"), job("b", "failed"), job("c", "paused")]
+        verify(retryAll.visible)
+        retryAll.clicked()
+        compare(downloads.calls, ["retryAll"])
+        downloads.enabled = false
+        verify(!retryAll.visible)
     }
 
     function test_lostListSaysSo() {

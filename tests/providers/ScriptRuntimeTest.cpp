@@ -71,7 +71,7 @@ void checkRetiredOperation()
         {
             require(false, "retired operation tried to complete");
         }
-        void reject(const char *code, const char *) override
+        void reject(const char *code, const char *, const Spool::ReplyNote&) override
         {
             rejections.append(QString::fromLatin1(code));
         }
@@ -121,7 +121,7 @@ void checkResolveFailuresSettle()
             {
                 require(false, "a failed conversion never completes");
             }
-            void reject(const char *code, const char *) override
+            void reject(const char *code, const char *, const Spool::ReplyNote&) override
             {
                 rejections.append(QString::fromLatin1(code));
             }

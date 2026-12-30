@@ -250,8 +250,10 @@ public:
     {
         co_return m_provider->playbackSession(item.id, item.resumeTicks);
     }
-    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString id, QString) override
     {
+        if (const auto *entry = m_provider->record(id))
+            co_return entry->segments;
         co_return {};
     }
     QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString id) override
@@ -462,6 +464,17 @@ void LocalProvider::setDownloadedFiles(QVariantList files)
     m_latePictures.clear();
     m_downloadedFiles = std::move(files);
     rescan();
+}
+
+void LocalProvider::setDownloadState(const QString& id, bool played, qint64 resumeTicks)
+{
+    Record *entry = record(id);
+    if (!entry || (entry->item.played == played && entry->item.resumeTicks == resumeTicks))
+        return;
+    entry->item.played = played;
+    entry->item.resumeTicks = resumeTicks;
+    persistState(*entry);
+    updateGroups();
 }
 
 void LocalProvider::setDownloadPicture(const QString& id, const QString& path, bool backdrop)
@@ -1037,11 +1050,20 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         item.episodeNumberEnd = meta.value(QStringLiteral("episodeNumberEnd")).toInt();
         item.mediaFileId = meta.value(QStringLiteral("mediaFileId")).toString();
         item.runtimeTicks = meta.value(QStringLiteral("runtimeTicks")).toLongLong();
+        item.played = meta.value(QStringLiteral("played")).toBool();
         item.resumeTicks = meta.value(QStringLiteral("resumeTicks")).toLongLong();
         if (!keepsPlace(item.itemType, item.runtimeTicks, item.resumeTicks))
             item.resumeTicks = 0;
         item.album = meta.value(QStringLiteral("album")).toString();
         item.albumArtist = meta.value(QStringLiteral("artist")).toString();
+        const auto markers = meta.value(QStringLiteral("segments")).toList();
+        for (const auto& marker : markers) {
+            const auto row = marker.toMap();
+            record.segments.push_back({ row.value(QStringLiteral("id")).toString(),
+                row.value(QStringLiteral("type")).toString(), row.value(QStringLiteral("startTicks")).toLongLong(),
+                row.value(QStringLiteral("endTicks")).toLongLong() });
+        }
+        record.segments = sanitizeMediaSegments(std::move(record.segments));
         record.pictureId = meta.value(QStringLiteral("pictureId")).toString();
         record.poster = file.value(QStringLiteral("poster")).toString();
         record.backdrop = file.value(QStringLiteral("backdrop")).toString();
@@ -1130,6 +1152,8 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
             = StateFile::read(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
         auto state = file.status == StateFile::Status::Ready ? file.root : QJsonObject {};
         // An imported position is the baseline until a local edit (including zero) replaces it.
+        if (record.item.played && !state.contains(QStringLiteral("played")))
+            state.insert(QStringLiteral("played"), true);
         if (record.item.resumeTicks && !state.contains(QStringLiteral("resumeTicks")))
             state.insert(QStringLiteral("resumeTicks"), QString::number(record.item.resumeTicks));
         if (!state.isEmpty())

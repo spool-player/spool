@@ -4,6 +4,7 @@
 #include "common/UserErrorFormatter.h"
 
 #include <QObject>
+#include <QUrl>
 
 namespace Spool {
 
@@ -17,10 +18,24 @@ public:
         return QrCode::svgDataUrl(link.toUtf8());
     }
 
+    Q_INVOKABLE QString redirectMessage(const QUrl& from, const QUrl& location) const
+    {
+        const auto target = from.resolved(location);
+        if (!location.isEmpty() && target.isValid() && !target.host().isEmpty()
+            && (target.scheme() == QStringLiteral("https") || target.scheme() == QStringLiteral("http")))
+            return tr("This address redirects to %1. Enter the server’s final address.")
+                .arg(target.toString(
+                    QUrl::RemoveUserInfo | QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment));
+        return tr("This address redirects elsewhere. Enter the final address shown in your browser.");
+    }
+
     Q_INVOKABLE QString errorMessage(const QString& code) const
     {
         if (code == QStringLiteral("http_401") || code == QStringLiteral("invalid_credentials"))
             return tr("Wrong username or password.");
+        if (code == QStringLiteral("http_403"))
+            return tr("The server refused this account. It may be locked or limited to certain hours. Ask whoever runs "
+                      "the server.");
         if (code == QStringLiteral("invalid_server"))
             return tr("Enter a valid server address.");
         if (code == QStringLiteral("host_not_found") || code == QStringLiteral("http_404"))

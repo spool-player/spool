@@ -40,7 +40,9 @@ assets/            icon and anything else the screens show
 - A provider with a `login` screen needs an account; one without is added straight away.
 - `origins` are reachable by every account; `*` allows any HTTP(S) origin, and plays from any public
   HTTPS host (see `originGrants` for playback). Anything else an account reaches is what its login
-  screen allowed with `provider.allowOrigin(url)`.
+  screen allowed with `provider.allowOrigin(url)`. During login, call and await
+  `provider.allowOrigin(url)` before using HTTP or its WS equivalent, even for a declared origin or
+  `*`. Spool asks before allowing an unencrypted connection outside the home network.
 - `actions` appear in the item menu for the listed types and run through `runItemAction`.
 - Packages use `.szo` (Spool Zstandard Object): unchanged ustar compressed with zstd,
   at most 16 MiB, 512 files, 32 MiB expanded. Paths are relative, without hidden parts,
@@ -335,7 +337,20 @@ headers. Do not put credentials in filenames or metadata.
 
 A provider-owned release/file picker can return `PickRequest`; the host repeats
 `download` with the submitted choice merged in, preserving the selected item,
-mode and quality ceilings. Picks may chain, as for playback. A `cleanup` object is opaque and lives only in memory.
+mode and quality ceilings. Picks may chain, as for playback.
+
+The host keeps the answer with the download and sends it again after a pause, a lost
+connection or a restart, if the question had `variants` or says `lasting: true`. Say
+that only of IDs that still name the same file in a new list. A saved answer holds only strings
+of up to 512 characters without a scheme or a query, numbers, `true` and `false`; with anything
+else in it Spool asks again after a restart. Name the file in `variantId`, `partId`, `stream` or `file`:
+while those stay the same Spool goes on with the part it has, whatever else the answer holds.
+Without any of them the whole answer has to stay the same. Fail with
+`selected_variant_unavailable` when the file is gone: the host tells the viewer and asks again.
+A season asks at most once. The host takes the first of a question's `variants` for each
+episode; for any other question it sends the first episode's lasting answer to the
+others as `follow`. Take the matching file and return it as `answer` in the plan, or
+ask, which pauses that episode. All of this is optional. A `cleanup` object is opaque and lives only in memory.
 Implement `downloadRelease({cleanup}, host)` when server-session cleanup is needed;
 it is called on completion, cancellation and failure. Interrupted downloads are
 shown as retryable failures after restart, not silently resumed with stale URLs.

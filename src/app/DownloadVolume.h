@@ -12,6 +12,8 @@ struct DownloadVolume {
     QByteArray fileSystem;
     qint64 fatLimit = 1LL << 32;
     QString mountPoint = {};
+    // Free bytes, or -1 to ask the system.
+    qint64 available = -1;
 
     bool tooLarge(qint64 bytes) const
     {

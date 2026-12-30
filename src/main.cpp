@@ -978,14 +978,16 @@ int main(int argc, char **argv)
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     // Before this process touches the running app's log or database.
     std::unique_ptr<Spool::InstanceLock> runningLock;
-    switch (Spool::handOffOpenRequest(
-        launchUrls, Spool::persistentDataRoot(), runningLock, std::chrono::seconds(launchTest ? 0 : 15))) {
+    switch (Spool::handOffOpenRequest(launchUrls, Spool::persistentDataRoot(), runningLock,
+        launchTest ? std::chrono::milliseconds::zero() : Spool::OpenHandOffWait)) {
     case Spool::HandOff::OpenHere:
         break;
     case Spool::HandOff::Delivered:
         return 0;
     case Spool::HandOff::Unreachable:
-        std::fprintf(stderr, "Spool is already running and did not take what this launch should open.\n");
+        std::fprintf(stderr, "%s\n",
+            qPrintable(QCoreApplication::translate(
+                "Main", "Spool is already running and did not confirm opening the files.")));
         return 1;
     case Spool::HandOff::CannotLock:
         std::fprintf(stderr, "Nothing was opened: the data directory cannot be locked, so Spool may be using it.\n");
@@ -1223,8 +1225,7 @@ int main(int argc, char **argv)
     QDir().mkpath(cachePath);
     QObject *platformUpdateController = nullptr;
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
-    // QML binds before the shell exists. Android waits for its settings;
-    // the webOS experiment starts its unconditional check in the event loop.
+    // QML binds before the shell exists. Checks wait for settings to load.
     auto updateController = std::make_unique<Spool::UpdateController>(networkAccessManager, cachePath);
     platformUpdateController = updateController.get();
 #endif
@@ -1442,7 +1443,9 @@ int main(int argc, char **argv)
     QObject::connect(controller.get(), &Spool::AppController::woke, &caches, &Spool::Http::ConnectionCaches::reset);
     if (!databaseInitError.isEmpty())
         controller->setStartupError(databaseInitError);
-    controller->setDownloadOrigins([&downloads](const QString& id) { return downloads.originItemIds(id); });
+    controller->attachDownloads(&downloads);
+    QObject::connect(&downloads, &Spool::DownloadManager::downloadStateRead, &offlineLibrary,
+        &Spool::LocalProvider::setDownloadState);
     // The support report's provider sections, read when the viewer opens the
     // export; cleared before the registry, store and settings go away.
     Spool::Diagnostics::Report::setSection(QStringLiteral("providers"), [&providers, &store] {
@@ -1473,6 +1476,11 @@ int main(int argc, char **argv)
     Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
         *controller->watchHistory(), Spool::persistentDataRoot(),
         Spool::appStorageLocation(QStandardPaths::AppLocalDataLocation));
+    QObject::connect(&tlsTrust, &Spool::TlsTrustController::endpointResolved, &providers,
+        [&providers](const QString&, bool trusted) {
+            if (trusted && providers.restored())
+                providers.resume();
+        });
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
@@ -1494,6 +1502,8 @@ int main(int argc, char **argv)
                 downloads.retryWaiting();
             else if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
                 downloads.flush();
+            downloads.setBackground(Spool::DownloadManager::mobile()
+                && (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended));
         });
 #ifdef Q_OS_MACOS
     constexpr bool monitorsDataCost = true;
@@ -1598,15 +1608,20 @@ int main(int argc, char **argv)
         [&database, player = player.get()] { database.setPlaybackActive(player->sessionActive()); });
 #endif
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
-    // Settings own the update preference; platform installers own installation.
+    const auto updateChecks = [updater = updateController.get(), player = player.get(), &providers] {
+        updater->setChecksBlocked(providers.offline() || player->sessionActive());
+    };
+    updateChecks();
+    QObject::connect(&providers, &Spool::ProviderRegistry::offlineChanged, updateController.get(), updateChecks);
+    QObject::connect(
+        player.get(), &Spool::PlayerController::sessionActiveChanged, updateController.get(), updateChecks);
     QObject::connect(controller->settings(), &Spool::SettingsController::automaticUpdatesChanged,
-        updateController.get(), [updater = updateController.get(), &providers](bool enabled) {
-            updater->setAutomaticUpdatesEnabled(enabled && !providers.offline());
+        updateController.get(), &Spool::UpdateController::setAutomaticUpdatesEnabled);
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, updateController.get(),
+        [updater = updateController.get()](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive)
+                updater->checkOnReturn();
         });
-    QObject::connect(&providers, &Spool::ProviderRegistry::offlineChanged, updateController.get(), [&] {
-        updateController->setAutomaticUpdatesEnabled(
-            !providers.offline() && controller->settings()->value(QStringLiteral("updates/automatic")).toBool());
-    });
 #endif
     QObject::connect(controller.get(), &Spool::AppController::clearLogsRequested, &app, [appRootPath]() {
         const std::lock_guard lock(g_logMutex);

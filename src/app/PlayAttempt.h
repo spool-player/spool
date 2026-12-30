@@ -59,6 +59,8 @@ struct PlayAttempt {
     QString itemId = {}; // what was asked for: a title, or the album, show or season
     bool container = false;
     bool fromStart = false;
+    bool explicitSource = false;
+    QString downloadedFrom = {};
     bool local = false; // never sent to a selected device
     bool queueStep = false;
     bool remoteList = false; // a new list, not a step sent by the same device
@@ -81,6 +83,12 @@ struct PlayAttempt {
     std::optional<SourceSwitch> switchingFrom = {};
     QString playedId = {}; // the item that plays for it, usually the same
     std::optional<qint64> startTicks = {}; // `position` within that item
+
+    bool allowsDownload(bool together) const
+    {
+        return !together && !explicitSource && (!destination || destination->targetId.isEmpty())
+            && (asker == Asker::Viewer || asker == Asker::Queue);
+    }
 
     bool starting() const
     {

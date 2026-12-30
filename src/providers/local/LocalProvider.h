@@ -87,6 +87,7 @@ public:
     Q_INVOKABLE void rescan();
     void setWindowVisible(bool visible);
     void setDownloadedFiles(QVariantList files);
+    void setDownloadState(const QString& id, bool played, qint64 resumeTicks);
     void setDownloadPicture(const QString& id, const QString& path, bool backdrop);
 
     // Catalog, SearchSource, UserItemStateSink
@@ -134,6 +135,7 @@ private:
         MovieItem item;
         QString path;
         QDateTime modified;
+        std::vector<MediaSegment> segments;
         QString pictureId;
         QString poster;
         QString backdrop;

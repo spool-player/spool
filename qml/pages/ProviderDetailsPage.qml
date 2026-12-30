@@ -222,6 +222,11 @@ FocusScope {
                          mode: "ask",
                          account: source.people[0].accounts[0].id
                      })
+        options.push({
+                         label: qsTr("Whoever watched last"),
+                         mode: "last",
+                         account: source.people[0].accounts[0].id
+                     })
         return options
     }
     readonly property string startupText: {
@@ -580,8 +585,7 @@ FocusScope {
             anchorItem: startupRow
             title: qsTr("When Spool starts")
             options: choices.map(choice => choice.label)
-            currentIndex: Math.max(0, choices.findIndex(choice => choice.mode === (root.source.startupMode
-                                                                                   || "always")))
+            currentIndex: Math.max(0, choices.findIndex(choice => choice.mode === (root.source.startupMode || "last")))
             onSelected: index => {
                 const choice = choices[index]
                 root.startupMenuOpen = false

@@ -209,6 +209,55 @@ void versionAndAssetEdges()
         controller.stage() == QStringLiteral("idle"), "controller maps its actual VERSION to the current build code");
 }
 
+void manualCheck()
+{
+    Network network;
+    QTemporaryDir directory;
+    UpdateController controller(&network, directory.path());
+    network.metadata = manifest({});
+    controller.checkNow();
+    require(network.requests.size() == 1, "manual check requests the manifest");
+    network.deliverLast();
+    require(controller.checkResult() == QStringLiteral("Spool is up to date."),
+        "the row shows a successful check even without a new release");
+    network.metadata = QByteArrayLiteral("invalid");
+    controller.checkNow();
+    network.deliverLast();
+    require(controller.stage() == QStringLiteral("idle")
+            && controller.checkResult().contains("try again", Qt::CaseInsensitive),
+        "manual failure stays in the row");
+}
+
+void checksOnReturn()
+{
+    Network network;
+    QTemporaryDir directory;
+    UpdateController controller(&network, directory.path());
+    network.metadata = manifest({});
+    controller.setAutomaticUpdatesEnabled(true);
+    network.deliverLast();
+    const auto tomorrow = QDateTime::currentDateTimeUtc().addDays(1);
+    controller.checkOnReturn(tomorrow.addSecs(-3600));
+    require(network.requests.size() == 1, "return before a day cannot repeat the startup check");
+    controller.setChecksBlocked(true);
+    controller.checkOnReturn(tomorrow);
+    controller.checkNow();
+    require(network.requests.size() == 1, "no checks during playback or offline");
+    controller.setChecksBlocked(false);
+    controller.checkOnReturn(tomorrow);
+    require(network.requests.size() == 2, "the first eligible return checks for updates");
+    network.deliverLast();
+    controller.checkOnReturn(tomorrow.addSecs(3600));
+    require(network.requests.size() == 2, "returning again the same day does not check twice");
+    controller.checkNow();
+    controller.setChecksBlocked(true);
+    require(network.replies.back()->isFinished() && controller.stage() == "idle", "playback cancels a pending check");
+    controller.setAutomaticUpdatesEnabled(false);
+    controller.setChecksBlocked(false);
+    controller.checkOnReturn(tomorrow.addDays(2));
+    require(network.requests.size() == 3, "manual checks do not turn notifications back on");
+}
+
 void quietBackgroundFailures()
 {
     for (int scenario = 0; scenario < 5; ++scenario) {
@@ -349,6 +398,8 @@ void unwritableCache()
 SPOOL_TEST_MAIN("update-controller")
 {
     QCoreApplication app(argc, argv);
+    manualCheck();
+    checksOnReturn();
     versionAndAssetEdges();
     quietBackgroundFailures();
     verifiedPackageAndDecline();

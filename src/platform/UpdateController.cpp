@@ -208,15 +208,44 @@ void UpdateController::setAutomaticUpdatesEnabled(bool enabled)
         decline();
         return;
     }
+    checkOnReturn();
+}
+
+void UpdateController::setChecksBlocked(bool blocked)
+{
+    if (m_checksBlocked == blocked)
+        return;
+    m_checksBlocked = blocked;
+    if (blocked && m_stage == Stage::Checking)
+        decline();
+    if (!blocked)
+        checkOnReturn();
+}
+
+void UpdateController::checkOnReturn(QDateTime now)
+{
+    if (m_automaticUpdates && m_stage == Stage::Idle && (!m_nextCheck.isValid() || now >= m_nextCheck))
+        checkForUpdate(now);
+}
+
+QString UpdateController::checkResult() const
+{
+    return m_stage == Stage::Checking ? tr("Checking for updates…") : m_checkResult;
+}
+
+void UpdateController::checkNow()
+{
     if (m_stage == Stage::Idle)
         checkForUpdate();
 }
 
-void UpdateController::checkForUpdate()
+void UpdateController::checkForUpdate(QDateTime now)
 {
-    if (!m_network || m_reply || m_download || m_verifying || m_stage == Stage::Checking
+    if (m_checksBlocked || !m_network || m_reply || m_download || m_verifying || m_stage == Stage::Checking
         || m_stage == Stage::Installing)
         return;
+    m_nextCheck = now.addDays(1);
+    m_checkResult.clear();
     m_manifestAttempts = 0;
     m_release = {};
     m_errorText.clear();
@@ -226,7 +255,7 @@ void UpdateController::checkForUpdate()
 
 void UpdateController::requestMetadata(const QUrl& url)
 {
-    if (!m_automaticUpdates || m_stage != Stage::Checking || m_reply)
+    if (m_stage != Stage::Checking || m_reply)
         return;
     m_manifestBytes.clear();
     QNetworkRequest request(url);
@@ -254,6 +283,7 @@ void UpdateController::consumeMetadata()
             resetDownload();
             m_manifestBytes.clear();
             qWarning() << "update: metadata exceeds the safe size limit";
+            m_checkResult = tr("Couldn’t check for updates. Try again later.");
             setStage(Stage::Idle);
             return;
         }
@@ -272,7 +302,7 @@ void UpdateController::finishManifestRequest()
     const auto retryDelay = Http::retryDelay(reply, m_manifestAttempts);
     const auto networkError = reply->error();
     reply->deleteLater();
-    if (!m_automaticUpdates || m_stage != Stage::Checking)
+    if (m_stage != Stage::Checking)
         return;
     if (!validResponse) {
         if (retryDelay) {
@@ -281,6 +311,7 @@ void UpdateController::finishManifestRequest()
             return;
         }
         qWarning() << "update check failed:" << status << networkError;
+        m_checkResult = tr("Couldn’t check for updates. Try again later.");
         setStage(Stage::Idle);
         return;
     }
@@ -290,14 +321,17 @@ void UpdateController::finishManifestRequest()
     m_manifestBytes.clear();
     if (!result.error.isEmpty()) {
         qWarning() << "update manifest rejected:" << result.error;
+        m_checkResult = tr("Couldn’t check for updates. Try again later.");
         setStage(Stage::Idle);
         return;
     }
     if (!result.release) {
+        m_checkResult = tr("Spool is up to date.");
         setStage(Stage::Idle);
         return;
     }
     m_release = std::move(*result.release);
+    m_checkResult = tr("Spool %1 is available.").arg(m_release.version);
     offerRelease();
 }
 

@@ -22,6 +22,11 @@ TestCase {
         property var capabilities: ({})
         property var pending: null
         property var completions: []
+        property var arguments: ({})
+        property var candidates
+        property var probes
+        property var failures
+        property var credentials
         property int attempts: 0
         property int starts: 0
         property bool failNextStart: false
@@ -36,14 +41,21 @@ TestCase {
         function request(operation, args) {
             if (operation === "serverCandidates")
                 return Promise.resolve({
-                                           servers: ["https://fixture.invalid"]
+                                           servers: candidates
                                        })
-            if (operation === "probe")
+            if (operation === "probe") {
+                probes.push(args.server)
+                if (failures.length) {
+                    const result = Promise.reject(failures.shift())
+                    result.networkCause = networkCause
+                    return result
+                }
                 return Promise.resolve({
                                            name: "Test server",
-                                           server: "https://fixture.invalid",
+                                           server: args.server,
                                            users: []
                                        })
+            }
             if (operation === "start" && startError)
                 return Promise.reject(startError)
             if (operation === "start" && failNextStart) {
@@ -60,6 +72,7 @@ TestCase {
                 return pollError ? Promise.reject(pollError) : Promise.resolve(pollResult)
             }
             if (operation === "authenticate") {
+                credentials = args;
                 ++attempts
                 const request = new Promise((resolve, reject) => pending = {
                     resolve: resolve,
@@ -70,11 +83,39 @@ TestCase {
             }
             return Promise.reject("unexpected_operation")
         }
+        property var consent: null
         function allowOrigin(address) {
-            return Promise.resolve({})
+            if (address !== "http://fixture.invalid")
+                return Promise.resolve({})
+            return new Promise((resolve, reject) => consent = {
+                resolve: resolve,
+                reject: reject,
+                origin: address
+            })
         }
         function complete(account) {
             completions = completions.concat([account])
+        }
+    }
+
+    Loader {
+        id: prompt
+        anchors.fill: parent
+        active: !!provider.consent
+        z: 1
+        sourceComponent: NetworkConsentDialog {
+            request: ({
+                          kind: "signIn",
+                          origin: provider.consent ? provider.consent.origin : ""
+                      })
+            onAccepted: {
+                provider.consent.resolve({})
+                provider.consent = null
+            }
+            onDismissed: {
+                provider.consent.reject("origin_denied")
+                provider.consent = null
+            }
         }
     }
 
@@ -106,6 +147,11 @@ TestCase {
     }
 
     function init() {
+        provider.consent = null
+        provider.arguments = {}
+        provider.candidates = ["https://fixture.invalid"]
+        provider.probes = []
+        provider.failures = []
         provider.pending = null
         provider.attempts = 0
         provider.starts = 0
@@ -197,6 +243,152 @@ TestCase {
         const bounds = item.mapToItem(view, 0, 0, item.width, item.height)
         return bounds.x >= -1 && bounds.y >= -1 && bounds.x + bounds.width <= view.width + 1 && bounds.y + bounds.height
                 <= view.height + 1
+    }
+
+    function startProbe(candidates, failures = []) {
+        provider.candidates = candidates
+        provider.failures = failures
+        const view = createTemporaryObject(loginComponent, testCase, {
+                                               width: Metrics.viewportWidth,
+                                               height: Metrics.viewportHeight
+                                           })
+        verify(view)
+        view.connect(candidates[0])
+        return view
+    }
+
+    function test_tlsStopsSearch() {
+        provider.networkCause = "tls_error"
+        const view = startProbe(["https://fixture.invalid", "http://fixture.invalid"], ["network_error"])
+        tryCompare(view, "busy", false)
+        compare(provider.probes.length, 1)
+        compare(view.step, "server")
+        verify(view.error.length > 0)
+    }
+
+    QtObject {
+        id: decisions
+        signal endpointResolved(string authority, bool trusted)
+        function authority(candidate) {
+            return candidate
+        }
+    }
+
+    function test_trustRetriesOnlyTheSameEndpoint() {
+        provider.networkCause = "tls_error"
+        const secure = "https://fixture.invalid"
+        const view = startProbe([secure, "http://fixture.invalid"], ["network_error"])
+        view.trustController = decisions
+        tryCompare(view, "busy", false)
+        decisions.endpointResolved("https://another.invalid", true)
+        compare(view.busy, false)
+        provider.candidates = [secure]
+        decisions.endpointResolved(secure, true)
+        tryCompare(view, "step", "account")
+        compare(provider.probes, [secure, secure])
+    }
+
+    function test_addressFocusAfterConsentFailure() {
+        Theme.textEntryFollowsFocus = false
+        const view = startProbe(["http://fixture.invalid"], ["network_error"])
+        tryVerify(() => !!prompt.item)
+        const go = findItem(prompt.item, item => item.text === "Go on without encryption" && item.clicked)
+        go.forceActiveFocus()
+        go.clicked()
+        tryCompare(view, "busy", false)
+        tryVerify(() => findItem(view, item => item.accessibleName === "Server address").activeFocus)
+    }
+
+    function test_httpConsent_data() {
+        return [
+                    {
+                        tag: "explicit"
+                    },
+                    {
+                        tag: "fallback",
+                        fallback: true
+                    },
+                    {
+                        tag: "phone",
+                        phone: true
+                    }
+                ]
+    }
+
+    function test_httpConsent(data) {
+        if (data.phone) {
+            Metrics.mobileLayout = true
+            Metrics.viewportWidth = 390
+            Metrics.viewportHeight = 844
+            Metrics.baselinePx = 844
+        }
+        const plain = "http://fixture.invalid"
+        const view = data.fallback ? startProbe(["https://fixture.invalid", plain], ["network_error"]) : startProbe(
+                                         [plain])
+        tryVerify(() => !!prompt.item)
+        compare(view.step, "server")
+        compare(provider.probes.length, data.fallback ? 1 : 0)
+        compare(provider.starts, 0)
+        compare(provider.attempts, 0)
+        tryVerify(() => !!findItem(prompt.item, item => item.text === "Cancel" && item.activeFocus))
+        if (data.fallback) {
+            prompt.item.activate()
+            tryCompare(view, "busy", false)
+            compare(view.error, "")
+            compare(view.step, "server")
+            compare(provider.probes.length, 1)
+            return
+        }
+        findItem(prompt.item, item => item.text === "Go on without encryption" && item.clicked).clicked()
+        tryCompare(view, "step", "account")
+        compare(provider.probes.length, 1)
+    }
+
+    function test_reconnectChecksIdentityBeforeSignIn() {
+        provider.arguments = {
+            setupContext: {
+                purpose: "reconnect",
+                serverId: "original"
+            }
+        }
+        const view = startProbe(["https://fixture.invalid"])
+        tryCompare(view, "busy", false)
+        compare(view.step, "server")
+        verify(view.error.includes("different server"))
+        verify(view.error.includes("remove this account and add it"))
+        compare(provider.starts, 0)
+    }
+
+    function test_homeAddresses() {
+        for (const host of ["box", "box.lan", "box.local", "box.home", "box.internal", "192.168.1.7", "[fd00::1]"]) {
+            const view = startProbe(["http://" + host])
+            tryCompare(view, "step", "account")
+            view.destroy()
+        }
+    }
+
+    function test_addressErrors_data() {
+        const cases = []
+        for (const code of ["301", "302", "307", "308", "401", "403"])
+            cases.push({
+                           tag: code,
+                           code: code
+                       })
+        return cases
+    }
+
+    function test_addressErrors(data) {
+        const view = startProbe(["https://fixture.invalid", "http://fixture.invalid"], ["http_" + data.code])
+        tryCompare(view, "busy", false)
+        compare(provider.probes.length, 1)
+        verify(view.error.includes(data.code.startsWith("3") ? "redirects" : "its own sign-in"))
+    }
+
+    function test_trimNameOnly() {
+        const view = form()
+        view.signIn(" member ", " pass ")
+        tryCompare(provider, "attempts", 1)
+        verify(provider.credentials.username === "member" && provider.credentials.password === " pass ")
     }
 
     function test_placementAndWrapping_data() {
@@ -459,6 +651,11 @@ TestCase {
                         tag: "credentials",
                         reason: "http_401",
                         message: "Wrong username or password."
+                    },
+                    {
+                        tag: "refused",
+                        reason: "http_403",
+                        message: "The server refused this account. It may be locked or limited to certain hours. Ask whoever runs the server."
                     },
                     {
                         tag: "timeout",

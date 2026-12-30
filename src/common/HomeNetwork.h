@@ -22,7 +22,8 @@ enum class Place { Elsewhere, Home, Unknown };
 
 // Concurrent callers share a lookup. A proxy resolves its own names.
 // The connection still resolves again, so the answer can change in between.
-enum class Purpose { Other, Artwork, Playback };
+// Sign-in exempts only home names that resolve exclusively to local addresses.
+enum class Purpose { Other, Artwork, Playback, SignIn };
 QFuture<Place> locate(const QUrl& url, Purpose purpose = Purpose::Other);
 // PAC rules can depend on the whole URL. The player and the home-network
 // check share the answer, including while the system is still finding it.

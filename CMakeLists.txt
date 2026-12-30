@@ -434,6 +434,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/TlsTrust.h
     src/common/VariantUtils.cpp
     src/common/VariantUtils.h
+    src/media/MediaLength.cpp
+    src/media/MediaLength.h
     src/media/MediaTypes.cpp
     src/media/MediaTypes.h
     src/media/LiveTv.h
@@ -878,6 +880,7 @@ qt_add_qml_module(spool
         qml/shell/PlayProblemDialog.qml
         qml/shell/ShortcutsHelpDialog.qml
         qml/shell/ProviderSurface.qml
+        qml/shell/NetworkConsentDialog.qml
         qml/shell/ServerLogin.qml
         qml/shell/ServerIdentityRow.qml
         qml/shell/ProviderCodePanel.qml
@@ -1170,6 +1173,13 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         play-problem-rules tests/app/PlayProblemRulesTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
+        download-answers tests/app/DownloadQueueTest.cpp
+        download-seasons tests/app/DownloadQueueTest.cpp
+        download-busy-server tests/app/DownloadQueueTest.cpp
+        download-length tests/app/DownloadQueueTest.cpp
+        download-space tests/app/DownloadQueueTest.cpp
+        download-refused tests/app/DownloadQueueTest.cpp
+        download-accounts tests/app/DownloadQueueTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp
         search-controller tests/app/SearchControllerTest.cpp
         group-clock tests/app/GroupClockTest.cpp
@@ -1223,6 +1233,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     )
     set(SPOOL_TESTS_media
         media-types tests/media/MediaTypesTest.cpp
+        media-length tests/media/MediaLengthTest.cpp
     )
     set(SPOOL_TESTS_platform
         local-media-session tests/platform/LocalMediaSessionTest.cpp

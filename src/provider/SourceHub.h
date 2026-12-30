@@ -120,7 +120,7 @@ public:
     Q_INVOKABLE bool canDownloadInBrowser(const QString& itemId) const;
     Q_INVOKABLE void downloadInBrowser(const QString& itemId);
     Q_INVOKABLE void answerBrowserDownload(bool accepted);
-    Q_INVOKABLE QVariantList downloadOptions(const QString& itemId) const;
+    Q_INVOKABLE QVariantList downloadOptions(const QString& itemId, const QString& kind = {});
     bool downloadOriginAllowed(const QString& itemId, const QUrl& url) const;
     void cancelDownloadNegotiation(const QString& itemId, const QString& scope);
     bool ready() const override;
@@ -154,6 +154,9 @@ public:
     qint64 serverClockOffset(const QString& accountId) const;
     // Before the saved accounts are read, any might still start.
     AccountPhase accountPhase(const QString& scopedId) const;
+    bool credentialsUnavailable(const QString& accountId) const;
+    void retryAccount(const QString& accountId);
+    bool originAllowed(const QString& accountId, const QUrl& url) const;
     QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;
@@ -167,6 +170,8 @@ public:
     bool hasVersionChoice(const MovieItem& item) const;
     bool needsVersionDetails(const MovieItem& item) const;
     int pickedVersion(const MovieItem& item) const;
+    bool accountReachable(const QString& accountId) const;
+    // A built-in source with no saved account: the downloads on this device.
     bool onDevice(const QString& accountId) const;
     // `audio` is the track remembered for the series.
     QList<int> versions(const MovieItem& item, bool automatic = false,
@@ -405,6 +410,7 @@ signals:
     void sourceStopped(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
+    void downloadSupportReady(const QString& itemId);
     // An account answered again or stopped answering: which copies can play
     // may have changed.
     void sourceRanksChanged();
@@ -433,6 +439,10 @@ private:
             QByteArray headers;
             QString revision;
         };
+        // An original can be refused even by a source that offers video downloads.
+        enum class Offer { Checking, Available, Refused, Retry };
+        QHash<QString, Offer> downloadSupport;
+        quint64 downloadRevision = 0;
         QHash<QString, RemotePreview> remotePreviews; // by raw target ID
         QHash<QString, RemotePreview> playbackPreviews; // by scoped resource token
     };
@@ -447,8 +457,6 @@ private:
     QString speedDescription(const Entry& entry) const;
     void syncBrowse();
     void rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates);
-    bool accountReachable(const QString& accountId) const;
-    // A built-in source with no saved account: the downloads on this device.
     // originOf, or the built-in source's own name.
     QVariantMap sourceOrigin(const QString& scopedId) const;
     QStringList choiceIds(const QString& scopedId) const;

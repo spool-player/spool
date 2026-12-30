@@ -107,7 +107,7 @@ struct Sink final : ScriptResultSink {
         ++completed;
     }
     QString networkCause;
-    void reject(const char *code, const char *cause) override
+    void reject(const char *code, const char *cause, const ReplyNote&) override
     {
         networkCause = QString::fromLatin1(cause);
         errors.append(QString::fromLatin1(code));
@@ -305,7 +305,7 @@ SPOOL_TEST_MAIN("script-bridge")
     // The providers deliberately collapse unknown transport details into network_error.
     // Login can still explain a failed request without exposing private reply text to script.
     for (const auto& [error, expected] :
-        QList<QPair<QNetworkReply::NetworkError, QString>> { { QNetworkReply::SslHandshakeFailedError, "tls_error" },
+        QList<QPair<QNetworkReply::NetworkError, QString>> { { QNetworkReply::SslHandshakeFailedError, QString() },
             { QNetworkReply::HostNotFoundError, "host_not_found" },
             { QNetworkReply::TimeoutError, "operation_timeout" } }) {
         access.loginDraft = true;

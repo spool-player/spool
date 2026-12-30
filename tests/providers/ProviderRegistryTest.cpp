@@ -158,15 +158,17 @@ void credentialRecordRestore()
     }
     const auto verifyUnavailable = [&](const ProviderRegistry& registry) {
         for (const auto& record : unavailable) {
-            bool needsSignIn = false;
+            bool retry = false;
             for (const QVariant& value : registry.accounts()) {
                 const auto row = value.toMap();
                 if (row.value(QStringLiteral("id")) == record.id)
-                    needsSignIn = row.value(QStringLiteral("enabled")).toBool()
-                        && row.value(QStringLiteral("needsSignIn")).toBool();
+                    retry = row.value(QStringLiteral("enabled")).toBool()
+                        && !row.value(QStringLiteral("needsSignIn")).toBool()
+                        && row.value(QStringLiteral("issues")).toList().value(0).toMap().value(QStringLiteral("action"))
+                            == QStringLiteral("retry");
             }
-            require(needsSignIn && !registry.sourceRunning(record.id),
-                "missing, malformed and non-object credentials keep enabled accounts stopped and ask for sign-in");
+            require(retry && !registry.sourceRunning(record.id),
+                "missing, malformed and non-object credentials keep enabled accounts stopped and offer retry");
         }
     };
     const auto verifyStoredFaults = [&] {
@@ -214,6 +216,9 @@ void credentialRecordRestore()
         // The credential becomes readable again, but this registry still lacks it.
         require(CredentialStore::save(unavailable.front().id, unavailable.front().original),
             "an unavailable credential is recovered in the actual store");
+        registry.retryAccount(unavailable.front().id);
+        waitUntil([&] { return registry.sourceRunning(unavailable.front().id); },
+            "retry reads a recovered credential without restarting Spool");
         registry.removeAccount(healthy);
         waitUntil([&] { return !find(registry, QStringLiteral("Healthy")); }, "another account is actually removed");
     }
@@ -421,6 +426,10 @@ void profileStartupChoices()
                 && row(registry, carol).value(QStringLiteral("profileSet"))
                     != row(registry, bob).value(QStringLiteral("profileSet")),
             "a second viewer of one server joins that server's profile set and is asked about startup");
+        require(registry.setStartupChoice(bob, QStringLiteral("ask"))
+                && registry.setStartupChoice(bob, QStringLiteral("last"))
+                && row(registry, bob).value(QStringLiteral("startupMode")).toString().isEmpty(),
+            "last watched removes the startup override");
         require(!registry.setStartupChoice(alice, QStringLiteral("always")),
             "only the active, authorized viewer can be opened unasked");
         require(registry.setStartupChoice(bob, QStringLiteral("always"))
@@ -975,6 +984,57 @@ void failedAccountSaveKeepsTheCredential()
 }
 #endif
 
+// Of the servers a sign-in was allowed, the account keeps what it needs.
+void signInKeepsWhatItNeeds()
+{
+    stage("sign-in: the servers an account keeps");
+    QTemporaryDir directory;
+    require(directory.isValid(), "sign-in servers temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath("credentials").toUtf8());
+    const QUrl declared("https://declared.test"), wrong("https://wrong.test"), addon("https://addon.test"),
+        media("http://media.test");
+    require(ProviderPackage::install(ProviderFixture::withManifest(ProviderFixture::package(),
+                                         { { "origins", QJsonArray { declared.toString() } } }),
+                directory.filePath("providers"))
+                .has_value(),
+        "the sign-in's source installs");
+    DatabaseManager database;
+    require(database.initialize(directory.filePath("cache.sqlite")), "sign-in servers database");
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(directory.filePath("providers"));
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+    const auto signIn = [&](const QString& key, const QUrl& server) {
+        auto *login = qobject_cast<ProviderUiContext *>(registry.beginSetup("fixture.test"));
+        require(login, "the sign-in opens");
+        QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), wrong));
+        QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), server));
+        QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), addon));
+        auto asked = registry.allowSetupOrigin(login->sourceId(), media);
+        waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "plain HTTP asks the viewer");
+        registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+        QCoro::waitFor(std::move(asked));
+        QString added;
+        const auto connection
+            = QObject::connect(&registry, &ProviderRegistry::accountAdded, [&added](const QString& id) { added = id; });
+        login->complete({ { "account", key }, { "label", key },
+            { "configuration",
+                QVariantMap { { "server", server.toString() + "/base" },
+                    { "addons",
+                        QVariantList { QVariantMap { { "url", addon.toString() + "/key/manifest.json" } } } } } } });
+        waitUntil([&] { return !added.isEmpty() && registry.sourceRunning(added); }, "the account starts");
+        QObject::disconnect(connection);
+        return added;
+    };
+    for (const auto& server : { QUrl("https://chosen.test"), declared }) {
+        const QString id = signIn("viewer-" + server.host(), server);
+        require(registry.accountOriginAllowed(id, server), "the chosen server stays");
+        require(!registry.accountOriginAllowed(id, wrong), "one tried before it does not");
+        require(registry.accountOriginAllowed(id, addon), "what the account names as well stays");
+        require(registry.accountOriginAllowed(id, media), "and so does what the viewer allowed by itself");
+    }
+}
+
 // describe().detail lets a provider correct the line under a saved account's
 // name that sign-in stored, without the viewer signing in again. A sign-in or
 // reconnect keeps the line its own result gave.
@@ -1025,8 +1085,17 @@ void savedAccountDetailFollowsDescribe()
             QString added;
             const auto connection = QObject::connect(
                 &registry, &ProviderRegistry::accountAdded, [&added](const QString& id) { added = id; });
-            complete(qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("fixture.test"))), key,
-                detail, configuration);
+            auto *login = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("fixture.test")));
+            if (key == "alex") {
+                QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), QUrl("http://127.0.0.1:9")));
+                QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), QUrl("https://extra.test")));
+            }
+            if (key == "lengthy") {
+                for (const auto *url :
+                    { "https://wrong.test", "http://127.0.0.1:9", "https://remote.test", "https://relay.test" })
+                    QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), QUrl(url)));
+            }
+            complete(login, key, detail, configuration);
             waitUntil(
                 [&] { return !added.isEmpty() && registry.sourceRunning(added); }, "the signed-in account starts");
             QObject::disconnect(connection);
@@ -1037,7 +1106,23 @@ void savedAccountDetailFollowsDescribe()
                 { QStringLiteral("describeDetail"), email } });
         require(detailOf(registry, alex) == QStringLiteral("alex@example.com · 2 add-ons (2 skipped)"),
             "a sign-in keeps the line its own result gave, whatever its account describes");
-        lengthy = signIn(QStringLiteral("lengthy"), longLine, { { QStringLiteral("token"), QStringLiteral("l") } });
+        const auto connections = [](QStringList addresses) {
+            QVariantList result;
+            for (const auto& uri : addresses)
+                result.append(QVariantMap { { "uri", uri } });
+            return result;
+        };
+        lengthy = signIn(QStringLiteral("lengthy"), longLine,
+            { { "token", "l" }, { "server", "https://remote.test" },
+                { "connections",
+                    connections({ "http://127.0.0.1:9", "https://remote.test:443", "https://relay.test",
+                        "https://unapproved.test" }) } });
+        require(registry.accountOriginAllowed(lengthy, QUrl("http://127.0.0.1:9"))
+                && registry.accountOriginAllowed(lengthy, QUrl("https://remote.test"))
+                && registry.accountOriginAllowed(lengthy, QUrl("https://relay.test"))
+                && !registry.accountOriginAllowed(lengthy, QUrl("https://unapproved.test"))
+                && !registry.accountOriginAllowed(lengthy, QUrl("https://wrong.test")),
+            "a server keeps its approved home, remote and relay addresses only");
         wrapped = signIn(QStringLiteral("wrapped"), multiLine, { { QStringLiteral("token"), QStringLiteral("w") } });
         require(detailOf(registry, lengthy) == QString(256, QLatin1Char('x')), "a sign-in's line is bounded");
         require(detailOf(registry, wrapped) == oneLine,
@@ -1046,13 +1131,32 @@ void savedAccountDetailFollowsDescribe()
         bool reconnected = false;
         const auto connection = QObject::connect(&registry, &ProviderRegistry::accountSelectionFinished,
             [&](const QString& id, bool selected) { reconnected = id == alex && selected; });
-        complete(qobject_cast<ProviderUiContext *>(
-                     registry.beginSetup(QStringLiteral("fixture.test"), alex, QStringLiteral("reconnect"))),
-            QStringLiteral("alex"), QStringLiteral("Reconnected line"),
-            { { QStringLiteral("token"), QStringLiteral("alex-renewed") },
+        auto *again = qobject_cast<ProviderUiContext *>(
+            registry.beginSetup(QStringLiteral("fixture.test"), alex, QStringLiteral("reconnect")));
+        const QUrl replacement("https://new.test");
+        QCoro::waitFor(registry.allowSetupOrigin(again->sourceId(), QUrl("https://wrong.test")));
+        QCoro::waitFor(registry.allowSetupOrigin(again->sourceId(), replacement));
+        complete(again, QStringLiteral("alex"), QStringLiteral("Reconnected line"),
+            { { QStringLiteral("server"), replacement.toString() + "/base" },
+                { QStringLiteral("token"), QStringLiteral("alex-renewed") },
                 { QStringLiteral("describeDetail"), email } });
         waitUntil([&] { return reconnected; }, "the reconnected account starts again");
         QObject::disconnect(connection);
+        require(registry.accountOriginAllowed(alex, replacement)
+                && registry.accountOriginAllowed(alex, QUrl("https://extra.test"))
+                && !registry.accountOriginAllowed(alex, QUrl("https://wrong.test"))
+                && !registry.accountOriginAllowed(alex, QUrl("http://127.0.0.1:9")),
+            "a reconnect discards the previous address and unsuccessful attempts");
+        auto *changed = qobject_cast<ProviderUiContext *>(registry.beginSetup("fixture.test", lengthy, "reconnect"));
+        QCoro::waitFor(registry.allowSetupOrigin(changed->sourceId(), replacement));
+        complete(changed, "lengthy", longLine,
+            { { "token", "renewed" }, { "server", replacement.toString() },
+                { "connections", connections({ replacement.toString(), "https://relay.test" }) } });
+        waitUntil([&] { return registry.accountOriginAllowed(lengthy, replacement); }, "the changed server starts");
+        require(registry.accountOriginAllowed(lengthy, QUrl("https://relay.test"))
+                && !registry.accountOriginAllowed(lengthy, QUrl("https://remote.test"))
+                && !registry.accountOriginAllowed(lengthy, QUrl("http://127.0.0.1:9")),
+            "reconnecting drops stale alternatives and keeps the chosen server's remaining relay");
         require(detailOf(registry, alex) == QStringLiteral("Reconnected line"),
             "a reconnect keeps the line its own result gave, whatever its account describes");
     }
@@ -1344,6 +1448,7 @@ SPOOL_TEST_MAIN("provider-registry")
     profileStartupChoices();
     deviceNameForLaterRuntimes();
     savedAccountDetailFollowsDescribe();
+    signInKeepsWhatItNeeds();
     accountHealth();
     optionalCapabilityApproval();
     newAccountsNeverShareAScope();
@@ -1424,6 +1529,32 @@ SPOOL_TEST_MAIN("provider-registry")
             denied = true;
         }
         require(denied, "setup may only reach HTTP(S) origins");
+        HomeNetwork::setLookup([](const QString& name, QObject *, auto found) {
+            QHostInfo info;
+            if (name == "mixed.lan")
+                info.setAddresses({ QHostAddress("192.168.1.1"), QHostAddress("203.0.113.5") });
+            else if (name != "unknown.lan")
+                info.setAddresses({ QHostAddress(name == "private.home" ? "192.168.1.1" : "203.0.113.5") });
+            found(info);
+        });
+        for (const auto *name :
+            { "public.test", "movies.home", "films", "unknown.lan", "movies.local", "mixed.lan", "private.home" }) {
+            const QUrl url("http://" + QString::fromLatin1(name));
+            std::optional<bool> allowed;
+            registry.allowSetupOrigin(probe->sourceId(), url)
+                .then([&] { allowed = true; }, [&](const std::exception&) { allowed = false; });
+            waitUntil([&] { return allowed.has_value() || !registry.networkConsent().isEmpty(); }, "setup checks HTTP");
+            if (url.host() == "private.home") {
+                require(allowed == true, "a home address confirmed by DNS needs no prompt");
+                continue;
+            }
+            require(!allowed && registry.networkConsent().value("origin") == url.toString(),
+                "a package cannot grant public or unresolved HTTP before the host asks");
+            registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), false);
+            waitUntil([&] { return allowed.has_value(); }, "denial settles setup");
+            require(!*allowed, "denial refuses the grant");
+        }
+        HomeNetwork::setLookup({});
         probe->close();
 
         alice = signIn(registry, QStringLiteral("alice"), QStringLiteral("server-1"),
@@ -2048,6 +2179,10 @@ export function createSource(config, sourceHost) {
         waitUntil([&] { return asked->settled; }, "a refused film settles");
     };
     // Finn's only server is a public add-on, entered at sign-in.
+    const auto approveSetup = QObject::connect(&registry, &ProviderRegistry::networkConsentChanged, [&] {
+        if (registry.networkConsent().value("kind") == "signIn")
+            answer(true);
+    });
     const QString finn = signIn(registry, "finn", "capability-f", "http://addon.outside.test:7000",
         QVariantMap {
             { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "finn-secret" } });
@@ -2093,6 +2228,7 @@ export function createSource(config, sourceHost) {
     const QString gwen = signIn(registry, "gwen", "capability-g", "http://nas.home.test:8096",
         QVariantMap {
             { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "gwen-secret" } });
+    QObject::disconnect(approveSetup);
     lookups.clear();
     const auto own = play(gwen, QStringLiteral("http://nas.home.test:8096/film.mp4"));
     require(own->settled && own->error.isEmpty() && lookups.isEmpty(),

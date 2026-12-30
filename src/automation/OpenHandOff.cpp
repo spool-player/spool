@@ -47,9 +47,13 @@ namespace {
         QJsonArray list;
         for (const QUrl& url : urls)
             list.append(QString::fromLatin1(url.toEncoded()));
+        // The shell acknowledges the batch only when it takes the files.
+        // Keep this connection through a slow window change: retrying a
+        // timed-out request could open the same files twice.
         const QJsonObject reply = LocalControl::request(app, QStringLiteral("open-urls"),
             { { QStringLiteral("urls"), list },
-                { QStringLiteral("activationToken"), qEnvironmentVariable("XDG_ACTIVATION_TOKEN") } });
+                { QStringLiteral("activationToken"), qEnvironmentVariable("XDG_ACTIVATION_TOKEN") } },
+            int(OpenHandOffWait.count()));
         if (reply.value(QStringLiteral("ok")).toBool())
             return Reply::Accepted;
         const QString code = reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString();

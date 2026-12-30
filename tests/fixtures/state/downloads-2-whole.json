@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "destination": "/example/downloads",
+  "jobs": [
+    {
+      "id": "abababab-abab-4bab-8bab-abababababab",
+      "itemId": "0123abcd:episode-5",
+      "title": "Tide",
+      "option": {
+        "label": "Original",
+        "mode": "original"
+      },
+      "destination": "/example/downloads",
+      "etag": "",
+      "lastModified": "",
+      "path": "",
+      "temporary": "/example/downloads/tide.part",
+      "metadata": {
+        "title": "Tide",
+        "type": "Episode",
+        "seriesName": "Example Show",
+        "seasonNumber": 1,
+        "episodeNumber": 5,
+        "coveredItemIds": [
+          "0123abcd:episode-5"
+        ]
+      },
+      "batch": "",
+      "anyNetwork": false,
+      "state": "failed",
+      "error": "Incomplete: the server sent only 26 of 44 minutes. Try again.",
+      "received": "0",
+      "total": "-1",
+      "whole": true,
+      "shortMs": 1560000
+    }
+  ]
+}

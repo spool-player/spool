@@ -675,6 +675,7 @@ void AppController::playCopy(const QString& itemId, PlayAttempt asked)
     asked.itemId = itemId;
     asked.container = false;
     asked.positionAsked = true;
+    asked.explicitSource = true;
     asked.run = [this] { fetchPlayItem(); };
     startAttempt(std::move(asked));
 }
