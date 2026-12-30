@@ -315,7 +315,8 @@ AppController::AppController(
                 m_outbox->add(play, reportId, !stopDeviceAtMs);
             }
             for (const QString& id : play.played ? origins : origins.mid(0, 1))
-                m_outbox->add({ id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played });
+                m_outbox->add(
+                    { id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played, {}, false, play.song });
             // A closing app can be cut off as soon as the stop goes out.
             if (m_shuttingDown)
                 m_outbox->finishSaving();

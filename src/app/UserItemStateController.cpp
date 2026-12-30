@@ -172,10 +172,12 @@ void UserItemStateController::persistPlaybackWatched(
     // Models already reflect the observed completion; only the server write
     // remains, serialized behind any earlier manual writes for each item.
     for (const QString& id : coveredIds) {
-        // The reporter has said so of the item itself, with what it knows.
+        // The reporter has said so of the item itself, with what it knows. The
+        // source was told no start for the others in its file.
         if (id != itemId)
-            emit playUnsent({ id, deviceAtMs, 0, 0, true, {}, startReported }, reportId);
-        enqueueWrite(id, WriteKind::Played, true, false, false, reportId, startReported ? 0 : deviceAtMs);
+            emit playUnsent({ id, deviceAtMs, 0, 0, true }, reportId);
+        enqueueWrite(
+            id, WriteKind::Played, true, false, false, reportId, startReported && id == itemId ? 0 : deviceAtMs);
     }
 }
 

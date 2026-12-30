@@ -1506,6 +1506,50 @@ void bounds()
     const auto waiting = run.waiting();
     require(waiting.size() == 500 && !waiting.contains("old") && !waiting.contains("start") && !waiting.contains("m0"),
         "the newest five hundred of a month are kept");
+    for (int i = 0; i < 40; ++i) {
+        auto song = run.at("song" + QString::number(i), 0, now() + i - 500, true);
+        song.song = true;
+        run.outbox().add(song);
+    }
+    require(run.waiting() == waiting, "songs never push out a film");
+}
+
+// A podcast that its source calls Audio is played on a plane.
+void podcast()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.runtime = 3 * 3600 * kSecond;
+    Run run(directory, server);
+    server.away = true;
+    auto play = run.at("song", 6000, now() - kMinuteMs);
+    play.runtimeTicks = server.runtime;
+    run.outbox().add(play);
+    require(run.waiting() == QStringList { "song" }, "its place waits for the server");
+    server.away = false;
+    run.backUntil([&] { return run.waiting().isEmpty(); }, "the server is back");
+    require(server.items["song"].position == 6000 * kSecond && !server.items["song"].played,
+        "and gets the place of a long podcast");
+}
+
+// Two episodes in one file, whose start only names the first.
+void doubleEpisode()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    auto *state = run.app->findChild<UserItemStateController *>();
+    MovieItem item;
+    item.id = run.id("e1");
+    item.itemType = "Movie";
+    item.coveredItemIds = { run.id("e1"), run.id("e2") };
+    const auto at = now() - kMinuteMs;
+    state->recordPlaybackStopped(item, item.id, 60 * kSecond, true, {}, 1);
+    state->persistPlaybackWatched(item.id, 1, at, true);
+    waitUntil([&] { return server.items["e1"].played && server.items["e2"].played; }, "both are marked");
+    require(server.dates["played:e1"] == QList<QString> { "manual" }
+            && server.dates["played:e2"] == QList<QString> { QString::number(at) },
+        "the second is a dated play, since its start was never told");
 }
 
 void accountLeaves()
@@ -2146,6 +2190,8 @@ void playOutboxHistory(QGuiApplication&)
     askedMeanwhile();
     signedOut();
     bounds();
+    podcast();
+    doubleEpisode();
     accountLeaves();
     unknownAccount();
     twoWindows();

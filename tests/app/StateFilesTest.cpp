@@ -556,7 +556,7 @@ void databaseSample(const QString& directory)
     registry.loadModules();
     SourceHub hub(&registry);
     QCoro::waitFor(registry.restore());
-    for (const auto *name : { "play-outbox-1.json", "play-outbox-1-start.json" }) {
+    for (const auto *name : { "play-outbox-1.json", "play-outbox-1-start.json", "play-outbox-1-song.json" }) {
         database.saveSetting(PlayOutboxKey, QString::fromUtf8(sample(name)));
         PlayOutbox outbox(&database, &hub, nullptr);
         outbox.setHeld(true);
