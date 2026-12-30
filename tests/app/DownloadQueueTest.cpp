@@ -227,6 +227,11 @@ struct Source {
             socket->disconnectFromHost();
         }
     }
+    void answer(const QString& name, const QJsonObject& answer)
+    {
+        waitUntil([&] { return parked.value(name) != nullptr; }, "the source asks");
+        send(parked.take(name), answer);
+    }
     void drop(const QString& file)
     {
         if (const auto socket = held.take(file))
@@ -248,6 +253,10 @@ struct Source {
                 = QJsonDocument::fromJson(QByteArray::fromPercentEncoding(target.section('?', 1).toLatin1())).object();
             const QString name = args.value("itemId").toString();
             calls[operation + '/' + name].push_back(args);
+            if (operation == "download" && later.contains(name)) {
+                parked[name] = socket;
+                return;
+            }
             if (instead && operation == insteadOf)
                 return send(socket, instead());
             send(socket, operation == "download" ? download(name, args) : describe(operation, name));
@@ -358,6 +367,9 @@ struct Source {
     QStringList episodes;
     QHash<QString, QPointer<QTcpSocket>> held;
     QHash<QString, QList<QJsonObject>> calls;
+    // Titles whose source gets its answer when the test says so.
+    QSet<QString> later;
+    QHash<QString, QPointer<QTcpSocket>> parked;
     QHash<QString, int> fetched;
     // How often the server refuses the sign-in in a file's address.
     QHash<QString, int> refusals;
@@ -755,15 +767,49 @@ int busyServerTest(int argc, char **argv)
     {
         auto downloads = at.manager("named");
         at.insteadOf = "download";
-        at.instead = [] { return QJsonObject { { "status", 429 }, { "retryAfter", "3" } }; };
-        QElapsedTimer since;
-        since.start();
+        const auto pause = [&] { return downloads->findChild<QTimer *>("pause"); };
+        const auto refusal
+            = [](const char *seconds) { return QJsonObject { { "status", 429 }, { "retryAfter", seconds } }; };
+        at.later = { "named", "beside", "sooner", "longer" };
         at.start(*downloads, "named");
+        at.start(*downloads, "beside");
+        at.answer("named", refusal("600"));
         waitUntil([&] { return at.field(*downloads, "named", "waiting") == "server"; }, "the server asks for a pause");
-        at.instead = {};
+        at.start(*downloads, "after");
+        // What was asked before it may still be answered.
+        at.answer("beside", at.plan("beside"));
+        at.waitForState(*downloads, "beside", "complete");
         downloads->retryWaiting();
+        SpoolTests::turn(200);
+        require(at.asked("download", "named") == 1 && at.asked("details", "after") == 0
+                && at.field(*downloads, "after", "waiting") == "server",
+            "neither an answer nor a new network ends the pause");
+        require(pause()->remainingTime() > 500'000, "it lasts as long as the server said");
+        at.later.remove("named");
+        pause()->start(0);
         at.waitForState(*downloads, "named", "complete");
-        require(at.asked("download", "named") == 2 && since.elapsed() >= 2500, "the pause is kept");
+        at.waitForState(*downloads, "after", "complete");
+        // Of two pauses the longer one counts, whichever comes first.
+        for (const bool longerFirst : { false, true }) {
+            at.later = { "sooner", "longer" };
+            at.start(*downloads, "sooner");
+            at.start(*downloads, "longer");
+            const auto shorter = [&] { at.answer("sooner", refusal("600")); };
+            if (!longerFirst)
+                shorter();
+            at.answer("longer", refusal("1800"));
+            if (longerFirst)
+                shorter();
+            for (const auto name : { "sooner", "longer" })
+                waitUntil([&] { return at.field(*downloads, name, "waiting") == "server"; }, "both wait");
+            waitUntil([&] { return pause()->remainingTime() > 1'700'000; }, "for the longer pause");
+            at.later.clear();
+            pause()->start(0);
+            for (const auto name : { "sooner", "longer" }) {
+                at.waitForState(*downloads, name, "complete");
+                downloads->remove(at.row(*downloads, name));
+            }
+        }
         at.instead = [] { return QJsonObject { { "status", 503 }, { "retryAfter", "600" } }; };
         at.start(*downloads, "long");
         waitUntil([&] { return at.field(*downloads, "long", "waiting") == "server"; }, "a long pause");

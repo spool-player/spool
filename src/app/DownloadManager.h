@@ -248,7 +248,10 @@ private:
     // The server answered and then broke off. Goes on where it stopped, unless
     // that keeps happening without a byte of progress.
     void connectionBroke(const std::shared_ptr<Job>& job);
-    void holdAccount(const std::shared_ptr<Job>& job, int milliseconds, bool answered = false, bool named = false);
+    void holdAccount(const std::shared_ptr<Job>& job, int milliseconds, bool answered = false);
+    // For this long nothing of the account starts, unless it is told to wait longer still.
+    void pauseAccount(const QString& account, qint64 milliseconds);
+    void endPause(const QString& account);
     void connected(const Job& job);
     bool endHold(const Job& job);
     // False when nobody is being asked about a certificate. No `server`: any of the account's.
@@ -455,9 +458,8 @@ private:
         int misses = 0;
         // Nothing of this account starts until its next try is due.
         bool resting = false;
-        // The server answered, and set this pause itself.
+        // The server answered.
         bool answered = false;
-        bool named = false;
         int round = 0;
         // What tried since, the last one at the end. Everything else gets its
         // turn first, so that the trouble of some titles keeps no other waiting.
@@ -469,6 +471,9 @@ private:
         }
     };
     QHash<QString, Hold> m_holds;
+    // How long an account's server asked to be left alone. Only the time ends
+    // it, or the viewer: the answers under way meanwhile do not.
+    QHash<QString, QTimer *> m_pauses;
     int m_holdRound = 0;
     // Accounts that wait until the viewer decides about the certificate of this server.
     QHash<QString, QString> m_untrusted;

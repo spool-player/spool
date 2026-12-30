@@ -1629,6 +1629,8 @@ QString DownloadManager::waitingFor(const Job& job) const
     }
     if (m_untrusted.contains(accountKey(job.itemId)))
         return QStringLiteral("certificate");
+    if (m_pauses.contains(accountKey(job.itemId)))
+        return QStringLiteral("server");
     if (const auto hold = m_holds.constFind(accountKey(job.itemId)); hold != m_holds.cend())
         return hold->answered ? QStringLiteral("server") : QStringLiteral("network");
     return job.wouldAsk ? QStringLiteral("choice") : QString();
@@ -1736,7 +1738,7 @@ void DownloadManager::meteredChanged()
 void DownloadManager::retryWaiting()
 {
     for (auto& hold : m_holds)
-        hold.resting = hold.resting && hold.named;
+        hold.resting = false;
     startQueued();
 }
 void DownloadManager::setBackground(bool background)
@@ -1777,7 +1779,7 @@ void DownloadManager::requeue(const std::shared_ptr<Job>& job)
         std::find_if(m_queue.begin(), m_queue.end(), [&](const QString& id) { return m_order.indexOf(id) > place; }),
         job->id);
 }
-void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseconds, bool answered, bool named)
+void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseconds, bool answered)
 {
     const QPointer<DownloadManager> guard(this);
     const QString account = accountKey(job->itemId);
@@ -1786,14 +1788,13 @@ void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseco
         ++hold.misses;
         hold.resting = true;
         hold.answered = answered;
-        hold.named = named;
         hold.tries(job->id);
         hold.round = ++m_holdRound;
         QTimer::singleShot(milliseconds, this, [this, account, round = hold.round] {
             const auto held = m_holds.find(account);
             if (held == m_holds.end() || held->round != round)
                 return;
-            held->resting = held->named = false;
+            held->resting = false;
             startQueued();
         });
     }
@@ -1805,6 +1806,8 @@ void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseco
 }
 void DownloadManager::waitForConnection(const std::shared_ptr<Job>& job, bool answered, qint64 pauseMs)
 {
+    if (pauseMs > 0)
+        pauseAccount(accountKey(job->itemId), pauseMs);
     const auto held = m_holds.constFind(accountKey(job->itemId));
     // A title that cannot be had while the rest can is not waiting for a network.
     if (held == m_holds.cend() && ++job->drops >= maximumDrops) {
@@ -1814,9 +1817,30 @@ void DownloadManager::waitForConnection(const std::shared_ptr<Job>& job, bool an
     constexpr std::array delays { 1000, 5000, 10000, 20000, 40000, 60000 };
     const int misses = std::max(job->drops - 1, held == m_holds.cend() ? 0 : held->misses);
     const int delay = delays[std::min(size_t(std::max(0, misses)), delays.size() - 1)];
+    holdAccount(job, delay, answered);
+}
+void DownloadManager::pauseAccount(const QString& account, qint64 milliseconds)
+{
     // Nobody is there at night to correct a server that asks for days.
-    const int named = int(std::min<qint64>(pauseMs, 60 * 60 * 1000));
-    holdAccount(job, std::max(delay, named), answered, named > 0);
+    const int named = int(std::min<qint64>(milliseconds, 60 * 60 * 1000));
+    QTimer *& pause = m_pauses[account];
+    if (!pause) {
+        pause = new QTimer(this);
+        pause->setObjectName(QStringLiteral("pause"));
+        pause->setSingleShot(true);
+        pause->setTimerType(Qt::PreciseTimer);
+        connect(pause, &QTimer::timeout, this, [this, account] {
+            endPause(account);
+            startSoon();
+        });
+    }
+    if (named > pause->remainingTime())
+        pause->start(named);
+}
+void DownloadManager::endPause(const QString& account)
+{
+    if (auto *pause = m_pauses.take(account))
+        pause->deleteLater();
 }
 bool DownloadManager::waitForCertificate(const std::shared_ptr<Job>& job, const QUrl& server)
 {
@@ -1890,7 +1914,8 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::nextQueued() const
         if (!job || job->looking || m_checkingDrives.contains(job->destination)
             || m_folderChecks.contains(job->destination) || m_missingDrives.contains(job->destination)
             || waitsForWifi(*job) || accountFor(*job) == Account::Starting
-            || m_untrusted.contains(accountKey(job->itemId)) || (job->wouldAsk && otherQuestions(*job))
+            || m_untrusted.contains(accountKey(job->itemId)) || m_pauses.contains(accountKey(job->itemId))
+            || (job->wouldAsk && otherQuestions(*job))
             || (m_refusedBatches.contains(job->batch) && undecided(job->batch)))
             continue;
         const auto hold = m_holds.constFind(accountKey(job->itemId));
@@ -3544,6 +3569,7 @@ bool DownloadManager::resumeJob(const std::shared_ptr<Job>& job)
     job->refused = job->behind = false;
     // The viewer may know that the server is back, and is here to answer.
     m_holds.remove(accountKey(job->itemId));
+    endPause(accountKey(job->itemId));
     m_askedBatches.remove(job->batch);
     m_queue.push_back(job->id);
     return true;
