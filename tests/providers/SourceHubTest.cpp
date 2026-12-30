@@ -25,7 +25,6 @@
 #include <QFile>
 #include <QJsonObject>
 #include <QPersistentModelIndex>
-#include <QSize>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -995,16 +994,14 @@ SPOOL_TEST_MAIN("source-hub")
         };
         const QVariantMap leftVariants = QJsonDocument::fromJson(R"JSON({"imdb":[{"id":"v","sizeBytes":9000000000,
             "bitrate":10000000,"streams":[{"index":0,"type":"Video","codec":"h264","width":1920,"height":1080}]}],
-            "fallback":[{"id":"uhd","bitrate":40000000,
-            "streams":[{"index":0,"type":"Video","codec":"hevc","width":3840,"height":2160,"rangeType":"HDR10"}]},
-            {"id":"v","streams":[{"index":0,"type":"Video","codec":"h264","width":1280,"height":720}]}]})JSON")
+            "fallback":[{"id":"v","streams":[{"index":0,"type":"Video","codec":"h264","width":1280,"height":720}]},
+            {"id":"uhd","bitrate":40000000,
+            "streams":[{"index":0,"type":"Video","codec":"hevc","width":3840,"height":2160,"rangeType":"HDR10"}]}]})JSON")
                                              .object()
                                              .toVariantMap();
         const QVariantMap rightVariants = QJsonDocument::fromJson(R"JSON({"imdb-copy":[{"id":"v","bitrate":40000000,
             "streams":[{"index":0,"type":"Video","codec":"hevc","width":3840,"height":1600,"rangeType":"HDR10"}]}],
-            "fallback-copy":[{"id":"uhd","bitrate":40000000,
-            "streams":[{"index":0,"type":"Video","codec":"hevc","width":3840,"height":2160,"rangeType":"HDR10"}]},
-            {"id":"v","streams":[{"index":0,"type":"Video","codec":"h264","width":1920,"height":1080}]}]})JSON")
+            "fallback-copy":[{"id":"v","streams":[{"index":0,"type":"Video","codec":"h264","width":1920,"height":1080}]}]})JSON")
                                               .object()
                                               .toVariantMap();
         const QString first
@@ -1121,7 +1118,6 @@ SPOOL_TEST_MAIN("source-hub")
                         row.toMap().value(QStringLiteral("quality")).toString());
                 answers.push_back(quality);
             });
-        identityHub.setVideoCodecs({ QStringLiteral("h264") }, true);
         choicesRequest = identityHub.requestSourceChoices(quick);
         waitUntil([&] { return !answers.empty() && !answers.back().value(slow).isEmpty(); },
             "the slow copy's quality arrives last");
@@ -1132,26 +1128,23 @@ SPOOL_TEST_MAIN("source-hub")
                 && answers.back().value(slow) == QStringLiteral("1080p · H.264"),
             "each copy's row fills in when its own details arrive, before a slow copy answers");
 
-        identityHub.setVideoCodecs({}, false);
-        identityHub.setPlaybackPreferences(20000000, false, false, 0);
-        choices = QCoro::waitFor(identityHub.sourceChoices(quick));
-        require(
-            choices.size() == 2 && choices.front().candidate.height == 1080 && choices.back().candidate.height == 720,
-            "both accounts choose their best file under the bitrate limit");
-        identityHub.setPlaybackPreferences(0, false, false, 0);
-        choices = QCoro::waitFor(identityHub.sourceChoices(quick));
-        require(choices.front().candidate.height == 2160, "removing the limit restores the best picture");
-
         auto episode = QCoro::waitFor(identityHub.fetchItemDetails(quick, QStringLiteral("choice")));
         episode.seriesId = identityHub.scoped(first, QStringLiteral("show"));
+        episode.mediaSources.move(1, 0);
+        MediaStreamInfo sound;
+        sound.type = QStringLiteral("Audio");
+        sound.language = QStringLiteral("eng");
+        for (auto& file : episode.mediaSources)
+            file.streams.append(sound);
         episode.mediaSources[0].name = "Show - S01E01 - UHD";
         episode.mediaSources[1].name = "Show - S01E01 - HD";
         episode.mediaSources[1].streams[0].width = 1920;
         episode.mediaSources[1].streams[0].height = 1080;
+        episode.mediaSources[1].bitRate = 10000000;
         identityHub.chooseVersion(episode, 1, &identityDatabase);
         const auto saved = QCoro::waitFor(identityDatabase.loadSettingAsync(QString(VersionChoicesKey)));
         identityHub.loadVersionChoices({});
-        require(identityHub.versions(episode).first() == 0, "without a choice the best picture wins");
+        require(identityHub.versions(episode).first() == 0, "without a choice the first file plays");
         identityHub.loadVersionChoices(saved);
         auto unlisted = episode;
         unlisted.itemType = "Episode";
@@ -1173,14 +1166,12 @@ SPOOL_TEST_MAIN("source-hub")
         identityHub.chooseVersion(episode, -1, &identityDatabase);
         require(!identityHub.needsVersionDetails(unlisted), "Automatic leaves unknown rows free to play at once");
         require(identityHub.versions(episode).first() == 0, "Automatic clears the series choice");
-        identityHub.setDisplayLimits({ 1920, 1080 }, false);
-        require(identityHub.versions(episode).first() == 1, "the screen limits the picture");
-        identityHub.setDisplayLimits({ 1080, 1920 }, true);
-        require(identityHub.versions(episode).first() == 1, "turning a screen cannot make it a 4K screen");
-        identityHub.setDisplayLimits({ 1440, 2560 }, true);
-        require(identityHub.versions(episode).first() == 0, "a wider panel can take one step above 1440");
-        identityHub.setDisplayLimits({}, true);
-        require(identityHub.versions(episode).first() == 0, "an unknown video plane leaves HDR and 4K possible");
+        identityHub.setPlaybackPreferences(20000000, false, false, 0);
+        require(
+            identityHub.versions(episode).first() == 1, "a file over the viewer's limit gives way to one that fits");
+        identityHub.setPlaybackPreferences(20000000, true, false, 0);
+        require(identityHub.versions(episode).first() == 0, "a limit that may not hold at home is no reason");
+        identityHub.setPlaybackPreferences(0, false, false, 0);
 
         // A downloaded copy merges by title and year. It is on this device:
         // named, never offline, and ahead of the servers.

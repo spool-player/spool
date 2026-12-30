@@ -44,11 +44,11 @@ namespace SourceRanking {
         QStringList codecs;
         bool restrictCodecs = false;
         qint64 bitrate = 0;
-        int height = 0;
-        bool hdr = true;
-        int maxHeight = 0; // Explicit quality limit, independent of the screen.
+        int maxHeight = 0;
     };
-    // Indices into the original list. Only the selected cut may be retried.
+    // The files to try, best first, as indices into the original list. Without
+    // a pick the first file leads unless it is known to need converting and
+    // another plays as it is. Only the same cut and edition follows.
     QList<int> versions(const MovieItem& item, const Limits& limits, int picked = -1);
     int matchingEdition(const MovieItem& item, const QString& saved);
     QString edition(const MovieItem& item, int index);

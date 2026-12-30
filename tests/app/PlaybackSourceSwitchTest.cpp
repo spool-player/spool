@@ -167,18 +167,20 @@ export function createSource(configuration, host) {
     let held = [];
     const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
         runtimeTicks: runtime,
-        variants: [{id: 'file', streams: [{index: 0, type: 'Video', codec: configuration.codec, height: 1080}]}]});
+        variants: mode.versions ? twoFiles(configuration.copy)
+            : [{id: 'file', streams: [{index: 0, type: 'Video', codec: configuration.codec, height: 1080}]}]});
     const listedStreams = () => sourceStreams
         .map(stream => stream.index === 1 && mode.extra ? Object.assign({}, stream, {title: mode.extra}) : stream)
         .map(stream => stream.index === 3 && mode.marks ? Object.assign({[mode.marks]: true}, stream) : stream)
         .concat(mode.text ? [Object.assign({url: configuration.text}, textFile)] : []);
+    const twoFiles = id => [
+        {id: 'large-' + id, label: 'UHD', runtimeTicks: runtime,
+            streams: [{index: 0, type: 'Video', codec: 'hevc', height: 2160, rangeType: 'HDR10'}].concat(listedStreams())},
+        {id: 'small-' + id, label: 'HD', runtimeTicks: mode.otherCut ? '1500000000' : runtime,
+            streams: [{index: 0, type: 'Video', codec: 'h264', height: 1080}].concat(listedStreams())}];
     const episode = (id, listed) => ({id: id, title: id, type: 'Episode', seriesId: 'series', season: 1,
         episode: id === 'episode' ? 1 : 2, runtimeTicks: runtime, versionCount: mode.count,
-        variants: mode.versions ? [
-            {id: 'large-' + id, label: 'UHD', runtimeTicks: runtime,
-                streams: [{index: 0, type: 'Video', codec: 'hevc', height: 2160, rangeType: 'HDR10'}]},
-            {id: 'small-' + id, label: 'HD', runtimeTicks: mode.otherCut ? '1500000000' : runtime,
-                streams: [{index: 0, type: 'Video', codec: 'h264', height: 1080}].concat(listedStreams())}] : listed ? [{id: 'file', streams: listedStreams()}] : []});
+        variants: mode.versions && listed ? twoFiles(id) : listed ? [{id: 'file', streams: listedStreams()}] : []});
     const converted = args => {
         const audio = mode.deaf ? 1 : args.audioStreamIndex === undefined ? 1 : args.audioStreamIndex;
         const drawn = mode.draws === 'always' || mode.draws && args.subtitleStreamIndex === undefined
@@ -187,7 +189,8 @@ export function createSource(configuration, host) {
             segmentsVariantId: mode.scopedMarks ? args.variantId : undefined,
             url: mode.gone && args.variantId.startsWith('large-') ? mode.gone : mode.brokenQuality === args.maxBitrate ? 'missing.wav'
                 : mode.original ? 'film-tracks.mka' : configuration.media,
-            playMethod: mode.answer, variantId: args.variantId || 'file', headers: headers,
+            playMethod: mode.answer, headers: headers,
+            variantId: args.variantId || (mode.versions ? 'large-' + args.itemId : 'file'),
             timelineOriginTicks: mode.fromPosition ? String(args.positionTicks) : '0',
             streams: mode.unnamed ? [] : listedStreams()},
             mode.silent || mode.answer === 'DirectPlay' ? {} : {audioStreamIndex: audio, subtitleStreamIndex: drawn});

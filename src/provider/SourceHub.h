@@ -161,10 +161,10 @@ public:
     void loadVersionChoices(const QString& saved);
     void chooseVersion(const MovieItem& item, int index, DatabaseManager *database);
     qint64 resumeRuntime(const MovieItem& item) const;
+    bool hasVersionChoice(const MovieItem& item) const;
     bool needsVersionDetails(const MovieItem& item) const;
     int pickedVersion(const MovieItem& item) const;
     bool onDevice(const QString& accountId) const;
-    void setDisplayLimits(QSize pixels, bool hdr);
     QList<int> versions(const MovieItem& item, bool automatic = false) const;
     void setVideoCodecs(QStringList codecs, bool restrict);
     // Home has its own query scope; it never changes enabled accounts or
@@ -481,8 +481,6 @@ private:
     qint64 m_bitrate = 0;
     int m_height = 0;
     QVariantMap m_versionChoices;
-    int m_screenHeight = 0;
-    bool m_hdr = true;
     QStringList m_videoCodecs;
     bool m_restrictVideoCodecs = false;
     QVariantMap m_preferences;
@@ -503,7 +501,7 @@ private:
     int m_transfers = 0;
     QString m_lastDetailsAccount;
     QHash<QString, QStringList> m_alternates; // by every member's scoped ID
-    QHash<QString, MovieItem> m_sourceDetails; // file facts by scoped ID
+    QHash<QString, SourceCandidate> m_sourceDetails; // file facts by scoped ID
     QSet<QString> m_sourceDetailsFailed;
     QSet<QString> m_lookupOnlyItems; // search results with nothing to play
 

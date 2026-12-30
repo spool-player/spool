@@ -9,7 +9,6 @@
 #include "ScriptBridge.h"
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QSize>
 
 #include <QCborArray>
 #include <QDateTime>
@@ -1399,24 +1398,27 @@ void SourceHub::loadVersionChoices(const QString& saved)
 
 qint64 SourceHub::resumeRuntime(const MovieItem& item) const
 {
-    const auto id = m_versionChoices.value(accountOf(item.id)).toMap().value(item.id).toString();
-    for (const auto& file : item.mediaSources)
-        if (!id.isEmpty() && file.id == id && file.runtimeTicks > 0)
-            return file.runtimeTicks;
-    return item.runtimeTicks;
+    // The place is on the timeline of the file chosen for this title or its series.
+    const int picked = pickedVersion(item);
+    const qint64 runtime = picked < 0 ? 0 : item.mediaSources.at(picked).runtimeTicks;
+    return runtime > 0 ? runtime : item.runtimeTicks;
+}
+
+bool SourceHub::hasVersionChoice(const MovieItem& item) const
+{
+    const auto choices = m_versionChoices.value(accountOf(item.id)).toMap();
+    return choices.contains(item.id) || choices.contains(item.seriesId);
 }
 
 bool SourceHub::needsVersionDetails(const MovieItem& item) const
 {
     if (!item.mediaSources.isEmpty() || (item.itemType != "Movie" && item.itemType != "Episode"))
         return false;
-    const auto account = accountOf(item.id);
-    if (onDevice(account))
+    if (onDevice(accountOf(item.id)))
         return false;
     // An unknown count leaves the server free to resolve immediately, unless
     // the viewer already chose a file here or an edition for this series.
-    const auto choices = m_versionChoices.value(account).toMap();
-    return item.versionCount > 1 || choices.contains(item.id) || choices.contains(item.seriesId);
+    return item.versionCount > 1 || hasVersionChoice(item);
 }
 
 int SourceHub::pickedVersion(const MovieItem& item) const
@@ -1459,17 +1461,6 @@ void SourceHub::chooseVersion(const MovieItem& item, int index, DatabaseManager 
         change(all);
         return QString::fromUtf8(QJsonDocument::fromVariant(all).toJson(QJsonDocument::Compact));
     });
-    emit sourceRanksChanged();
-}
-
-void SourceHub::setDisplayLimits(QSize pixels, bool hdr)
-{
-    const int height = pixels.isEmpty() ? 0 : qRound(std::max(pixels.width(), pixels.height()) * 9.0 / 16);
-    if (height == m_screenHeight && hdr == m_hdr)
-        return;
-    m_screenHeight = height;
-    m_hdr = hdr;
-    emit sourceRanksChanged();
 }
 
 QList<int> SourceHub::versions(const MovieItem& item, bool automatic) const
@@ -1479,13 +1470,16 @@ QList<int> SourceHub::versions(const MovieItem& item, bool automatic) const
         return item.mediaSources.isEmpty() ? QList<int>() : QList<int> { 0 };
     const auto preferences = m_playbackPreferenceResolver ? m_playbackPreferenceResolver(account) : m_preferences;
     const auto& entry = m_entries.value(prefixOf(account));
-    qint64 bitrate = m_bitrate > 0 ? m_bitrate : preferences.value(QStringLiteral("preferredMaxBitrate")).toLongLong();
-    if (bitrate <= 0 && entry.minimumBitrate <= entry.measuredBitrate)
-        bitrate = entry.measuredBitrate * 3 / 4;
+    qint64 bitrate = m_bitrate;
+    // With no limit at home, only the source knows whether one holds here.
+    if (bitrate <= 0 && !preferences.value(QStringLiteral("unlimitedLocalNetwork")).toBool()) {
+        bitrate = preferences.value(QStringLiteral("preferredMaxBitrate")).toLongLong();
+        if (bitrate <= 0 && entry.minimumBitrate <= entry.measuredBitrate)
+            bitrate = entry.measuredBitrate * 3 / 4;
+    }
     const int height = m_height > 0 ? m_height : preferences.value(QStringLiteral("preferredMaxHeight")).toInt();
-    return SourceRanking::versions(item,
-        { m_videoCodecs, m_restrictVideoCodecs, bitrate, m_screenHeight, m_hdr, height },
-        automatic ? -1 : pickedVersion(item));
+    return SourceRanking::versions(
+        item, { m_videoCodecs, m_restrictVideoCodecs, bitrate, height }, automatic ? -1 : pickedVersion(item));
 }
 
 void SourceHub::setVideoCodecs(QStringList codecs, bool restrict)
@@ -3201,13 +3195,9 @@ void SourceHub::storeSourceDetails(const QString& scopedId, const MovieItem *det
         m_sourceDetailsFailed.insert(scopedId);
         return;
     }
-    MovieItem files;
-    files.id = scopedId;
-    files.seriesId = scoped(accountOf(scopedId), details->seriesId);
-    files.playable = details->playable;
-    files.runtimeTicks = details->runtimeTicks;
-    files.mediaSources = details->mediaSources;
-    m_sourceDetails.insert(scopedId, files);
+    SourceCandidate facts;
+    SourceRanking::applyDetails(facts, *details);
+    m_sourceDetails.insert(scopedId, facts);
 }
 
 std::vector<RankedSource> SourceHub::rankChoices(const QStringList& ids) const
@@ -3216,9 +3206,7 @@ std::vector<RankedSource> SourceHub::rankChoices(const QStringList& ids) const
     for (int order = 0; order < ids.size(); ++order) {
         const QString& id = ids[order];
         const QString accountId = accountOf(id);
-        SourceCandidate candidate;
-        if (const auto files = m_sourceDetails.constFind(id); files != m_sourceDetails.cend())
-            SourceRanking::applyDetails(candidate, *files, versions(*files).value(0));
+        SourceCandidate candidate = m_sourceDetails.value(id);
         // Either the search result or the details may say there is nothing to play.
         candidate.lookupOnly |= m_lookupOnlyItems.contains(id);
         candidate.itemId = id;

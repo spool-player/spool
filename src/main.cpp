@@ -1303,25 +1303,6 @@ int main(int argc, char **argv)
     Spool::ProviderCapabilities providerCapabilities;
     QObject::connect(&hub, &Spool::Provider::capabilitiesChanged, &providerCapabilities,
         [&hub, &providerCapabilities] { providerCapabilities.setFlags(hub.capabilities()); });
-#if defined(SPOOL_WEBOS) || defined(SPOOL_ANDROID)
-    // Interface pixels and the swapchain say nothing about the video plane.
-    hub.setDisplayLimits({}, true);
-#else
-    const auto updateDisplay = [&hub, &window] {
-        const auto *screen = window.screen();
-        const auto pixels = screen ? screen->size() * screen->devicePixelRatio() : QSize();
-        hub.setDisplayLimits(pixels, window.hdrOutput());
-    };
-    auto watchScreen = [updateDisplay, &hub, geometry = QMetaObject::Connection {}](QScreen *screen) mutable {
-        QObject::disconnect(geometry);
-        if (screen)
-            geometry = QObject::connect(screen, &QScreen::geometryChanged, &hub, updateDisplay);
-        updateDisplay();
-    };
-    watchScreen(window.screen());
-    QObject::connect(&window, &QWindow::screenChanged, &hub, watchScreen);
-    QObject::connect(&window, &Spool::NativeAppWindow::hdrOutputChanged, &hub, updateDisplay);
-#endif
     if (const auto codecs = Spool::platformVideoCodecs(); !codecs.isEmpty())
         hub.setVideoCodecs(codecs, true);
     // Only an open build may be pointed at another store; a curated one is

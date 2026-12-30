@@ -30,6 +30,38 @@ QStringList ids(const std::vector<RankedSource>& ranked)
     return out;
 }
 
+Spool::MediaSourceInfo file(const char *name, int width, int height, const char *codec, int mbit,
+    const QStringList& audio = { "eng" }, const char *range = "SDR")
+{
+    Spool::MediaSourceInfo source;
+    source.name = QString::fromUtf8(name);
+    source.bitRate = mbit * 1'000'000;
+    Spool::MediaStreamInfo stream;
+    stream.type = "Video";
+    stream.codec = codec;
+    stream.width = width;
+    stream.height = height;
+    stream.videoRangeType = range;
+    source.streams.append(stream);
+    for (const QString& language : audio) {
+        stream = {};
+        stream.type = "Audio";
+        stream.language = language;
+        source.streams.append(stream);
+    }
+    return source;
+}
+
+QList<int> order(const QList<Spool::MediaSourceInfo>& files, const SourceRanking::Limits& limits,
+    const QString& title = {}, int picked = -1)
+{
+    Spool::MovieItem item;
+    item.title = title;
+    item.runtimeTicks = 3600LL * 10'000'000;
+    item.mediaSources = files;
+    return SourceRanking::versions(item, limits, picked);
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("source-ranking")
@@ -165,72 +197,85 @@ SPOOL_TEST_MAIN("source-ranking")
             && facts.hdr == QStringLiteral("Dolby Vision") && facts.bitrate == 10'000'000
             && facts.runtimeTicks == item.runtimeTicks,
         "details give height from scope width, codec family, HDR and an estimated bitrate");
-    source.streams[0].width = 3840;
-    source.streams[0].height = 2160;
-    source.bitRate = 40000000;
-    item.mediaSources.prepend(source);
-    item.mediaSources.append(item.mediaSources.last());
-    require(SourceRanking::versions(item, { .height = 720 }) == QList<int>({ 1, 2, 0 }),
-        "when every version needs conversion, choose the nearest above the target, then server order");
-    item.mediaSources[1].runtimeTicks = item.runtimeTicks * 2;
-    require(SourceRanking::versions(item, { .bitrate = 20000000 }) == QList<int>({ 2, 0 })
-            && SourceRanking::versions(item, {}, 1) == QList<int>({ 1 }),
-        "fallback never crosses cuts");
-    auto hd = item.mediaSources.last();
-    hd.streams[0].videoRangeType = "SDR";
-    hd.bitRate = 10000000;
-    auto wide = hd;
-    wide.streams[0].width = 3840;
-    wide.bitRate = 20000000;
-    item.mediaSources = { hd, wide };
+
+    // Which file of one title plays. Without a choice the server's first one stays.
+    const auto uhd = [](const char *name = "4K", QStringList audio = { "eng" }) {
+        return file(name, 3840, 2160, "hevc", 50, audio, "HDR10");
+    };
+    const auto hd = [](const char *name = "1080p", QStringList audio = { "eng" }) {
+        return file(name, 1920, 1080, "h264", 10, audio);
+    };
+    const SourceRanking::Limits none;
+    const SourceRanking::Limits noHevc { .codecs = { "h264" }, .restrictCodecs = true };
+    const auto limit = [](qint64 mbit) { return SourceRanking::Limits { .bitrate = mbit * 1'000'000 }; };
+    using Order = QList<int>;
+
+    require(order({ uhd(), hd() }, none) == Order({ 0, 1 }), "HDR and a big picture are no reasons to leave a file");
+    require(order({ hd(), uhd() }, none) == Order({ 0, 1 }), "nothing better replaces a first file that plays");
+    require(order({ hd("untagged", { "und" }), uhd("German", { "ger" }) }, none).first() == 0
+            && order({ hd("English", {}), uhd("German", {}) }, none).first() == 0,
+        "a bigger picture never brings another or an unknown language");
+
+    require(order({ uhd(), hd() }, noHevc) == Order({ 1, 0 }), "a missing decoder is a reason");
+    require(order({ uhd(), hd() }, limit(20)) == Order({ 1, 0 }), "so is the bitrate limit");
+    require(order({ uhd(), hd() }, { .maxHeight = 1080 }) == Order({ 1, 0 }), "and the viewer's own picture limit");
+    require(order({ uhd(), hd() }, limit(5)) == Order({ 0, 1 }), "one that needs converting too is no gain");
+    auto vague = uhd();
+    vague.bitRate = 0;
+    require(order({ vague, hd() }, limit(20)).first() == 0, "an unknown bitrate is no reason");
+    vague = uhd();
+    vague.streams[0].codec.clear();
+    require(order({ vague, hd() }, noHevc).first() == 0, "nor is an unknown codec");
+    require(order({ file("ultrawide", 2560, 1080, "h264", 10), hd() }, { .maxHeight = 1080 }).first() == 0,
+        "the server counts lines, not the width");
+    vague = hd();
+    vague.bitRate = 0;
+    require(order({ uhd(), vague }, limit(20)).first() == 0, "unknown is no promise of fitting");
+    vague = hd();
+    vague.streams[0].codec.clear();
+    require(order({ uhd(), vague }, noHevc).first() == 0, "nor of a decoder");
     require(
-        SourceRanking::versions(item, { .height = 1440 }).first() == 1, "one size above a 1440 screen plays directly");
+        order({ file("remux", 1920, 1080, "h264", 35), file("small 4K", 3840, 2160, "hevc", 12) }, limit(25)).first()
+            == 0,
+        "whether a bigger picture plays here is not known");
+    require(order({ uhd(), file("DVD", 720, 480, "h264", 2) }, noHevc) == Order({ 0, 1 }),
+        "converting the first beats a much smaller picture");
+    require(order({ uhd(), file("cropped", 1872, 1036, "h264", 20), file("scope", 1920, 800, "h264", 5) }, noHevc)
+            == Order({ 1, 2, 0 }),
+        "a cropped picture is the same size, and equal ones keep the server's order");
+
     require(
-        SourceRanking::versions(item, { .height = 1080 }).first() == 0, "two sizes above a screen lose to direct HD");
-    require(SourceRanking::versions(item, { .height = 1440, .maxHeight = 1080 }).first() == 0,
-        "an explicit limit is absolute");
-    item.mediaSources[1].streams[0].width = 2560;
-    require(SourceRanking::versions(item, { .height = 1080 }).first() == 1, "1440 is one size above HD");
-    item.mediaSources[1] = wide;
-    item.mediaSources[0].bitRate = 30000000;
-    require(SourceRanking::versions(item, { .bitrate = 25000000, .height = 1080 }).first() == 1,
-        "a small 4K file beats converting HD");
-    item.mediaSources = { hd, {} };
-    require(SourceRanking::versions(item, { .bitrate = 8000000 }).first() == 0, "unknown is no promise of fitting");
-    item.mediaSources = { hd, wide };
-    item.mediaSources[1].bitRate = 0;
-    item.mediaSources[1].size = 0;
-    require(SourceRanking::versions(item, { .bitrate = 15000000 }).first() == 0,
-        "a known direct file beats a larger picture with no rate under a limit");
-    item.mediaSources = { hd, hd };
-    item.mediaSources[1].bitRate++;
-    require(SourceRanking::versions(item, {}).first() == 0, "equal pictures keep server order");
-    for (const auto name : { "3D HSBS", "Commentary", "Director's Cut", "Extended", "Unrated", "Theatrical" }) {
-        wide.name = name;
-        item.mediaSources = { hd, wide };
-        require(SourceRanking::versions(item, {}) == QList<int> { 0 }, "never switch to another presentation");
-        require(SourceRanking::versions(item, {}, 1).first() == 1, "the viewer can choose it");
+        order({ uhd("4K", { "ger" }), hd("1080p", { "deu" }) }, noHevc).first() == 1, "ger and deu are one language");
+    require(order({ uhd("4K", { "eng", "fre" }), hd() }, noHevc) == Order({ 0 }), "no language goes missing");
+    require(order({ uhd(), hd("1080p", { "eng", "" }) }, noHevc).first() == 1, "an extra unnamed track does no harm");
+    for (const QStringList& audio : { QStringList {}, QStringList { "und" }, QStringList { "eng", "" } })
+        require(order({ uhd("4K", audio), hd() }, noHevc) == Order({ 0, 1 }), "unknown languages only after a refusal");
+    require(order({ hd(), hd("untagged", { "und" }), file("720p", 1280, 720, "h264", 5) }, none) == Order({ 0, 2, 1 }),
+        "after a refusal a known language goes first");
+
+    // The same edition, a word in the film's own title and a word inside another are no marks.
+    for (const auto& [first, second] : std::initializer_list<std::pair<const char *, const char *>> {
+             { "Theatrical 4K", "Theatrical 1080p" }, { "Extended 4K", "1080p extended cut" },
+             { "Director's Cut 4K", "Directors.Cut.1080p" }, { "Vivre ou mourir 4K", "1080p" },
+             { "Show 2160p", "Show.SBS.WEB-DL.1080p" }, { "4K", "Uncutter 1080p" }, { "4K", "Remastered" } })
+        require(order({ uhd(first), hd(second) }, noHevc) == Order({ 1, 0 }), "both are the same edition");
+    for (const char *title : { "Uncut Gems", "Step Up 3D" })
+        require(order({ uhd(title), hd() }, noHevc, title) == Order({ 1, 0 }), "the title marks nothing");
+    for (const char *mark : { "3D", "HSBS", "H-OU", "Commentary", "Director's Cut", "Extended", "Unrated", "Theatrical",
+             "Black and Chrome" }) {
+        require(
+            order({ uhd(), hd(mark) }, noHevc) == Order({ 0 }) && order({ uhd(mark), hd() }, noHevc) == Order({ 0 }),
+            "another presentation never plays by itself");
+        require(order({ uhd(), hd(mark) }, noHevc, {}, 1).first() == 1, "the viewer can choose it");
     }
-    wide.name = "UHD";
-    wide.path = "Show.S01E01.3D.mkv";
-    item.mediaSources = { hd, wide };
-    require(SourceRanking::versions(item, {}) == QList<int> { 0 }, "filename marks are considered too");
-    wide.path.clear();
-    wide.name = "Remastered";
-    item.mediaSources = { hd, wide };
-    require(SourceRanking::versions(item, {}).first() == 1, "remaster is not another edition");
-    Spool::MediaStreamInfo audio;
-    audio.type = "Audio";
-    audio.language = "eng";
-    item.mediaSources[0].streams.append(audio);
-    audio.language = "deu";
-    item.mediaSources[1].streams.append(audio);
-    require(SourceRanking::versions(item, {}) == QList<int> { 0 }, "a larger picture cannot lose an audio language");
-    wide.name = "DV P5";
-    wide.streams[0].videoRangeType = "DOVI";
-    item.mediaSources = { wide, wide };
-    item.mediaSources[1].name = "HDR10";
-    item.mediaSources[1].streams[0].videoRangeType = "HDR10";
-    require(SourceRanking::versions(item, {}).first() == 1, "prefer HDR10 to DV profile 5");
+    auto marked = hd();
+    marked.path = "Film.3D.mkv";
+    require(order({ uhd(), marked }, noHevc) == Order({ 0 }), "the file name counts too");
+    auto longer = hd();
+    longer.runtimeTicks = item.runtimeTicks * 2;
+    require(order({ uhd(), longer, hd() }, noHevc) == Order({ 2, 0 })
+            && order({ uhd(), longer }, none, {}, 1) == Order({ 1 }),
+        "another length never plays by itself");
+    require(order({ uhd(), hd() }, noHevc, {}, 0) == Order({ 0, 1 }), "a choice stays even if it is converted");
     return 0;
 }
