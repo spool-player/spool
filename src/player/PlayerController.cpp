@@ -2290,7 +2290,7 @@ void PlayerController::playSession(
         && keepsPlace(
             session.itemType, std::max(session.runtimeTicks, m_session.report.runtimeTicks), session.startTimeTicks);
     const bool newMusicList = music && !reopened && (!session.listId || session.listId != m_session.listId);
-    if (!continuing && (music != wasMusic || newMusicList || changingBook)) {
+    if (session.live || (!continuing && (music != wasMusic || newMusicList || changingBook))) {
         setPlaybackSpeed(1.0);
         if (generation != m_playGeneration)
             return;
@@ -4362,7 +4362,9 @@ void PlayerController::changePlaybackSpeed(double speed, bool syncOverride, bool
         m_syncPlaybackSpeedActive = true;
         m_syncPlaybackSpeed = clampedSpeed;
     } else {
-        const double clampedSpeed = qBound(0.25, std::round(speed * 1000.0) / 1000.0, 4.0);
+        // A channel cannot be played faster than it is broadcast.
+        const double clampedSpeed
+            = m_sessionActive && m_session.live ? 1.0 : qBound(0.25, std::round(speed * 1000.0) / 1000.0, 4.0);
         if (qFuzzyCompare(m_playbackSpeed, clampedSpeed))
             return;
         m_playbackSpeed = clampedSpeed;
@@ -4384,6 +4386,11 @@ void PlayerController::changePlaybackSpeed(double speed, bool syncOverride, bool
     }
     if (!qFuzzyCompare(oldUserSpeed, m_playbackSpeed))
         emit playbackSpeedChanged();
+}
+
+SubtitlePreferences PlayerController::trackPreferences() const
+{
+    return personalConfig(m_mpvConfigPolicy) ? SubtitlePreferences {} : m_subtitlePreferences;
 }
 
 void PlayerController::setSubtitlePreferences(const SubtitlePreferences& preferences)

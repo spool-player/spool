@@ -16,7 +16,7 @@ namespace {
     constexpr qint64 kStreamReachedMs = 9'000;
     constexpr qint64 kDownloadReachedMs = 30'000;
     const QString kTick = QStringLiteral("tick");
-    // What is played and can be marked as watched, as in ItemTypes.js.
+    // What is played and can be marked as watched, as in ItemTypes.js. Of sound see hasPlace.
     const QStringList kWatchable { QStringLiteral("Movie"), QStringLiteral("Episode"), QStringLiteral("Video"),
         QStringLiteral("MusicVideo") };
 
@@ -28,7 +28,8 @@ namespace {
     bool hasPlace(const PlaybackSession& session, qint64 positionTicks)
     {
         return kWatchable.contains(session.itemType)
-            || (session.itemType == u"Audio" && keepsPlace(session.itemType, lengthOf(session), positionTicks));
+            || ((session.itemType == u"Audio" || session.itemType == u"AudioBook")
+                && keepsPlace(session.itemType, lengthOf(session), positionTicks));
     }
 
 } // namespace

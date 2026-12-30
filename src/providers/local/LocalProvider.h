@@ -169,6 +169,7 @@ private:
     static void restoreState(MovieItem& item, const QJsonObject& state);
     // Watch and poll scans announce only real changes; explicit rescans always do.
     QCoro::Task<bool> ensureScanned(bool allRoots = false);
+    const std::vector<const Record *>& folderSongs(const QString& id) const;
     std::vector<const Record *> children(
         const QString& id, bool allEpisodes = false, const QString& openedFrom = {}) const;
     void startScan(bool announce, bool poll = false);
@@ -196,6 +197,8 @@ private:
     std::vector<Record> m_records;
     bool m_initialScanApplied = false;
     QHash<QString, size_t> m_index;
+    // The songs of a folder in their order, one file of each. Until the next scan.
+    mutable QHash<QString, std::vector<const Record *>> m_folderSongs;
     QJsonObject m_states;
     std::shared_ptr<StateWrites> m_writes;
     bool m_saveFailed = false;

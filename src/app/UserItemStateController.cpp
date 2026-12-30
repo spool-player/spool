@@ -374,7 +374,7 @@ void UserItemStateController::rescueStop(const QString& itemId)
         scheduleRefresh();
         if (items.empty() || m_awayAccounts.contains(stop.account))
             return;
-        const qint64 now = normalizedResumeTicks(items[0].resumeTicks, items[0].runtimeTicks);
+        const qint64 now = placeOf(items[0]);
         const auto holds = [now](const std::optional<qint64>& ticks) { return ticks && isSamePosition(now, *ticks); };
         if (!holds(stop.known.resumeTicks) || holds(stop.ended.resumeTicks)
             || stop.known.played.value_or(items[0].played) != items[0].played) {

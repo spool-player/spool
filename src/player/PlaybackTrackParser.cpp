@@ -595,6 +595,21 @@ std::optional<int> PlaybackTrackParser::automaticAudioStream(
     return audio.at(row).index;
 }
 
+QString PlaybackTrackParser::heardLanguage(const QList<MediaStreamInfo>& streams,
+    const SubtitlePreferences& preferences, const std::optional<SeriesTrackPreference>& remembered)
+{
+    const auto audio = inFileOrder(streamsOf(streams, TrackKind::Audio));
+    if (audio.isEmpty())
+        return {};
+    auto index = remembered ? streamFor(audio, TrackKind::Audio, *remembered) : std::nullopt;
+    if (!index)
+        index = automaticAudioStream(audio, preferences, std::nullopt);
+    // Without a wish of Spool's own the marked track plays, or else the first.
+    auto track = std::find_if(audio.cbegin(), audio.cend(),
+        [&index](const MediaStreamInfo& stream) { return index ? stream.index == *index : stream.isDefault; });
+    return languageKey((track == audio.cend() ? audio.cbegin() : track)->language);
+}
+
 int PlaybackTrackParser::match(const QList<SeriesTrackPreference>& tracks, const SeriesTrackPreference& wanted)
 {
     if (wanted.occurrence <= 0)

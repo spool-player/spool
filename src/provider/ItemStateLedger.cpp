@@ -65,10 +65,10 @@ bool setItemUserState(MovieItem& item, const QString& itemId, const UserState& s
         if (isContainerType(item.itemType) && item.id == itemId && !state.unplayedCount)
             item.unplayedCount = *state.played ? 0 : -1;
     }
-    if (state.resumeTicks)
-        item.resumeTicks = keepsPlace(item.itemType, item.runtimeTicks, *state.resumeTicks)
-            ? normalizedResumeTicks(*state.resumeTicks, item.runtimeTicks)
-            : 0;
+    if (state.resumeTicks) {
+        item.resumeTicks = *state.resumeTicks;
+        item.resumeTicks = placeOf(item);
+    }
     if (state.favorite && item.id == itemId)
         item.favorite = *state.favorite;
     if (state.unplayedCount && item.id == itemId) {
@@ -251,7 +251,7 @@ bool ItemStateLedger::finished(const MovieItem& item, const ItemStateRead *read)
         return false;
     MovieItem now = item;
     overlay(now, read);
-    return now.played && !isMeaningfulResumePosition(now.resumeTicks, now.runtimeTicks);
+    return now.played && !placeOf(now);
 }
 
 QStringList ItemStateLedger::keptItems() const

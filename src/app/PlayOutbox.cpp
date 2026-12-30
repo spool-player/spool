@@ -45,7 +45,7 @@ namespace {
 
     PastPlay::Known stateOf(const MovieItem& item)
     {
-        return { item.played, normalizedResumeTicks(item.resumeTicks, item.runtimeTicks), item.datePlayed };
+        return { item.played, placeOf(item), item.datePlayed };
     }
 
 } // namespace

@@ -487,6 +487,8 @@ struct PagedMovieItems {
     // Any row can be fetched by number and totalRecordCount is exact, so a
     // browse can load only what is on screen instead of walking from the top.
     bool seekable = false;
+    // An exact count from a folder already indexed on this device.
+    bool localTotal = false;
 };
 
 // How a name-sorted listing divides by leading character, in listing order:
@@ -638,6 +640,10 @@ bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks);
 // calls Audio are told by their length or, while that is unknown, by the position.
 bool keepsPlace(QStringView itemType, qint64 runtimeTicks, qint64 positionTicks);
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks);
+// The place a title is kept at, or 0. The viewer may have watched a longer file
+// than the one the row gives the length of. Whether the file that plays has this
+// place is for SourceHub::startIn to say, once that file is known.
+qint64 placeOf(const MovieItem& item);
 qint64 playbackPositionTicks(double seconds);
 QString runtimeLabel(qint64 ticks);
 QVariantMap formatMediaInfo(const MovieItem& item, const QString& preferredAudioLanguage);

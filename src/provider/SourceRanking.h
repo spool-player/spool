@@ -45,10 +45,14 @@ namespace SourceRanking {
         bool restrictCodecs = false;
         qint64 bitrate = 0;
         int maxHeight = 0;
+        // What decides the language that is heard, besides the file itself.
+        SubtitlePreferences tracks;
+        std::optional<SeriesTrackPreference> audio;
     };
     // The files to try, best first, as indices into the original list. Without
     // a pick the first file leads unless it is known to need converting and
-    // another plays as it is. Only the same cut and edition follows.
+    // another plays as it is, in the same language. Only the same cut and
+    // edition follows.
     QList<int> versions(const MovieItem& item, const Limits& limits, int picked = -1);
     int matchingEdition(const MovieItem& item, const QString& saved);
     QString edition(const MovieItem& item, int index);

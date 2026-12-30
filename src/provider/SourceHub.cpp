@@ -465,13 +465,10 @@ public:
         // A caller without a track negotiation may still supply the full list.
         if (item.mediaSources.size() > 1) {
             const auto file = item.mediaSources.at(m_hub->versions(item).first());
-            const auto resumeRuntime = m_hub->resumeRuntime(item);
+            item.resumeTicks = m_hub->startIn(item, file.runtimeTicks);
             item.mediaSources = { file };
-            if (file.runtimeTicks > 0) {
-                if (!SourceRanking::sameRuntime(resumeRuntime, file.runtimeTicks))
-                    item.resumeTicks = 0;
+            if (file.runtimeTicks > 0)
                 item.runtimeTicks = file.runtimeTicks;
-            }
         }
         item.id = rawId(item.id);
         item.seriesId = rawId(item.seriesId);
@@ -1405,6 +1402,15 @@ qint64 SourceHub::resumeRuntime(const MovieItem& item) const
     return runtime > 0 ? runtime : item.runtimeTicks;
 }
 
+qint64 SourceHub::startIn(const MovieItem& item, qint64 runtime) const
+{
+    const qint64 timeline = resumeRuntime(item);
+    if (runtime <= 0)
+        runtime = timeline;
+    const bool holds = SourceRanking::sameRuntime(timeline, runtime) && (runtime <= 0 || item.resumeTicks < runtime);
+    return holds ? item.resumeTicks : 0;
+}
+
 bool SourceHub::hasVersionChoice(const MovieItem& item) const
 {
     const auto choices = m_versionChoices.value(accountOf(item.id)).toMap();
@@ -1464,7 +1470,8 @@ void SourceHub::chooseVersion(const MovieItem& item, int index, DatabaseManager 
     });
 }
 
-QList<int> SourceHub::versions(const MovieItem& item, bool automatic) const
+QList<int> SourceHub::versions(
+    const MovieItem& item, bool automatic, const std::optional<SeriesTrackPreference>& audio) const
 {
     const QString account = accountOf(item.id);
     if (item.mediaSources.size() < 2 || onDevice(account))
@@ -1479,8 +1486,15 @@ QList<int> SourceHub::versions(const MovieItem& item, bool automatic) const
             bitrate = entry.measuredBitrate * 3 / 4;
     }
     const int height = m_height > 0 ? m_height : preferences.value(QStringLiteral("preferredMaxHeight")).toInt();
-    return SourceRanking::versions(
-        item, { m_videoCodecs, m_restrictVideoCodecs, bitrate, height }, automatic ? -1 : pickedVersion(item));
+    return SourceRanking::versions(item,
+        { m_videoCodecs, m_restrictVideoCodecs, bitrate, height,
+            m_trackPreferences ? m_trackPreferences() : SubtitlePreferences {}, audio },
+        automatic ? -1 : pickedVersion(item));
+}
+
+void SourceHub::setTrackPreferences(std::function<SubtitlePreferences()> preferences)
+{
+    m_trackPreferences = std::move(preferences);
 }
 
 void SourceHub::setVideoCodecs(QStringList codecs, bool restrict)

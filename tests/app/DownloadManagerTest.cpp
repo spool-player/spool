@@ -66,6 +66,17 @@ void waitUntil(const std::function<bool()>& condition, const char *message)
     SpoolTests::waitForCondition(condition);
     require(condition(), message);
 }
+// Exercise a minute of list retries without waiting a minute.
+void retryListSaves(Spool::DownloadManager& manager)
+{
+    for (int i = 0; i < 20; ++i) {
+        QTimer *retry = nullptr;
+        for (auto *timer : manager.findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly))
+            if (timer->interval() == 3000 && timer->isActive() && timer->isSingleShot())
+                retry = timer;
+        require(retry && QMetaObject::invokeMethod(retry, "timeout"), "the list save is retried");
+    }
+}
 QStringList downloadFiles(const QString& root, const QStringList& filter = {})
 {
     QStringList result;
@@ -1942,9 +1953,6 @@ export function createSource(config, sourceHost) {
             const QString listPath = QDir(unsavedLedger).filePath("downloads.json");
             DownloadManager unsaved(&hub, unsavedLedger, nullptr, nullptr, DownloadManager::localStorage());
             unsaved.setDestination(QUrl::fromLocalFile(destination));
-            QList<bool> toastErrors;
-            QObject::connect(&unsaved, &DownloadManager::toastRequested, &unsaved,
-                [&](const QString&, bool isError) { toastErrors.append(isError); });
             const QString& item = queueItems[0];
             unsaved.start(item, hub.downloadOptions(item).front().toMap());
             waitUntil([&] { return unsaved.statusFor(item).value("received").toLongLong() == 64; },
@@ -1959,23 +1967,27 @@ export function createSource(config, sourceHost) {
                 require(QDir().mkpath(listPath), "the download list is blocked");
             }
             completeQueued("/queue-0.mp4");
-            waitUntil([&] { return !toastErrors.isEmpty(); }, "the blocked transfer ends");
-            const QStringList files = downloadFiles(destination, { "*.mp4" });
-            require(unsaved.statusFor(item).value("state") == "complete" && toastErrors == QList<bool> { true }
-                    && files.size() == 1 && readFile(QDir(destination).filePath(files.front())) == media,
-                "a finished download is kept when the list cannot be saved");
-            if (newer) {
-                require(readFile(listPath) == newerList, "a finished download leaves a newer list alone");
-            } else {
+            const auto status = [&] { return unsaved.statusFor(item); };
+            waitUntil([&] { return status().value("received").toLongLong() == media.size(); }, "all bytes arrive");
+            const auto id = status().value("id").toString();
+            waitUntil([&] { return !unsaved.problem().isEmpty(); }, "the list is blocked");
+            if (!newer)
+                retryListSaves(unsaved);
+            require(status().value("state") == "failed", "the song reports the blocked list");
+            const auto parts = downloadFiles(destination, { "*.part" });
+            require(!status().value("error").toString().isEmpty() && downloadFiles(destination, { "*.mp4" }).isEmpty()
+                    && parts.size() == 1 && readFile(QDir(destination).filePath(parts.front())) == media,
+                "a failed save keeps the whole part without publishing it");
+            if (!newer) {
                 require(QDir().rmdir(listPath), "the download list is free again");
-                // Saves on every platform; a phone has no folder to choose.
-                unsaved.resetDestination();
-                DownloadManager restarted(&hub, unsavedLedger, nullptr, nullptr, DownloadManager::localStorage());
-                require(restarted.statusFor(item).value("state") == "complete",
-                    "the next save lists the finished download");
+                unsaved.retry(id);
+                waitUntil([&] { return status().value("state") == "complete"; }, "retry publishes the part");
+                require(downloadFiles(destination, { "*.mp4" }).size() == 1, "one song is published");
             }
-            unsaved.remove(unsaved.statusFor(item).value("id").toString());
-            require(downloadFiles(destination, { "*.mp4" }).isEmpty(), "the kept file can be removed");
+            unsaved.remove(id);
+            require(downloadFiles(destination).isEmpty(), "a kept part or finished song can be removed");
+            if (newer)
+                require(readFile(listPath) == newerList, "even removal leaves a newer list alone");
         }
     }
     // The server is unreachable when the saved account opens at startup.
@@ -2453,6 +2465,117 @@ export function createSource(config, sourceHost) {
         now.sort();
         before.sort();
         require(now == before, "under the same names");
+    }
+    // The list cannot be saved for a while, but the folder of the songs still takes files.
+    {
+        const QString songs = root.filePath("full-ledger");
+        const QString folder = root.filePath("full-files");
+        require(QDir().mkpath(folder), "a folder for songs");
+        const auto many = hub.scoped(account, "many");
+        const auto song = [&](int i) { return hub.scoped(account, QStringLiteral("queue-many-%1").arg(i)); };
+        const auto held = [](int i) { return "/queue-many-" + QByteArray::number(i) + ".mp4"; };
+        for (int i = 0; i < 12; ++i)
+            released.remove(held(i));
+        const auto send = [&](int i) {
+            released.insert(held(i));
+            if (const auto socket = queuedSockets.value(held(i))) {
+                socket->write(media.mid(64));
+                socket->disconnectFromHost();
+            }
+        };
+        const auto writable = [&](const QString& path, bool on) {
+            const auto mode = QFileDevice::ReadOwner | QFileDevice::ExeOwner;
+            QFile::setPermissions(path, on ? mode | QFileDevice::WriteOwner : mode);
+            return QFileInfo(path).isWritable();
+        };
+        const auto files = [&](bool parts = false) {
+            QStringList paths;
+            for (QDirIterator it(folder, QDir::Files, QDirIterator::Subdirectories); it.hasNext();)
+                if (const QString path = it.next(); path.endsWith(".part") == parts)
+                    paths.append(path);
+            return paths;
+        };
+        auto first
+            = std::make_unique<DownloadManager>(&hub, songs, nullptr, nullptr, DownloadManager::Storage::Selectable);
+        const auto status = [&](int i) { return first->statusFor(song(i)); };
+        const auto complete = [&](int i) { return status(i).value("state") == "complete"; };
+        first->setDestination(QUrl::fromLocalFile(folder));
+        waitUntil([&] { return first->destination() == folder; }, "the songs have their folder");
+        first->open(many, { { "type", "Playlist" }, { "title", "Many" } });
+        waitUntil([&] { return first->selectionEpisodes().value("total").toInt() == 12; }, "the songs are counted");
+        first->startEpisodes(hub.downloadOptions(many).front().toMap());
+        waitUntil([&] { return status(0).value("received") == 64 && status(1).value("received") == 64; },
+            "two songs are on their way");
+        if (!writable(songs, false)) {
+            send(0);
+            waitUntil([&] { return status(0).value("received").toLongLong() == media.size(); }, "one is through");
+            first->flush();
+            SpoolTests::waitForEvent([] { return false; }, 500);
+            require(files().isEmpty() && status(0).value("state") == "downloading",
+                "a song gets no name while the list on disk does not know it");
+            retryListSaves(*first);
+            require(status(0).value("state") == "failed" && !status(0).value("error").toString().isEmpty(),
+                "a lasting write failure is visible on the song");
+            writable(songs, true);
+            waitUntil([&] { return complete(0); }, "the list is saved again without being asked");
+            require(files().size() == 1, "and the song gets its name");
+
+            writable(songs, false);
+            send(1);
+            waitUntil([&] { return status(1).value("received").toLongLong() == media.size(); }, "the next one ends");
+            first->flush();
+            SpoolTests::waitForEvent([] { return false; }, 500);
+            first.reset();
+            require(files().size() == 1, "Spool ends before that song is in the list");
+            writable(songs, true);
+            // Nothing is left of it to send.
+            rejectRanges.insert(held(1));
+            for (int i = 2; i < 12; ++i)
+                released.insert(held(i));
+            first = std::make_unique<DownloadManager>(
+                &hub, songs, nullptr, nullptr, DownloadManager::Storage::Selectable);
+            const auto settled = [&] {
+                return std::ranges::all_of(first->jobs(), [](const QVariant& row) {
+                    const auto state = row.toMap().value("state");
+                    return state == "complete" || state == "failed";
+                });
+            };
+            waitUntil(settled, "the rest settles");
+            for (int i = 0; i < 12; ++i)
+                if (!complete(i))
+                    first->retry(status(i).value("id").toString());
+            waitUntil([&] { return settled() && files().size() >= 12; }, "every song is here");
+            QStringList known;
+            for (const auto& row : first->libraryFiles())
+                known.append(row.toMap().value("path").toString());
+            auto here = files();
+            known.sort();
+            here.sort();
+            require(here == known && here.size() == 12 && files(true).isEmpty(),
+                "after the restart every song is here once and in the list");
+
+            // The other way round: the list is saved, the folder takes no new name.
+            const auto id = status(3).value("id").toString();
+            released.remove(held(3));
+            first->remove(id);
+            first->start(song(3), hub.downloadOptions(song(3)).front().toMap());
+            waitUntil([&] { return status(3).value("received") == 64; }, "a song alone is on its way");
+            const auto own = QFileInfo(files(true).value(0)).absolutePath();
+            require(!writable(own, false), "its folder is read only");
+            send(3);
+            waitUntil([&] { return status(3).value("state") == "failed"; }, "it cannot get its name");
+            require(files(true).size() == 1 && files().size() == 11, "but is not lost");
+            first.reset();
+            writable(own, true);
+            first = std::make_unique<DownloadManager>(
+                &hub, songs, nullptr, nullptr, DownloadManager::Storage::Selectable);
+            const auto asked = queueRequests.size();
+            first->retry(status(3).value("id").toString());
+            waitUntil([&] { return complete(3); }, "after the restart it gets it");
+            require(queueRequests.size() == asked, "without the server");
+            require(files().size() == 12 && files(true).isEmpty(), "without another copy");
+        }
+        writable(songs, true);
     }
     const int resumableReleases = releases;
     const int resumableRequests = authenticated;

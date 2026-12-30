@@ -22,6 +22,7 @@
 #include "provider/PlaybackSource.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
+#include "providers/local/LocalProvider.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -146,12 +147,13 @@ export function createSource(configuration, sourceHost) {
     }
     const parents = [];
     const browses = [];
-    const remoteCommands = [], queues = [];
+    const remoteCommands = [], queues = [], groupStarts = [];
     const played = [], positions = [], reports = [], starts = [], advances = [], resolved = [], asked = [];
     let answers = {};
     let offline = false;
     let listing = 'full';
     let missingPage = false;
+    let lost = '';
     let expired = false;
     let reads = 0;
     let away = false;
@@ -160,6 +162,7 @@ export function createSource(configuration, sourceHost) {
         describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, segments: true, groupPlayback: true, search: true}}; },
         groupJoin() { return {}; },
         groupSend(args) {
+            if (args.action === 'setQueue') groupStarts.push(args.positionTicks);
             if (args.action === 'setQueue' || args.action === 'queue') queues.push(args.itemIds.length);
             return {};
         },
@@ -186,6 +189,9 @@ export function createSource(configuration, sourceHost) {
             });
         },
         setMissingPage(args) { missingPage = args.enabled; return {}; },
+        // A list that never gets to the song it is asked for: it starts over
+        // on every page, goes on past its own total or has no end at all.
+        setLost(args) { lost = args.how; return {}; },
         browse(args) {
             const start = Number(args.offset || args.cursor || 0);
             parents.push(args.parentType || "");
@@ -193,6 +199,13 @@ export function createSource(configuration, sourceHost) {
                 return {items: ['m0', 'm1', 'm0'].map(id => ({id, title: id, type: 'Audio', entryId: id})), exhausted: true};
             browses.push(start);
             if (offline) throw new Error('offline');
+            if (lost && args.parentId === 'album') {
+                const row = lost === 'repeats' ? 0 : start;
+                const rows = Array.from({length: 100}, (_, i) => ({id: 'x' + (row + i), title: 'Song', type: 'Audio'}));
+                const page = {items: rows, exhausted: start >= 60000, cursor: String(start + 100)};
+                if (lost === 'huge') return Object.assign(page, {total: 60000});
+                return lost === 'past' ? Object.assign(page, {total: 1000}) : page;
+            }
             const all = Object.values(items).filter(item => item.type !== 'TvChannel');
             if (missingPage) return asAsked('browse', () => ({items: [], total: all.length, exhausted: true}));
             const end = start + Number(args.limit || 100);
@@ -250,7 +263,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {parents, queues, reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {parents, queues, groupStarts, reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return gated('details:' + args.itemId, () => asAsked('details', () => ({item: items[args.itemId]}))); },
         played(args) {
@@ -3145,6 +3158,20 @@ void retryUsesTrackDefaults(bool failLoad, bool minimized)
     f.app->stopPlayback();
 }
 
+void remoteStartInGroup()
+{
+    for (const auto& [ticks, expected] : { std::pair { "100000000", "100000000" }, std::pair { "700000000", "0" } }) {
+        Fixture f;
+        f.app->group()->joinGroup(f.scoped("room"));
+        waitUntil([&] { return f.app->group()->enabled(); }, "join before receiving a remote play");
+        emit f.hub->accountEvent(f.account, "remote",
+            { { "command", "play" }, { "itemIds", QVariantList { "m1" } }, { "positionTicks", ticks } });
+        const auto starts = [&] { return f.stats().value("groupStarts").toStringList(); };
+        waitUntil([&] { return !starts().isEmpty(); }, "the group receives the remote start");
+        require(starts().first() == expected, "a remote start must fit the group's film");
+    }
+}
+
 void groupKeepsItsCut()
 {
     Fixture f;
@@ -3458,6 +3485,28 @@ void lateAlbumTrack()
         "a song beyond the first two pages has the right neighbours");
 }
 
+void songBeyondServerSearchLimit()
+{
+    QTemporaryDir music;
+    require(music.isValid(), "a local folder");
+    for (int i = 1; i <= 20002; ++i) {
+        QFile file(music.filePath(QStringLiteral("%1 Song.mp3").arg(i)));
+        require(file.open(QIODevice::WriteOnly) && file.write("song") == 4, "a local song");
+    }
+    LocalProvider local("local-music", { music.path() }, nullptr, {}, music.filePath("state"));
+    local.scan();
+    Fixture f;
+    f.hub->addSource(&local);
+    const auto found = QCoro::waitFor(local.searchItems("20001 Song"));
+    require(found.size() == 1, "the song is in the folder");
+    MovieGridModel shelf(f.ledger);
+    shelf.setMovies(QCoro::waitFor(f.hub->fetchItemsByIds({ f.hub->scoped(local.id(), found.front().id) })));
+    f.app->playFromModel(&shelf, 0);
+    auto *queue = f.app->playQueue();
+    waitUntil([&] { return queue->count() > 1 && queue->canGoNext(); }, "a known folder continues past page 200");
+    require(queue->itemAt(queue->currentIndex() + 1).title == "20002 Song", "the next song follows");
+}
+
 void songBeyondTheLimit()
 {
     Fixture f;
@@ -3472,6 +3521,32 @@ void songBeyondTheLimit()
     require(f.current() == "m5200" && rows.size() <= 5000 && at >= 1000 && rows.at(at - 1) == "m5199"
             && rows.at(at + 1) == "m5201",
         "the songs around it join the queue");
+}
+
+// The album does not hold the song it is said to be on.
+void songThatIsNotThere()
+{
+    for (const auto& [how, most] :
+        { std::pair("repeats", 2), std::pair("past", 10), std::pair("huge", 200), std::pair("endless", 200) }) {
+        Fixture f;
+        f.set("m1", { { "type", "Audio" }, { "albumId", "album" } });
+        QCoro::waitFor(f.hub->call(f.account, "setLost", { { "how", how } }));
+        MovieGridModel shelf(f.ledger);
+        shelf.setMovies(QCoro::waitFor(f.hub->fetchItemsByIds({ f.scoped("m1") })));
+        f.app->playFromModel(&shelf, 0);
+        waitUntil([&] { return f.browses() > 0; }, "the album of the song is read");
+        qsizetype asked = 0;
+        waitUntil(
+            [&] {
+                const auto before = std::exchange(asked, f.browses());
+                SpoolTests::waitForEvent([] { return false; }, 500);
+                return f.browses() == before;
+            },
+            "the search ends");
+        std::cout << "pages read for a song that is not there (" << how << "): " << asked << "\n";
+        require(asked <= most, "a song that is not there is not looked for without end");
+        require(f.queue() == QStringList { "m1" }, "and plays alone");
+    }
 }
 
 void queueingSaysSo()
@@ -3673,6 +3748,8 @@ void appBrowseAndQueue(QGuiApplication&)
     longGroupPlaylist();
     lateAlbumTrack();
     songBeyondTheLimit();
+    songBeyondServerSearchLimit();
+    songThatIsNotThere();
     queueingSaysSo();
     queueHasRoomFor(false);
     queueHasRoomFor(true);
@@ -3813,6 +3890,7 @@ void appStopAndRetry(QGuiApplication& application)
     retryUsesTrackDefaults(true, false);
     retryUsesTrackDefaults(true, true);
     failedQualityChangeKeepsPlaying();
+    remoteStartInGroup();
     groupKeepsItsCut();
     groupRestoresFailedQuality();
     retryPlaybackPreservesPositionLiveEdgeAndQueue();

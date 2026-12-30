@@ -1172,6 +1172,49 @@ void keysWhileALineupLoads()
     require(!waits() && live.targetChannel().id == "a:101", "which is taken once its channel is in");
 }
 
+// Two quick presses over the end of the part that is there, the rest slower than a press settles.
+void stepsAcrossTheLoadedEnd()
+{
+    {
+        FakeLiveTv source;
+        addChannels(source, 250);
+        QStringList tuned;
+        ItemStateLedger ledger;
+        LiveTvController live(&source, &ledger, oneAccount(&tuned));
+        source.holdSecond = true;
+        live.notePlaying(channel("a:99", {}));
+        settle([&] { return live.channels()->count() == 100; }, 2000);
+        require(live.channelUp() && live.channelUp() && live.waitingForChannels(), "a step is held");
+        live.enterDigit(2, false);
+        require(!live.stepping() && !live.waitingForChannels(), "a digit abandons the held step");
+        source.second.finish();
+        live.enterDigit(3, false);
+        live.commitNumber();
+        require(tuned == QStringList { "23" }, "only the number is tuned");
+    }
+    for (const bool fails : { false, true }) {
+        FakeLiveTv source;
+        addChannels(source, 250);
+        QStringList tuned;
+        ItemStateLedger ledger;
+        LiveTvController live(&source, &ledger, oneAccount(&tuned));
+        source.holdSecond = true;
+        live.notePlaying(channel("a:99", {}));
+        settle([&] { return live.channels()->count() == 100; }, 2000);
+        require(live.channelUp() && live.channelUp(), "two quick presses");
+        settle([] { return false; }, LiveTvController::kZapSettleMs * 2);
+        require(tuned.isEmpty() && live.stepping() && live.waitingForChannels(),
+            "the channel in between is not tuned while the second waits");
+        if (fails)
+            source.second.setException(std::make_exception_ptr(std::runtime_error("http_503")));
+        source.second.finish();
+        settle([&] { return !tuned.isEmpty(); }, 5000);
+        require(tuned == QStringList { fails ? "100" : "101" },
+            fails ? "without the rest the step that was there counts" : "both presses count");
+        require(!live.stepping() && !live.waitingForChannels(), "and nothing waits any more");
+    }
+}
+
 // A first reading that breaks off leaves a list that keys can use.
 void keysInAnIncompleteLineup()
 {
@@ -1306,6 +1349,7 @@ SPOOL_TEST_MAIN("live-tv-models")
     lineupReadAgain();
     keysWhileALineupLoads();
     keysInAnIncompleteLineup();
+    stepsAcrossTheLoadedEnd();
     programmeAfterAGap();
     favouriteRowLeaves();
     guideRowsMoveBetweenBlocks();

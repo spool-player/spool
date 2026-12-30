@@ -359,9 +359,15 @@ private:
     // was told are full.
     QSet<QString> m_noSpace;
     QSet<QString> m_fullFolders;
-    // Complete parts that get their name after the next save.
-    QList<std::shared_ptr<Job>> m_finishedParts;
     QList<std::shared_ptr<Job>> m_arrived;
+    // Complete parts that get their name after the next save that succeeds.
+    struct FinishedPart {
+        std::shared_ptr<Job> job;
+        int attempt = 0;
+        bool retry = false;
+        int savesLeft = 20; // A minute of three-second retries before showing the error.
+    };
+    QList<FinishedPart> m_finishedParts;
     QJsonObject m_saved;
     QJsonObject m_mounts;
     QSet<QString> m_checkingDrives;

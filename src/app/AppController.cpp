@@ -62,6 +62,8 @@ namespace {
 
     constexpr int kLibraryPageSize = 100;
     constexpr int kQueueRows = 5000;
+    // Bound requests even when a server claims a very large list.
+    constexpr int kSongSearchPages = 200;
     // A group's echoed queue must fit the bridge's 5000 nodes and 256 KiB,
     // with an item ID and queue entry ID per row plus the event envelope.
     constexpr int kGroupRows = 1000;
@@ -304,6 +306,9 @@ AppController::AppController(
     connect(m_settings, &SettingsController::settingChanged, this, [applyWatchedThreshold](const QString& key) {
         if (key == QStringLiteral("playback/watchedThresholdPercent"))
             applyWatchedThreshold();
+    });
+    m_provider->setTrackPreferences([player = QPointer<PlayerController>(m_player)] {
+        return player ? player->trackPreferences() : SubtitlePreferences {};
     });
     m_prefetch = new LibraryPrefetchController(m_catalog, m_ledger, artwork, this);
     m_browse = new BrowseSessionController(m_ledger, m_prefetch, this);
@@ -1265,11 +1270,12 @@ void AppController::fetchPlayItem(const QString& historyAccount)
                     if (const auto& from = m_attempt->position; from && m_attempt->positionAsked) {
                         const auto runtime = m_provider->resumeRuntime(item);
                         // History and this title's own item position are already on the saved file's timeline.
-                        const auto ticks = !SourceRanking::sameRuntime(runtime, item.runtimeTicks)
-                                && SourceRanking::sameRuntime(from->runtimeTicks, item.runtimeTicks)
-                            ? from->ticks
-                            : SourceRanking::mapPosition(from->ticks, from->runtimeTicks, runtime);
-                        m_attempt->startTicks = normalizedResumeTicks(ticks, runtime);
+                        const bool own = (from->runtimeTicks > 0 && from->ticks >= from->runtimeTicks)
+                            || (!SourceRanking::sameRuntime(runtime, item.runtimeTicks)
+                                && SourceRanking::sameRuntime(from->runtimeTicks, item.runtimeTicks));
+                        const auto ticks
+                            = own ? from->ticks : SourceRanking::mapPosition(from->ticks, from->runtimeTicks, runtime);
+                        m_attempt->startTicks = normalizedResumeTicks(ticks, inGroup() ? item.runtimeTicks : 0);
                     }
                     playQueuedItem(item);
                 },
@@ -1493,6 +1499,9 @@ QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneratio
     // A song can stand further down than the queue is long. Then only the last rows before it stay.
     int dropped = 0;
     int emptyPages = 0;
+    QSet<QString> passed; // songs before the one looked for
+    int searched = 0;
+    int total = 0;
     bool failed = false;
     while (!pages.track.isEmpty() || pages.offset - dropped < limit) {
         if (pages.cursor) {
@@ -1529,11 +1538,22 @@ QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneratio
         if (!page.items.empty())
             emptyPages = 0;
         pages.offset += int(page.items.size());
+        // A source that does not know the length says there is one more.
+        if (page.localTotal || page.totalRecordCount != pages.offset + 1)
+            total = page.totalRecordCount;
         if (!pages.track.isEmpty()) {
             const auto track = std::find_if(page.items.begin(), page.items.end(),
                 [&pages](const MovieItem& item) { return item.id == pages.track; });
-            earlier.insert(earlier.end(), page.items.begin(), track);
             const bool found = track != page.items.end();
+            const auto known = passed.size();
+            for (const auto& item : page.items)
+                passed.insert(item.id);
+            const bool useLimit = !page.localTotal || total <= 0;
+            if (!found
+                && ((useLimit && ++searched >= kSongSearchPages) || (total > 0 && pages.offset >= total)
+                    || (!page.items.empty() && passed.size() == known)))
+                break;
+            earlier.insert(earlier.end(), page.items.begin(), track);
             if (int(earlier.size()) >= limit || (found && dropped > 0)) {
                 const int over = std::max(0, int(earlier.size()) - limit / 2);
                 earlier.erase(earlier.begin(), earlier.begin() + over);
@@ -2382,7 +2402,7 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
                          return;
                      }
                      const auto& start = episodes[size_t(startIndex)];
-                     if (start.played && !isMeaningfulResumePosition(start.resumeTicks, start.runtimeTicks))
+                     if (start.played && !placeOf(start))
                          m_attempt->fromStart = true;
                      playQueuedItems(episodes, startIndex);
                  },
@@ -2484,13 +2504,13 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
 MovieItem AppController::queueItemToPlay()
 {
     MovieItem item = m_playQueue->currentItem();
-    if (m_attempt->startTicks) {
+    if (m_attempt->startTicks)
         item.resumeTicks = std::max<qint64>(0, *m_attempt->startTicks);
-    } else if (const auto runtime = m_provider->resumeRuntime(item); m_attempt->fromStart
-        || !keepsPlace(item.itemType, runtime, item.resumeTicks)
-        || !isMeaningfulResumePosition(item.resumeTicks, runtime)) {
-        item.resumeTicks = 0;
-    }
+    else
+        item.resumeTicks = m_attempt->fromStart ? 0 : placeOf(item);
+    // The group gets the place before opening the file, even for a remote start.
+    if (inGroup())
+        item.resumeTicks = m_provider->startIn(item, item.runtimeTicks);
     noteAttemptItem(item);
     return item;
 }
@@ -2813,8 +2833,8 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 co_await m_itemState->readNow(itemCoveredIds(playItem));
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     co_return;
-                const MovieItem current = m_playQueue->currentItem();
-                playItem.resumeTicks = normalizedResumeTicks(current.resumeTicks, m_provider->resumeRuntime(playItem));
+                playItem.resumeTicks = m_playQueue->currentItem().resumeTicks;
+                playItem.resumeTicks = placeOf(playItem);
                 m_activePlaybackItem.resumeTicks = playItem.resumeTicks;
                 m_retryPositionTicks = playItem.resumeTicks;
                 if (attemptPlays(playItem.id))
@@ -2876,13 +2896,13 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                     co_return;
             }
             // Choose before looking up language preferences. Stream numbers are file-local.
-            QList<int> versions
-                = remainingVersions.isEmpty() ? m_provider->versions(playItem) : std::move(remainingVersions);
+            QList<int> versions = remainingVersions.isEmpty() ? m_provider->versions(playItem, false, remembered.audio)
+                                                              : std::move(remainingVersions);
             const auto firstLength = playItem.mediaSources.isEmpty() ? 0 : playItem.mediaSources.first().runtimeTicks;
             const auto firstRuntime = firstLength > 0 ? firstLength : playItem.runtimeTicks;
             if (inGroup() && !versions.isEmpty()
                 && !SourceRanking::sameRuntime(firstRuntime, playItem.mediaSources.at(versions.first()).runtimeTicks))
-                versions = m_provider->versions(playItem, true);
+                versions = m_provider->versions(playItem, true, remembered.audio);
             if (start != PlayStart::Fresh && m_activeMediaSourceId.isEmpty() && playItem.mediaSources.size() > 1) {
                 // The source never said which of them runs, so none is named to it.
                 playItem.mediaSources.clear();
@@ -2892,19 +2912,17 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                     if (playItem.mediaSources.at(i).id == m_activeMediaSourceId)
                         versions = { i };
             }
-            const auto originalRuntime = inGroup() ? playItem.runtimeTicks : m_provider->resumeRuntime(playItem);
             for (;;) {
                 MovieItem request = playItem;
+                qint64 runtime = 0;
                 if (!versions.isEmpty()) {
                     request.mediaSources.move(versions.first(), 0);
-                    const auto runtime = request.mediaSources.constFirst().runtimeTicks;
-                    if (runtime > 0) {
-                        if (!inGroup() && start == PlayStart::Fresh
-                            && !SourceRanking::sameRuntime(originalRuntime, runtime))
-                            request.resumeTicks = 0;
+                    runtime = request.mediaSources.constFirst().runtimeTicks;
+                    if (runtime > 0)
                         request.runtimeTicks = runtime;
-                    }
                 }
+                if (!inGroup() && start == PlayStart::Fresh)
+                    request.resumeTicks = m_provider->startIn(playItem, runtime);
                 std::optional<PlaybackSession> resolved;
                 try {
                     resolved = co_await resolveWithTracks(
@@ -2938,9 +2956,12 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                             session.segments.clear();
                         session.segmentsProvided = true;
                     }
-                    playItem.resumeTicks = request.resumeTicks;
-                    m_retryPositionTicks = request.resumeTicks;
                     m_activePlaybackItem = playItem;
+                }
+                if (playItem.resumeTicks != request.resumeTicks) {
+                    playItem.resumeTicks = request.resumeTicks;
+                    m_activePlaybackItem.resumeTicks = request.resumeTicks;
+                    m_retryPositionTicks = request.resumeTicks;
                 }
                 if (!switchingFromRuntime)
                     break;

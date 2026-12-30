@@ -174,7 +174,7 @@ public:
     // Another channel is about to open for the presses so far.
     bool stepping() const
     {
-        return m_zapTimer.isActive();
+        return m_zapTimer.isActive() || m_pendingZap;
     }
 
 signals:
@@ -212,6 +212,7 @@ private:
     void stopAiring();
     bool zap(int step);
     bool takePendingZap();
+    void dropPendingZap();
     void takeWaitingKeys();
     void updateWaiting();
     void setPrevious(const MovieItem& channel);
@@ -255,6 +256,8 @@ private:
     QTimer m_zapTimer;
     // A zap asked for before the playing channel's lineup has loaded.
     int m_pendingZap = 0;
+    // A step was about to tune when the next one had to wait for the lineup.
+    bool m_stepHeld = false;
 };
 
 } // namespace Spool

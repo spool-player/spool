@@ -783,7 +783,8 @@ void HomeModelController::upsertResumeItem(MovieItem item, qint64 positionTicks)
         && item.itemType != QStringLiteral("Video"))
         return;
 
-    item.resumeTicks = normalizedResumeTicks(positionTicks, item.runtimeTicks);
+    item.resumeTicks = positionTicks;
+    item.resumeTicks = placeOf(item);
     // A row it already has takes that position, or goes, once it is published.
     const auto& current = m_resumeItems.movies();
     if (item.resumeTicks == 0 || (!current.empty() && current.front().id == item.id))
@@ -864,7 +865,7 @@ void HomeModelController::reconcilePlaybackRows(
     for (auto it = resume.begin(); it != resume.end(); ++it) {
         if (!keepsPlace(it->itemType, it->runtimeTicks, it->resumeTicks))
             continue;
-        if (m_ledger->overlay(*it, read) && !isMeaningfulResumePosition(it->resumeTicks, it->runtimeTicks))
+        if (m_ledger->overlay(*it, read) && !placeOf(*it))
             continue;
         if (kept != it)
             *kept = std::move(*it);
@@ -880,8 +881,7 @@ void HomeModelController::reconcilePlaybackRows(
                 resume.cbegin(), resume.cend(), [&current](const MovieItem& item) { return item.id == current.id; }))
             continue;
         MovieItem retained = current;
-        if (!m_ledger->overlay(retained, read)
-            || !isMeaningfulResumePosition(retained.resumeTicks, retained.runtimeTicks))
+        if (!m_ledger->overlay(retained, read) || !placeOf(retained))
             continue;
         missingLocal.push_back(std::move(retained));
         if (missingLocal.size() == 24)

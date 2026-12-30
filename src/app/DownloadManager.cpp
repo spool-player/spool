@@ -621,9 +621,15 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     m_tryAgain = new QTimer(this);
     m_tryAgain->setSingleShot(true);
     connect(m_tryAgain, &QTimer::timeout, this, [this] {
-        if (list() != m_saved)
-            persist();
-        ownsTransfers();
+        if (m_tryAgain->interval() == 3000) {
+            for (auto& part : m_finishedParts)
+                if (part.savesLeft > 0)
+                    --part.savesLeft;
+        }
+        const QPointer<DownloadManager> guard(this);
+        flush();
+        if (guard)
+            ownsTransfers();
     });
     if (!ownsTransfers())
         restore();
@@ -3111,13 +3117,29 @@ void DownloadManager::flush()
     m_saveTimer->stop();
     if (m_finishedParts.isEmpty() && list() == m_saved)
         return;
-    persist();
-    if (m_busy) {
-        m_saveTimer->start(200);
+    // A failed read is just as much a barrier to a rename as a failed write.
+    if (!persist()) {
+        const bool locked = !lockedNotice().isEmpty();
+        for (const auto& part : std::as_const(m_finishedParts)) {
+            const auto& job = part.job;
+            if (!job->publishing() || (!locked && part.savesLeft > 0))
+                continue;
+            job->state = QStringLiteral("failed");
+            job->error = m_problem;
+            release(m_sources, std::move(job->plan)).then([] { });
+        }
+        if (!m_finishedParts.isEmpty())
+            notifyChanged();
         return;
     }
-    for (const auto& job : std::exchange(m_finishedParts, {}))
-        moveIntoPlace(job, 0, false);
+    if (m_busy)
+        return;
+    for (const auto& part : std::exchange(m_finishedParts, {})) {
+        // Saving recovered, possibly after the song already offered Retry.
+        part.job->state = QStringLiteral("downloading");
+        part.job->error.clear();
+        moveIntoPlace(part.job, part.attempt, part.retry);
+    }
 }
 
 void DownloadManager::publish(const std::shared_ptr<Job>& job, bool retry)
@@ -3126,14 +3148,9 @@ void DownloadManager::publish(const std::shared_ptr<Job>& job, bool retry)
         return;
     job->state = QStringLiteral("downloading");
     job->error.clear();
-    if (retry) {
-        persist();
-        moveIntoPlace(job, 0, true);
-        return;
-    }
     // Only a list that names both the part and the file finds it again after a crash.
-    m_finishedParts.append(job);
-    if (!gather(*job))
+    m_finishedParts.append({ job, 0, retry });
+    if (retry || !gather(*job))
         flush();
 }
 
@@ -3213,8 +3230,8 @@ void DownloadManager::moveIntoPlace(const std::shared_ptr<Job>& job, int attempt
             job->path = QDir(folder).filePath(DownloadName::collision(
                 target.completeBaseName(), job->id.mid(12 * attempt, 12), target.suffix(), windowsLength));
             index(*job);
-            persist();
-            moveIntoPlace(job, attempt + 1, retry);
+            m_finishedParts.append({ job, attempt + 1, retry });
+            flush();
             return;
         }
         if (result.restart) {
@@ -3345,6 +3362,7 @@ bool DownloadManager::resumeJob(const std::shared_ptr<Job>& job)
     job->unavailable = false;
     m_noSpace.remove(job->id);
     m_fullFolders.remove(job->destination);
+    m_finishedParts.removeIf([&](const auto& part) { return part.job == job; });
     if (job->readyToPublish && !needsProbe(job->destination) && driveConnected(job->destination)) {
         publish(job, true);
         return true;
@@ -3412,6 +3430,7 @@ bool DownloadManager::cancelJob(const std::shared_ptr<Job>& job)
     if (!guard)
         return false;
     m_noSpace.remove(job->id);
+    m_finishedParts.removeIf([&](const auto& part) { return part.job == job; });
     const bool removed = discardPartial(job);
     job->anyNetwork = false;
     job->state = removed ? QStringLiteral("cancelled") : QStringLiteral("failed");
@@ -3500,6 +3519,7 @@ bool DownloadManager::removeJob(const std::shared_ptr<Job>& job, bool listOnly)
                 QDir().rmdir(*it);
         }
     }
+    m_finishedParts.removeIf([&](const auto& part) { return part.job == job; });
     m_jobs.remove(job->id);
     m_indexed = false;
     m_noSpace.remove(job->id);
@@ -3861,7 +3881,7 @@ bool DownloadManager::persist(int waitMs)
         return false;
     }
     const auto now = list();
-    if (now == m_saved) {
+    if (now == m_saved && m_finishedParts.isEmpty()) {
         m_problem.clear();
         return true;
     }
@@ -3958,6 +3978,7 @@ DownloadManager::Publication DownloadManager::recoverDocument(Job& job, const QH
 
 void DownloadManager::restore()
 {
+    m_finishedParts.clear();
     m_jobs.clear();
     m_indexed = false;
     m_order.clear();

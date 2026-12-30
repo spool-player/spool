@@ -631,6 +631,7 @@ bool LocalProvider::setRecords(ScanResult result)
         if (!m_states.contains(it.key()))
             m_states.insert(it.key(), it.value());
     }
+    m_folderSongs.clear();
     m_records = std::move(result.records);
     m_index.clear();
     for (size_t index = 0; index < m_records.size(); ++index) {
@@ -1199,6 +1200,7 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(BrowseDescriptor des
         if (!page.exhausted)
             page.nextCursor = QString::number(end);
         page.seekable = wholeLibrary;
+        page.localTotal = true;
     }
     co_return page;
 }
@@ -1212,6 +1214,29 @@ QCoro::Task<MovieItem> LocalProvider::fetchItemDetails(QString itemId, QString)
     throw std::runtime_error("No such file in the library.");
 }
 
+const std::vector<const LocalProvider::Record *>& LocalProvider::folderSongs(const QString& id) const
+{
+    const auto known = m_folderSongs.constFind(id);
+    if (known != m_folderSongs.cend())
+        return *known;
+    auto& rows = m_folderSongs[id];
+    // One song can be here in two formats.
+    QHash<QString, const Record *> chosen;
+    const auto size = [](const Record *entry) { return entry->item.mediaSources.front().size; };
+    for (const auto& entry : m_records) {
+        if (entry.item.albumId != id)
+            continue;
+        rows.push_back(&entry);
+        auto& best = chosen[entry.item.title];
+        if (!best || size(&entry) > size(best))
+            best = &entry;
+    }
+    std::erase_if(rows, [&](const Record *entry) { return chosen.value(entry->item.title) != entry; });
+    std::stable_sort(rows.begin(), rows.end(),
+        [](const Record *a, const Record *b) { return trackNameLess(a->item.title, b->item.title); });
+    return rows;
+}
+
 std::vector<const LocalProvider::Record *> LocalProvider::children(
     const QString& id, bool allEpisodes, const QString& openedFrom) const
 {
@@ -1219,20 +1244,11 @@ std::vector<const LocalProvider::Record *> LocalProvider::children(
     if (id.isEmpty())
         return rows;
     if (!m_roots.isEmpty() && !allEpisodes) {
-        // One song can be here in two formats.
-        QHash<QString, const Record *> chosen;
-        const auto size = [](const Record *entry) { return entry->item.mediaSources.front().size; };
-        for (const auto& entry : m_records) {
-            if (entry.item.albumId != id)
-                continue;
-            rows.push_back(&entry);
-            auto& best = chosen[entry.item.title];
-            if (!best || entry.item.id == openedFrom || (best->item.id != openedFrom && size(&entry) > size(best)))
-                best = &entry;
-        }
-        std::erase_if(rows, [&](const Record *entry) { return chosen.value(entry->item.title) != entry; });
-        std::stable_sort(rows.begin(), rows.end(),
-            [](const Record *a, const Record *b) { return trackNameLess(a->item.title, b->item.title); });
+        rows = folderSongs(id);
+        // The file that was opened plays, whichever other format there is.
+        if (const Record *opened = record(openedFrom); opened && opened->item.albumId == id)
+            std::ranges::replace_if(
+                rows, [opened](const Record *entry) { return entry->item.title == opened->item.title; }, opened);
         return rows;
     }
     for (const auto& entry : m_records) {
