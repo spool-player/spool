@@ -16,9 +16,21 @@ namespace {
     constexpr qint64 kStreamReachedMs = 9'000;
     constexpr qint64 kDownloadReachedMs = 30'000;
     const QString kTick = QStringLiteral("tick");
-    // What is played and can be marked as watched, as in ItemTypes.js.
+    // What is played and can be marked as watched, as in ItemTypes.js. Of sound see hasPlace.
     const QStringList kWatchable { QStringLiteral("Movie"), QStringLiteral("Episode"), QStringLiteral("Video"),
         QStringLiteral("MusicVideo") };
+
+    qint64 lengthOf(const PlaybackSession& session)
+    {
+        return session.runtimeTicks > 0 ? session.runtimeTicks : session.report.runtimeTicks;
+    }
+
+    bool hasPlace(const PlaybackSession& session, qint64 positionTicks)
+    {
+        return kWatchable.contains(session.itemType)
+            || ((session.itemType == u"Audio" || session.itemType == u"AudioBook")
+                && keepsPlace(session.itemType, lengthOf(session), positionTicks));
+    }
 
 } // namespace
 
@@ -156,7 +168,10 @@ quint64 PlaybackReporter::stop(
     details.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     details.transition = transition;
     m_stopTails.insert(report->session.itemId, report);
-    noteReached(report, positionTicks);
+    if (report->session.itemType == u"Audio" && !hasPlace(report->session, positionTicks))
+        sayReached(report);
+    else
+        noteReached(report, positionTicks);
     m_startRetryTimer.stop();
     m_progressRetryTimer.stop();
     m_progressPending = false;
@@ -258,12 +273,21 @@ void PlaybackReporter::noteReached(const ReportPtr& report, qint64 positionTicks
 void PlaybackReporter::sayReached(const ReportPtr& report)
 {
     const auto& session = report->session;
-    if (session.live || !kWatchable.contains(session.itemType) || (!report->movedAtMs && !report->watched))
+    const bool place = hasPlace(session, std::max(report->movedToTicks, report->stopPositionTicks));
+    // Songs have only a completion, dated at the end, never a place.
+    if (session.itemType == u"Audio" && !place && report->stopPending && report->watched && !report->stopFailed
+        && !session.live) {
+        emit reached({ session.itemId, session.report.deviceAtMs, 0, session.runtimeTicks, true, {},
+                         report->startDelivered(), true },
+            report->kept ? report->id : 0, session.report.deviceAtMs);
         return;
-    emit reached({ session.itemId, report->movedAtMs, report->movedToTicks,
-                     session.runtimeTicks > 0 ? session.runtimeTicks : session.report.runtimeTicks, report->watched,
+    }
+    if (session.live || !place || (!report->movedAtMs && !report->watched))
+        return;
+    emit reached({ session.itemId, report->movedAtMs, report->movedToTicks, lengthOf(session), report->watched,
                      { report->known.played, report->known.resumeTicks, session.datePlayed, report->stopTold,
-                         report->stopTold ? QDateTime::currentMSecsSinceEpoch() : 0 } },
+                         report->stopTold ? QDateTime::currentMSecsSinceEpoch() : 0 },
+                     report->startDelivered() },
         report->kept ? report->id : 0, report->active ? 0 : session.report.deviceAtMs);
 }
 
@@ -272,14 +296,16 @@ void PlaybackReporter::loseStop(const ReportPtr& report)
     const auto& session = report->session;
     UserState ended;
     // What waits for this stop is newer.
-    if (!report->stopFailed && !session.live && report->waiting.isEmpty() && kWatchable.contains(session.itemType)) {
+    if (!report->stopFailed && !session.live && report->waiting.isEmpty()
+        && hasPlace(session, report->stopPositionTicks)) {
         if (report->watched)
             ended.played = true;
         else
             ended.resumeTicks = normalizedResumeTicks(report->stopPositionTicks, session.runtimeTicks);
     }
     if (std::exchange(report->watched, false) || report->kept)
-        emit stopLost(session.itemId, report->id, report->known, ended, session.report.deviceAtMs);
+        emit stopLost(
+            session.itemId, report->id, report->known, ended, report->startDelivered() ? 0 : session.report.deviceAtMs);
     finishStop(report);
 }
 
@@ -292,7 +318,8 @@ void PlaybackReporter::finishStop(const ReportPtr& report)
         m_stopTails.remove(report->session.itemId);
     if (report->watched) {
         sayReached(report);
-        emit watchedPersistenceRequested(report->session.itemId, report->id, report->session.report.deviceAtMs);
+        emit watchedPersistenceRequested(
+            report->session.itemId, report->id, report->session.report.deviceAtMs, report->startDelivered());
     }
     emit stopSettled(report->id);
     for (const auto& write : std::exchange(report->waiting, {}))
@@ -328,6 +355,9 @@ void PlaybackReporter::sendStart()
         [this, report](const PlaybackReply& reply) {
             report->startInFlight = false;
             report->startReported = true;
+            // A short play can already be waiting on disk when its start is acknowledged.
+            if (report->stopPending && report->watched && report->kept)
+                sayReached(report);
             takeReply(report, reply);
             sendStopIfReady(report);
             if (report == m_report && report->active)

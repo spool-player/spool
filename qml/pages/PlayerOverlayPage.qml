@@ -47,8 +47,8 @@ FocusScope {
     readonly property bool nightModeEnabled: Settings.nightModeEnabled
     readonly property bool nightModeAvailable: hasPlayer && Settings.nightModeAvailable &&
                                                !player.audioPassthroughEnabled
-    readonly property bool playbackSpeedShortcutsEnabled: hasPlayer && !isMenuOpen() && !audioSyncVisible &&
-                                                          !subtitleSettingsVisible && !browsePanelVisible &&
+    readonly property bool playbackSpeedShortcutsEnabled: hasPlayer && !liveStream && !isMenuOpen() && !audioSyncVisible
+                                                          && !subtitleSettingsVisible && !browsePanelVisible &&
                                                           !queuePanelVisible && !chaptersPanelVisible
     readonly property bool playbackSpeedLocked: syncPlayActive
     // A group plays at normal speed. What it does to catch up nobody chose.
@@ -283,8 +283,8 @@ FocusScope {
     }
     // In a group, repeat is the group's policy.
     readonly property string repeatMode: syncPlayActive ? syncPlay.repeatMode : playQueue.repeatMode
-    readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive &&
-                                                     !player.localPlaylist)
+    readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive && !liveStream
+                                                     && !player.localPlaylist)
     readonly property bool syncPlayMenuOpen: chrome.syncPlayMenuOpen
     readonly property string episodeContextText: {
         if (!episodeQueue)
@@ -436,6 +436,11 @@ FocusScope {
     ]
     readonly property var debugOptions: {
         const values = []
+        if (liveStream && LiveTv.hasPrevious)
+            values.push({
+                            action: "lastChannel",
+                            label: qsTr("Previous channel")
+                        })
         if (overflowUtilityActions.indexOf("queue") >= 0 && playQueue && playQueue.count > 0)
             values.push({
                             "action": "queue",
@@ -451,10 +456,11 @@ FocusScope {
                             "action": "syncplay",
                             "label": qsTr("Watch together")
                         })
-        values.push({
-                        "action": "speed",
-                        "label": qsTr("Playback speed")
-                    })
+        if (!liveStream)
+            values.push({
+                            "action": "speed",
+                            "label": qsTr("Playback speed")
+                        })
         if (canSeek && !liveStream)
             values.push({
                             "action": "goTo",
@@ -477,13 +483,18 @@ FocusScope {
                             "action": "quality",
                             "label": qsTr("Quality")
                         })
+        if (typeof App.versionRows === "function" && App.versionRows(App.playingItemId, true).length > 0)
+            values.push({
+                            "action": "version",
+                            "label": qsTr("Version")
+                        })
         if (App.playbackAlternates.length > 1)
             values.push({
                             "action": "source",
                             "label": qsTr("Account")
                         })
         // mpv owns both the order and the next entry of a loose playlist.
-        if (!player.localPlaylist)
+        if (!player.localPlaylist && !liveStream)
             values.push({
                             "action": "repeat",
                             "label": qsTr("Repeat")
@@ -567,7 +578,7 @@ FocusScope {
             return hasPlayer ? player.audioTracks : []
         if (menuKind === "quality")
             return qualityOptions
-        if (menuKind === "source")
+        if (menuKind === "source" || menuKind === "version")
             return sourceOptions
         if (menuKind === "debug")
             return debugOptions
@@ -904,6 +915,8 @@ FocusScope {
             return qsTr("Audio")
         if (menuKind === "quality")
             return qsTr("Quality")
+        if (menuKind === "version")
+            return qsTr("Choose version")
         if (menuKind === "source")
             return qsTr("Account")
         if (menuKind === "repeat")
@@ -924,7 +937,7 @@ FocusScope {
             return jumpLabel
         if (menuKind === "picture" || menuKind === "secondary")
             return item.label
-        if (menuKind === "source")
+        if (menuKind === "source" || menuKind === "version")
             return String(item && item.name || "")
         if (menuKind === "quality" || menuKind === "debug" || menuKind === "repeat" || menuKind === "sleep")
             return String(item && item.label || "")
@@ -938,10 +951,16 @@ FocusScope {
     function menuDetail(index) {
         if (menuKind === "quality")
             return String(qualityOptions[index] && qualityOptions[index].detail || "")
+        if (menuKind === "version") {
+            const row = sourceOptions[index]
+            return row && row.playing ? qsTr("Playing") + " · " + row.quality : SourceChoices.detail(row)
+        }
         if (menuKind === "source") {
             return SourceChoices.detail(sourceOptions[index])
         }
         const action = debugAction(index)
+        if (action === "lastChannel")
+            return [LiveTv.previousChannel?.channelNumber, LiveTv.previousChannel?.title].filter(Boolean).join(" · ")
         if (action === "quality") {
             const chosen = qualityOptions.find(option => option.selected)?.label || ""
             const reason = player.conversionExplanation || ""
@@ -989,6 +1008,8 @@ FocusScope {
             return Boolean(menuOptions[index] && menuOptions[index].track === player.secondarySubtitleIndex)
         if (menuKind === "quality")
             return Boolean(qualityOptions[index] && qualityOptions[index].selected)
+        if (menuKind === "version")
+            return Boolean(sourceOptions[index]?.selected)
         if (menuKind === "source")
             return Boolean(sourceOptions[index] && sourceOptions[index].itemId === App.playingItemId)
         if (menuKind === "repeat")
@@ -1013,6 +1034,10 @@ FocusScope {
             chrome.closeSyncPlayMenu()
         if (kind === "quality" || (kind === "debug" && ProviderCapabilities.streamQuality))
             qualityOptions = App.streamingQualityOptions()
+        if (kind === "version") {
+            sourceOptionsRequest = 0
+            sourceOptions = App.versionRows(App.playingItemId, true)
+        }
         if (kind === "source") {
             // Names at once; quality and ranking follow from each copy's details.
             sourceOptions = Sources.sourceNames(App.playingItemId)
@@ -1041,7 +1066,7 @@ FocusScope {
             initialIndex = player.selectedAudioIndex
         else if (hasPlayer && kind === "subtitles")
             initialIndex = player.selectedSubtitleIndex
-        else if (kind === "picture" || kind === "secondary")
+        else if (kind === "picture" || kind === "secondary" || kind === "version")
             initialIndex = menuOptions.findIndex((entry, index) => menuItemSelected(index))
         else if (kind === "source")
             initialIndex = sourceOptionIndex(App.playingItemId)
@@ -1133,6 +1158,10 @@ FocusScope {
             if (!option)
                 return
             App.selectStreamingQuality(option.bitrate, option.height || 0)
+        } else if (kind === "version") {
+            const option = sourceOptions[index]
+            if (option)
+                App.selectVersion(option.itemId, option.file, true, false)
         } else if (kind === "source") {
             const option = sourceOptions[index]
             if (!option)
@@ -1159,6 +1188,10 @@ FocusScope {
                 "chapter": menuOrigin.chapter
             }
             menuKind = ""
+            if (action === "lastChannel" && liveStream) {
+                LiveTv.lastChannel()
+                return
+            }
             if (action === "goTo" && canSeek && !liveStream) {
                 openMenu(action, origin)
                 return
@@ -1184,7 +1217,8 @@ FocusScope {
                 openSyncPlayMenu()
                 return
             }
-            if (action === "quality" || action === "source" || action === "picture" || action === "secondary") {
+            if (action === "quality" || action === "version" || action === "source" || action === "picture" || action
+                    === "secondary") {
                 openMenu(action, origin)
                 return
             }
@@ -2107,7 +2141,7 @@ FocusScope {
                                                                                                               + Metrics.pageMarginPx)
         anchors.topMargin: overlay.controlsVisible ? (safeTop + chrome.backButtonTop) : (safeTop + Metrics.pageMarginPx)
         maximumWidth: Math.max(Metrics.scaled(120), overlay.width - anchors.leftMargin - Metrics.pageMarginPx)
-        live: overlay.liveStream
+        live: overlay.liveStream && !overlay.isMenuOpen()
         controlsVisible: overlay.controlsVisible
     }
 }

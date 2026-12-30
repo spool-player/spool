@@ -387,11 +387,11 @@ void AppController::endAttempt()
 
 bool AppController::cancelPendingPlayback()
 {
-    if (!playbackStarting())
+    if (!playbackStarting() && !m_changingChannel)
         return false;
     // A lookup has not touched what plays behind it. Once it has replaced the
     // queue there is nothing to go back to, and the whole request stops.
-    if (m_attempt->lookingUp() && m_player->sessionActive())
+    if (replacing() && m_player->sessionActive())
         cancelPendingPlaybackRequests(true);
     else
         m_player->stopWithReason(QStringLiteral("pending-playback-cancelled"), true);
@@ -415,9 +415,8 @@ bool AppController::callOffPlay()
 std::optional<PlayAttempt::Position> AppController::knownPosition(MovieItem item) const
 {
     m_ledger->overlay(item);
-    return isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks)
-        ? std::optional(PlayAttempt::Position { item.resumeTicks, item.runtimeTicks })
-        : std::nullopt;
+    const qint64 place = placeOf(item);
+    return place ? std::optional(PlayAttempt::Position { place, item.runtimeTicks }) : std::nullopt;
 }
 
 void AppController::noteAttemptItem(const MovieItem& item)
@@ -454,9 +453,29 @@ void AppController::startFailed(const std::exception_ptr& error)
     if (m_liveTv->stepping())
         return clearPlaybackWait();
     const bool lookingUp = attempt && attempt->lookingUp();
-    const QString message = Diagnostics::userError(exceptionMessage(error),
-        lookingUp ? UserErrorFormatter::Context::General : UserErrorFormatter::Context::Playback);
-    if (attempt && explain(*attempt, error)) {
+    const QString code = exceptionMessage(error);
+    QString message = Diagnostics::userError(
+        code, lookingUp ? UserErrorFormatter::Context::General : UserErrorFormatter::Context::Playback);
+    auto problem = error;
+    if (!lookingUp && m_activePlaybackItem.itemType == QStringLiteral("TvChannel") && !PlayProblem::cancelled(code)) {
+        // A channel step has only a toast. Give it the same reason as a direct press.
+        try {
+            std::rethrow_exception(error);
+        } catch (const ProviderIssue::PlaybackUnavailable& unavailable) {
+            message = unavailable.issue().value(QStringLiteral("summary")).toString();
+        } catch (...) {
+            using Family = UserErrorFormatter::Family;
+            const auto family = UserErrorFormatter::classify(code);
+            if (family == Family::Timeout || family == Family::Conflict
+                || (family == Family::Other && !UserErrorFormatter::readable(code))) {
+                message = tr("Couldn’t open the channel. All tuners may be in use, perhaps by a recording.");
+                problem = std::make_exception_ptr(
+                    ProviderIssue::PlaybackUnavailable(ProviderIssue::make(QStringLiteral("channel_unavailable"),
+                        QStringLiteral("error"), message, {}, QStringLiteral("retry"))));
+            }
+        }
+    }
+    if (attempt && explain(*attempt, problem)) {
         clearPlaybackWait();
         if (!lookingUp)
             m_player->reportStartFailure(message);

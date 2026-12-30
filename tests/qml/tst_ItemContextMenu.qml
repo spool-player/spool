@@ -29,6 +29,13 @@ TestCase {
     }
     QtObject {
         id: app
+        function channelForProgramme(item) {
+            return {
+                movieId: item.channelId,
+                itemType: "TvChannel",
+                playable: true
+            }
+        }
         function playFromModel(model, index, fromStart) {
             testCase.calls.push(["playFromModel", model.name, index, fromStart])
         }
@@ -60,6 +67,9 @@ TestCase {
     }
     QtObject {
         id: sources
+        function userItemStateAvailable(id) {
+            return id === "channel"
+        }
         property bool canDownload: false
         property bool browserDownload: false
         property bool canEdit: false
@@ -165,6 +175,7 @@ TestCase {
         SurfaceFixture.install("Browse", browse)
         SurfaceFixture.install("Libraries", libraries)
         SurfaceFixture.install("App", app)
+        SurfaceFixture.install("LiveTv", app)
         SurfaceFixture.install("CollectionEditing", collectionEditing)
     }
     function init() {
@@ -470,8 +481,9 @@ TestCase {
                               tunable: data.tag === "TvChannel"
                           })
         open(item)
-        compare(Boolean(option("playNext")), item.playable)
-        compare(Boolean(option("addQueue")), item.playable)
+        const queueable = item.playable || data.tag === "MusicAlbum" || data.tag === "Playlist"
+        compare(Boolean(option("playNext")), queueable)
+        compare(Boolean(option("addQueue")), queueable)
         compare(Boolean(option("play")), item.playable || data.tag === "Series")
         menu.closeMenu()
 
@@ -480,7 +492,7 @@ TestCase {
                                             itemId: "fixture-item",
                                             itemType: data.tag
                                         }, null).item)
-        compare(Boolean(option("playNext")), item.playable && data.tag !== "TvChannel",
+        compare(Boolean(option("playNext")), queueable && data.tag !== "TvChannel",
                 "a stand-in is offered to the queue only when its type can be queued")
     }
 
@@ -759,6 +771,21 @@ TestCase {
         compare(Boolean(option("browserDownload")), data.shown)
     }
 
+    function test_musicLists() {
+        downloads.supported = true
+        downloads.enabled = true
+        sources.canDownload = true
+        for (const type of ["MusicAlbum", "Playlist"]) {
+            open({
+                     movieId: "list",
+                     itemType: type,
+                     title: "List"
+                 })
+            tryVerify(() => Boolean(option("playNext")) && Boolean(option("addQueue")) && Boolean(option("download")))
+            compare(option("download").label, "Download…")
+        }
+    }
+
     function test_seasonAndSeriesDownload_data() {
         return [
                     {
@@ -796,6 +823,52 @@ TestCase {
         menu.context = {}
         menu.rebuildMenu()
         verify(!option("collectionEditor"))
+    }
+
+    function test_channelMenu() {
+        const programme = {
+            movieId: "show",
+            itemType: "TvProgram",
+            playable: true,
+            channelId: "channel"
+        }
+        list.rows = [programme]
+        open(programme, {
+                 model: list,
+                 source: "onNow"
+             })
+        compare(menu.menuOptions.map(o => o.action), ["play", "favorite"])
+        choose("favorite")
+        compare(Array.from(favoriteSpy.signalArguments[0]), ["channel", true])
+        open(programme, {
+                 model: list,
+                 source: "onNow"
+             })
+        choose("play")
+        compare(calls[0].slice(0, 3), ["playFromModel", "list", 0])
+        open({
+                 movieId: "readonly",
+                 itemType: "TvChannel",
+                 playable: true
+             }, {
+                 source: "liveChannels"
+             })
+        compare(menu.menuOptions.map(o => o.action), ["play"])
+    }
+
+    // A channel row is as wide as the page. Its menu starts at the name.
+    function test_channelMenuStartsAtTheName() {
+        const anchor = createTemporaryQmlObject('import QtQuick; Item { x: 150; y: 200; width: 900; height: 50 }', host)
+        verify(menu.openForItem({
+                                    movieId: "channel",
+                                    itemType: "TvChannel",
+                                    playable: true
+                                }, anchor, {
+                                    source: "liveChannels"
+                                }))
+        const panel = findChild(menu, "itemContextMenuPanel")
+        tryCompare(panel, "x", 150)
+        verify(panel.y >= 250)
     }
 
     function test_nonActionableAndUnplayableItems() {

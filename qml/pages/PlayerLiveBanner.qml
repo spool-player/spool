@@ -31,7 +31,7 @@ Item {
         return ms > 0 ? new Date(ms).toLocaleTimeString(Qt.locale(), I18n.shortTimeFormat) : ""
     }
 
-    visible: live && (controlsVisible || hideTimer.running || number.length > 0)
+    visible: live && (controlsVisible || hideTimer.running || number.length > 0 || LiveTv.waitingForChannels)
     // The layout sizes itself from its rows; the margins live here, so its
     // implicit size never depends on its own geometry.
     implicitWidth: Math.min(maximumWidth, panel.implicitWidth + Metrics.scaled(28))
@@ -133,6 +133,13 @@ Item {
                 height: parent.height
                 color: Theme.accent
             }
+        }
+
+        SecondaryText {
+            objectName: "liveWaiting"
+            visible: LiveTv.waitingForChannels
+            text: qsTr("Loading channels…")
+            font.pixelSize: Metrics.metaSizePx
         }
 
         SecondaryText {

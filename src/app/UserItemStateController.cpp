@@ -89,6 +89,8 @@ void UserItemStateController::recordPlaybackStopped(const MovieItem& item, const
         if (reportId != 0)
             m_unacceptedStops.insert(id, reportId);
     }
+    if (!keepsPlace(item.itemType, item.runtimeTicks, positionTicks))
+        positionTicks = 0;
     if (item.id == itemId)
         emit playbackStopped(item, positionTicks, watched, successor);
     if (!watched) {
@@ -131,6 +133,7 @@ void UserItemStateController::resolveCoveredIds(const MovieItem& item, quint64 r
         pending->resolving = false;
         const bool persist = pending->persistRequested;
         const qint64 deviceAtMs = pending->deviceAtMs;
+        const bool startReported = pending->startReported;
         QPointer<UserItemStateController> guard(this);
         for (const QString& id : added) {
             if (!guard)
@@ -138,7 +141,7 @@ void UserItemStateController::resolveCoveredIds(const MovieItem& item, quint64 r
             keep(id, kWatchedToTheEnd);
         }
         if (guard && persist)
-            persistPlaybackWatched(itemId, reportId, deviceAtMs);
+            persistPlaybackWatched(itemId, reportId, deviceAtMs, startReported);
     };
     Async::runScoped(
         this, m_catalog->fetchEpisodes(item.seriesId, item.seasonId),
@@ -152,7 +155,8 @@ void UserItemStateController::resolveCoveredIds(const MovieItem& item, quint64 r
         [settle](const std::exception_ptr&) { settle({}); }, "covered episode lookup");
 }
 
-void UserItemStateController::persistPlaybackWatched(const QString& itemId, quint64 reportId, qint64 deviceAtMs)
+void UserItemStateController::persistPlaybackWatched(
+    const QString& itemId, quint64 reportId, qint64 deviceAtMs, bool startReported)
 {
     const auto pending = m_pendingPlaybackWatched.find(itemId);
     if (pending == m_pendingPlaybackWatched.end() || pending->reportId != reportId)
@@ -160,6 +164,7 @@ void UserItemStateController::persistPlaybackWatched(const QString& itemId, quin
     if (pending->resolving) {
         pending->persistRequested = true;
         pending->deviceAtMs = deviceAtMs;
+        pending->startReported = startReported;
         return;
     }
     const QStringList coveredIds = pending->coveredIds;
@@ -167,10 +172,12 @@ void UserItemStateController::persistPlaybackWatched(const QString& itemId, quin
     // Models already reflect the observed completion; only the server write
     // remains, serialized behind any earlier manual writes for each item.
     for (const QString& id : coveredIds) {
-        // The reporter has said so of the item itself, with what it knows.
+        // The reporter has said so of the item itself, with what it knows. The
+        // source was told no start for the others in its file.
         if (id != itemId)
             emit playUnsent({ id, deviceAtMs, 0, 0, true }, reportId);
-        enqueueWrite(id, WriteKind::Played, true, false, false, reportId, deviceAtMs);
+        enqueueWrite(
+            id, WriteKind::Played, true, false, false, reportId, startReported && id == itemId ? 0 : deviceAtMs);
     }
 }
 
@@ -367,7 +374,7 @@ void UserItemStateController::rescueStop(const QString& itemId)
         scheduleRefresh();
         if (items.empty() || m_awayAccounts.contains(stop.account))
             return;
-        const qint64 now = normalizedResumeTicks(items[0].resumeTicks, items[0].runtimeTicks);
+        const qint64 now = placeOf(items[0]);
         const auto holds = [now](const std::optional<qint64>& ticks) { return ticks && isSamePosition(now, *ticks); };
         if (!holds(stop.known.resumeTicks) || holds(stop.ended.resumeTicks)
             || stop.known.played.value_or(items[0].played) != items[0].played) {
@@ -571,6 +578,19 @@ void UserItemStateController::setMenuItem(const QVariant& item)
     else
         m_menuItem.setMovies({ held });
     emit menuItemChanged();
+
+    // On now can supply just the channel ID and name before its lineup has
+    // loaded. The programme's own heart says nothing about the channel.
+    if (m_catalog && held.itemType == QStringLiteral("TvChannel") && held.channelNumber.isEmpty() && !held.id.isEmpty()
+        && !unsaved(held.id)) {
+        Async::runScoped(
+            this, m_catalog->fetchItemDetails(held.id, QStringLiteral("live-tv-menu")),
+            [this, id = held.id](const MovieItem& channel) {
+                if (channel.id == id && menuItem().id == id && !unsaved(id))
+                    m_menuItem.setMovies({ channel });
+            },
+            [](const std::exception_ptr&) {}, "channel menu");
+    }
 }
 
 void UserItemStateController::setFavorite(const QString& itemId, bool favorite)
@@ -607,7 +627,7 @@ QFuture<void> UserItemStateController::writePlay(const PastPlay& play)
     const auto told = std::make_shared<QPromise<void>>();
     told->start();
     enqueueWrite(play.itemId, play.played ? WriteKind::Played : WriteKind::Position,
-        play.played ? 1 : play.positionTicks, false, true, 0, play.deviceAtMs, told);
+        play.played ? 1 : play.positionTicks, false, true, 0, play.startReported ? 0 : play.deviceAtMs, told);
     return told->future();
 }
 
@@ -621,8 +641,8 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
         m_lostStops.remove(itemId);
 
     // Serialize writes for an item so the server sees the same order as the
-    // client. Manual edits become visible only after the server accepts them;
-    // a failed edit therefore cannot lose resume rows or invent a prior value.
+    // client. A channel menu has the old heart to restore on refusal. Keep
+    // the last confirmed value even across several presses before an answer.
     auto& pending = m_pendingWrites[itemId];
     if (pending.account != account) {
         pending = {};
@@ -630,7 +650,13 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
     }
     pending.requests.enqueue(
         { kind, value, publish, rescued, pending.playbackRevision.current(), reportId, deviceAtMs, std::move(told) });
-    if (pending.requests.size() == 1)
+    const bool first = pending.requests.size() == 1;
+    if (kind == WriteKind::Favorite && menuItem().id == itemId && menuItem().itemType == QStringLiteral("TvChannel")) {
+        if (!pending.confirmedChannelFavorite)
+            pending.confirmedChannelFavorite = menuItem().favorite;
+        keep(itemId, { .favorite = value != 0 });
+    }
+    if (first)
         startNextWrite(itemId);
 }
 
@@ -678,6 +704,18 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     const bool publish = write.publish && (write.kind == WriteKind::Favorite || revisionCurrent);
     pending->requests.dequeue();
     const bool more = !pending->requests.isEmpty();
+    const bool channel = write.kind == WriteKind::Favorite && pending->confirmedChannelFavorite.has_value();
+    std::optional<bool> restore;
+    if (channel) {
+        if (!error)
+            pending->confirmedChannelFavorite = write.value != 0;
+        if (std::none_of(pending->requests.cbegin(), pending->requests.cend(),
+                [](const PendingWrite& next) { return next.kind == WriteKind::Favorite; })) {
+            if (error)
+                restore = pending->confirmedChannelFavorite;
+            pending->confirmedChannelFavorite.reset();
+        }
+    }
     const bool edited = std::any_of(pending->requests.cbegin(), pending->requests.cend(),
         [](const PendingWrite& next) { return next.kind != WriteKind::Favorite; });
     if (!more)
@@ -693,6 +731,8 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
         // The play is kept, to be told later.
         m_unacceptedStops.insert(itemId, write.reportId);
     } else if (error) {
+        if (restore)
+            keep(itemId, { .favorite = restore });
         if (write.reportId && revisionCurrent)
             emit playSuperseded(itemId);
         // Roll back an optimistic completion write that the server rejected so a
@@ -701,7 +741,7 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
             keep(itemId, { .played = false });
         if (!write.rescued)
             emit errorOccurred(exceptionMessage(error));
-    } else if (publish) {
+    } else if (publish && !channel) {
         if (write.kind == WriteKind::Favorite) {
             keep(itemId, { .favorite = write.value != 0 });
         } else {

@@ -841,6 +841,12 @@ SPOOL_TEST_MAIN("mpv-option-profile")
                 && valueFor(musicOptions, "audio-display") == "no",
             "audio playback must neither select cover art nor create a surface-dependent video output");
 
+        music.itemType = QStringLiteral("AudioBook");
+        require(!MpvOptionProfile::needsVideoSurface(music), "a book cover does not need a video surface");
+        music.mediaStreams.clear();
+        require(!MpvOptionProfile::needsVideoSurface(music),
+            "a downloaded audiobook needs no stream list to play as audio");
+
         music.itemType.clear();
         music.mediaStreams = { audio };
         require(!MpvOptionProfile::needsVideoSurface(music),

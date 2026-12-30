@@ -994,7 +994,9 @@ SPOOL_TEST_MAIN("source-hub")
         };
         const QVariantMap leftVariants = QJsonDocument::fromJson(R"JSON({"imdb":[{"id":"v","sizeBytes":9000000000,
             "bitrate":10000000,"streams":[{"index":0,"type":"Video","codec":"h264","width":1920,"height":1080}]}],
-            "fallback":[{"id":"v","streams":[{"index":0,"type":"Video","codec":"h264","width":1280,"height":720}]}]})JSON")
+            "fallback":[{"id":"v","streams":[{"index":0,"type":"Video","codec":"h264","width":1280,"height":720}]},
+            {"id":"uhd","bitrate":40000000,
+            "streams":[{"index":0,"type":"Video","codec":"hevc","width":3840,"height":2160,"rangeType":"HDR10"}]}]})JSON")
                                              .object()
                                              .toVariantMap();
         const QVariantMap rightVariants = QJsonDocument::fromJson(R"JSON({"imdb-copy":[{"id":"v","bitrate":40000000,
@@ -1125,6 +1127,52 @@ SPOOL_TEST_MAIN("source-hub")
                 && quickFirst->value(quick) == QStringLiteral("720p · H.264")
                 && answers.back().value(slow) == QStringLiteral("1080p · H.264"),
             "each copy's row fills in when its own details arrive, before a slow copy answers");
+
+        auto episode = QCoro::waitFor(identityHub.fetchItemDetails(quick, QStringLiteral("choice")));
+        episode.seriesId = identityHub.scoped(first, QStringLiteral("show"));
+        episode.mediaSources.move(1, 0);
+        MediaStreamInfo sound;
+        sound.type = QStringLiteral("Audio");
+        sound.language = QStringLiteral("eng");
+        sound.index = 1; // Servers always send it.
+        for (auto& file : episode.mediaSources)
+            file.streams.append(sound);
+        episode.mediaSources[0].name = "Show - S01E01 - UHD";
+        episode.mediaSources[1].name = "Show - S01E01 - HD";
+        episode.mediaSources[1].streams[0].width = 1920;
+        episode.mediaSources[1].streams[0].height = 1080;
+        episode.mediaSources[1].bitRate = 10000000;
+        identityHub.chooseVersion(episode, 1, &identityDatabase);
+        const auto saved = QCoro::waitFor(identityDatabase.loadSettingAsync(QString(VersionChoicesKey)));
+        identityHub.loadVersionChoices({});
+        require(identityHub.versions(episode).first() == 0, "without a choice the first file plays");
+        identityHub.loadVersionChoices(saved);
+        auto unlisted = episode;
+        unlisted.itemType = "Episode";
+        unlisted.mediaSources.clear();
+        unlisted.seriesId.clear();
+        require(identityHub.needsVersionDetails(unlisted), "look up the saved title even when no count is known");
+        unlisted.id = identityHub.scoped(first, "next");
+        unlisted.seriesId = episode.seriesId;
+        require(identityHub.needsVersionDetails(unlisted), "look up the series choice on the next episode too");
+        require(identityHub.versions(episode).first() == 1 && identityHub.versions(episode, true).first() == 0,
+            "a file picked before restart wins over Automatic");
+        episode.id = identityHub.scoped(first, QStringLiteral("next"));
+        episode.mediaSources[1].id = QStringLiteral("different-file");
+        episode.mediaSources[0].name = "Show - S01E02 - UHD";
+        episode.mediaSources[1].name = "Show - S01E02 - HD";
+        episode.mediaSources[1].streams[0].width = 1916;
+        episode.mediaSources[1].streams[0].height = 800;
+        require(identityHub.versions(episode).first() == 1, "the next episode follows the edition, not the file id");
+        identityHub.chooseVersion(episode, -1, &identityDatabase);
+        require(!identityHub.needsVersionDetails(unlisted), "Automatic leaves unknown rows free to play at once");
+        require(identityHub.versions(episode).first() == 0, "Automatic clears the series choice");
+        identityHub.setPlaybackPreferences(20000000, false, false, 0);
+        require(
+            identityHub.versions(episode).first() == 1, "a file over the viewer's limit gives way to one that fits");
+        identityHub.setPlaybackPreferences(20000000, true, false, 0);
+        require(identityHub.versions(episode).first() == 0, "a limit that may not hold at home is no reason");
+        identityHub.setPlaybackPreferences(0, false, false, 0);
 
         // A downloaded copy merges by title and year. It is on this device:
         // named, never offline, and ahead of the servers.

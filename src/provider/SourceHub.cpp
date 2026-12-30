@@ -1,13 +1,17 @@
 #include "SourceHub.h"
 
+#include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
 #include "../common/UserErrorFormatter.h"
 #include "ItemStateLedger.h"
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
 #include "ScriptBridge.h"
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include <QCborArray>
+#include <QCoroTimer>
 #include <QDateTime>
 #include <QDebug>
 #include <QDesktopServices>
@@ -458,6 +462,14 @@ public:
         if (!current())
             throw std::runtime_error("source_changed");
         const SeriesTrackScope scope = m_hub->seriesTrackScope(item);
+        // A caller without a track negotiation may still supply the full list.
+        if (item.mediaSources.size() > 1) {
+            const auto file = item.mediaSources.at(m_hub->versions(item).first());
+            item.resumeTicks = m_hub->startIn(item, file.runtimeTicks);
+            item.mediaSources = { file };
+            if (file.runtimeTicks > 0)
+                item.runtimeTicks = file.runtimeTicks;
+        }
         item.id = rawId(item.id);
         item.seriesId = rawId(item.seriesId);
         item.seasonId = rawId(item.seasonId);
@@ -1377,6 +1389,114 @@ QCoro::Task<QVariantMap> SourceHub::call(QString accountId, QString operation, Q
     co_return co_await portable->call(std::move(operation), std::move(arguments));
 }
 
+void SourceHub::loadVersionChoices(const QString& saved)
+{
+    m_versionChoices = QJsonDocument::fromJson(saved.toUtf8()).object().toVariantMap();
+}
+
+qint64 SourceHub::resumeRuntime(const MovieItem& item) const
+{
+    // The place is on the timeline of the file chosen for this title or its series.
+    const int picked = pickedVersion(item);
+    const qint64 runtime = picked < 0 ? 0 : item.mediaSources.at(picked).runtimeTicks;
+    return runtime > 0 ? runtime : item.runtimeTicks;
+}
+
+qint64 SourceHub::startIn(const MovieItem& item, qint64 runtime) const
+{
+    const qint64 timeline = resumeRuntime(item);
+    if (runtime <= 0)
+        runtime = timeline;
+    const bool holds = SourceRanking::sameRuntime(timeline, runtime) && (runtime <= 0 || item.resumeTicks < runtime);
+    return holds ? item.resumeTicks : 0;
+}
+
+bool SourceHub::hasVersionChoice(const MovieItem& item) const
+{
+    const auto choices = m_versionChoices.value(accountOf(item.id)).toMap();
+    return choices.contains(item.id) || choices.contains(item.seriesId);
+}
+
+bool SourceHub::needsVersionDetails(const MovieItem& item) const
+{
+    if (!item.mediaSources.isEmpty() || (item.itemType != "Movie" && item.itemType != "Episode"))
+        return false;
+    if (onDevice(accountOf(item.id)))
+        return false;
+    // An unknown count leaves the server free to resolve immediately, unless
+    // the viewer already chose a file here or an edition for this series.
+    return item.versionCount > 1 || hasVersionChoice(item);
+}
+
+int SourceHub::pickedVersion(const MovieItem& item) const
+{
+    const auto choices = m_versionChoices.value(accountOf(item.id)).toMap();
+    const QString id = choices.value(item.id).toString();
+    if (id.isEmpty())
+        return SourceRanking::matchingEdition(item, choices.value(item.seriesId).toString());
+    for (int i = 0; i < item.mediaSources.size(); ++i)
+        if (item.mediaSources.at(i).id == id)
+            return i;
+    return -1;
+}
+
+void SourceHub::chooseVersion(const MovieItem& item, int index, DatabaseManager *database)
+{
+    const QString account = accountOf(item.id);
+    if (account.isEmpty() || index < -1 || index >= item.mediaSources.size() || onDevice(account))
+        return;
+    const auto change
+        = [account, id = item.id, series = item.seriesId, file = index < 0 ? QString() : item.mediaSources.at(index).id,
+              edition = index < 0 ? QString() : SourceRanking::edition(item, index)](QVariantMap& all) {
+              auto choices = all.value(account).toMap();
+              if (file.isEmpty()) {
+                  choices.remove(id);
+                  choices.remove(series);
+              } else {
+                  choices.insert(id, file);
+                  if (!series.isEmpty())
+                      choices.insert(series, edition);
+              }
+              all.insert(account, choices);
+          };
+    change(m_versionChoices);
+    database->updateSetting(QString(VersionChoicesKey), [change](const QString& saved) -> std::optional<QString> {
+        const auto doc = QJsonDocument::fromJson(saved.toUtf8());
+        if (!saved.isEmpty() && !doc.isObject())
+            return std::nullopt;
+        auto all = doc.object().toVariantMap();
+        change(all);
+        return QString::fromUtf8(QJsonDocument::fromVariant(all).toJson(QJsonDocument::Compact));
+    });
+}
+
+QList<int> SourceHub::versions(
+    const MovieItem& item, bool automatic, const std::optional<SeriesTrackPreference>& audio) const
+{
+    const QString account = accountOf(item.id);
+    if (item.mediaSources.size() < 2 || onDevice(account))
+        return item.mediaSources.isEmpty() ? QList<int>() : QList<int> { 0 };
+    const auto preferences = m_playbackPreferenceResolver ? m_playbackPreferenceResolver(account) : m_preferences;
+    const auto& entry = m_entries.value(prefixOf(account));
+    qint64 bitrate = m_bitrate;
+    // With no limit at home, only the source knows whether one holds here.
+    if (bitrate <= 0 && !preferences.value(QStringLiteral("unlimitedLocalNetwork")).toBool()) {
+        bitrate = preferences.value(QStringLiteral("preferredMaxBitrate")).toLongLong();
+        if (bitrate <= 0 && entry.minimumBitrate <= entry.measuredBitrate)
+            bitrate = entry.measuredBitrate * 3 / 4;
+    }
+    const int height = m_height > 0 ? m_height : preferences.value(QStringLiteral("preferredMaxHeight")).toInt();
+    return SourceRanking::versions(item,
+        { m_videoCodecs, m_restrictVideoCodecs, bitrate, height,
+            m_trackPreferences ? m_trackPreferences() : SubtitlePreferences {}, audio },
+        automatic ? -1 : pickedVersion(item));
+}
+
+void SourceHub::setTrackPreferences(std::function<SubtitlePreferences()> preferences)
+{
+    m_trackPreferences = std::move(preferences);
+}
+
 void SourceHub::setVideoCodecs(QStringList codecs, bool restrict)
 {
     m_videoCodecs = std::move(codecs);
@@ -1541,6 +1661,12 @@ void SourceHub::runItemAction(const QString& actionId, const QString& itemId, co
                 true);
         },
         "item action");
+}
+
+bool SourceHub::userItemStateAvailable(const QString& itemId) const
+{
+    const auto *provider = owner(itemId);
+    return provider && accountEnabled(provider->id()) && provider->capabilities().testFlag(Provider::UserItemState);
 }
 
 bool SourceHub::collectionEditingAvailable(const QString& containerId) const
@@ -2063,6 +2189,51 @@ QString SourceHub::libraryScopeKey() const
     return keys.join(QLatin1Char('+'));
 }
 
+QCoro::Task<std::vector<MovieItem>> SourceHub::fetchPlayableList(QString id, QString type, QString scope, int limit)
+{
+    const QPointer<SourceHub> guard(this);
+    const auto descriptor = type == u"Playlist" ? BrowseDescriptor::playlist(id) : BrowseDescriptor::folderChildren(id);
+    std::vector<MovieItem> rows;
+    std::optional<QString> cursor;
+    QSet<QString> seen;
+    int offset = 0;
+    for (;;) {
+        PagedMovieItems page;
+        for (bool again = false;; again = true) {
+            if (again)
+                co_await QCoro::sleepFor(std::chrono::seconds(2));
+            if (!guard)
+                throw std::runtime_error("source_changed");
+            // Without its account a list would look empty.
+            if (!source(accountOf(id)))
+                throw std::runtime_error("source_unavailable");
+            try {
+                page = co_await fetchBrowsePage(descriptor, offset, 100, {}, cursor, scope);
+                break;
+            } catch (const std::exception& error) {
+                if (again || QByteArrayView(error.what()) == "action_cancelled")
+                    throw;
+            }
+        }
+        if (!guard)
+            throw std::runtime_error("source_changed");
+        offset += int(page.items.size());
+        for (auto& item : page.items)
+            if (!item.id.isEmpty() && item.playable && item.isPlayable())
+                rows.push_back(std::move(item));
+        if (limit > 0 && int(rows.size()) >= limit) {
+            rows.resize(size_t(limit));
+            co_return rows;
+        }
+        if (page.exhausted)
+            co_return rows;
+        cursor = std::move(page.nextCursor);
+        if (!cursor || cursor->isEmpty() || seen.contains(*cursor))
+            throw std::runtime_error("invalid_pagination");
+        seen.insert(*cursor);
+    }
+}
+
 QCoro::Task<PagedMovieItems> SourceHub::fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
     QVariantMap queryOptions, std::optional<QString> cursor, QString scope)
 {
@@ -2077,6 +2248,7 @@ QCoro::Task<PagedMovieItems> SourceHub::fetchBrowsePage(BrowseDescriptor descrip
     descriptor.id = rawId(descriptor.id);
     descriptor.seriesId = rawId(descriptor.seriesId);
     descriptor.seasonId = rawId(descriptor.seasonId);
+    descriptor.openedFrom = rawId(descriptor.openedFrom);
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
     PagedMovieItems page = co_await provider->catalog()->fetchBrowsePage(

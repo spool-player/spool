@@ -872,9 +872,12 @@ MovieItem mergeMultiEpisodeItems(const MovieItem& primary, const MovieItem& othe
     if (merged.played) {
         merged.resumeTicks = 0;
     } else {
-        const qint64 resumeA = normalizedResumeTicks(base.resumeTicks, merged.runtimeTicks);
-        const qint64 resumeB = normalizedResumeTicks(tail.resumeTicks, merged.runtimeTicks);
-        merged.resumeTicks = std::max(resumeA, resumeB);
+        qint64 place = 0;
+        for (const qint64 ticks : { base.resumeTicks, tail.resumeTicks }) {
+            merged.resumeTicks = ticks;
+            place = std::max(place, placeOf(merged));
+        }
+        merged.resumeTicks = place;
     }
     merged.playCount = std::max(base.playCount, tail.playCount);
     if (merged.episodeLabel.isEmpty())
@@ -1043,8 +1046,7 @@ int episodicPlaybackStartIndex(const std::vector<MovieItem>& episodes)
             continue;
         if (first < 0)
             first = i;
-        if ((i == anchor || (!latest.isValid() && i > anchor))
-            && isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks))
+        if ((i == anchor || (!latest.isValid() && i > anchor)) && placeOf(item) > 0)
             return i;
         if (i > anchor && replay < 0)
             replay = i;
@@ -1157,9 +1159,30 @@ bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks)
     return resumeTicks < runtimeTicks;
 }
 
+bool keepsPlace(QStringView itemType, qint64 runtimeTicks, qint64 positionTicks)
+{
+    if (itemType != u"Audio")
+        return true;
+    return runtimeTicks > 0 ? runtimeTicks >= 20 * 60 * kTicksPerSecond : positionTicks > 10 * 60 * kTicksPerSecond;
+}
+
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks)
 {
     return isMeaningfulResumePosition(resumeTicks, runtimeTicks) ? resumeTicks : 0;
+}
+
+qint64 placeOf(const MovieItem& item)
+{
+    if (!keepsPlace(item.itemType, item.runtimeTicks, item.resumeTicks))
+        return 0;
+    qint64 longest = item.runtimeTicks;
+    if (item.mediaSources.isEmpty() && item.versionCount != 1
+        && (item.itemType == QStringLiteral("Movie") || item.itemType == QStringLiteral("Episode")))
+        longest = 0;
+    if (longest > 0)
+        for (const auto& file : item.mediaSources)
+            longest = std::max(longest, file.runtimeTicks);
+    return normalizedResumeTicks(item.resumeTicks, longest);
 }
 
 qint64 playbackPositionTicks(double seconds)

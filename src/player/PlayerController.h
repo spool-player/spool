@@ -481,6 +481,8 @@ public:
     void setSyncPlaybackSpeed(double speed);
     void clearSyncPlaybackSpeed();
     void setSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
+    // What chooses tracks here. The viewer's own mpv configuration has rules of its own.
+    SubtitlePreferences trackPreferences() const;
     void previewSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
     Q_INVOKABLE void setSubtitleBottomClearance(int clearancePx, bool underMenu = false);
     Q_INVOKABLE void setSubtitleSideClearance(int panelWidth, const QSize& backButton);
@@ -528,7 +530,7 @@ signals:
     void playbackCheckpoint(const QString& itemId, qint64 positionTicks, qint64 durationTicks, bool watched);
     void playbackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd, quint64 reportId,
         bool autoAdvanceAllowed);
-    void watchedPersistenceRequested(const QString& itemId, quint64 reportId, qint64 deviceAtMs);
+    void watchedPersistenceRequested(const QString& itemId, quint64 reportId, qint64 deviceAtMs, bool startReported);
     void playbackStopSettled(quint64 reportId);
     void playbackStopAccepted(quint64 reportId);
     // The source ended this play, which has stopped by now: a ProviderIssue.
@@ -543,7 +545,7 @@ signals:
     void playbackSeekInsideStream();
     void playbackSeekOutsideStream(const QString& itemId, qint64 positionTicks);
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
-        bool retryableCodecFailure, std::optional<bool> retryMute, bool paused);
+        bool retryableCodecFailure, std::optional<bool> retryMute, bool paused, bool fileMissing = false);
     // What the viewer waits for changed: see awaitedTracks().
     void awaitedTracksChanged(TrackKind kind);
     // The server was asked for a track and sent another.
@@ -625,6 +627,7 @@ private:
     void setMediaKind(const QString& kind);
     bool m_localPlaylist = false;
     bool m_liveStreamReleased = false;
+    quint64 m_liveStopReport = 0;
     bool m_localEntryStarted = false;
     qint64 m_localEntryId = -1;
     QVariantList m_localPlaylistEntries;
@@ -745,7 +748,8 @@ private:
     void refreshPositionThenReport(const char *cause);
     void reportRefreshedPosition();
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
-    void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
+    void stopProgressReporting(
+        bool failed = false, bool reachedEnd = false, bool explicitStop = false, bool fileMissing = false);
     bool catchUp(int limitMs);
     bool readLanding();
     bool watchedOnStop(bool explicitStop, bool failed) const;
@@ -818,6 +822,7 @@ private:
     // Owned by the mpv event thread, from START_FILE through the end hook.
     bool m_filterFailureLogged = false;
     bool m_certificateFailureLogged = false;
+    bool m_missingFileLogged = false;
     bool m_deferPlaylistHook = false;
     quint64 m_playGeneration = 0;
     mpv_handle *m_idleMpvHandle = nullptr;

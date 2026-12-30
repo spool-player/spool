@@ -71,6 +71,9 @@ class HomeModelController final : public QObject {
     Q_PROPERTY(QVariantList providerChoices READ providerChoices NOTIFY providerScopeChanged)
 
 public:
+    // Raise it when the saved Home rows change shape or meaning.
+    static constexpr int kHomePayloadSchemaVersion = 19;
+
     HomeModelController(DatabaseManager *database, Catalog *catalog, ItemStateLedger *ledger,
         LibraryPrefetchController *prefetch, LibraryListModel& libraries, QObject *parent = nullptr);
 

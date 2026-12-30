@@ -24,6 +24,7 @@
 #include <vector>
 
 namespace Spool {
+class DatabaseManager;
 
 class ItemStateLedger;
 class ItemStateRead;
@@ -157,7 +158,20 @@ public:
     std::vector<Provider *> sources() const;
     // Calls an operation on the account behind a scoped or account ID.
     QCoro::Task<QVariantMap> call(QString accountId, QString operation, QVariantMap arguments = {});
+    void loadVersionChoices(const QString& saved);
+    void chooseVersion(const MovieItem& item, int index, DatabaseManager *database);
+    qint64 resumeRuntime(const MovieItem& item) const;
+    // Where the item starts in the file of this length that plays, once all its files are listed.
+    qint64 startIn(const MovieItem& item, qint64 runtime) const;
+    bool hasVersionChoice(const MovieItem& item) const;
+    bool needsVersionDetails(const MovieItem& item) const;
+    int pickedVersion(const MovieItem& item) const;
+    bool onDevice(const QString& accountId) const;
+    // `audio` is the track remembered for the series.
+    QList<int> versions(const MovieItem& item, bool automatic = false,
+        const std::optional<SeriesTrackPreference>& audio = std::nullopt) const;
     void setVideoCodecs(QStringList codecs, bool restrict);
+    void setTrackPreferences(std::function<SubtitlePreferences()> preferences);
     // Home has its own query scope; it never changes enabled accounts or
     // the sources used by browsing, search, playback and remote control.
     struct HomeQuery {
@@ -184,6 +198,7 @@ public:
     Q_INVOKABLE void cancelItemActions();
     Q_INVOKABLE void runItemAction(const QString& actionId, const QString& itemId, const QString& itemType,
         const QString& containerId = {}, const QString& entryId = {});
+    Q_INVOKABLE bool userItemStateAvailable(const QString& itemId) const;
     Q_INVOKABLE bool collectionEditingAvailable(const QString& containerId) const;
     // `scope` groups requests that are cancelled together; cancelCollection ends the editor's.
     QCoro::Task<QVariantMap> collectionCall(QString containerId, QString operation, QVariantMap arguments = {},
@@ -267,6 +282,7 @@ public:
     // Catalog
     bool signedIn() const override;
     QString libraryScopeKey() const override;
+    QCoro::Task<std::vector<MovieItem>> fetchPlayableList(QString id, QString type, QString scope, int limit = 0);
     QCoro::Task<PagedMovieItems> fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
         QVariantMap queryOptions, std::optional<QString> cursor, QString scope = {}) override;
     void cancelBrowseJump(const BrowseDescriptor& descriptor, int startIndex) override;
@@ -420,7 +436,6 @@ private:
     void rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates);
     bool accountReachable(const QString& accountId) const;
     // A built-in source with no saved account: the downloads on this device.
-    bool onDevice(const QString& accountId) const;
     // originOf, or the built-in source's own name.
     QVariantMap sourceOrigin(const QString& scopedId) const;
     QStringList choiceIds(const QString& scopedId) const;
@@ -472,8 +487,10 @@ private:
     bool m_announced = false;
     qint64 m_bitrate = 0;
     int m_height = 0;
+    QVariantMap m_versionChoices;
     QStringList m_videoCodecs;
     bool m_restrictVideoCodecs = false;
+    std::function<SubtitlePreferences()> m_trackPreferences;
     QVariantMap m_preferences;
     std::function<QVariantMap(const QString&)> m_playbackPreferenceResolver;
     std::vector<ReportingQueueEntry> m_reportingQueue;

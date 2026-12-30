@@ -557,11 +557,20 @@ void databaseSample(const QString& directory)
     registry.loadModules();
     SourceHub hub(&registry);
     QCoro::waitFor(registry.restore());
-    database.saveSetting(PlayOutboxKey, QString::fromUtf8(sample("play-outbox-1.json")));
-    PlayOutbox outbox(&database, &hub, nullptr);
-    outbox.setHeld(true);
-    SpoolTests::waitUntil([&] { return QCoro::waitFor(database.loadSettingAsync(PlayOutboxKey)) == u"{}"_s; },
-        "a future play already waiting over a month expires on load");
+    hub.loadVersionChoices(QString::fromUtf8(sample("version-choices-1.json")));
+    MovieItem film;
+    film.id = hub.scoped(account, u"film"_s);
+    MediaSourceInfo hd;
+    hd.id = u"hd"_s;
+    film.mediaSources = { MediaSourceInfo {}, hd };
+    require(hub.pickedVersion(film) == 1, "saved version choices load");
+    for (const auto *name : { "play-outbox-1.json", "play-outbox-1-start.json", "play-outbox-1-song.json" }) {
+        database.saveSetting(PlayOutboxKey, QString::fromUtf8(sample(name)));
+        PlayOutbox outbox(&database, &hub, nullptr);
+        outbox.setHeld(true);
+        SpoolTests::waitUntil([&] { return QCoro::waitFor(database.loadSettingAsync(PlayOutboxKey)) == u"{}"_s; },
+            "a future play already waiting over a month expires on load");
+    }
     const QVariantList accounts = registry.accounts();
     require(accounts.size() == 1 && accounts.front().toMap().value(u"id"_s) == account
             && accounts.front().toMap().value(u"label"_s) == u"Viewer"_s,
@@ -1571,6 +1580,7 @@ void windowsShareLists(const QString& directory, const QDir& folder)
         second.registry.setInstallDirectory(installs);
         QCoro::waitFor(first.registry.install(package("fixture.a"), {}, {}, 0, ProviderApproval::Viewer));
         QCoro::waitFor(second.registry.install(package("fixture.b"), {}, {}, 0, ProviderApproval::Viewer));
+        first.database.flush(); // saved() waits for its own window only
         expect(object(second.saved(u"providers/approvals/1"_s)).keys() == QStringList { "fixture.a", "fixture.b" },
             "what the viewer allowed a source");
 

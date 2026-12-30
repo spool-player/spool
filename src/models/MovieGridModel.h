@@ -38,6 +38,9 @@ public:
     MovieItem movieAt(int index) const;
     // Replaces the loaded item at row `index` in place.
     void replaceMovie(int index, MovieItem movie);
+    // One row in or out of a list that holds all its rows.
+    void insertMovie(int index, MovieItem movie);
+    void removeMovie(int index);
     // Every row holding an item, in row order. In sparse mode that is only
     // the loaded rows, so an index into it is not a row number there.
     const std::vector<MovieItem>& movies() const;
