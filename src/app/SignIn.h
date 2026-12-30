@@ -47,6 +47,9 @@ public:
     {
         if (code == QStringLiteral("http_401") || code == QStringLiteral("invalid_credentials"))
             return tr("Wrong username or password.");
+        if (code == QStringLiteral("http_403"))
+            return tr("The server refused this account. It may be locked or limited to certain hours. Ask whoever runs "
+                      "the server.");
         if (code == QStringLiteral("invalid_server"))
             return tr("Enter a valid server address.");
         if (code == QStringLiteral("host_not_found") || code == QStringLiteral("http_404"))

@@ -575,6 +575,11 @@ TestCase {
                         message: "Wrong username or password."
                     },
                     {
+                        tag: "refused",
+                        reason: "http_403",
+                        message: "The server refused this account. It may be locked or limited to certain hours. Ask whoever runs the server."
+                    },
+                    {
                         tag: "timeout",
                         reason: "operation_timeout",
                         message: "The server took too long to respond. Check your connection and try again."
