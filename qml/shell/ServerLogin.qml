@@ -393,7 +393,7 @@ FocusScope {
         password.secretVisible = false
         request("authenticate", {
                     server: server.server,
-                    username: name,
+                    username: name.trim(),
                     password: value
                 }).then(account => {
                     if (stamp === generation && !closed) {
