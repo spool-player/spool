@@ -2948,7 +2948,7 @@ void markInAnotherWindow()
         "only the two requested marks reach the server");
 }
 
-void markAfterSlowStop(bool newerPlay, bool alreadyOpen = false)
+void markAfterSlowStop(bool newerPlay, bool alreadyOpen = false, bool milliseconds = false)
 {
     QTemporaryDir directory;
     Server server;
@@ -2959,12 +2959,17 @@ void markAfterSlowStop(bool newerPlay, bool alreadyOpen = false)
         run.waitForStartup();
         const auto film = openFilm(run, server);
         auto *reporter = run.player->reporter();
+        const auto place = 12 * kSecond + (milliseconds ? 3457 : 0);
+        server.onRequest = [&server, milliseconds](const QString& what) {
+            if (milliseconds && what == "item:film")
+                server.items["film"].position -= server.items["film"].position % 10'000;
+        };
         reporter->start(film, 1, 100, false);
-        reporter->reportProgress(12 * kSecond, true, 1, 100, false, "pause");
-        waitUntil([&] { return server.items["film"].position == 12 * kSecond && !run.hub->inFlightRequests(); },
+        reporter->reportProgress(place, true, 1, 100, false, "pause");
+        waitUntil([&] { return server.items["film"].position == place && !run.hub->inFlightRequests(); },
             "the pause arrives");
         server.holds = "item";
-        reporter->stop(12 * kSecond, false);
+        reporter->stop(place, false);
         waitUntil([&] { return !server.held.empty(); }, "the stop is reading");
         run.app->itemState()->setPlayed(film.itemId, true);
         if (alreadyOpen) {
@@ -3078,6 +3083,7 @@ void playOutboxShutdown(QGuiApplication& application)
     leavingDuringCheck(false, false);
     leavingDuringCheck(true, false);
     leavingDuringCheck(true, true);
+    markAfterSlowStop(false, false, true);
     markAfterSlowStop(false, true);
     markAfterSlowStop(false);
     markAfterSlowStop(true);

@@ -808,7 +808,8 @@ QCoro::Task<void> PlayOutbox::rememberStop(QString itemId, qint64 ticks)
         const auto pending = entryOf(itemId, Mark::Played);
         if (pending != m_entries.end() && pending->play.deviceAtMs == at && date.isValid()
             && date.toMSecsSinceEpoch() <= latest
-            && (item.resumeTicks == ticks || (!item.resumeTicks && !normalizedResumeTicks(ticks, item.runtimeTicks)))) {
+            && (isSamePosition(item.resumeTicks, ticks)
+                || (!item.resumeTicks && !normalizedResumeTicks(ticks, item.runtimeTicks)))) {
             pending->play.known = { item.played, item.resumeTicks, item.datePlayed };
             save();
         }
