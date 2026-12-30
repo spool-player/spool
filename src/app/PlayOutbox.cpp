@@ -71,7 +71,7 @@ namespace {
         const auto known = row.value(QStringLiteral("known")).toArray();
         return { known[0].isBool() ? std::optional(known[0].toBool()) : std::nullopt,
             known[1].isDouble() ? std::optional(known[1].toInteger()) : std::nullopt, known[2].toString(),
-            known[3].toBool(), known[4].toInteger() };
+            known[3].toBool(), known[4].toInteger(), known[5].toInteger() };
     }
 
     PastPlay::Known stateOf(const MovieItem& item)
@@ -261,6 +261,8 @@ void PlayOutbox::add(PastPlay play, quint64 reportId, bool checkpoint)
             play.known = earlier->play.known;
         m_entries.erase(earlier);
     }
+    if (play.played && play.known.stopped && play.known.stopAcceptedAtMs)
+        play.known.stopServerSecond = (play.known.stopAcceptedAtMs + m_sources->serverClockOffset(account)) / 1000;
     m_entries.push_back({ account, play, reportId, checkpoint });
     prune();
     save();
@@ -441,7 +443,7 @@ void PlayOutbox::save()
                 }
                 const QJsonArray known { play.known.played ? QJsonValue(*play.known.played) : QJsonValue(),
                     play.known.resumeTicks ? QJsonValue(*play.known.resumeTicks) : QJsonValue(), play.known.datePlayed,
-                    play.known.stopped, play.known.stopAcceptedAtMs };
+                    play.known.stopped, play.known.stopAcceptedAtMs, play.known.stopServerSecond };
                 if (action == Change::Add && entry.mark != Mark::None)
                     rows.append(QJsonObject { { field, id }, { QStringLiteral("deviceAt"), play.deviceAtMs },
                         { QStringLiteral("futureSince"), entry.futureSince }, { QStringLiteral("value"), entry.value },
@@ -986,11 +988,14 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item, qint64 off
         // The server's clock is known by the whole second, rounded down.
         // A slow stop can itself have cleared the position after deviceAt.
         // Only that cleared position gets the acknowledgement window.
-        const auto date = play.played && known.stopped && position == 0
-            ? std::max(play.deviceAtMs, known.stopAcceptedAtMs)
-            : play.deviceAtMs;
+        const bool clearedByStop = play.played && known.stopped && position == 0;
+        // A delayed Date header on this read can make the server seem
+        // further behind. It may have dated the stop before acknowledging it.
+        const auto date = clearedByStop ? std::max(play.deviceAtMs, known.stopAcceptedAtMs) : play.deviceAtMs;
         const qint64 played = date + offset + 1000;
-        return play.deviceAtMs >= kEarliestMs && at.isValid() && at.toMSecsSinceEpoch() < played;
+        return play.deviceAtMs >= kEarliestMs && at.isValid()
+            && (at.toMSecsSinceEpoch() < played
+                || (clearedByStop && known.stopServerSecond && at.toSecsSinceEpoch() <= known.stopServerSecond));
     }
     if (!known.resumeTicks)
         return position == 0 && !item.played;

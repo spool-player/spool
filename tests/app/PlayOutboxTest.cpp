@@ -102,6 +102,7 @@ public:
     QHash<QString, int> refuses; // status by what is asked: "item", or "item:m1"
     QString hangs; // what is never answered
     QString holds; // what is answered only on release()
+    QString slowHeaders;
     QList<std::pair<QPointer<QTcpSocket>, QUrl>> held;
     QString leftOut; // the item its answers leave out
     std::function<void(const QString&)> onRequest; // before the answer: "item:m1"
@@ -198,6 +199,8 @@ private:
             = QLocale::c()
                   .toString(QDateTime::currentDateTimeUtc().addMSecs(clockMs), "ddd, dd MMM yyyy hh:mm:ss 'GMT'")
                   .toLatin1();
+        if (what + ':' + id == slowHeaders)
+            SpoolTests::turn(1500);
         if (what == "item" && id == "slow-clock") {
             socket->write("HTTP/1.1 200 OK\r\nDate: " + date
                 + "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n");
@@ -2052,26 +2055,40 @@ void quitting(QGuiApplication& application)
         server.away = true;
         reporter->stop(song.runtimeTicks, false, 1, true);
         waitUntil([&] { return run.waiting().contains("song"); }, "the song ends offline");
+        // A later play can clear the same position as our own stop.
+        auto earlier = run.at("later", 60, now() - kMinuteMs, true);
+        earlier.known = { false, 0, {}, true, earlier.deviceAtMs };
+        run.outbox().add(earlier);
+        server.items["later"].playedAtMs = now();
         require(!run.errorToasts, "without a notice");
         run.quit();
     }
     server.away = false;
     server.refuses = {};
+    // The server dated the stop a second before acknowledging it. On
+    // restart, its lookup reply is already dated when the headers stall.
+    server.items["m6"].playedAtMs -= 1000;
+    server.slowHeaders = "item:m6";
+    const auto beforeRestart = server.writes.size();
     Run run(directory, server);
     waitUntil([&] { return run.waiting().isEmpty(); }, "the next start settles it");
     require(server.dates["played:song"] == QList<QString> { "manual" } && !server.writes.contains("position:song"),
         "the song already counted at its start has neither a dated mark nor a place after restarting");
+    require(!server.writes.contains("played:later"), "a later cleared position still wins");
     for (const QString film : { "m4", "m5", "m6" }) {
         const auto stops = server.dates.value("stop:" + film);
         const auto marks = server.dates.value("played:" + film);
-        require(!stops.isEmpty() && stops.first().toLongLong() > 0 && marks.size() >= 2
-                && std::ranges::all_of(marks,
-                    [&](const auto& date) {
-                        return date == (film == "m6" ? stops.first() : QStringLiteral("manual"));
-                    }),
-            "only a missing start needs the same dated mark through refusal and restart");
+        require(!stops.isEmpty(), qPrintable(film + " had no stop"));
+        require(stops.first().toLongLong() > 0, qPrintable(film + " had an invalid stop date " + stops.first()));
+        require(marks.size() >= 2,
+            qPrintable(film + " expected a refused mark and a retry, got " + QString::number(marks.size())));
+        const auto expected = film == "m6" ? stops.first() : QStringLiteral("manual");
+        for (const auto& date : marks)
+            require(date == expected, qPrintable(film + " expected mark " + expected + ", got " + date));
+        require(server.writes.sliced(beforeRestart).count("played:" + film) == 1,
+            qPrintable(film + " expected exactly one watched mark after restart"));
+        require(server.items[film].played, qPrintable(film + " was not marked watched after restart"));
     }
-    require(server.items["m4"].played && server.items["m5"].played, "and the server holds both as watched");
 }
 
 // A running report has no stop. Only what reached disk can survive.

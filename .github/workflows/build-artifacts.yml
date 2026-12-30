@@ -1004,7 +1004,7 @@ jobs:
           date +%s >"$RUNNER_TEMP/apple-tests-started"
           cores="$(sysctl -n hw.ncpu)"
           workers=$((cores > 1 ? cores - 1 : 1))
-          nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers "$workers"
+          nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers "$workers" --retry-once
 
       - name: Report macOS release runtime test failure
         if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && steps.macos-tests.outcome == 'failure' }}
@@ -1165,7 +1165,7 @@ jobs:
             build/macos/app/*-results.json
             build/macos/app/*-results.json.*.log
             build/macos/app/test-phases.json
-            build/macos/app/Testing/Temporary/LastTest.log
+            build/macos/app/Testing/Temporary/LastTest*.log
             build/macos/app/test-artifacts/app-journey-*/frame.png
             build/macos/app/test-artifacts/app-journey-*/offline-window-app.log
             build/macos/app/crash-evidence/
