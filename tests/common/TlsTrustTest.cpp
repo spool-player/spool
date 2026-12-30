@@ -406,6 +406,15 @@ SPOOL_TEST_MAIN("tls-trust")
     const QSslCertificate secondCertificate(fixture("tls-test-second-cert.pem"), QSsl::Pem);
     require(!secondCertificate.isNull() && secondCertificate != certificate,
         "second TLS fixture parses as a distinct certificate");
+    Spool::TlsTrustTestAccess::enqueue(trust, url, certificate, "renewal");
+    trust.trustOnce();
+    trust.rememberCertificate(url, secondCertificate);
+    require(trust.trustedCertificate(url) == secondCertificate && !trust.isTrusted(url, certificate),
+        "remembering a renewal replaces session trust");
+    Spool::TlsTrustTestAccess::enqueue(trust, url, certificate, "replacement");
+    trust.trustOnce();
+    trust.removeRemembered(storedKey);
+    require(trust.trustedCertificate(url).isNull(), "forgetting an endpoint also clears session trust");
     const QByteArray secondPem = secondCertificate.toPem();
     require(Spool::writeTrustBundle(bundleDirectory.path(), { secondPem }) == bundlePath,
         "updated trust bundle call returns bundle path");

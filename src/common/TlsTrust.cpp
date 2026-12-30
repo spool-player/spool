@@ -219,6 +219,10 @@ void TlsTrustController::rememberCertificate(const QUrl& url, const QSslCertific
     settings.setValue(key + QStringLiteral("/certificatePem"), certificate.toPem());
     settings.setValue(key + QStringLiteral("/issuer"), certificate.issuerDisplayName());
     settings.sync();
+    {
+        QMutexLocker locker(&m_mutex);
+        m_sessionCertificates.remove(key);
+    }
     reloadRemembered();
     emit rememberedCertificatesChanged();
 }
@@ -325,6 +329,10 @@ void TlsTrustController::removeRemembered(const QString& key)
     QSettings settings;
     settings.remove(key);
     settings.sync();
+    {
+        QMutexLocker locker(&m_mutex);
+        m_sessionCertificates.remove(key);
+    }
     reloadRemembered();
     emit rememberedCertificatesChanged();
 }
