@@ -1451,8 +1451,11 @@ int main(int argc, char **argv)
     // A phone in a pocket sleeps through its retries.
     QObject::connect(&app, &QGuiApplication::applicationStateChanged, &downloads,
         [&downloads, &providers](Qt::ApplicationState state) {
+#ifndef SPOOL_WEBOS
+            // On webOS, opening Downloads also discovers and relocates USB files.
             if (state == Qt::ApplicationActive)
                 downloads.refreshFiles();
+#endif
             if (state == Qt::ApplicationActive && !providers.offline())
                 downloads.retryWaiting();
             else if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
