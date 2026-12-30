@@ -1710,7 +1710,7 @@ FocusScope {
         if (!name)
             return
         App.openNamedCollection(kind, name, typeText === "MusicAlbum" || typeText === "MusicArtist" || typeText
-                                === "Audio" ? "music" : "")
+                                === "Audio" ? "music" : "", String(item.movieId || ""))
         if (shell)
             shell.pushRoute("libraryGrid")
     }

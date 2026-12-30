@@ -1086,6 +1086,12 @@ QString SourceHub::accountOf(const QString& scopedId) const
     return m_entries.value(scopedId.left(kPrefix)).accountId;
 }
 
+QString SourceHub::accountOf(const BrowseDescriptor& descriptor) const
+{
+    const QString& id = descriptor.id.isEmpty() ? descriptor.seriesId : descriptor.id;
+    return id.isEmpty() ? descriptor.accountId : accountOf(id);
+}
+
 QString SourceHub::ownerOf(const QString& scopedId) const
 {
     const QString running = accountOf(scopedId);
@@ -2177,11 +2183,7 @@ QString SourceHub::libraryScopeKey() const
 QCoro::Task<PagedMovieItems> SourceHub::fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
     QVariantMap queryOptions, std::optional<QString> cursor, QString scope)
 {
-    // A genre or studio link has no ID of its own; it belongs to the account
-    // whose item it was opened from.
-    QString account = accountOf(descriptor.id.isEmpty() ? descriptor.seriesId : descriptor.id);
-    if (account.isEmpty())
-        account = m_lastDetailsAccount;
+    const QString account = accountOf(descriptor);
     Provider *provider = source(account);
     if (!provider)
         co_return PagedMovieItems { {}, 0, startIndex, limit };
@@ -2202,10 +2204,7 @@ QCoro::Task<PagedMovieItems> SourceHub::fetchBrowsePage(BrowseDescriptor descrip
 
 void SourceHub::cancelBrowseJump(const BrowseDescriptor& descriptor, int startIndex)
 {
-    QString account = accountOf(descriptor.id.isEmpty() ? descriptor.seriesId : descriptor.id);
-    if (account.isEmpty())
-        account = m_lastDetailsAccount;
-    if (Provider *provider = source(account)) {
+    if (Provider *provider = source(accountOf(descriptor))) {
         BrowseDescriptor raw = descriptor;
         raw.id = rawId(raw.id);
         raw.seriesId = rawId(raw.seriesId);
@@ -2227,10 +2226,7 @@ void SourceHub::cancelRequests(const QString& scope)
 QCoro::Task<std::vector<BrowseIndexEntry>> SourceHub::fetchBrowseIndex(
     BrowseDescriptor descriptor, QVariantMap queryOptions, QString scope)
 {
-    QString account = accountOf(descriptor.id);
-    if (account.isEmpty())
-        account = m_lastDetailsAccount;
-    Provider *provider = source(account);
+    Provider *provider = source(accountOf(descriptor));
     if (!provider)
         co_return {};
     descriptor.id = rawId(descriptor.id);
@@ -2244,7 +2240,6 @@ QCoro::Task<MovieItem> SourceHub::fetchItemDetails(QString itemId, QString scope
     Provider *provider = source(account);
     if (!provider)
         throw std::runtime_error("source_unavailable");
-    m_lastDetailsAccount = account;
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
     auto item = co_await provider->catalog()->fetchItemDetails(rawId(itemId), std::move(scope));

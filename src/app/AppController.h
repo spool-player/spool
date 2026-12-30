@@ -303,7 +303,9 @@ public:
     // replaced it; false when nothing had to change.
     Q_INVOKABLE QVariantMap browsePlace() const;
     Q_INVOKABLE bool returnToBrowse(const QVariantMap& place);
-    Q_INVOKABLE void openNamedCollection(const QString& kind, const QString& name, const QString& collectionType = {});
+    // `itemId`: the title it was opened from, whose account it stays with.
+    Q_INVOKABLE void openNamedCollection(
+        const QString& kind, const QString& name, const QString& collectionType, const QString& itemId);
     Q_INVOKABLE void openSearchKind(const QString& query, const QString& kind, const QString& title = {});
     Q_INVOKABLE void onMemoryPressure(const QString& level);
     Q_INVOKABLE void clearError();

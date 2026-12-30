@@ -23,6 +23,7 @@ TestCase {
     property var personOpens: []
     property var detailOpens: []
     property var collectionOpens: []
+    property string collectionOwner: ""
     property var menus: []
     property var stateWrites: []
 
@@ -87,8 +88,9 @@ TestCase {
         function playEpisodicContainer(seriesId, seasonId) {
             testCase.plays.push(["playEpisodicContainer", seriesId, seasonId])
         }
-        function openNamedCollection(kind, name) {
+        function openNamedCollection(kind, name, collectionType, itemId) {
             testCase.collectionOpens.push([kind, name])
+            testCase.collectionOwner = itemId
         }
     }
 
@@ -653,6 +655,7 @@ TestCase {
         compare(selectedChips(), ["Comedy"])
         page.activate()
         compare(collectionOpens, [["genre", "Comedy"]])
+        verify(collectionOwner.length > 0 && collectionOwner === page.item.movieId)
         compare(shellFixture.route, "libraryGrid")
         compare(shellFixture.left.length, 1, "the title stays behind the genre's grid")
 

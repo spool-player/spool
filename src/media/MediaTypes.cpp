@@ -252,20 +252,22 @@ BrowseDescriptor BrowseDescriptor::person(QString personId, QString name)
     return descriptor;
 }
 
-BrowseDescriptor BrowseDescriptor::genre(QString name, QString collectionType)
+BrowseDescriptor BrowseDescriptor::genre(QString name, QString collectionType, QString accountId)
 {
     BrowseDescriptor descriptor;
     descriptor.kind = BrowseKind::Genre;
     descriptor.name = name;
     descriptor.collectionType = collectionType;
+    descriptor.accountId = accountId;
     return descriptor;
 }
 
-BrowseDescriptor BrowseDescriptor::studio(QString name)
+BrowseDescriptor BrowseDescriptor::studio(QString name, QString accountId)
 {
     BrowseDescriptor descriptor;
     descriptor.kind = BrowseKind::Studio;
     descriptor.name = name;
+    descriptor.accountId = accountId;
     return descriptor;
 }
 
@@ -353,6 +355,8 @@ QString BrowseDescriptor::cacheKey(const QVariantMap& query) const
         key += QStringLiteral("/%1").arg(id);
     if (!seasonId.isEmpty() && seasonId != id)
         key += QStringLiteral("/season/%1").arg(seasonId);
+    if (id.isEmpty() && !accountId.isEmpty())
+        key += QStringLiteral("/%1").arg(accountId);
     if (id.isEmpty() && !name.isEmpty())
         key += QStringLiteral("/%1").arg(name);
     if (kind == BrowseKind::Library && !collectionType.isEmpty())

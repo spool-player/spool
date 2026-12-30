@@ -3484,16 +3484,15 @@ void AppController::refreshBrowse()
     if (auto *search = m_browse->gridSearch())
         return search->submit();
     const QString libraryId = m_browse->libraryId();
-    const QString containerId = m_browse->containerId();
+    const BrowseDescriptor descriptor = m_browse->descriptor();
     // A different server may have returned first. Keep the open page until
     // its own account can refresh it.
-    const QString owner = m_provider->ownerOf(libraryId.isEmpty() ? containerId : libraryId);
+    const QString owner = descriptor.id.isEmpty() ? descriptor.accountId : m_provider->ownerOf(descriptor.id);
     if (!owner.isEmpty() && m_provider->accountEnabled(owner) && !m_provider->source(owner))
         return;
     // Rows stay up while their replacements load, unless what they came from is gone.
-    const bool available = libraryId.isEmpty()
-        ? !containerId.isEmpty() && m_provider->source(m_provider->accountOf(containerId))
-        : !m_libraries.libraryById(libraryId).id.isEmpty()
+    const bool available = libraryId.isEmpty() ? m_provider->source(owner) != nullptr
+                                               : !m_libraries.libraryById(libraryId).id.isEmpty()
             || (m_librariesLoading && m_provider->source(m_provider->accountOf(libraryId)));
     beginBrowse(available ? BrowseLoad::Refresh : BrowseLoad::Reset);
 }
@@ -3507,7 +3506,8 @@ QVariantMap AppController::browsePlace() const
     return { { QStringLiteral("browseKind"), m_browse->viewKind() },
         { QStringLiteral("browseId"), search ? search->query() : descriptor.id },
         { QStringLiteral("browseName"), m_browse->title() },
-        { QStringLiteral("browseCollection"), m_browse->libraryCollectionType() } };
+        { QStringLiteral("browseCollection"), m_browse->libraryCollectionType() },
+        { QStringLiteral("browseAccount"), descriptor.accountId }, { QStringLiteral("browseSeed"), m_browse->seed() } };
 }
 
 bool AppController::returnToBrowse(const QVariantMap& place)
@@ -3516,17 +3516,21 @@ bool AppController::returnToBrowse(const QVariantMap& place)
     const QString id = place.value(QStringLiteral("browseId")).toString();
     const QString name = place.value(QStringLiteral("browseName")).toString();
     const QString collectionType = place.value(QStringLiteral("browseCollection")).toString();
+    const QString accountId = place.value(QStringLiteral("browseAccount")).toString();
     if (kind.isEmpty())
         return false;
     const BrowseDescriptor current = m_browse->descriptor();
-    // A genre or studio has no ID of its own; its name and kind of title tell it apart.
+    // A genre or studio has no ID of its own; its name, kind of title and account tell it apart.
     if (current.isValid() && m_browse->viewKind() == kind && current.id == id
-        && (!id.isEmpty() || (m_browse->title() == name && m_browse->libraryCollectionType() == collectionType)))
+        && (!id.isEmpty()
+            || (m_browse->title() == name && m_browse->libraryCollectionType() == collectionType
+                && current.accountId == accountId)))
         return false;
     if (kind == QStringLiteral("library"))
         return openLibraryById(id);
     if (kind == QStringLiteral("genre") || kind == QStringLiteral("studio")) {
-        openNamedCollection(kind, name, collectionType);
+        m_browse->enterNamedCollection(kind, name, collectionType, accountId);
+        beginBrowse();
         return true;
     }
     if (kind == QStringLiteral("search")) {
@@ -3549,12 +3553,13 @@ bool AppController::returnToBrowse(const QVariantMap& place)
     return true;
 }
 
-void AppController::openNamedCollection(const QString& kind, const QString& value, const QString& collectionType)
+void AppController::openNamedCollection(
+    const QString& kind, const QString& value, const QString& collectionType, const QString& itemId)
 {
     const QString name = value.trimmed();
     if (name.isEmpty() || (kind != QStringLiteral("genre") && kind != QStringLiteral("studio")))
         return;
-    m_browse->enterNamedCollection(kind, name, collectionType);
+    m_browse->enterNamedCollection(kind, name, collectionType, m_provider->ownerOf(itemId));
     beginBrowse();
 }
 

@@ -937,13 +937,13 @@ bool BrowseSessionController::enterItem(const MovieItem& item)
 }
 
 void BrowseSessionController::enterNamedCollection(
-    const QString& viewKind, const QString& name, const QString& collectionType)
+    const QString& viewKind, const QString& name, const QString& collectionType, const QString& accountId)
 {
     clearBrowseIdentity();
     if (viewKind == QStringLiteral("genre"))
-        m_descriptor = BrowseDescriptor::genre(name, collectionType);
+        m_descriptor = BrowseDescriptor::genre(name, collectionType, accountId);
     else if (viewKind == QStringLiteral("studio"))
-        m_descriptor = BrowseDescriptor::studio(name);
+        m_descriptor = BrowseDescriptor::studio(name, accountId);
     else
         m_descriptor = {};
     m_libraryCollectionType = collectionType;

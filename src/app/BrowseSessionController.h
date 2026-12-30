@@ -216,7 +216,8 @@ public:
 
     void enterLibrary(const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery = {});
     bool enterItem(const MovieItem& item);
-    void enterNamedCollection(const QString& viewKind, const QString& name, const QString& collectionType = {});
+    void enterNamedCollection(const QString& viewKind, const QString& name, const QString& collectionType = {},
+        const QString& accountId = {});
     void enterSearch(SearchSource *source, const QString& query, const QString& kind, const QString& title);
     SearchController *gridSearch() const
     {

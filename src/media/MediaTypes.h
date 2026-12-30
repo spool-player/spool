@@ -60,12 +60,14 @@ struct BrowseDescriptor {
     QString collectionType;
     QString seriesId;
     QString seasonId;
+    // A genre or studio has no ID to say whose it is: the account it was opened for.
+    QString accountId;
 
     static BrowseDescriptor library(QString libraryId, QString collectionType, QString name = {});
     static BrowseDescriptor folderChildren(QString folderId, QString name = {});
     static BrowseDescriptor person(QString personId, QString name = {});
-    static BrowseDescriptor genre(QString name, QString collectionType = {});
-    static BrowseDescriptor studio(QString name);
+    static BrowseDescriptor genre(QString name, QString collectionType = {}, QString accountId = {});
+    static BrowseDescriptor studio(QString name, QString accountId = {});
     static BrowseDescriptor seriesSeasons(QString seriesId, QString seriesName = {});
     static BrowseDescriptor seasonEpisodes(QString seriesId, QString seasonId = {}, QString seasonName = {});
     static BrowseDescriptor playlist(QString playlistId, QString name = {});
