@@ -71,7 +71,7 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
     m_startPlaybackRate = playbackRate;
     m_startVolume = volume;
     m_startMuted = muted;
-    m_progressPending = false;
+    m_progressPending = m_newPause = false;
     m_startRetryTimer.stop();
     m_progressRetryTimer.stop();
     emit started(session.itemId);
@@ -139,6 +139,7 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     m_pendingDetails.buffering = buffering;
     m_pendingDetails.runtimeTicks = runtimeTicks;
     m_pendingDetails.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
+    m_newPause = paused && (!m_report->pausedAtMs || reason == QStringLiteral("seek") || m_newPause);
     if (!paused)
         m_report->pausedAtMs = 0;
     else if (!m_report->pausedAtMs || reason == QStringLiteral("seek"))
@@ -165,7 +166,7 @@ quint64 PlaybackReporter::stop(
     report->stopPlaybackRate = playbackRate;
     report->watched = watched;
     auto& details = report->session.report;
-    details.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
+    details.deviceAtMs = report->pausedAtMs ? report->pausedAtMs : QDateTime::currentMSecsSinceEpoch();
     details.transition = transition;
     m_stopTails.insert(report->session.itemId, report);
     if (report->session.itemType == u"Audio" && !hasPlace(report->session, positionTicks))
@@ -213,10 +214,10 @@ bool PlaybackReporter::contextCurrent(const ReportPtr& report) const
 
 QCoro::Task<std::optional<PlaybackReply>> PlaybackReporter::tryStop(ReportPtr report, int attempt)
 {
-    if (attempt > 1 && m_checkPlace && report->kept && !report->session.live
+    if ((attempt > 1 || report->pausedAtMs) && m_checkPlace && report->kept && !report->session.live
         && hasPlace(report->session, report->stopPositionTicks)) {
         const QPointer<PlaybackReporter> guard(this);
-        const bool current = co_await m_checkPlace(pastPlay(*report));
+        const auto current = co_await m_checkPlace(pastPlay(*report), false);
         if (!guard || !contextCurrent(report))
             throw std::runtime_error("source_changed");
         if (!current || !report->waiting.isEmpty())
@@ -407,6 +408,26 @@ void PlaybackReporter::sendStart()
         "playback start report");
 }
 
+QCoro::Task<PlaybackReply> PlaybackReporter::tryProgress(ReportPtr report, PlaybackSession session,
+    qint64 positionTicks, bool paused, double playbackRate, int volume, bool muted)
+{
+    const bool newPause = std::exchange(m_newPause, false);
+    if (paused && m_checkPlace && report->kept && !session.live && hasPlace(session, positionTicks)) {
+        const QPointer<PlaybackReporter> guard(this);
+        const auto held = co_await m_checkPlace(pastPlay(*report), newPause);
+        if (!guard || !contextCurrent(report) || !held)
+            co_return PlaybackReply {};
+        if (newPause) {
+            report->known = { .played = held->played, .resumeTicks = held->resumeTicks };
+            report->session.datePlayed = held->datePlayed;
+        }
+        // An unpause or seek during the read already has its own report.
+        if (report != m_report || m_progressPending)
+            co_return PlaybackReply {};
+    }
+    co_return co_await m_api->reportPlaybackProgress(session, positionTicks, paused, playbackRate, volume, muted);
+}
+
 void PlaybackReporter::sendProgress()
 {
     const ReportPtr report = m_report;
@@ -427,11 +448,11 @@ void PlaybackReporter::sendProgress()
     if (m_pendingDetails.runtimeTicks > 0)
         report->session.report.runtimeTicks = m_pendingDetails.runtimeTicks;
     Async::runScoped(
-        this, m_api->reportPlaybackProgress(session, positionTicks, paused, playbackRate, volume, muted),
-        [this, report, positionTicks](const PlaybackReply& reply) {
+        this, tryProgress(report, session, positionTicks, paused, playbackRate, volume, muted),
+        [this, report, positionTicks, paused](const PlaybackReply& reply) {
             report->progressInFlight = false;
             if (const auto told = normalizedResumeTicks(positionTicks, report->session.runtimeTicks);
-                told && report->kept)
+                told && report->kept && !(paused && m_checkPlace))
                 report->known = { .resumeTicks = told };
             takeReply(report, reply);
             sendStopIfReady(report);

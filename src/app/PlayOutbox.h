@@ -43,7 +43,7 @@ public:
     void add(PastPlay play, quint64 reportId = 0, bool checkpoint = false);
     void remove(const QString& itemId);
     // A live retry must give way to the same changes as a saved stop.
-    QCoro::Task<bool> mayReport(PastPlay play);
+    QCoro::Task<std::optional<PastPlay::Known>> checkPlace(PastPlay play, bool newPause);
     // Tells every source that can be asked now.
     void send();
     // Nothing is sent while something plays, whose own play may still be here.

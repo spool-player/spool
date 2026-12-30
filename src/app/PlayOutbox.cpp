@@ -648,13 +648,23 @@ bool PlayOutbox::mayTell(const PastPlay& play) const
            });
 }
 
-QCoro::Task<bool> PlayOutbox::mayReport(PastPlay play)
+QCoro::Task<std::optional<PastPlay::Known>> PlayOutbox::checkPlace(PastPlay play, bool newPause)
 {
     const QPointer<PlayOutbox> guard(this);
     const QString account = m_sources->ownerOf(play.itemId);
     const QStringList ids { play.itemId };
     const auto held = co_await m_sources->fetchSourceItems(ids);
-    co_return guard && !held.empty() && leadsOver({ account, play }, held.front());
+    if (!guard || held.empty())
+        co_return std::nullopt;
+    const auto state = stateOf(held.front());
+    // Some sources only keep the stop, others already have our pause.
+    // A session at that very place still needs its heartbeat and stop.
+    if (newPause
+        || (!play.played && isSamePosition(*state.resumeTicks, play.positionTicks)
+            && (!held.front().played || play.known.played.value_or(false)))
+        || leadsOver({ account, play }, held.front()))
+        co_return state;
+    co_return std::nullopt;
 }
 
 bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item) const

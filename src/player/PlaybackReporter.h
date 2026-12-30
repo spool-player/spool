@@ -43,7 +43,9 @@ public:
     // The system may end the app from here on without another word. A place the
     // source has yet to take is handed on through reached() until it has it.
     void keepPlace();
-    using CheckPlace = std::function<QCoro::Task<bool>(PastPlay)>;
+    // Read the source at a pause or seek. On later reports return nothing
+    // if a different play has taken its place.
+    using CheckPlace = std::function<QCoro::Task<std::optional<PastPlay::Known>>(PastPlay, bool)>;
     void setCheckPlace(CheckPlace check)
     {
         m_checkPlace = std::move(check);
@@ -126,6 +128,8 @@ private:
 
     void sendStart();
     void sendProgress();
+    QCoro::Task<PlaybackReply> tryProgress(ReportPtr report, PlaybackSession session, qint64 positionTicks, bool paused,
+        double playbackRate, int volume, bool muted);
     void sendStopIfReady(const ReportPtr& report);
     void sendStop(const ReportPtr& report, int attempt);
     QCoro::Task<std::optional<PlaybackReply>> tryStop(ReportPtr report, int attempt);
@@ -147,6 +151,7 @@ private:
     QTimer m_progressRetryTimer;
     qint64 m_pendingPositionTicks = 0;
     bool m_pendingPaused = false;
+    bool m_newPause = false;
     double m_pendingPlaybackRate = 1.0;
     double m_startPlaybackRate = 1.0;
     int m_startVolume = 100;

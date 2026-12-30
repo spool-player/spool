@@ -356,10 +356,10 @@ AppController::AppController(
     m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);
     m_itemState = new UserItemStateController(provider->itemState(), m_ledger, m_catalog, this, player->reporter());
     m_outbox = new PlayOutbox(database, provider, m_itemState, this);
-    player->reporter()->setCheckPlace([box = QPointer(m_outbox)](PastPlay play) {
+    player->reporter()->setCheckPlace([box = QPointer(m_outbox)](PastPlay play, bool newPause) {
         if (!box)
             throw std::runtime_error("source_changed");
-        return box->mayReport(std::move(play));
+        return box->checkPlace(std::move(play), newPause);
     });
     connect(player->reporter(), &PlaybackReporter::reached, m_outbox,
         [this](PastPlay play, quint64 reportId, qint64 stopDeviceAtMs) {

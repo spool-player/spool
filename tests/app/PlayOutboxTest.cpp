@@ -2260,6 +2260,35 @@ void playOutboxHistory(QGuiApplication&)
     season();
 }
 
+void pausedOnAnotherDevice()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    auto *reporter = run.player->reporter();
+    PlaybackSession film;
+    film.itemId = run.id("film");
+    film.itemType = "Movie";
+    film.runtimeTicks = server.runtime;
+    for (const QString action : { "tick", "stop", "seek", "unpause" }) {
+        server.items["film"] = {};
+        reporter->start(film, 1, 100, false);
+        reporter->reportProgress(12 * kSecond, true, 1, 100, false, "pause");
+        waitUntil([&] { return server.items["film"].position == 12 * kSecond; }, "the pause reaches the source");
+        server.items["film"] = { 45 * kSecond };
+        const bool moved = action == "seek" || action == "unpause";
+        const auto position = (moved ? 8 : 12) * kSecond;
+        if (action != "stop")
+            reporter->reportProgress(position, action != "unpause", 1, 100, false, action);
+        if (moved)
+            waitUntil([&] { return server.items["film"].position == position; }, "playing or seeking here counts");
+        reporter->stop(position, false);
+        waitUntil([&] { return !reporter->holdsStop(film.itemId); }, "the paused stop settles");
+        require(server.items["film"].position == (moved ? position : 45 * kSecond),
+            "a paused heartbeat or stop cannot replace a more recent place");
+    }
+}
+
 void retryAfterAnotherPlay()
 {
     QTemporaryDir directory;
@@ -2284,6 +2313,7 @@ void retryAfterAnotherPlay()
 
 void playOutboxShutdown(QGuiApplication& application)
 {
+    pausedOnAnotherDevice();
     retryAfterAnotherPlay();
     quitting(application);
     endedInBackground(application);
