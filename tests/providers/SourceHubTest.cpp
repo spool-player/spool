@@ -85,14 +85,15 @@ SPOOL_TEST_MAIN("source-hub")
             { { "credits",
                   QVariantMap { { "ada",
                       QVariantList { film("shared", "Shared", "tt1"), film("mine", "Mine", "tt2"),
-                          episode("e1", "Rain", 1) } } } },
+                          episode("e1", "Rain", 1),
+                          QVariantMap { { "id", "hail" }, { "title", "Hail" }, { "type", "Series" } } } } } },
                 { "people", QVariantMap { { "shared", person("ada", "Ada Lin") } } } });
         const auto kitchen = fixture.add("Second", "Kitchen",
             { { "searchItems", QVariantList { film("other", "Shared", "tt9"), film("copy", "Shared", "tt1") } },
                 { "credits",
                     QVariantMap { { "7",
                         QVariantList { film("copy", "Shared", "tt1"), film("theirs", "Theirs", "tt3"),
-                            episode("e2", "Rain", 1), episode("e3", "Snow", 1) } } } },
+                            episode("e2", "Rain", 1), episode("e3", "Snow", 1), episode("e4", "Hail", 1) } } } },
                 { "people",
                     QVariantMap { { "other", person("8", "Ada Lin") }, { "copy", person("7", "Ada Lin") } } } });
         // The same name in another title, and another name in the same one, are other people.
@@ -110,13 +111,14 @@ SPOOL_TEST_MAIN("source-hub")
             ids += item.id;
         ids.sort();
         QStringList expected { fixture.hub.scoped(study, "shared"), fixture.hub.scoped(study, "mine"),
-            fixture.hub.scoped(study, "e1"), fixture.hub.scoped(kitchen, "theirs"), fixture.hub.scoped(kitchen, "e3") };
+            fixture.hub.scoped(study, "e1"), fixture.hub.scoped(study, "hail"), fixture.hub.scoped(kitchen, "theirs"),
+            fixture.hub.scoped(kitchen, "e3") };
         expected.sort();
         require(ids == expected, "the person's titles of both servers, and of nobody else");
         require(fixture.hub.alternatesOf(fixture.hub.scoped(study, "shared")).size() == 2,
             "a title on both servers offers both copies");
         fixture.fail(kitchen, "network_error");
-        require(QCoro::waitFor(fixture.hub.fetchItemsByPerson(fixture.hub.scoped(study, "ada"))).items.size() == 3,
+        require(QCoro::waitFor(fixture.hub.fetchItemsByPerson(fixture.hub.scoped(study, "ada"))).items.size() == 4,
             "a server that fails takes nothing from the page");
     }
     {

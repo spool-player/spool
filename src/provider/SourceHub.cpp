@@ -2526,6 +2526,13 @@ QCoro::Task<PersonCredits> SourceHub::fetchItemsByPerson(QString personId, int m
     }
     QHash<QString, QStringList> copies;
     credits.items = run.merged(&copies);
+    // As on one server, a credit for the whole show stands for its episodes.
+    std::erase_if(episodes, [&](const MovieItem& episode) {
+        return std::ranges::any_of(credits.items, [&](const MovieItem& item) {
+            return item.itemType == QLatin1String("Series") && accountOf(item.id) != accountOf(episode.id)
+                && folded(item.title) == folded(episode.seriesName);
+        });
+    });
     credits.items.insert(credits.items.end(), episodes.begin(), episodes.end());
     // What a search found of a title may be more than what these servers have.
     for (auto& items : run.found) {
