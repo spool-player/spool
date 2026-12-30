@@ -274,6 +274,14 @@ TestCase {
                         calls: []
                     },
                     {
+                        tag: "open question",
+                        job: job("a", "preparing", {
+                                     waiting: "choice"
+                                 }),
+                        status: "Waiting for your choice",
+                        calls: []
+                    },
+                    {
                         tag: "hidden USB drive",
                         job: job("a", "queued", {
                                      waiting: "drive",

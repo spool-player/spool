@@ -335,7 +335,16 @@ headers. Do not put credentials in filenames or metadata.
 
 A provider-owned release/file picker can return `PickRequest`; the host repeats
 `download` with the submitted choice merged in, preserving the selected item,
-mode and quality ceilings. Picks may chain, as for playback. A `cleanup` object is opaque and lives only in memory.
+mode and quality ceilings. Picks may chain, as for playback.
+
+The host keeps the answer with the download and sends it again after a pause, a lost
+connection or a restart, if the question had `variants` or says `lasting: true`. Say
+that only of IDs that still name the same file in a new list. Fail with
+`selected_variant_unavailable` when the file is gone: the host tells the viewer and asks again.
+A season asks at most once. The host takes the first of a question's `variants` for each
+episode; for any other question it sends the first episode's lasting answer to the
+others as `follow`. Take the matching file and return it as `answer` in the plan, or
+ask, which pauses that episode. All of this is optional. A `cleanup` object is opaque and lives only in memory.
 Implement `downloadRelease({cleanup}, host)` when server-session cleanup is needed;
 it is called on completion, cancellation and failure. Interrupted downloads are
 shown as retryable failures after restart, not silently resumed with stale URLs.

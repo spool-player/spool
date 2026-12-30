@@ -216,6 +216,15 @@ private:
     QString waitingFor(const Job& job) const;
     // Back into the queue at its own place, keeping what it has.
     void requeue(const std::shared_ptr<Job>& job);
+    // Its source has a question. False when it cannot be put now: the download
+    // then waits or is paused.
+    bool mayAsk(const std::shared_ptr<Job>& job);
+    // Whether this download's question has to wait for another one.
+    bool otherQuestions(const Job& job) const;
+    void answered(const std::shared_ptr<Job>& job, const QVariantMap& answer, bool lasting);
+    // Pauses the download, or calls it off if it had not begun.
+    void questionClosed(const std::shared_ptr<Job>& job);
+    void startSoon();
     // Its server could not be reached. Every download of that account waits
     // while one at a time finds out whether it is back.
     void waitForConnection(const std::shared_ptr<Job>& job);
@@ -339,7 +348,15 @@ private:
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;
     QStringList m_queue;
+    // Downloads with a transfer or an account at work, and those among them
+    // whose question is on screen.
+    QSet<QString> m_running;
+    QSet<QString> m_asking;
+    // The one download of a batch that may ask, and what it was told.
+    QHash<QString, QString> m_askedBatches;
+    QHash<QString, QVariantMap> m_batchAnswers;
     static constexpr int maximumActiveDownloads = 2;
+    static constexpr int maximumQuestions = 2;
     static constexpr int progressIntervalMs = 200;
     static constexpr int gatheredSaveMs = 5000;
     // Tries in a row that brought nothing although the server could be reached.

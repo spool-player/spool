@@ -89,6 +89,15 @@ struct DownloadManager::Job {
     qint64 total = -1;
     // Downloads asked for together end with one message.
     QString batch;
+    // What the viewer answered when the source asked which file to take, if it
+    // still means the same file another time.
+    QVariantMap answer;
+    // The source no longer knows that answer.
+    bool answerGone = false;
+    // Its part is not of the file that was chosen last.
+    bool replaced = false;
+    // Its source has a question, which waits until another one is closed.
+    bool wouldAsk = false;
 #ifdef SPOOL_WEBOS
     bool locate(const QStringList& folders)
     {
@@ -701,6 +710,23 @@ namespace {
     }
 
     // Names an item's account even while its source is stopped.
+    // The source does not know the version that was chosen.
+    bool choiceGone(const QString& code)
+    {
+        return code == QStringLiteral("selected_variant_unavailable")
+            || code == QStringLiteral("selected_part_unavailable");
+    }
+    // Asking the source for the same version again can only fail again.
+    bool choiceRefused(const QString& code)
+    {
+        return choiceGone(code) || code == QStringLiteral("download_not_finite")
+            || code == QStringLiteral("media_head_unsupported") || code == QStringLiteral("quality_unavailable")
+            || code == QStringLiteral("download_quality_unavailable");
+    }
+    QString choiceGoneNotice()
+    {
+        return DownloadManager::tr("The version you chose is no longer there. Choose another.");
+    }
     QString accountKey(const QString& itemId)
     {
         return itemId.section(QLatin1Char(':'), 0, 0);
@@ -1385,6 +1411,8 @@ DownloadManager::Account DownloadManager::accountFor(const Job& job) const
 }
 QString DownloadManager::waitingFor(const Job& job) const
 {
+    if (m_asking.contains(job.id))
+        return QStringLiteral("choice");
     if (job.state != QStringLiteral("queued"))
         return {};
     if (m_missingDrives.contains(job.destination))
@@ -1395,7 +1423,81 @@ QString DownloadManager::waitingFor(const Job& job) const
     if (accountFor(job) == Account::Starting && !m_sources->ownerOf(job.itemId).isEmpty())
         return m_sources->accountPhase(job.itemId) == AccountPhase::NeedsSignIn ? QStringLiteral("signIn")
                                                                                 : QStringLiteral("account");
-    return m_holds.contains(accountKey(job.itemId)) ? QStringLiteral("network") : QString();
+    if (m_holds.contains(accountKey(job.itemId)))
+        return QStringLiteral("network");
+    return job.wouldAsk ? QStringLiteral("choice") : QString();
+}
+bool DownloadManager::otherQuestions(const Job& job) const
+{
+    return m_asking.size() >= maximumQuestions || std::ranges::any_of(m_asking, [&](const QString& id) {
+        const auto other = m_jobs.value(id);
+        return other && !job.batch.isEmpty() && other->batch == job.batch;
+    });
+}
+bool DownloadManager::mayAsk(const std::shared_ptr<Job>& job)
+{
+    const QPointer<DownloadManager> guard(this);
+    connected(*job); // The source is there to ask.
+    if (otherQuestions(*job)) {
+        requeue(job);
+        job->wouldAsk = true;
+        startSoon();
+        return false;
+    }
+    if (!job->batch.isEmpty()) {
+        const QString first = m_askedBatches.value(job->batch, job->id);
+        if (first != job->id) {
+            questionClosed(job);
+            return false;
+        }
+        m_askedBatches.insert(job->batch, first);
+    }
+    m_asking.insert(job->id);
+    if (job->answerGone) {
+        job->error = choiceGoneNotice();
+        emit toastRequested(tr("%1: %2").arg(labelOf(job->title, job->metadata), job->error), true);
+    }
+    if (guard)
+        startSoon();
+    return guard;
+}
+void DownloadManager::answered(const std::shared_ptr<Job>& job, const QVariantMap& answer, bool lasting)
+{
+    const bool viewer = m_asking.remove(job->id);
+    for (auto it = job->answer.cbegin(); it != job->answer.cend(); ++it)
+        job->replaced |= answer.contains(it.key()) && answer.value(it.key()) != it.value();
+    job->answer = lasting ? answer : QVariantMap {};
+    job->answerGone = false;
+    job->error.clear();
+    if (viewer && lasting && !job->batch.isEmpty())
+        m_batchAnswers.insert(job->batch, answer);
+    if (!gather(*job))
+        persist();
+    // Others may have taken the place while the question was open.
+    if (lasting && m_running.size() - m_asking.size() > maximumActiveDownloads)
+        requeue(job);
+    startSoon();
+}
+void DownloadManager::questionClosed(const std::shared_ptr<Job>& job)
+{
+    if (job->batch.isEmpty() && job->temporary.isEmpty() && job->answer.isEmpty()) {
+        cancel(job->id);
+        return;
+    }
+    const QString reason = job->answerGone ? choiceGoneNotice() : tr("Resume to choose a version.");
+    if (!pauseJob(job))
+        return;
+    job->error = reason;
+    settle();
+}
+void DownloadManager::startSoon()
+{
+    QTimer::singleShot(0, this, [this] {
+        const QPointer<DownloadManager> guard(this);
+        notifyChanged();
+        if (guard)
+            startQueued();
+    });
 }
 bool DownloadManager::waitsForWifi(const Job& job) const
 {
@@ -1505,14 +1607,8 @@ void DownloadManager::connectionBroke(const std::shared_ptr<Job>& job)
 }
 void DownloadManager::connected(const Job& job)
 {
-    if (!m_holds.remove(accountKey(job.itemId)))
-        return;
-    QTimer::singleShot(0, this, [this] {
-        const QPointer<DownloadManager> guard(this);
-        notifyChanged();
-        if (guard)
-            startQueued();
-    });
+    if (m_holds.remove(accountKey(job.itemId)))
+        startSoon();
 }
 std::shared_ptr<DownloadManager::Job> DownloadManager::nextQueued() const
 {
@@ -1521,7 +1617,7 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::nextQueued() const
         const auto job = m_jobs.value(id);
         if (!job || job->looking || m_checkingDrives.contains(job->destination)
             || m_folderChecks.contains(job->destination) || m_missingDrives.contains(job->destination)
-            || waitsForWifi(*job) || accountFor(*job) == Account::Starting)
+            || waitsForWifi(*job) || accountFor(*job) == Account::Starting || (job->wouldAsk && otherQuestions(*job)))
             continue;
         const auto hold = m_holds.constFind(accountKey(job->itemId));
         if (hold == m_holds.cend())
@@ -1583,9 +1679,8 @@ void DownloadManager::startQueued(const QString& checkedFolder)
     const QPointer<DownloadManager> guard(this);
     m_startingQueued = true;
     while (m_enabled) {
-        const auto active = std::count_if(m_jobs.cbegin(), m_jobs.cend(),
-            [](const auto& job) { return !job->stopped && job->state != QStringLiteral("queued"); });
-        if (active >= maximumActiveDownloads)
+        // A question can stay open all night. It keeps no other download waiting.
+        if (m_running.size() - m_asking.size() >= maximumActiveDownloads)
             break;
         const auto job = nextQueued();
         if (!job)
@@ -1618,6 +1713,8 @@ void DownloadManager::startQueued(const QString& checkedFolder)
         if (const auto hold = m_holds.find(accountKey(job->itemId)); hold != m_holds.end())
             hold->tried = job->id;
         job->state = QStringLiteral("preparing");
+        m_running.insert(job->id);
+        job->wouldAsk = job->answerGone = false;
         const int generation = ++job->generation;
         job->attempts = 0;
         notifyChanged();
@@ -1633,7 +1730,7 @@ void DownloadManager::startQueued(const QString& checkedFolder)
                     const QString detail = QString::fromUtf8(error.what());
                     const auto family = UserErrorFormatter::classify(detail);
                     if (detail == QStringLiteral("download_cancelled")) {
-                        guard->cancel(job->id);
+                        guard->questionClosed(job);
                     } else if (guard->accountFor(*job) == Account::Starting) {
                         // Its source restarted under it, as for an update.
                         guard->requeue(job);
@@ -1643,6 +1740,8 @@ void DownloadManager::startQueued(const QString& checkedFolder)
                         || family == UserErrorFormatter::Family::Timeout) {
                         guard->waitForConnection(job);
                     } else {
+                        if (choiceRefused(detail))
+                            job->answer.clear(); // Try again asks again.
                         guard->finish(
                             job, UserErrorFormatter::format(detail, UserErrorFormatter::Context::Download), true);
                     }
@@ -1771,6 +1870,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         }
         mergeFile(*existingJob, coveredIds, mediaFileId);
         job->stopped = true;
+        m_running.remove(job->id);
         ++job->generation;
         m_queue.removeAll(job->id);
         m_jobs.remove(job->id);
@@ -1823,7 +1923,36 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     if (item.mediaSources.size() == 1)
         request.variantId = item.mediaSources.front().id;
     request.firstVariant = !job->batch.isEmpty();
-    DownloadPlan plan = co_await sources->negotiateDownload(request, job->id);
+    request.answer = job->answer;
+    if (request.answer.isEmpty())
+        request.follow = m_batchAnswers.value(job->batch);
+    request.ask = [guard, job, generation] {
+        return guard && !job->stopped && job->generation == generation && guard->mayAsk(job);
+    };
+    request.answered = [guard, job, generation](const QVariantMap& answer, bool lasting) {
+        if (guard && !job->stopped && job->generation == generation)
+            guard->answered(job, answer, lasting);
+    };
+    DownloadPlan plan;
+    for (bool negotiated = false; !negotiated;) {
+        try {
+            plan = co_await sources->negotiateDownload(request, job->id);
+            negotiated = true;
+        } catch (const std::exception& error) {
+            if (request.answer.isEmpty() || !choiceGone(QString::fromUtf8(error.what())))
+                throw;
+            request.answer.clear();
+        }
+        if (negotiated)
+            break;
+        if (!guard || job->stopped || job->generation != generation)
+            co_return;
+        if (!sources) {
+            finish(job, tr("Account unavailable. Sign in and try again."), true);
+            co_return;
+        }
+        job->answerGone = true;
+    }
     if (!guard || job->stopped || job->generation != generation) {
         co_await release(sources, std::move(plan));
         co_return;
@@ -1861,7 +1990,8 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         co_return;
     }
     if (!job->temporary.isEmpty()) {
-        if (job->path.isEmpty() || job->metadata.value(QStringLiteral("container")).toString() != plan.container) {
+        if (job->path.isEmpty() || job->replaced
+            || job->metadata.value(QStringLiteral("container")).toString() != plan.container) {
             job->plan = std::move(plan);
             if (!discardPartial(job)) {
                 finish(job, tr("Could not remove the unfinished download."), true);
@@ -1870,6 +2000,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             plan = std::move(job->plan);
         }
     }
+    job->replaced = false;
     job->metadata.insert(QStringLiteral("container"), plan.container);
     if (!job->temporary.isEmpty()) {
         transfer(job, std::move(plan));
@@ -2506,6 +2637,8 @@ void DownloadManager::stop(const std::shared_ptr<Job>& job)
 {
     job->stopped = true;
     ++job->generation;
+    m_running.remove(job->id);
+    m_asking.remove(job->id);
     m_queue.removeAll(job->id);
     if (auto *timer = job->retryTimer.data()) {
         job->retryTimer.clear();
@@ -2823,8 +2956,9 @@ void DownloadManager::resume(const QString& id)
     job->state = QStringLiteral("queued");
     job->error.clear();
     job->drops = 0;
-    // The viewer may know that the server is back.
+    // The viewer may know that the server is back, and is here to answer.
     m_holds.remove(accountKey(job->itemId));
+    m_askedBatches.remove(job->batch);
     m_queue.push_back(id);
     if (!persist()) {
         finish(job, m_problem, true);
@@ -3214,7 +3348,7 @@ QJsonObject DownloadManager::list() const
     QJsonArray rows;
     for (const auto& id : m_order) {
         const auto job = m_jobs.value(id);
-        rows.push_back(QJsonObject::fromVariantMap({ { QStringLiteral("id"), id },
+        auto row = QJsonObject::fromVariantMap({ { QStringLiteral("id"), id },
             { QStringLiteral("itemId"), job->itemId }, { QStringLiteral("title"), job->title },
             { QStringLiteral("option"), job->option }, { QStringLiteral("destination"), job->destination },
             { QStringLiteral("pendingFolder"), job->pendingFolder }, { QStringLiteral("tree"), job->tree },
@@ -3226,7 +3360,10 @@ QJsonObject DownloadManager::list() const
             { QStringLiteral("batch"), job->batch }, { QStringLiteral("anyNetwork"), job->anyNetwork },
             { QStringLiteral("state"), job->state }, { QStringLiteral("error"), job->error },
             { QStringLiteral("received"), QString::number(job->received) },
-            { QStringLiteral("total"), QString::number(job->total) } }));
+            { QStringLiteral("total"), QString::number(job->total) } });
+        if (!job->answer.isEmpty())
+            row.insert(QStringLiteral("answer"), QJsonObject::fromVariantMap(job->answer));
+        rows.push_back(row);
     }
     return { { QStringLiteral("version"), listVersion }, { QStringLiteral("destination"), m_destination },
         { QStringLiteral("selecting"), m_selecting }, { QStringLiteral("mounts"), m_mounts },
@@ -3428,6 +3565,9 @@ void DownloadManager::restore()
         job->temporary = filePath(row.value(QStringLiteral("temporary")).toString(), original);
         job->metadata = row.value(QStringLiteral("metadata")).toObject().toVariantMap();
         job->batch = row.value(QStringLiteral("batch")).toString();
+        job->answer = row.value(QStringLiteral("answer")).toObject().toVariantMap();
+        if (!job->answer.isEmpty() && !job->batch.isEmpty() && !m_batchAnswers.contains(job->batch))
+            m_batchAnswers.insert(job->batch, job->answer);
         job->anyNetwork = row.value(QStringLiteral("anyNetwork")).toBool();
         job->state = row.value(QStringLiteral("state")).toString();
         job->error = row.value(QStringLiteral("error")).toString();

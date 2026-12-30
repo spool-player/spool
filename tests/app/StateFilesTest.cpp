@@ -408,6 +408,16 @@ void downloadSamples(SourceHub& hub, const QString& directory)
         require(paused.value(u"state"_s) == u"paused"_s, "what the viewer paused stays paused");
     }
 
+    write(list, sample("downloads-2-answer.json"));
+    {
+        DownloadManager downloads(&hub, directory, nullptr, nullptr, DownloadManager::localStorage());
+        downloads.remove(u"no such download"_s);
+        downloads.resetDestination();
+        const auto row = QJsonDocument::fromJson(read(list)).object().value("jobs").toArray().first().toObject();
+        require(row.value("answer").toObject() == QJsonObject { { "variantId", "edition-2" } },
+            "the version that was chosen survives a restart and a save");
+    }
+
     write(list, sample("downloads-2-library.json"));
     {
         const QDir folder(QDir(qEnvironmentVariable("SPOOL_DATA_HOME")).filePath(u"downloads"_s));

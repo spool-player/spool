@@ -275,7 +275,7 @@ OverlayDialog {
             return Number(job.total) > 0 ? qsTr("Paused · %1 of %2").arg(received).arg(Format.bytes(job.total)) : qsTr(
                                                "Paused · %1 received").arg(received)
         case "preparing":
-            return qsTr("Preparing…")
+            return DownloadStatus.waiting(job) || qsTr("Preparing…")
         case "downloading":
             return Number(job.total) > 0 ? qsTr("%1% · %2 of %3").arg(Math.min(100, Math.floor(Number(job.received)
                                                                                                / Number(job.total)

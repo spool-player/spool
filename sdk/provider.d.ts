@@ -363,7 +363,10 @@ export interface Resolved {
         { format: 'bif'; url: string; width?: number; height?: number; headers?: Record<string, string> };
 }
 /** Answer resolve with this to show the provider's `picker` screen first; Spool calls resolve again with what it completes with merged in. */
-export interface PickRequest { pick: Record<string, Value> }
+export interface PickRequest { pick: Record<string, Value> & {
+    /** For `download`: the answer still names the same file another day, so Spool keeps it with the download and
+     *  sends it again after a break or a restart instead of asking. A question with `variants` always does. */
+    lasting?: boolean } }
 /** Answer resolve with this when there is nothing to play and you can say why. Spool checks it as it checks
  *  `status` issues and shows it where Play was pressed; an invalid issue reads as the code nothing_to_play. */
 export interface Unavailable { unavailable: AccountIssue }
@@ -379,6 +382,8 @@ export interface DownloadPlan {
     size?: number;
     /** Opaque server session cleanup; kept in memory, never persisted. */
     cleanup?: Record<string, Value>;
+    /** What a lasting answer to your question would have been, when you found the file through `follow`. */
+    answer?: Record<string, Value>;
 }
 export interface DownloadArgs {
     itemId: string;
@@ -386,6 +391,8 @@ export interface DownloadArgs {
     maxBitrate?: number;
     maxHeight?: number;
     variantId?: string;
+    /** The lasting answer for another title of the same season. Take the like of it here, or ask. */
+    follow?: Record<string, Value>;
 }
 
 /** Half-open source-relative bounds in 100 ns ticks. Use decimal strings for large values. */

@@ -1,0 +1,514 @@
+#include "../providers/ProviderFixture.h"
+#include "TestMain.h"
+#include "TestRequire.h"
+#include "TestWait.h"
+#include "app/DownloadManager.h"
+#include "cache/DatabaseManager.h"
+#include "provider/ProviderRegistry.h"
+#include "provider/ProviderUiContext.h"
+#include "provider/SourceHub.h"
+#include <QCoreApplication>
+#include <QDirIterator>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPointer>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <functional>
+#include <memory>
+
+// A queue left alone for a night: questions, a server that is away for a
+// while, a full drive. The provider only passes each question on to the server
+// here, so every test says in C++ what its source answers.
+namespace {
+using namespace Spool;
+using SpoolTests::require;
+using SpoolTests::waitUntil;
+
+const char *const source = R"JS(
+export function createSource(config, sourceHost) {
+    function ask(host, operation, args) {
+        return host.http(config.origin + '/' + operation + '?' + encodeURIComponent(JSON.stringify(args)),
+            {retry: false}).then(response => {
+            if (response.status !== 200) throw new Error('http_' + response.status);
+            let body;
+            try { body = JSON.parse(response.body); } catch (_) { throw new Error('invalid_response'); }
+            if (body.error) throw new Error(body.error);
+            return body;
+        });
+    }
+    return {
+        describe: () => ({capabilities: {downloads: true, downloadTranscode: true}}),
+        details: (args, host) => ask(host, 'details', args),
+        episodes: (args, host) => ask(host, 'episodes', args),
+        download: (args, host) => ask(host, 'download', args),
+        downloadRelease: () => ({})
+    };
+}
+)JS";
+
+struct File {
+    QByteArray body;
+    bool length = true;
+    bool validator = true;
+    // How much of it arrives before the test lets go of the rest.
+    qint64 holdAt = -1;
+};
+
+struct Source {
+    using Answer = std::function<QJsonObject(const QJsonObject& args)>;
+
+    Source()
+    {
+        require(root.isValid() && server.listen(QHostAddress::LocalHost), "a private folder and a server");
+        qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
+        qputenv("SPOOL_CREDENTIAL_STORE_DIR", root.filePath("credentials").toUtf8());
+        QFile file(SpoolTests::fixturePath("tests/media/fixtures/remux-h264.mp4"));
+        require(file.open(QIODevice::ReadOnly), "a real film");
+        film = file.readAll();
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
+            while (auto *socket = server.nextPendingConnection())
+                serve(socket);
+        });
+        origin = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+        require(database.initialize(root.filePath("cache.sqlite")), "a database");
+        auto package = ProviderFixture::withManifest(ProviderFixture::package(),
+            { { "capabilities", QJsonArray { "downloads", "downloadTranscode" } },
+                { "origins", QJsonArray { origin } } });
+        package.files["logic/provider.mjs"] = source;
+        require(ProviderPackage::install(package, root.filePath("providers")).has_value(), "the source installs");
+        registry = std::make_unique<ProviderRegistry>(&database);
+        registry->setInstallDirectory(root.filePath("providers"));
+        registry->loadModules();
+        hub = std::make_unique<SourceHub>(registry.get());
+        QCoro::waitFor(registry->restore());
+        account = registry->finishSetup({},
+            { { "module", "fixture.test" }, { "account", "queue" }, { "label", "Queue" },
+                { "configuration", QVariantMap { { "origin", origin } } } });
+        waitUntil([this] { return registry->sourceRunning(account); }, "the account runs");
+        QObject::connect(registry.get(), &ProviderRegistry::componentRequested, &server,
+            [this](QObject *context) { questions.push_back(qobject_cast<ProviderUiContext *>(context)); });
+    }
+
+    std::unique_ptr<DownloadManager> manager(const QString& name)
+    {
+        auto downloads = std::make_unique<DownloadManager>(
+            hub.get(), root.filePath(name), nullptr, nullptr, DownloadManager::localStorage());
+        downloads->setDestination(QUrl::fromLocalFile(root.filePath(name + "-files")));
+        QObject::connect(downloads.get(), &DownloadManager::toastRequested, &server,
+            [this](const QString& message, bool) { toasts.append(message); });
+        QObject::connect(downloads.get(), &DownloadManager::announced, &server,
+            [this](const QString& message) { toasts.append(message); });
+        return downloads;
+    }
+
+    QString id(const QString& name) const
+    {
+        return hub->scoped(account, name);
+    }
+    void start(DownloadManager& downloads, const QString& name, bool converted = false) const
+    {
+        const auto options = hub->downloadOptions(id(name));
+        require(options.size() > 1, "the source offers downloads");
+        downloads.start(id(name), options.at(converted ? 1 : 0).toMap());
+    }
+    // The whole season at once, as the dialog does it.
+    void startSeason(DownloadManager& downloads, const QStringList& names)
+    {
+        episodes = names;
+        downloads.open(id("season"), { { "type", "Season" }, { "seriesId", id("series") } });
+        waitUntil([&] { return downloads.selectionEpisodes().value("total").toInt() == names.size(); },
+            "the season is counted");
+        downloads.startEpisodes(hub->downloadOptions(id("season")).front().toMap());
+    }
+    QVariant field(const DownloadManager& downloads, const QString& name, const char *key) const
+    {
+        return downloads.statusFor(id(name)).value(key);
+    }
+    QString row(const DownloadManager& downloads, const QString& name) const
+    {
+        return field(downloads, name, "id").toString();
+    }
+    void waitForState(const DownloadManager& downloads, const QString& name, const char *state) const
+    {
+        waitUntil([&] { return field(downloads, name, "state") == state; },
+            qPrintable(name + " becomes " + state + ", not " + field(downloads, name, "state").toString() + ": "
+                + field(downloads, name, "error").toString()));
+    }
+    // The last question on screen. The older ones are gone or still open.
+    ProviderUiContext *question(qsizetype count) const
+    {
+        waitUntil([&] { return questions.size() >= count; }, "the source's question opens");
+        require(questions.size() == count, "and only that one");
+        return questions.back();
+    }
+    qsizetype asked(const QString& operation, const QString& name) const
+    {
+        return calls.value(operation + '/' + name).size();
+    }
+    QJsonObject lastCall(const QString& name) const
+    {
+        const auto all = calls.value("download/" + name);
+        return all.isEmpty() ? QJsonObject {} : all.back();
+    }
+    QJsonObject plan(const QString& file) const
+    {
+        return { { "url", origin + "/file/" + file }, { "container", "mp4" } };
+    }
+    // Another film of the same length.
+    QByteArray otherFilm(char mark) const
+    {
+        QByteArray other = film;
+        other.back() = mark;
+        return other;
+    }
+    void release(const QString& file)
+    {
+        files[file].holdAt = -1;
+        if (const auto socket = held.take(file)) {
+            socket->write(files[file].body.mid(socket->property("sent").toLongLong()));
+            socket->disconnectFromHost();
+        }
+    }
+    void drop(const QString& file)
+    {
+        if (const auto socket = held.take(file))
+            socket->abort();
+    }
+
+    void serve(QTcpSocket *socket)
+    {
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket, request = QByteArray()]() mutable {
+            request += socket->readAll();
+            if (!request.contains("\r\n\r\n"))
+                return;
+            const QString target = QString::fromLatin1(request.split(' ').value(1));
+            if (target.startsWith("/file/"))
+                return sendFile(socket, target.mid(6), request);
+            const QString operation = target.mid(1, target.indexOf('?') - 1);
+            const auto args
+                = QJsonDocument::fromJson(QByteArray::fromPercentEncoding(target.section('?', 1).toLatin1())).object();
+            const QString name = args.value("itemId").toString();
+            calls[operation + '/' + name].push_back(args);
+            send(socket, operation == "download" ? download(name, args) : describe(operation, name));
+        });
+    }
+    QJsonObject download(const QString& name, const QJsonObject& args)
+    {
+        const auto answer = answers.value(name);
+        return answer ? answer(args) : plan(name);
+    }
+    QJsonObject describe(const QString& operation, const QString& name) const
+    {
+        const auto item = [this](const QString& id) {
+            const bool episode = episodes.contains(id);
+            QJsonObject item { { "id", id }, { "title", "Title " + id }, { "type", episode ? "Episode" : "Movie" },
+                { "runtimeTicks", runtimeTicks.value(id, "10000000") } };
+            if (episode) {
+                item.insert("seriesName", "Orbital Watch");
+                item.insert("season", 1);
+                item.insert("episode", int(episodes.indexOf(id)) + 1);
+                item.insert("playable", true);
+                item.insert("variants", QJsonArray { QJsonObject { { "id", "file-" + id } } });
+            }
+            return item;
+        };
+        if (operation == "details")
+            return { { "item", item(name) } };
+        QJsonArray items;
+        for (const auto& episode : episodes)
+            items.append(item(episode));
+        return { { "exhausted", true }, { "items", items } };
+    }
+    static void send(QTcpSocket *socket, const QJsonObject& answer)
+    {
+        // "status" and "page" are for the server itself, the rest is the source's answer.
+        const int status = answer.value("status").toInt(200);
+        const QByteArray body = answer.contains("page") ? answer.value("page").toString().toUtf8()
+                                                        : QJsonDocument(answer).toJson(QJsonDocument::Compact);
+        QByteArray header = "HTTP/1.1 " + QByteArray::number(status)
+            + " Status\r\nContent-Type: " + QByteArray(answer.contains("page") ? "text/html" : "application/json")
+            + "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n";
+        if (answer.contains("retryAfter"))
+            header += "Retry-After: " + answer.value("retryAfter").toString().toLatin1() + "\r\n";
+        socket->write(header + "\r\n" + body);
+        socket->disconnectFromHost();
+    }
+    void sendFile(QTcpSocket *socket, const QString& name, const QByteArray& request)
+    {
+        ++fetched[name];
+        if (!files.contains(name))
+            files.insert(name, { film });
+        const File file = files.value(name);
+        const QByteArray etag = '"' + QByteArray::number(qHash(file.body)) + '"';
+        qint64 offset = 0;
+        for (const auto& line : request.split('\n')) {
+            if (line.toLower().startsWith("range: bytes=") && file.validator && request.contains(etag))
+                offset = line.mid(13).split('-').front().toLongLong();
+        }
+        QByteArray header = offset > 0
+            ? "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " + QByteArray::number(offset) + '-'
+                + QByteArray::number(file.body.size() - 1) + '/' + QByteArray::number(file.body.size()) + "\r\n"
+            : "HTTP/1.1 200 OK\r\n";
+        header += "Content-Type: video/mp4\r\nConnection: close\r\n";
+        if (file.validator)
+            header += "ETag: " + etag + "\r\n";
+        if (file.length)
+            header += "Content-Length: " + QByteArray::number(file.body.size() - offset) + "\r\n";
+        socket->write(header + "\r\n");
+        if (file.holdAt < 0) {
+            socket->write(file.body.mid(offset));
+            socket->disconnectFromHost();
+            return;
+        }
+        socket->write(file.body.mid(offset, std::max<qint64>(0, file.holdAt - offset)));
+        socket->setProperty("sent", std::max(offset, file.holdAt));
+        held[name] = socket;
+    }
+
+    QTemporaryDir root;
+    QTcpServer server;
+    QString origin;
+    QByteArray film;
+    DatabaseManager database;
+    std::unique_ptr<ProviderRegistry> registry;
+    std::unique_ptr<SourceHub> hub;
+    QString account;
+    QHash<QString, Answer> answers;
+    QHash<QString, File> files;
+    QHash<QString, QString> runtimeTicks;
+    QStringList episodes;
+    QHash<QString, QPointer<QTcpSocket>> held;
+    QHash<QString, QList<QJsonObject>> calls;
+    QHash<QString, int> fetched;
+    QList<QPointer<ProviderUiContext>> questions;
+    QStringList toasts;
+};
+
+QByteArray read(const QString& path)
+{
+    QFile file(path);
+    require(file.open(QIODevice::ReadOnly), "a downloaded file opens");
+    return file.readAll();
+}
+QByteArray downloaded(const DownloadManager& downloads)
+{
+    const auto files = downloads.libraryFiles();
+    require(files.size() == 1, "one finished file");
+    return read(files.front().toMap().value("path").toString());
+}
+qsizetype partsIn(const QString& folder)
+{
+    qsizetype parts = 0;
+    for (QDirIterator it(folder, { "*.part" }, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();
+        it.next())
+        ++parts;
+    return parts;
+}
+QJsonObject savedRow(const QString& ledger)
+{
+    return QJsonDocument::fromJson(read(ledger + "/downloads.json")).object().value("jobs").toArray().last().toObject();
+}
+// A film with two versions, of which the source still has those named.
+Source::Answer versions(const Source& from, const QString& name, const std::shared_ptr<QStringList>& there)
+{
+    return [&from, name, there](const QJsonObject& args) -> QJsonObject {
+        const QString version = args.value("variantId").toString();
+        if (version.isEmpty()) {
+            QJsonArray variants;
+            for (const auto& id : *there)
+                variants.append(QJsonObject { { "id", id }, { "label", "Version " + id } });
+            return { { "pick", QJsonObject { { "kind", "download" }, { "variants", variants } } } };
+        }
+        if (!there->contains(version))
+            return { { "error", "selected_variant_unavailable" } };
+        return from.plan(name + '-' + version);
+    };
+}
+
+int answersTest(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    Source at;
+    // The answer holds through a pause, a lost connection and a new start.
+    {
+        const auto there = std::make_shared<QStringList>(QStringList { "a", "b" });
+        at.answers["film"] = versions(at, "film", there);
+        at.files["film-b"] = { at.otherFilm('b'), true, true, 64 };
+        auto downloads = at.manager("kept");
+        at.start(*downloads, "film");
+        auto *question = at.question(1);
+        waitUntil(
+            [&] { return at.field(*downloads, "film", "waiting") == "choice"; }, "the row says what it waits for");
+        question->complete({ { "variantId", "b" } });
+        const auto arrived = [&] { return at.field(*downloads, "film", "received").toLongLong() == 64; };
+        waitUntil(arrived, "the chosen version arrives");
+        downloads->pause(at.row(*downloads, "film"));
+        downloads->resume(at.row(*downloads, "film"));
+        waitUntil([&] { return at.fetched["film-b"] == 2; }, "a pause goes on with the same version");
+        at.drop("film-b");
+        waitUntil([&] { return at.fetched["film-b"] == 3; }, "so does a lost connection");
+        require(savedRow(at.root.filePath("kept")).value("answer").toObject() == QJsonObject { { "variantId", "b" } },
+            "the answer is saved with the download");
+        downloads.reset();
+        at.files["film-b"].holdAt = -1;
+        downloads = at.manager("kept");
+        at.waitForState(*downloads, "film", "complete");
+        require(at.questions.size() == 1, "nothing is asked twice");
+        require(downloaded(*downloads) == at.otherFilm('b'), "the file is the version that was chosen");
+    }
+    // The chosen version is gone: say so and ask again. Closing that question
+    // keeps what had arrived.
+    {
+        at.questions.clear();
+        const auto there = std::make_shared<QStringList>(QStringList { "a", "b" });
+        at.answers["gone"] = versions(at, "gone", there);
+        at.files["gone-b"] = { at.otherFilm('b'), true, true, 64 };
+        auto downloads = at.manager("gone");
+        at.start(*downloads, "gone");
+        at.question(1)->complete({ { "variantId", "b" } });
+        waitUntil([&] { return at.field(*downloads, "gone", "received").toLongLong() == 64; }, "a part arrives");
+        downloads->pause(at.row(*downloads, "gone"));
+        *there = { "a" };
+        at.toasts.clear();
+        downloads->resume(at.row(*downloads, "gone"));
+        auto *again = at.question(2);
+        const QString sentence = "The version you chose is no longer there. Choose another.";
+        require(at.toasts == QStringList { "Title gone: " + sentence }, "the new question says why it is there");
+        again->close();
+        at.waitForState(*downloads, "gone", "paused");
+        require(at.field(*downloads, "gone", "error") == sentence
+                && at.field(*downloads, "gone", "received").toLongLong() == 64
+                && partsIn(at.root.filePath("gone-files")) == 1,
+            "a closed question pauses the download with all it has");
+        downloads->resume(at.row(*downloads, "gone"));
+        at.question(3)->complete({ { "variantId", "a" } });
+        at.waitForState(*downloads, "gone", "complete");
+        require(downloaded(*downloads) == at.film, "the other version is whole, not mixed with the first");
+    }
+    // Two questions on screen leave both places to downloads that need none.
+    {
+        at.questions.clear();
+        const auto there = std::make_shared<QStringList>(QStringList { "a", "b" });
+        auto downloads = at.manager("places");
+        for (const auto name : { "ask-1", "ask-2", "ask-3" }) {
+            at.answers[name] = versions(at, name, there);
+            at.start(*downloads, name);
+        }
+        at.start(*downloads, "plain");
+        at.waitForState(*downloads, "plain", "complete");
+        waitUntil([&] { return at.field(*downloads, "ask-3", "waiting") == "choice"; }, "the third one would ask");
+        at.question(2)->complete({ { "variantId", "a" } });
+        at.waitForState(*downloads, "ask-2", "complete");
+        at.question(3)->complete({ { "variantId", "a" } });
+        at.waitForState(*downloads, "ask-3", "complete");
+        require(at.field(*downloads, "ask-1", "waiting") == "choice", "the first one still waits for its answer");
+    }
+    // An answer that means nothing after a restart is not kept.
+    {
+        at.questions.clear();
+        const auto pick = std::make_shared<QJsonObject>(QJsonObject { { "kind", "stream" } });
+        at.answers["stream"] = [&, pick](const QJsonObject& args) -> QJsonObject {
+            return args.contains("stream") ? at.plan("stream") : QJsonObject { { "pick", *pick } };
+        };
+        at.files["stream"] = { at.film, true, true, 64 };
+        auto downloads = at.manager("lasting");
+        at.start(*downloads, "stream");
+        at.question(1)->complete({ { "stream", "7" } });
+        waitUntil([&] { return at.fetched["stream"] == 1; }, "the stream starts");
+        require(savedRow(at.root.filePath("lasting")).value("answer").toObject().isEmpty(),
+            "only the source knows whether its answer lasts");
+        downloads->pause(at.row(*downloads, "stream"));
+        pick->insert("lasting", true);
+        downloads->resume(at.row(*downloads, "stream"));
+        at.question(2)->complete({ { "stream", "seven" } });
+        waitUntil([&] { return at.fetched["stream"] == 2; }, "the stream goes on");
+        require(
+            savedRow(at.root.filePath("lasting")).value("answer").toObject() == QJsonObject { { "stream", "seven" } },
+            "a lasting answer is saved");
+        downloads->pause(at.row(*downloads, "stream"));
+        at.files["stream"].holdAt = -1;
+        downloads->resume(at.row(*downloads, "stream"));
+        at.waitForState(*downloads, "stream", "complete");
+        require(at.questions.size() == 2, "and sent again");
+    }
+    return 0;
+}
+
+int seasonsTest(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    Source at;
+    // The first answer serves the whole season.
+    {
+        const QStringList season { "one", "two", "three", "four" };
+        for (const auto& name : season) {
+            at.answers[name] = [&at, name](const QJsonObject& args) -> QJsonObject {
+                if (args.contains("stream"))
+                    return at.plan(name);
+                const auto first = args.value("follow").toObject().value("stream").toString();
+                if (first.isEmpty())
+                    return { { "pick", QJsonObject { { "kind", "stream" }, { "lasting", true } } } };
+                auto plan = at.plan(name);
+                plan.insert("answer", QJsonObject { { "stream", first.section('/', 0, 0) + '/' + name } });
+                return plan;
+            };
+        }
+        at.files["two"] = { at.film, true, true, 64 };
+        auto downloads = at.manager("season");
+        at.startSeason(*downloads, season);
+        at.question(1)->complete({ { "stream", "group/one" } });
+        waitUntil([&] { return at.fetched["two"] == 1; }, "the second episode starts by itself");
+        downloads->pause(at.row(*downloads, "two"));
+        at.files["two"].holdAt = -1;
+        downloads->resume(at.row(*downloads, "two"));
+        for (const auto& name : season)
+            at.waitForState(*downloads, name, "complete");
+        require(at.questions.size() == 1, "a season asks once");
+        require(at.lastCall("two").value("stream") == "group/two",
+            "what the source found for an episode is kept like an answer");
+        require(at.toasts.back() == "Orbital Watch: 4 episodes downloaded", "and the season ends as one");
+    }
+    // A source that can not follow still asks once. The rest waits for the viewer.
+    {
+        at.questions.clear();
+        const QStringList season { "ask-one", "ask-two", "ask-three" };
+        for (const auto& name : season) {
+            at.answers[name] = [&at, name](const QJsonObject& args) -> QJsonObject {
+                return args.contains("stream") ? at.plan(name)
+                                               : QJsonObject { { "pick", QJsonObject { { "kind", "stream" } } } };
+            };
+        }
+        auto downloads = at.manager("deaf");
+        at.startSeason(*downloads, season);
+        at.question(1)->complete({ { "stream", "1" } });
+        at.waitForState(*downloads, "ask-one", "complete");
+        for (const auto name : { "ask-two", "ask-three" }) {
+            at.waitForState(*downloads, name, "paused");
+            require(at.field(*downloads, name, "error") == "Resume to choose a version.", "a paused row says why");
+        }
+        require(at.questions.size() == 1, "a season asks once even then");
+        downloads->resume(at.row(*downloads, "ask-two"));
+        at.question(2)->complete({ { "stream", "2" } });
+        at.waitForState(*downloads, "ask-two", "complete");
+    }
+    // The first question closed: nothing of the season is lost or cancelled.
+    {
+        at.questions.clear();
+        auto downloads = at.manager("closed");
+        at.startSeason(*downloads, { "ask-one", "ask-two", "ask-three" });
+        at.question(1)->close();
+        for (const auto name : { "ask-one", "ask-two", "ask-three" })
+            at.waitForState(*downloads, name, "paused");
+        require(at.questions.size() == 1, "closing the question asks no other");
+    }
+    return 0;
+}
+} // namespace
+
+[[maybe_unused]] const bool answersRegistered = SpoolTests::registerTest("download-answers", answersTest);
+[[maybe_unused]] const bool seasonsRegistered = SpoolTests::registerTest("download-seasons", seasonsTest);

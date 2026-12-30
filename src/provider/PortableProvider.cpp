@@ -615,14 +615,29 @@ QCoro::Task<DownloadPlan> PortableProvider::negotiateDownload(DownloadRequest re
                 cancelled = true;
         });
     const auto disconnectCancellation = qScopeGuard([cancellation] { QObject::disconnect(cancellation); });
-    QVariantMap args { { QStringLiteral("itemId"), request.itemId },
-        { QStringLiteral("mode"), request.transcode ? QStringLiteral("transcoded") : QStringLiteral("original") } };
+    QVariantMap args;
+    // An answer cannot replace the native-controlled item or quality request.
+    const auto native = [&request](QVariantMap values) {
+        values.insert(QStringLiteral("itemId"), request.itemId);
+        values.insert(
+            QStringLiteral("mode"), request.transcode ? QStringLiteral("transcoded") : QStringLiteral("original"));
+        values.remove(QStringLiteral("maxBitrate"));
+        values.remove(QStringLiteral("maxHeight"));
+        values.remove(QStringLiteral("follow"));
+        if (request.maxBitrate > 0)
+            values.insert(QStringLiteral("maxBitrate"), request.maxBitrate);
+        if (request.maxHeight > 0)
+            values.insert(QStringLiteral("maxHeight"), request.maxHeight);
+        if (!request.follow.isEmpty())
+            values.insert(QStringLiteral("follow"), request.follow);
+        return values;
+    };
     if (!request.variantId.isEmpty())
         args.insert(QStringLiteral("variantId"), request.variantId);
-    if (request.maxBitrate > 0)
-        args.insert(QStringLiteral("maxBitrate"), request.maxBitrate);
-    if (request.maxHeight > 0)
-        args.insert(QStringLiteral("maxHeight"), request.maxHeight);
+    args.insert(request.answer);
+    args = native(args);
+    QVariantMap answer = request.answer;
+    bool lasting = true;
     const auto operation = request.browser ? QStringLiteral("browserDownload") : QStringLiteral("download");
     QVariantMap result = co_await registry->callSource(accountId, operation, args, scope);
     for (int round = 0;; ++round) {
@@ -641,23 +656,24 @@ QCoro::Task<DownloadPlan> PortableProvider::negotiateDownload(DownloadRequest re
         QVariantMap choice;
         if (request.firstVariant && !variants.isEmpty())
             choice.insert(QStringLiteral("variantId"), variants.front().toMap().value(QStringLiteral("id")));
+        else if (request.ask && !request.ask())
+            throw std::runtime_error("download_cancelled");
         else
             choice = co_await registry->pick(accountId, question, scope);
         if (!guard || !registry)
             throw std::runtime_error("source_unavailable");
         if (cancelled || choice.isEmpty())
             throw std::runtime_error("download_cancelled");
+        for (const auto& name : { "itemId", "mode", "maxBitrate", "maxHeight", "follow" })
+            choice.remove(QString::fromLatin1(name));
+        answer.insert(choice);
+        lasting = lasting && (!variants.isEmpty() || question.value(QStringLiteral("lasting")).toBool());
+        if (request.answered)
+            request.answered(answer, lasting);
+        if (cancelled)
+            throw std::runtime_error("download_cancelled");
         args.insert(choice);
-        // A picker cannot replace the native-controlled item or quality request.
-        args.insert(QStringLiteral("itemId"), request.itemId);
-        args.insert(
-            QStringLiteral("mode"), request.transcode ? QStringLiteral("transcoded") : QStringLiteral("original"));
-        args.remove(QStringLiteral("maxBitrate"));
-        args.remove(QStringLiteral("maxHeight"));
-        if (request.maxBitrate > 0)
-            args.insert(QStringLiteral("maxBitrate"), request.maxBitrate);
-        if (request.maxHeight > 0)
-            args.insert(QStringLiteral("maxHeight"), request.maxHeight);
+        args = native(args);
         result = co_await registry->callSource(accountId, operation, args, scope);
     }
     if (request.browser) {
@@ -669,6 +685,9 @@ QCoro::Task<DownloadPlan> PortableProvider::negotiateDownload(DownloadRequest re
         link.signedIn = signedIn.toBool();
         co_return link;
     }
+    // What the source found by itself for a title that follows another one.
+    if (const auto found = result.value(QStringLiteral("answer")).toMap(); request.answered && !found.isEmpty())
+        request.answered(found, true);
     co_return DownloadPlan { QUrl(result.value(QStringLiteral("url")).toString()),
         result.value(QStringLiteral("container")).toString().toLower(), result.value(QStringLiteral("headers")).toMap(),
         result.value(QStringLiteral("size"), -1).toLongLong(), result.value(QStringLiteral("cleanup")).toMap() };
