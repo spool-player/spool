@@ -171,9 +171,13 @@ QByteArray captureTaggedQueue(const QByteArrayList& gains, bool guarded)
     const auto output = directory.filePath("queue.pcm").toUtf8();
     auto *handle = mpv_create();
     require(handle, "create tagged PCM player");
-    for (const auto& option : std::vector<MpvOption> { { "config", "no" }, { "vo", "null" }, { "ao", "pcm" },
-             { "ao-pcm-file", output }, { "ao-pcm-waveheader", "no" }, { "audio-format", "float" },
-             { "gapless-audio", "yes" }, { "audio-channels", "stereo" } })
+    // Slow the tone down 16-fold so it outlasts both the PCM queue and a
+    // pending write (65536 frames each). Otherwise even its start can be
+    // waiting for output when mpv loads the next tag.
+    for (const auto& option :
+        std::vector<MpvOption> { { "config", "no" }, { "vo", "null" }, { "ao", "pcm" }, { "ao-pcm-file", output },
+            { "ao-pcm-waveheader", "no" }, { "audio-format", "float" }, { "gapless-audio", "yes" },
+            { "audio-channels", "stereo" }, { "speed", "0.0625" }, { "audio-pitch-correction", "no" } })
         require(mpv_set_option_string(handle, option.name.constData(), option.value.constData()) >= 0,
             option.name.constData());
     require(mpv_initialize(handle) >= 0, "initialize tagged PCM player");
@@ -211,7 +215,7 @@ QByteArray captureTaggedQueue(const QByteArrayList& gains, bool guarded)
     QFile capture(QString::fromUtf8(output));
     require(ended == gains.size() && capture.open(QIODevice::ReadOnly), "read tagged PCM output");
     const auto pcm = capture.readAll();
-    require(pcm.size() == gains.size() * 9600 * 2 * 4, "all tagged stereo float samples recorded");
+    require(pcm.size() == gains.size() * 9600 * 16 * 2 * 4, "all tagged stereo float samples recorded");
     return pcm;
 }
 
@@ -219,9 +223,23 @@ void taggedQueueLevels()
 {
     const auto single = captureTaggedQueue({ "-6" }, false);
     require(single == captureTaggedQueue({ "-6" }, true), "ordinary tag matches native mpv from the first sample");
-    const QByteArrayList normal { "-6", "-3" };
-    const auto reference = captureTaggedQueue(normal, false);
-    require(reference == captureTaggedQueue(normal, true), "ordinary tags match native mpv across the gapless border");
+    const auto second = captureTaggedQueue({ "-3" }, false);
+    require(single != second, "ordinary tags give distinct gains");
+    for (bool guarded : { false, true }) {
+        const auto pcm = captureTaggedQueue({ "-6", "-3" }, guarded);
+        require(pcm.endsWith(second), "the second tag applies throughout the second file");
+        // mpv applies the new gain to frames still queued for output. The
+        // switch can fall at a different frame in each recording.
+        constexpr int frame = 2 * sizeof(float);
+        qsizetype offset = 0;
+        while (offset < single.size()
+            && QByteArrayView(pcm).sliced(offset, frame) == QByteArrayView(single).sliced(offset, frame))
+            offset += frame;
+        require(QByteArrayView(single).first(offset) != QByteArrayView(second).first(offset),
+            "the first file starts at its own gain");
+        require(QByteArrayView(pcm).sliced(offset, single.size() - offset) == QByteArrayView(second).sliced(offset),
+            "queued frames switch at most once to the second gain");
+    }
     const auto unity = captureTaggedQueue({ "0" }, false);
     const auto boosted = captureTaggedQueue({ "60" }, true);
     require(single != unity, "the normal tag really changes the output");
