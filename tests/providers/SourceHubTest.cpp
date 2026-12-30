@@ -24,6 +24,7 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonObject>
 #include <QPersistentModelIndex>
 #include <QTemporaryDir>
@@ -1242,6 +1243,8 @@ SPOOL_TEST_MAIN("source-hub")
         }
         LocalProvider downloads(QStringLiteral("spool-downloads"), {}, nullptr,
             { QVariantMap { { QStringLiteral("path"), downloadPath }, { QStringLiteral("size"), 1 },
+                { QStringLiteral("downloadId"), QStringLiteral("original") },
+                { QStringLiteral("modified"), QFileInfo(downloadPath).lastModified() },
                 { QStringLiteral("metadata"),
                     QVariantMap { { QStringLiteral("title"), QStringLiteral("Original title") },
                         { QStringLiteral("year"), 2000 }, { QStringLiteral("type"), QStringLiteral("Movie") } } } } },
