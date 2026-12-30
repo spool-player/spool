@@ -648,6 +648,13 @@ void SettingsSyncController::restoreLedger(const QString& serialized)
             continue;
         auto row = it.value().toMap();
         const auto intent = row.value(QStringLiteral("intent")).toMap();
+        const auto seen = row.value(QStringLiteral("seen")).toMap();
+        for (auto writer = seen.cbegin(); writer != seen.cend(); ++writer) {
+            if (!Doc::validNonce(writer.key()) || !Doc::validClock(writer.value().toString()))
+                throw std::runtime_error("invalid_local_writer_stamp");
+        }
+        if (row.contains(QStringLiteral("writer")) && !Doc::validNonce(row.value(QStringLiteral("writer")).toString()))
+            throw std::runtime_error("invalid_local_writer");
         if (row.contains(QStringLiteral("generation"))) {
             bool valid = false;
             row.value(QStringLiteral("generation")).toString().toULongLong(&valid);
@@ -885,8 +892,12 @@ void SettingsSyncController::resolveSettingConflicts(const QStringList& keys, bo
             row.remove(QStringLiteral("intent"));
         if (observed.clock.isEmpty())
             row.insert(QStringLiteral("nativeValue"), observed.value);
-        else
+        else {
+            auto seen = row.value(QStringLiteral("seen")).toMap();
+            seen.insert(observed.nonce, observed.clock);
+            row.insert(QStringLiteral("seen"), seen);
             m_replica.insert(key, observed);
+        }
         m_keys.insert(key, row);
     }
     if (before == m_conflicts.size())
@@ -1207,7 +1218,11 @@ void SettingsSyncController::setIntent(const QString& key, const QVariant& value
         { QStringLiteral("generation"), row.value(QStringLiteral("generation"), QStringLiteral("0")) },
         { QStringLiteral("provisional"), provisional } };
     if (!provisional && backend(key) == QStringLiteral("spool")) {
-        const auto entry = Doc::makeEntry(value, m_counter);
+        // The nonce names this key's writer for the life of its local ledger.
+        // Starting over gets a new nonce and may start counting from zero.
+        if (!row.contains(QStringLiteral("writer")))
+            row.insert(QStringLiteral("writer"), Doc::randomNonce());
+        const auto entry = Doc::makeEntry(value, m_counter, row.value(QStringLiteral("writer")).toString());
         m_counter = entry.clock;
         intent.insert(QStringLiteral("entry"), entryMap(entry));
     }
@@ -1594,18 +1609,17 @@ void SettingsSyncController::observeDocument(const Entries& observed)
         const bool bootstrap = row.value(QStringLiteral("bootstrap"), true).toBool();
         if (observed.contains(key)) {
             const auto entry = observed.value(key);
-            // A weak replacement can bring back one of the last copies we superseded.
-            // A different stamp, even with a lower counter, is a fresh observation.
+            // A weak store can replay any earlier document from this writer.
             const auto previous = m_replica.value(key);
-            auto replaced = row.value(QStringLiteral("replacedStamps")).toStringList();
-            if (!previous.clock.isEmpty() && replaced.contains(entry.clock + entry.nonce))
+            auto seen = row.value(QStringLiteral("seen")).toMap();
+            const auto highest = seen.value(entry.nonce).toString();
+            if (!previous.clock.isEmpty() && Doc::compareStamps(previous, entry) != 0 && !highest.isEmpty()
+                && Doc::compareClocks(entry.clock, highest) <= 0)
                 continue;
             if (needsChoice(key, row, entry))
                 continue;
-            if (!previous.clock.isEmpty() && Doc::compareStamps(previous, entry) != 0) {
-                replaced.append(previous.clock + previous.nonce);
-                row.insert(QStringLiteral("replacedStamps"), replaced.last(std::min<qsizetype>(replaced.size(), 4)));
-            }
+            seen.insert(entry.nonce, entry.clock);
+            row.insert(QStringLiteral("seen"), seen);
             m_replica.insert(key, entry);
             row.remove(QStringLiteral("sent"));
         }

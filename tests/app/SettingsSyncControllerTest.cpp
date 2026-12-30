@@ -430,6 +430,43 @@ void competingEdits()
         "matching edits converge without asking");
 }
 
+void alternatingEdits()
+{
+    Server server;
+    const auto account = server.add("weak");
+    Replica first(server, "first");
+    first.start();
+    Replica second(server, "second");
+    second.start();
+    const QString key = "theme/accent";
+    QVariantMap old;
+    for (int n = 0; n < 6; ++n) {
+        auto& writer = n % 2 ? second : first;
+        auto& reader = n % 2 ? first : second;
+        const QString value = QString::number((n + 1) % 3);
+        writer.edit(key, value);
+        writer.cycle();
+        reader.cycle();
+        require(reader.settings->value(key) == value, "the other device sees each edit");
+        if (!n)
+            old = records(server.stats(account));
+    }
+    require(first.ledger().value("keys").toMap().value(key).toMap().value("seen").toMap().size() == 2,
+        "one clock per writer suffices");
+    server.configure(account, { { "document", document(old) } });
+    first.cycle();
+    second.cycle();
+    require(first.settings->value(key) == "0" && second.settings->value(key) == "0"
+            && remoteValue(server.stats(account), key) == "0",
+        "even the first replaced copy stays retired");
+    old.insert(key, entry("2", "1", QLatin1Char('f')));
+    server.configure(account, { { "document", document(old) } });
+    first.cycle();
+    second.cycle();
+    require(first.settings->value(key) == "2" && second.settings->value(key) == "2",
+        "a device with a new local ledger can start counting again");
+}
+
 // A server answers with a copy from two changes ago.
 void olderCopyReturns()
 {
@@ -2157,6 +2194,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     editsWhileSourceUnloaded();
     inactiveViewerEdits();
     competingEdits();
+    alternatingEdits();
     olderCopyReturns();
     staleReadBeforeWrite();
     weakConvergenceAndCas();
