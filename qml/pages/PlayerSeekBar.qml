@@ -53,6 +53,8 @@ Item {
         return String(rounded) + "×"
     }
 
+    // TODO(ui): formats a clock time on every position tick though the text changes once a minute; count the calls
+    // per second while the controls show, and recompute when the minute turns.
     function endsAtText() {
         // A track is over in minutes: the clock time it ends at is noise.
         if (!hasPlayer || liveMode || overlay.audioOnly || overlay.player.durationSeconds <= 0)
@@ -216,6 +218,8 @@ Item {
             }
         }
 
+        // TODO(ui): asks for the loaded range twice a second while the controls show; see whether the player can
+        // announce a changed range instead, and what the polling costs on webOS.
         Timer {
             id: sample
             objectName: "bufferSample"

@@ -41,8 +41,7 @@ QtObject {
     // about — and tested — without the rest of the app standing around it.
     property int zoomPercent: 100
     readonly property int uiScalePercent: Math.max(50, Math.min(180, zoomPercent))
-    // Handset 100% is the calibrated dp baseline, not a forced column count.
-    readonly property real uiScale: uiScalePercent / 100 * (mobileLayout ? 0.8 : 1)
+    readonly property real uiScale: uiScalePercent / 100
 
     // The viewport that scores 1.0, as a geometric mean. A viewport's
     // geometric mean is its shape in one number, so a square panel and a
@@ -67,11 +66,20 @@ QtObject {
     // about a quarter larger — because legibility has a floor and a ceiling
     // that resolution does not move. The floor keeps a phone readable; the
     // ceiling stops a 4K panel turning the interface into furniture.
-    readonly property real viewportScale: Math.max(0.82, Math.min(1.5, Math.cbrt(viewportRatio)))
+    //
+    // A handset has no ramp. Its logical pixel is the system's own unit, one dp
+    // on Android and one point on iOS, which already carries the panel, the
+    // distance it is held at and the size its owner chose in the system's
+    // settings. 100% there is that unit, with nothing of ours on top.
+    readonly property real typeRamp: mobileLayout ? 1 : Math.cbrt(viewportRatio)
+    readonly property real viewportScale: Math.max(0.82, Math.min(1.5, typeRamp))
     // Artwork climbs faster, because a larger panel is watched from the same
     // distance and posters should gain size rather than only multiply. This
     // is the ramp the old per-resolution card table encoded by hand.
-    readonly property real artworkScale: Math.max(0.7, Math.min(1.9, Math.pow(viewportRatio, 0.6)))
+    // A handset's cards keep the four fifths they were drawn at; how many
+    // posters stand in a row there is contentColumns' to say.
+    readonly property real artworkScale: Math.max(0.7, Math.min(1.9, Math.pow(viewportRatio, 0.6))) * (mobileLayout
+                                                                                                       ? 0.8 : 1)
 
     readonly property real scale: viewportScale * uiScale
     readonly property real cardScale: artworkScale * uiScale
@@ -80,7 +88,7 @@ QtObject {
     // and is capped so a very large window does not push it out of
     // proportion to the picture it is drawn on.
     readonly property real chromeBaselineScale: 0.78
-    readonly property real chromeScale: Math.max(0.65, Math.min(1, chromeBaselineScale * Math.cbrt(viewportRatio)))
+    readonly property real chromeScale: Math.max(0.65, Math.min(1, chromeBaselineScale * typeRamp))
 
     readonly property int topBarHeightPx: scaled(62)
     readonly property int pageMarginPx: pageMargin(viewportWidth)
@@ -195,13 +203,25 @@ QtObject {
     function columns(width) {
         return contentColumns(width - pageMargin(width) * 2)
     }
+    // Three posters across a phone are too narrow for a title at the size of
+    // the page's text: there the caption takes a smaller step and a second
+    // line, in the room it already had.
+    function captionsSmall(cardWidth) {
+        return mobileLayout && cardWidth < scaled(128)
+    }
     function contentColumns(contentWidth) {
         // The rail beside the page on a tablet or an unfolded phone takes about
         // as much as a card; the others give up a little rather than lose one.
         const railed = mobileLayout && lane(viewportWidth) !== "compact"
         const targetWidth = cardScaled(190) * (railed ? 0.92 : 1)
         const available = Math.max(targetWidth, contentWidth)
-        return Math.max(1, Math.min(12, Math.floor((available + gapPx) / (targetWidth + gapPx))))
+        const count = Math.max(1, Math.min(12, Math.floor((available + gapPx) / (targetWidth + gapPx))))
+        if (!mobileLayout)
+            return count
+        // A phone's posters may be as narrow as 102 units, up to three of
+        // them: two on a small phone, three from about 400 units of page, which
+        // is a larger phone or one whose owner set the system to show more.
+        return Math.max(count, Math.min(3, Math.floor((contentWidth + gapPx) / (scaled(102) + gapPx))))
     }
     // Dropdowns and pickers are read at arm's length whatever they hang off,
     // so they take a share of the container and stop where a line of menu

@@ -84,7 +84,8 @@ QStringList platformSystemSubtitleFonts()
     fonts.removeDuplicates();
     return fonts;
 }
-int platformDefaultUiScalePercent() { return 100; }
+// Desktop-shaped points read from the sofa, as on webOS.
+int platformDefaultUiScalePercent() { return TARGET_OS_TV ? 130 : 100; }
 const char *platformDefaultArtworkFormat() { return "webp"; }
 const char *platformDefaultRenderQuality() { return "balanced"; }
 bool platformSupportsDirectVideoOutput() { return false; }

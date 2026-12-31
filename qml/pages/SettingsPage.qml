@@ -26,6 +26,44 @@ FocusScope {
                                    })
     property string pageMode: "index"
     property string categoryId: ""
+    readonly property bool twoPanes: !serverSettings && Metrics.laneAtLeast(width, "regular")
+    readonly property real groupSpace: twoPanes ? groups.width + Metrics.scaled(24) : 0
+    onTwoPanesChanged: {
+        if (!rowsBuilt || serverSettings)
+            return
+        if (twoPanes && pageMode === "index") {
+            showInitialGroup()
+            if (!searchField.activeFocus)
+                groups.focus = true
+        } else if (!twoPanes && groups.focus) {
+            settingsList.focus = true
+        }
+    }
+    readonly property int groupIndex: Math.max(0, SettingsNavigation.categories.findIndex(c => c.id === categoryId))
+    onGroupIndexChanged: if (twoPanes)
+                             groups.currentIndex = groupIndex
+
+    function showInitialGroup() {
+        const selected = rowsByKey[selectedRowKey]
+        categoryId = selected?.categoryId || SettingsNavigation.categories[0].id
+        pageMode = "category"
+        refreshSettingsFilter(true)
+    }
+
+    function chooseGroup(index) {
+        const id = SettingsNavigation.categories[index].id
+        if (searchField.editing)
+            Qt.inputMethod.hide()
+        priorSearchLocation = null
+        searchResultLocation = null
+        searchQuery = ""
+        if (pageMode !== "category" || categoryId !== id)
+            openCategory(id, "", false)
+        groups.currentIndex = index
+        groups.forceActiveFocus()
+        groups.positionViewAtIndex(index, ListView.Contain)
+    }
+
     property string searchQuery: ""
     property var priorSearchLocation: null
     property var searchResultLocation: null
@@ -62,6 +100,37 @@ FocusScope {
             expandedGroups = ({})
             buildSettingsRowsSource()
         }
+        openTarget()
+    }
+
+    // The group or setting the way here names. It can come while the page is
+    // already open, which the page host does not notice.
+    function openTarget() {
+        const args = Router.args
+        if (serverSettings || Router.route !== "settings" || !(args.categoryId || args.rowKey))
+            return
+        ensureRowsBuilt()
+        const row = rowsByKey[args.rowKey]
+        const id = row?.categoryId || args.categoryId
+        if (SettingsNavigation.categories.some(c => c.id === id)) {
+            priorSearchLocation = null
+            searchResultLocation = null
+            searchQuery = ""
+            openCategory(id, row ? row.key : "", !twoPanes || Boolean(row))
+            if (twoPanes && !row)
+                groups.focus = true
+        }
+        // Back from a page opened here returns to where the viewer was by then.
+        Router.checkpoint({
+                              "categoryId": "",
+                              "rowKey": ""
+                          })
+    }
+    Connections {
+        target: Router
+        function onRouteChanged() {
+            Qt.callLater(root.openTarget)
+        }
     }
 
     function inputCompositionActive() {
@@ -86,6 +155,12 @@ FocusScope {
             return
         finishRowEdit()
         navigationMode = "row"
+        if (twoPanes && saved.mode === "index") {
+            searchQuery = ""
+            selectedRowKey = saved.rowKey
+            showInitialGroup()
+            return
+        }
         pageMode = saved.mode
         categoryId = saved.categoryId
         searchQuery = saved.query
@@ -129,13 +204,13 @@ FocusScope {
         refreshSettingsFilter(true)
     }
 
-    function openCategory(id, rowKey) {
+    function openCategory(id, rowKey, takeFocus = true) {
         finishRowEdit()
         navigationMode = "row"
         if (pageMode === "category")
             categoryLocations[categoryId] = location()
         if (!rowKey && categoryLocations[id]) {
-            restoreLocation(categoryLocations[id])
+            restoreLocation(categoryLocations[id], takeFocus)
             return
         }
         categoryId = id
@@ -148,7 +223,7 @@ FocusScope {
             expandedGroups = next
         }
         const nextRows = rebuildVisibleRows()
-        reconcileSettingsRows(nextRows, rowKey || (nextRows.length ? nextRows[0].rowKey : ""), true)
+        reconcileSettingsRows(nextRows, rowKey || (nextRows.length ? nextRows[0].rowKey : ""), takeFocus)
         if (rowKey) {
             const index = SettingsNavigation.indexForRowKey(settingsRows, rowKey)
             // Put the preceding neighbour on screen before containing the target.
@@ -463,7 +538,12 @@ FocusScope {
         }
         rowsByKey = rowMap
         allSettingsRows = sourceRows
-        refreshSettingsFilter(true)
+        if (twoPanes && pageMode === "index") {
+            showInitialGroup()
+            groups.focus = true
+        } else {
+            refreshSettingsFilter(true)
+        }
     }
 
     function reconcileSettingsRows(nextRows, targetKey, takeFocus) {
@@ -552,6 +632,11 @@ FocusScope {
     function focusEntry() {
         if (modalVisible || editingKey.length || searchField.editing)
             return
+        // The pane that had it, as after a page opened from a row.
+        if (twoPanes && groups.focus) {
+            InputKeys.focus(groups)
+            return
+        }
         if (settingsRows.count <= 0) {
             selectRow(-1, true)
             return
@@ -800,6 +885,7 @@ FocusScope {
             return
         settingsList.autoPositionCurrentItem = false
         reconcilingSettingsRows = true
+        const folded = settingsList.count
         currentIndex = disclosureIndex
         selectedRowKey = key
         settingsList.currentIndex = disclosureIndex
@@ -816,8 +902,10 @@ FocusScope {
         settingsList.forceLayout()
         reconcilingSettingsRows = false
         settingsList.autoPositionCurrentItem = true
-        if (settledIndex >= 0)
+        if (settledIndex >= 0) {
             settingsList.positionViewAtIndex(settledIndex, ListView.Contain)
+            settingsList.revealUnfolded(settledIndex, settingsList.count - folded)
+        }
     }
 
     function activateRow(row, index) {
@@ -1023,6 +1111,13 @@ FocusScope {
             restoreLocation(saved)
             return true
         }
+        if (twoPanes) {
+            // A finger sees no selection move: its Back leaves at once.
+            if (groups.activeFocus || !Metrics.keyboardFocusActive)
+                return false
+            chooseGroup(groups.currentIndex)
+            return true
+        }
         if (pageMode === "category" && !serverSettings) {
             categoryLocations[categoryId] = location()
             const previousCategory = categoryId
@@ -1038,6 +1133,22 @@ FocusScope {
         const focused = root.Window.window ? root.Window.window.activeFocusItem : null
         if (inputCompositionActive())
             return false
+        if (twoPanes && groups.activeFocus) {
+            if (action === "right" || action === "activate") {
+                if (settingsRows.count) {
+                    selectRow(Math.max(0, currentIndex), true)
+                    // Held on, the key must not change the setting it reached.
+                    recoveryGesture.key = key ?? 0
+                } else {
+                    searchField.focusRow()
+                }
+            } else if (action === "up" || action === "down") {
+                groups.moveSelection(action === "up" ? -1 : 1)
+                if (groups.activeFocus)
+                    chooseGroup(groups.currentIndex)
+            }
+            return true
+        }
         if (header.backButton.activeFocus) {
             if (action === "activate")
                 return back()
@@ -1052,6 +1163,10 @@ FocusScope {
             return action === "left" || action === "right"
         }
         if (searchField.activeFocus || searchField.editing) {
+            if (twoPanes && action === "left" && !searchField.editing) {
+                chooseGroup(groups.currentIndex)
+                return true
+            }
             // Resting on the row (TV): Select opens the keyboard. Typing in
             // it: Select or Down hands the results to the D-pad.
             if (action === "activate" && !searchField.editing) {
@@ -1123,11 +1238,19 @@ FocusScope {
             if (previousMode === "value-editing" && (InputKeys.isTextInputItem(focused) || (row && row.type
                                                                                             === "text")))
                 return false
-            if (pageMode !== "category" || !row || availabilityReason(row).length || (row.destination
-                                                                                      && row.destination
-                                                                                      !== "category"))
+            const adjustable = pageMode === "category" && row && !availabilityReason(row).length && (!row.destination
+                                                                                                     || row.destination
+                                                                                                     === "category")
+            if (adjustable && adjustRow(row, action === "right" ? 1 : -1))
                 return true
-            return adjustRow(row, action === "right" ? 1 : -1)
+            if (twoPanes && action === "left") {
+                const index = pageMode === "search" && row ? SettingsNavigation.categories.findIndex(c => c.id === row.categoryId) :
+                                                             groupIndex
+
+                chooseGroup(Math.max(0, index))
+                return true
+            }
+            return !adjustable
         case "move-up":
         case "move-down":
             InputKeys.focus(settingsList)
@@ -1140,7 +1263,7 @@ FocusScope {
     }
 
     function routeKey(key, phase, repeat) {
-        if (phase === "release" && InputKeys.isDirection(key))
+        if (settingsList.activeFocus && phase === "release" && InputKeys.isDirection(key))
             SettingsNavigation.consumeRecoveryGesture(settingsList, root, InputKeys, recoveryGesture, key, phase,
                                                       repeat)
         if (certificateManagerVisible)
@@ -1277,18 +1400,89 @@ FocusScope {
         }
     }
 
+    PageHeader {
+        id: groupsHeader
+        visible: root.twoPanes
+        x: groups.x
+        y: settingsHeader.y
+        width: groups.width
+        title: qsTr("Settings")
+        backVisible: false
+    }
+
+    MenuListView {
+        id: groups
+        objectName: "settingsGroups"
+        visible: root.twoPanes
+        focus: false
+        x: settingsList.x - root.groupSpace
+        width: Math.max(Metrics.scaled(260), Math.min(Metrics.scaled(320), root.width * 0.26))
+        anchors.top: groupsHeader.bottom
+        anchors.topMargin: settingsHeader.spacing
+        anchors.bottom: settingsList.bottom
+        spacing: Metrics.scaled(6)
+        model: root.twoPanes ? SettingsNavigation.categories : null
+        onCountChanged: if (count)
+                            currentIndex = root.groupIndex
+        dismissOnBack: false
+        dismissOnHorizontal: false
+        Accessible.role: Accessible.List
+        Accessible.name: groupsHeader.title
+        onEdgeUp: if (root.shell)
+                      root.shell.focusNavBar()
+        delegate: Rectangle {
+            id: groupRow
+            required property int index
+            required property var modelData
+            readonly property bool selected: root.pageMode === "category" && root.categoryId === modelData.id
+            readonly property bool highlighted: ListView.isCurrentItem && groups.activeFocus
+                                                && Metrics.keyboardFocusActive
+            width: groups.width
+            height: Math.max(Metrics.controlHeightPx, Metrics.touchTargetPx, label.implicitHeight + Metrics.scaled(16))
+            radius: Theme.radiusMedium
+            color: selected ? Theme.accentPanel : hover.hovered || tap.showPressed ? Theme.bgHover : "transparent"
+            border.width: highlighted ? Theme.focusBorderWidth : 0
+            border.color: Theme.accent
+            Accessible.role: Accessible.ListItem
+            Accessible.name: label.text
+            Accessible.selected: selected
+            Accessible.focusable: true
+            Accessible.focused: highlighted
+            Accessible.onPressAction: root.chooseGroup(index)
+            AppText {
+                id: label
+                anchors.centerIn: parent
+                width: parent.width - Metrics.scaled(28)
+                text: SettingsNavigation.categoryTitle(groupRow.modelData.id)
+                color: groupRow.selected ? Theme.accent : Theme.textPrimary
+                font.pixelSize: Metrics.bodySizePx
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+                Accessible.ignored: true
+            }
+            HoverHandler {
+                id: hover
+            }
+            TouchTapHandler {
+                id: tap
+                onActivated: root.chooseGroup(groupRow.index)
+            }
+        }
+    }
+
     Column {
         id: settingsHeader
         anchors.top: parent.top
         anchors.topMargin: Metrics.pageMarginPx
-        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenter: settingsList.horizontalCenter
         width: settingsList.width
         spacing: Metrics.scaled(10)
         PageHeader {
             id: header
             width: parent.width
             title: root.pageTitle
-            backVisible: root.pageMode !== "index"
+            backVisible: root.pageMode !== "index" && (!root.twoPanes || root.pageMode === "search"
+                                                       || root.searchResultLocation !== null)
             onBackRequested: root.back()
         }
         TextFieldRow {
@@ -1321,8 +1515,10 @@ FocusScope {
 
     MenuListView {
         id: settingsList
+        objectName: "settingsRows"
         readonly property real pageInset: Metrics.pageMarginPx
-        width: Metrics.formColumnWidth(parent.width)
+        width: Metrics.formColumnWidth(parent.width - root.groupSpace)
+        anchors.horizontalCenterOffset: root.groupSpace / 2
         anchors.top: settingsHeader.bottom
         anchors.bottom: parent.bottom
         anchors.horizontalCenter: parent.horizontalCenter
@@ -1372,13 +1568,15 @@ FocusScope {
 
             GroupHeader {
                 width: parent.width
-                visible: parent.showHeader
+                visible: parent.showHeader && !root.twoPanes
                 title: SettingsNavigation.categoryTitle(root.categoryId)
             }
             Item {
                 width: Math.max(0, parent.width - (settingsDelegate.advanced ? Metrics.scaled(24) : 0))
                 x: settingsDelegate.advanced ? Metrics.scaled(24) : 0
                 height: rowLoader.height
+                // TODO(ui): SubtitleSettingsPanel.qml chooses its row components with a near copy of this Loader and
+                // its toggle, select and slider components; one shared settings row would serve both.
                 Loader {
                     id: rowLoader
                     width: parent.width

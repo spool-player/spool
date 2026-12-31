@@ -46,13 +46,11 @@ FocusScope {
         const availableHeight = stableGridHeight
         if (availableHeight <= 0 || width <= 0)
             return base
-        const labelBudget = Metrics.scaled(64)
-        const maxArtHeight = availableHeight - labelBudget - grid.focusPadding * 2
+        const maxArtHeight = availableHeight - grid.labelBudget - grid.focusPadding * 2
         if (maxArtHeight <= Metrics.scaled(60))
             return base
         const maxCellWidth = maxArtHeight / artworkAspect + Metrics.gapPx
-        const trackWidth = Math.max(1, width - Metrics.pageMarginPx - grid.leftMargin - grid.rightMargin)
-        const minForHeight = Math.ceil(trackWidth / Math.max(1, maxCellWidth))
+        const minForHeight = Math.ceil(grid.trackWidth / Math.max(1, maxCellWidth))
         return Math.min(12, Math.max(base, minForHeight))
     }
     readonly property bool largeZoom: Metrics.uiScalePercent >= 150
@@ -981,6 +979,13 @@ FocusScope {
             filterIndex = filterEntries.findIndex(function (candidate) {
                 return candidate.kind === "category" && candidate.sectionName === entry.sectionName
             })
+            // Another section may have folded above this one, so count its own.
+            let unfolded = 0
+            while (expandedFilterSection.length && filterIndex + unfolded + 1 < filterEntries.length
+                   && filterEntries[filterIndex + unfolded + 1].kind !== "category")
+                ++unfolded
+            if (filterList)
+                filterList.revealUnfolded(filterIndex, unfolded)
             return
         }
         if (entry.section)
@@ -1612,6 +1617,7 @@ FocusScope {
         }
 
         RowLayout {
+            id: resultsRow
             Layout.fillWidth: true
             Layout.rightMargin: -Metrics.pageMarginPx
             Layout.fillHeight: true
@@ -1728,6 +1734,7 @@ FocusScope {
                                                                                           / 1048576) : 2048
                 readonly property int artworkMarginRows: Platform.isTV ? (memoryMiB >= 3000 ? 8 : memoryMiB >= 1800 ? 5 : 3) :
                                                                          12
+                readonly property int labelBudget: Metrics.scaled(64)
                 readonly property int focusPadding: Math.max(2, Metrics.scaled(2))
                 property int geometryAnchorIndex: -1
                 property bool viewSwitched: false
@@ -1742,17 +1749,26 @@ FocusScope {
                 reuseItems: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: Browse.items
+                // The posters end as far from the right edge as they start
+                // from the left one, or clear of a letter bar that takes more.
+                readonly property int barRoom: letterBar.overlay ? 0 : letterBar.width + Metrics.scaled(10)
+                readonly property int endInset: Math.max(Metrics.pageMarginPx, barRoom)
+                // Each cell carries its own trailing gap (delegates are
+                // cellWidth - gapPx), and the last one's lies in that inset.
                 leftMargin: focusPadding
-                rightMargin: focusPadding + letterBar.width
+                rightMargin: Math.max(0, focusPadding + endInset - Metrics.gapPx)
                 topMargin: focusPadding
                 bottomMargin: focusPadding
-                // Each cell carries its own trailing gap (delegates are
-                // cellWidth - gapPx), so the track must not be charged for the
-                // gaps a second time: divide the whole run evenly and let the
-                // posters grow into the space the double count used to waste.
-                cellWidth: Math.floor((width - leftMargin - rightMargin) / columns)
-                cellHeight: root.listMode ? Metrics.scaled(root.largeZoom ? 60 : 54) : cellWidth * root.artworkAspect + Metrics.scaled(
-                                                64)
+                // The pixels a whole number of columns cannot use go to both
+                // sides. They are counted on the row the grid lies in and move
+                // the grid itself: the view counts its columns when a cell
+                // changes, and not again when a margin does.
+                readonly property int trackWidth: Math.max(1, resultsRow.width - leftMargin - rightMargin)
+                Layout.leftMargin: root.listMode ? 0 : Math.floor(trackWidth % root.columns / 2)
+                cellWidth: Math.floor((width - leftMargin - rightMargin) / root.columns)
+                cellHeight: root.listMode ? Metrics.scaled(root.largeZoom ? 60 : 54) : Math.round((cellWidth - Metrics.gapPx)
+                                                                                                  * root.artworkAspect)
+                                            + labelBudget
 
                 cacheBuffer: gridReveal.delegatesReady ? cellHeight * artworkMarginRows : 0
                 Component.onCompleted: {
@@ -1774,6 +1790,8 @@ FocusScope {
                     // not even reach the bottom of the visible grid.
                     Qt.callLater(grid.requestMoreIfNeeded)
                 }
+                // TODO(ui): each scrolled pixel reads the clock and restarts up to three timers (60, 120, 350 ms);
+                // count prefetch calls against pages really requested per fling, and see whether one timer serves.
                 onContentYChanged: {
                     const now = Date.now()
                     const elapsed = now - root.lastScrollAt
@@ -1809,6 +1827,7 @@ FocusScope {
                                        root.beginPointerNavigation(null)
                 LetterScrollBar {
                     id: letterBar
+                    overlay: Metrics.coarsePointer
                     anchors.top: parent.top
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
@@ -1990,6 +2009,7 @@ FocusScope {
                                                                               ""
                         shell: root.shell
                         kind: root.squareArtwork ? "square" : "poster"
+                        smallCaption: Metrics.captionsSmall(width)
                         preferEpisodeTitle: Browse.viewKind === "search"
                         useSeriesPoster: true
                         focused: Metrics.keyboardFocusActive && root.navigationFocusVisible && grid.activeFocus &&

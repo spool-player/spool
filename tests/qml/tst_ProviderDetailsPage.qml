@@ -332,6 +332,8 @@ TestCase {
         page.focusControl(control("issueAction:addons_blocked"))
         keyClick(Qt.Key_Return)
         compare(fixture.called("openSettings"), ["s1"], "Review add-ons opens the account's settings")
+        page.focusControl(control("detailsBack"))
+        tryVerify(() => control("detailsBack").mapToItem(page, 0, 0).y >= 0, 1000, "Back is in view again")
         mouseClick(control("detailsBack"))
         compare(fixture.called("pop"), ["accounts"])
     }

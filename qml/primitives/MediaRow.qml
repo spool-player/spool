@@ -20,6 +20,7 @@ FocusScope {
     property bool useSeriesPoster: false
     property bool preferEpisodeTitle: false
     property int cardWidth: Metrics.scaled(156)
+    property bool smallCaptions: false
     property int cardGap: Metrics.scaled(16)
     property int currentIndex: 0
     readonly property Item automationCurrentCard: currentCard()
@@ -210,6 +211,8 @@ FocusScope {
     // Only a remote or a keyboard has the view follow its focus. Otherwise
     // the cards stay where they were pushed, once the view has taken the
     // change in.
+    // TODO(ui): any dataChanged, a progress tick included, queues a settle with forceLayout(); count the calls during
+    // one Home refresh and skip roles that cannot move a card.
     function settleInPlace() {
         if (viewFollowsFocus()) {
             settle()
@@ -639,6 +642,7 @@ FocusScope {
             ListView.onReused: pooled = false
             Accessible.ignored: pooled || !root.visible
             rowCoversState: true
+            smallCaption: root.smallCaptions
             required property int index
             required property var modelData
             Accessible.role: Accessible.Button
@@ -1026,6 +1030,7 @@ FocusScope {
                 badgeIcon: badge ? badge.iconUrl : ""
                 badgeText: badge ? String(badge.text || "") : ""
                 emphasizedTitle: libraryCard
+                smallCaption: root.smallCaptions
                 fallbackIcon: libraryCard ? Theme.libraryIcon(previewData.collectionType) : ""
                 fallbackTint: libraryCard ? Theme.libraryTint(previewData.name) : "transparent"
                 useSeriesPoster: root.useSeriesPoster

@@ -658,6 +658,80 @@ TestCase {
         tryVerify(() => Math.round(top - bar.mapToItem(page, 0, 0).y) === 60)
     }
 
+    function test_technicalDetailsDropNothingOnAPhone_data() {
+        const usual = {
+            "runtime": "2 h 40 min",
+            "resolution": "SD",
+            "audio": "ENG DEU 2.0 \u00d72",
+            "subs": "ENG DEU"
+        }
+        const many = {
+            "date": "15 Jun 2025",
+            "runtime": "2 h 40 min",
+            "resolution": "4K UHD",
+            "hdr": "Dolby Vision",
+            "audio": "ENG DEU FRA SPA ITA JPN KOR POR 7.1 \u00d78",
+            "subs": "ENG DEU FRA SPA ITA JPN KOR POR NLD SWE NOR DAN FIN POL"
+        }
+        const data = []
+        for (const width of [360, 384, 412])
+            for (const [name, info] of [["usual", usual], ["many languages", many]])
+                for (const type of ["Movie", "Episode"])
+                    data.push({
+                                  "tag": [width, name, type].join(" "),
+                                  "width": width,
+                                  "info": info,
+                                  "type": type
+                              })
+        return data
+    }
+
+    // Length, resolution, sound and subtitles: where they do not fit on one
+    // line they take another, from the left, and none of them goes missing.
+    function test_technicalDetailsDropNothingOnAPhone(data) {
+        ThemeModule.Metrics.mobileLayout = ThemeModule.Metrics.coarsePointer = true
+        content.detailInfo = data.info
+        openDetails({
+                        "movieId": "film",
+                        "itemType": data.type,
+                        "title": "Film",
+                        "seriesId": "01234567:series",
+                        "seriesName": "Harbour Lights",
+                        "seasonId": "01234567:season",
+                        "playable": true
+                    }, data.width, 800)
+        const bar = findChild(page, "detailTechnicalBar")
+        tryVerify(() => bar.visible && bar.width > 0)
+        verify(waitForPolish(page.Window.window))
+        const names = {
+            "date": "techSegDate",
+            "runtime": "techSegRuntime",
+            "resolution": "techSegResolution",
+            "hdr": "techSegHdr",
+            "audio": "techSegAudio",
+            "subs": "techSegSubs"
+        }
+        const left = page.contentMargin
+        const right = data.width - page.contentMargin
+        let first = true
+        for (const key in names) {
+            if (!data.info[key])
+                continue
+            const segment = Utils.find(bar, item => item.objectName === names[key])
+            verify(segment.visible, key + " is missing")
+            const at = segment.mapToItem(page, 0, 0)
+            verify(at.x >= left - 0.5 && at.x + segment.width <= right + 0.5, key + " lies from " + at.x + " to " + (
+                       at.x + segment.width))
+            verify(at.y >= bar.mapToItem(page, 0, 0).y && at.y + segment.height <= bar.mapToItem(page, 0, bar.height).y
+                   + 0.5, key + " leaves the line's own room")
+            if (first)
+                fuzzyCompare(at.x, left, 1, "the line starts at the left")
+            first = false
+        }
+        const cut = Utils.find(bar, item => item.truncated === true && item.visible)
+        verify(!cut, "cut short: " + (cut ? cut.text : ""))
+    }
+
     function test_oneCopyInAPlaylistIsNotTakenForAnother() {
         const copy = entry => {
             return {
@@ -1324,9 +1398,9 @@ TestCase {
     function test_phoneActionsShareALine_data() {
         return [
                     {
-                        tag: "season, 360",
+                        tag: "season, 412",
                         type: "Season",
-                        width: 360,
+                        width: 412,
                         oneLine: true
                     },
                     {
@@ -1336,11 +1410,18 @@ TestCase {
                         oneLine: true
                     },
                     {
+                        tag: "begun episode, 412",
+                        type: "Episode",
+                        width: 412,
+                        begun: true,
+                        oneLine: true
+                    },
+                    {
                         tag: "begun episode, 360",
                         type: "Episode",
                         width: 360,
                         begun: true,
-                        oneLine: true
+                        oneLine: false
                     },
                     {
                         tag: "season, 320",
@@ -1567,7 +1648,7 @@ TestCase {
         Screenshots.applySize(ThemeModule.Metrics, size, testCase)
         const note = findChild(page, "detailPlaysFromDevice")
         tryVerify(() => note.visible && note.height > 0)
-        compare(note.text, "20m of 1h 30m / 1h 10m left / Plays from this device")
+        compare(note.text, "20 min of 1 h 30 min / 1 h 10 min left / Plays from this device")
         Screenshots.save(testCase, page, size.name)
         Screenshots.resetMetrics(ThemeModule.Metrics, testCase)
         ThemeModule.Metrics.baselinePx = baseline
@@ -1682,7 +1763,7 @@ TestCase {
         }
     }
 
-    function test_artworkVisibleOnEveryLaneAndUnchangedAt1080p() {
+    function test_artworkVisibleOnEveryLane() {
         const film = {
             "movieId": "01234567:detail-movie",
             "itemType": "Movie",
@@ -1804,7 +1885,7 @@ TestCase {
         verify(desktopArt !== null && desktopArt.visible && desktopArt.width > 0 && desktopArt.height > 0)
         page.destroy()
 
-        // Wide 1920x1080 @ 100%: geometry unchanged from baseline.
+        // Wide 1920x1080 @ 100%: the picture leaves the height to the copy.
         openDetails(film, 1920, 1080, 100)
         const widePanel = findChild(page, "detailStillPanel")
         const wideCard = findChild(page, "detailStillCard")
@@ -1812,10 +1893,23 @@ TestCase {
         verify(widePanel !== null && widePanel.visible)
         verify(wideCard !== null && wideCard.visible)
         verify(wideCopy !== null)
-        compare(wideCopy.width, 940)
-        compare(widePanel.x, 1026)
-        compare(widePanel.width, 730)
-        compare(wideCard.height, 411)
+        compare(wideCopy.width, 1264)
+        compare(widePanel.width, 540)
+        compare(wideCard.height, 304)
+
+        // It ends at the page margin however wide the window is, and stays
+        // clear of the copy.
+        for (const wide of [[1920, 1080, 100], [1920, 1080, 130], [1440, 900, 100], [2560, 1440, 100]]) {
+            page.destroy()
+            openDetails(film, wide[0], wide[1], wide[2])
+            const panel = findChild(page, "detailStillPanel")
+            const copy = findChild(page, "detailHeroCopy")
+            const name = wide.join(" ")
+            tryVerify(() => panel.visible && panel.width > 0, 1000, name)
+            verify(Math.abs(panel.x + panel.width - (wide[0] - page.contentMargin)) <= 1, name
+                   + ": the picture ends at " + (panel.x + panel.width))
+            verify(panel.x >= copy.x + copy.width + page.sideArtGap, name + ": the picture starts at " + panel.x)
+        }
     }
 
     function test_episodeDetailsSingleHeadingAndFocusableBreadcrumbs() {
@@ -1945,6 +2039,193 @@ TestCase {
         compare(portraitCard.imageUrl, cardUrl)
     }
 
+    // A first load: the page stands with what its card knew, then the details
+    // arrive. `rich` fills every kind of box and three lines of description;
+    // an album without it has its genre and nothing else.
+    function loadDetails(type, rich) {
+        const id = "01234567:detail-" + type
+        const lines
+              = "A lighthouse keeper finds a letter meant for somebody else, and follows it along the coast, through three towns that would rather forget him. "
+        const people = [1, 2, 3].map(index => ({
+            "id": "actor-" + index,
+            "name": "Ines Marlow",
+            "role": "The Keeper",
+            "type": "Actor"
+        }))
+        const crew = ["Director", "Writer"].map(kind => ({
+            "id": kind,
+            "name": "Tomas Reed",
+            "type": kind
+        }))
+        const known = {
+            "movieId": id,
+            "itemType": type,
+            "title": "The Crossing",
+            "year": 2002,
+            "posterTag": "poster",
+            "backdropTag": "backdrop",
+            "playable": type === "Movie" || type === "Episode"
+        }
+        if (known.playable)
+            Object.assign(known, {
+                              "runtimeTicks": 1200000000,
+                              "resumeTicks": 600000000
+                          })
+        if (type === "Season" || type === "Episode")
+            Object.assign(known, {
+                              "seriesId": "01234567:detail-series",
+                              "seriesName": "Harbour Lights",
+                              "seasonId": "01234567:detail-season",
+                              "seasonNumber": 1,
+                              "episodeNumber": 2
+                          })
+        content.detailInfo = {
+            "resolution": "4K UHD",
+            "runtime": "1:30"
+        }
+        content.detailItem = ({})
+        content.detailItemBusy = true
+        shellFixture.routeArgs = {
+            "itemId": id,
+            "itemType": type,
+            "title": known.title,
+            "snapshot": known
+        }
+        page = createTemporaryObject(detailsComponent, testCase, {
+                                         "width": testCase.width,
+                                         "height": testCase.height
+                                     })
+        verify(page)
+        page.forceActiveFocus()
+        return Object.assign({}, known, {
+                                 "overview": rich ? lines + lines + lines.slice(0, 60) : type === "MusicAlbum" ? "" :
+                                                                                                                 lines.slice(
+                                                                                                                     0, 80),
+                                 "genres": ["Drama", "Mystery"],
+                                 "studios": rich || type !== "MusicAlbum" ? ["Northlight Pictures"] : [],
+                                 "people": rich ? people.concat(crew) : people
+                             })
+    }
+
+    function castRow() {
+        return Utils.find(page, item => item.objectName === "mediaRow" && item.visible && item.title === "Cast & crew")
+    }
+
+    function topOf(item) {
+        return item.mapToItem(page, 0, 0).y
+    }
+
+    function test_rowsFollowTheBoxes_data() {
+        const views = [["television", 1920, 1018, 100, false], ["television-130", 1920, 1000, 130, false], ["desktop", 1440,
+                                                                                                            838, 100, false],
+                       ["tablet", 1200, 800, 100, true], ["unfolded", 670, 832, 100, true], ["phone", 412, 820, 100,
+                                                                                             true]]
+        const data = []
+        for (const [name, width, height, zoom, touch] of views)
+            for (const type of ["Movie", "Series", "Season", "Episode", "MusicAlbum"])
+                for (const rich of [false, true])
+                    data.push({
+                                  "tag": [name, type, rich ? "rich" : "plain"].join(" "),
+                                  "width": width,
+                                  "height": height,
+                                  "zoom": zoom,
+                                  "touch": touch,
+                                  "type": type,
+                                  "rich": rich
+                              })
+        return data
+    }
+
+    // Whatever was held for boxes that did not come, and however tall the
+    // picture beside them, the rows stand one row's distance below them.
+    function test_rowsFollowTheBoxes(data) {
+        ThemeModule.Metrics.mobileLayout = ThemeModule.Metrics.coarsePointer = data.touch
+        setViewport(data.width, data.height, data.zoom)
+        const loaded = loadDetails(data.type, data.rich)
+        tryVerify(() => castRow() || data.type === "Season" || data.type === "MusicAlbum")
+        const seen = []
+        const look = () => {
+            const row = page && castRow()
+            if (row && seen[seen.length - 1] !== Math.round(topOf(row)))
+                seen.push(Math.round(topOf(row)))
+        }
+        const window = testCase.Window.window
+        window.frameSwapped.connect(look)
+        content.detailItem = loaded
+        content.detailItemBusy = false
+        const boxes = Utils.find(page, item => item.hasRows !== undefined)
+        tryVerify(() => boxes.hasRows && castRow() !== null)
+        waitForRendering(page)
+        const gap = () => topOf(castRow()) - topOf(boxes) - boxes.height
+        tryVerify(() => Math.abs(gap() - ThemeModule.Metrics.sectionGapPx) <= 1, 1000, "the gap is " + gap())
+        window.frameSwapped.disconnect(look)
+        verify(seen.length <= 2, "the row moved more than once: " + seen)
+    }
+
+    function test_castNamesFitOnATelevision_data() {
+        return [
+                    {
+                        "tag": "film",
+                        "type": "Movie"
+                    },
+                    {
+                        "tag": "series",
+                        "type": "Series"
+                    },
+                    {
+                        "tag": "episode",
+                        "type": "Episode"
+                    },
+                    {
+                        "tag": "album",
+                        "type": "MusicAlbum"
+                    }
+                ]
+    }
+
+    // 1920x1080 less the bar at the top, with every kind of box.
+    function test_castNamesFitOnATelevision(data) {
+        setViewport(1920, 1080, 100)
+        page = null
+        testCase.height = 1080 - ThemeModule.Metrics.topBarHeightPx
+        const loaded = loadDetails(data.type, true)
+        content.detailItem = loaded
+        content.detailItemBusy = false
+        tryVerify(() => castRow() !== null && Utils.text(castRow(), "The Keeper") !== null)
+        const role = Utils.text(castRow(), "The Keeper")
+        const bar = findChild(page, "detailTechnicalBar")
+        tryCompare(bar, "visible", data.type !== "Series")
+        const room = () => page.height - (bar.visible ? bar.height : 0) - topOf(role) - role.height
+        tryVerify(() => room() >= 0, 1000, "the role ends " + -room() + " below the page")
+    }
+
+    // The seasons can be there, and walked into, before the details are.
+    function test_lateBoxesLeaveTheFocusedRowInPlace() {
+        setViewport(1440, 838, 100)
+        for (let number = 1; number <= 3; ++number)
+            seasonsModel.append(card("01234567:detail-season-" + number, "Season"))
+        const loaded = loadDetails("Series", false)
+        content.detailRowsChanged()
+        tryVerify(() => page.contextCount === 3)
+        page.focusNamedZone("context")
+        const row = Utils.find(page, item => item.objectName === "mediaRow" && item.visible && item.activeFocus)
+        verify(row !== null)
+        waitForRendering(page)
+        wait(50)
+        const before = topOf(row)
+        content.detailItem = loaded
+        content.detailItemBusy = false
+        const boxes = Utils.find(page, item => item.hasRows !== undefined)
+        tryVerify(() => boxes.hasRows)
+        waitForRendering(page)
+        verify(row.activeFocus)
+        compare(Math.round(topOf(row)), Math.round(before))
+        // Nothing stays behind once the viewer is back at the top.
+        page.focusActionRow()
+        const gap = () => topOf(row) - topOf(boxes) - boxes.height
+        tryVerify(() => Math.abs(gap() - ThemeModule.Metrics.sectionGapPx) <= 1, 1000, "the gap is " + gap())
+    }
+
     function test_progressSingleTechnicalStripAndIconButtonFocusRing() {
         similarModel.append({
                                 "movieId": "01234567:detail-similar-1",
@@ -1980,7 +2261,7 @@ TestCase {
 
         // Wide lane (side art shown): progress appears once, under artwork, NOT under Resume.
         openDetails(resumingFilm, 1440, 900, 100)
-        const progressLabelsWide = visibleTexts(page).filter(t => t.text.indexOf("1m of 2m") >= 0)
+        const progressLabelsWide = visibleTexts(page).filter(t => t.text.indexOf("1 min of 2 min") >= 0)
         compare(progressLabelsWide.length, 1, "progress must appear only once when artwork is shown")
 
         // Technical strip shows page's film on actions and follows focused item in More Like This.
@@ -1995,7 +2276,7 @@ TestCase {
         // Compact lane (no side art progress bar): progress appears once, under Resume.
         setViewport(412, 915, 100)
         page.focusDefaultAction()
-        const progressLabelsCompact = visibleTexts(page).filter(t => t.text.indexOf("1m of 2m") >= 0)
+        const progressLabelsCompact = visibleTexts(page).filter(t => t.text.indexOf("1 min of 2 min") >= 0)
         compare(progressLabelsCompact.length, 1, "progress must appear once under Resume when side art is hidden")
 
         // IconButton: focused shows accent focus ring even when chromeless; unselected icon is not accent, selected stays accent.

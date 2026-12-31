@@ -1842,6 +1842,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_WatchHistoryPage.qml
                 tests/qml/tst_SubtitleSettingsPanel.qml
                 tests/qml/tst_AudioFiltersPage.qml
+                tests/qml/tst_SettingsNavigation.qml
                 tests/qml/tst_SettingsSyncPage.qml
                 tests/qml/tst_RemoteControlPage.qml
                 tests/qml/tst_MiniPlayerBar.qml
@@ -1897,7 +1898,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|list-scroll-bar|touch-scroll|touch-tap|menu-sheet|player-touch-surface|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|shell-focus|provider-forms|server-login|toast-layer|page-back|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages|open-menu|file-drop-dialog)$")
+            if(qml_test_name MATCHES "^(settings-navigation|downloads-dialog|list-scroll-bar|touch-scroll|touch-tap|menu-sheet|player-touch-surface|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|shell-focus|provider-forms|server-login|toast-layer|page-back|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages|open-menu|file-drop-dialog)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
@@ -1914,7 +1915,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name STREQUAL "shell-focus")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\"); qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
-            elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
+            elseif(qml_test_name MATCHES "^(extension-integration|provider-shell|settings-navigation)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")
             elseif(qml_test_name STREQUAL "watch-history-page")
                 set(qml_environment "qputenv(\"SPOOL_WATCH_HISTORY_TEST\", \"1\");")

@@ -1488,6 +1488,8 @@ namespace {
     }
 }
 
+// TODO(ui): every read hashes each installed filter (SHA-256) to compare it with the catalogue; count reads while the
+// filter page opens and keep the states until a filter or the catalogue changes.
 QVariantList SettingsController::audioFilterCatalog() const
 {
     QVariantList result;

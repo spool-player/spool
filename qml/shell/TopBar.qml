@@ -20,6 +20,10 @@ FocusScope {
     // Down the left side of a tablet or an unfolded phone, where both thumbs
     // rest, rather than across it.
     readonly property bool sideways: edge === "left"
+    readonly property bool atBottom: edge === "bottom"
+    readonly property int labelSize: Math.max(11, Metrics.metaSizePx - Metrics.scaled(2))
+    implicitHeight: atBottom ? Math.max(Metrics.touchTargetPx, Metrics.scaled(52) + Math.ceil(labelSize * 1.5)) :
+                               Metrics.topBarHeightPx
     signal navigate(string route)
     property var shell
     property bool remoteMenuOpen: false
@@ -57,7 +61,13 @@ FocusScope {
     // and shrinks evenly on narrow bars before folding trailing actions into
     // a single "More" cell once cells would fall below the touch floor.
     readonly property int railCellWidth: Math.max(Metrics.scaled(50), Metrics.touchTargetPx)
-    readonly property int sideMargin: Metrics.scaled(14)
+    readonly property int sideMargin: {
+        const margin = Metrics.scaled(14)
+        if (!atBottom)
+            return margin
+        const requiredCells = railRepeater.count + (secondaryCount > 0 ? 1 : 0)
+        return Math.max(0, Math.min(margin, Math.floor((width - requiredCells * minCellWidth) / 2)))
+    }
     readonly property real availableBarWidth: Math.max(0, (sideways ? height : width) - sideMargin * 2)
     readonly property int secondaryCount: [remoteVisible, groupVisible, downloadsAvailable, openFilesAvailable].filter(
         Boolean).length
@@ -395,11 +405,44 @@ FocusScope {
     component Cell: Item {
         property bool shown: true
         visible: shown
+        Layout.fillWidth: root.atBottom
         Layout.preferredWidth: root.sideways ? root.width : shown ? root.cellWidth : 0
         Layout.preferredHeight: root.sideways ? root.cellWidth : -1
         Layout.fillHeight: !root.sideways
         Layout.minimumHeight: 0
         Layout.maximumHeight: root.sideways ? root.cellWidth : root.height
+    }
+
+    component RailButton: IconButton {
+        id: control
+        property string caption: accessibleName
+        anchors.centerIn: parent
+        width: root.atBottom ? parent.width : root.buttonSize
+        height: root.atBottom ? parent.height : Math.min(parent.height, root.buttonSize)
+        railStyle: true
+        // Keep the pill around the glyph while the entire cell takes taps.
+        bottomPadding: root.atBottom ? label.implicitHeight + Metrics.scaled(5) : 0
+        bottomInset: bottomPadding
+        // Room for the keyboard's ring, which is drawn outside the pill.
+        topPadding: root.atBottom ? Metrics.scaled(4) + 1 : 0
+        topInset: topPadding
+        leftInset: root.atBottom ? Math.max(0, (width - Metrics.scaled(56)) / 2) : 0
+        rightInset: leftInset
+
+        AppText {
+            id: label
+            visible: root.atBottom
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Metrics.scaled(5)
+            width: parent.width
+            text: root.atBottom ? control.caption : ""
+            font.pixelSize: root.labelSize
+            horizontalAlignment: Text.AlignHCenter
+            maximumLineCount: 1
+            elide: Text.ElideRight
+            color: control.iconColor
+            Accessible.ignored: true
+        }
     }
 
     GridLayout {
@@ -451,15 +494,12 @@ FocusScope {
                     return button.activeFocus
                 }
 
-                IconButton {
+                RailButton {
                     id: button
                     readonly property bool attention: railDelegate.route === "accounts" && root.accountsNeedAttention
-                    anchors.centerIn: parent
-                    width: root.buttonSize
-                    height: Math.min(parent.height, root.buttonSize)
+                    caption: modelData.label
                     iconName: modelData.icon
                     accessibleName: attention ? qsTr("%1, needs attention").arg(modelData.label) : modelData.label
-                    railStyle: true
                     // The rail changes pages; the selection goes with them.
                     focusOnClick: false
                     selected: root.selectedRoute === modelData.route
@@ -478,7 +518,7 @@ FocusScope {
                         radius: width / 2
                         anchors.right: parent.right
                         anchors.top: parent.top
-                        anchors.rightMargin: Metrics.scaled(7)
+                        anchors.rightMargin: parent.rightInset + Metrics.scaled(7)
                         anchors.topMargin: Metrics.scaled(7)
                         color: Theme.pending
                         border.width: Metrics.scaled(2)
@@ -489,6 +529,7 @@ FocusScope {
         }
 
         Item {
+            visible: !root.atBottom
             Layout.fillWidth: !root.sideways
             Layout.fillHeight: root.sideways
             Layout.minimumWidth: 0
@@ -496,14 +537,11 @@ FocusScope {
 
         Cell {
             shown: !root.overflowToMore && root.remoteVisible
-            IconButton {
+            RailButton {
                 id: remoteButton
-                anchors.centerIn: parent
-                width: root.buttonSize
-                height: Math.min(parent.height, root.buttonSize)
+                caption: qsTr("Cast")
                 iconName: "cast"
                 accessibleName: qsTr("Playback devices")
-                railStyle: true
                 selected: root.remoteMenuOpen || RemoteTargets.selectedTargetId.length > 0
                 onClicked: root.remoteMenuOpen ? root.closeRemoteMenu(true) : root.openRemoteMenu()
             }
@@ -512,14 +550,10 @@ FocusScope {
         Cell {
             shown: !root.overflowToMore && root.groupVisible
 
-            IconButton {
+            RailButton {
                 id: groupButton
-                anchors.centerIn: parent
-                width: root.buttonSize
-                height: Math.min(parent.height, root.buttonSize)
                 iconName: "groups"
                 accessibleName: qsTr("Watch together")
-                railStyle: true
                 // The glyph's figures sit inside a wide, short box, so at the
                 // rail's ratio it read smaller than its neighbours.
                 iconRatio: 0.62
@@ -533,7 +567,7 @@ FocusScope {
                     radius: width / 2
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.rightMargin: Metrics.scaled(7)
+                    anchors.rightMargin: parent.rightInset + Metrics.scaled(7)
                     anchors.topMargin: Metrics.scaled(7)
                     color: Theme.accent
                     border.width: Metrics.scaled(2)
@@ -545,15 +579,11 @@ FocusScope {
         Cell {
             shown: root.downloadsInBar
 
-            IconButton {
+            RailButton {
                 id: downloadsButton
                 objectName: "shellDownloads"
-                anchors.centerIn: parent
-                width: root.buttonSize
-                height: Math.min(parent.height, root.buttonSize)
                 iconName: "download"
                 accessibleName: qsTr("Downloads")
-                railStyle: true
                 onClicked: root.downloadsRequested()
             }
         }
@@ -561,15 +591,11 @@ FocusScope {
         Cell {
             shown: !root.overflowToMore && root.openFilesAvailable
 
-            IconButton {
+            RailButton {
                 id: openFilesButton
                 objectName: "shellOpenFiles"
-                anchors.centerIn: parent
-                width: root.buttonSize
-                height: Math.min(parent.height, root.buttonSize)
                 iconName: "folder_open"
                 accessibleName: qsTr("Open…")
-                railStyle: true
                 enabled: root.openFilesEnabled
                 onClicked: root.openFilesRequested()
             }
@@ -578,15 +604,11 @@ FocusScope {
         Cell {
             shown: root.overflowToMore
 
-            IconButton {
+            RailButton {
                 id: moreButton
                 objectName: "navMoreButton"
-                anchors.centerIn: parent
-                width: root.buttonSize
-                height: Math.min(parent.height, root.buttonSize)
                 iconName: "more_horiz"
                 accessibleName: qsTr("More")
-                railStyle: true
                 selected: root.moreMenuOpen || root.groupMenuOpen || root.remoteMenuOpen
                 onClicked: root.moreMenuOpen ? root.closeMoreMenu(false) : root.openMoreMenu()
 
@@ -597,7 +619,7 @@ FocusScope {
                     radius: width / 2
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.rightMargin: Metrics.scaled(7)
+                    anchors.rightMargin: parent.rightInset + Metrics.scaled(7)
                     anchors.topMargin: Metrics.scaled(7)
                     color: Theme.accent
                     border.width: Metrics.scaled(2)

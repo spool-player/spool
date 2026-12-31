@@ -117,7 +117,7 @@ OverlayDialog {
             return ""
         const hours = Math.floor(minutes / 60)
         const mins = minutes % 60
-        return hours > 0 ? hours + "h " + mins + "m" : mins + "m"
+        return hours > 0 ? qsTr("%1 h %2 min").arg(hours).arg(mins) : qsTr("%1 min").arg(mins)
     }
     function codec(stream) {
         const parts = []

@@ -655,6 +655,8 @@ FocusScope {
                             }
                         }
 
+                        // TODO(ui): when the time window moves, every row is announced changed and hands over a fresh
+                        // list, so all cells on screen are rebuilt; count cells created per move, and try stable rows.
                         Repeater {
                             id: cells
                             model: guideRow.programmes

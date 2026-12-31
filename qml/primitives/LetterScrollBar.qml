@@ -30,6 +30,7 @@ Item {
     property bool active: false
     property int activeIndex: -1
     property bool interactive: true
+    property bool overlay: false
     property real minimumSize: 0.04
 
     readonly property int visualWidth: Math.max(Metrics.scaled(10), 10)
@@ -40,10 +41,10 @@ Item {
 
     readonly property bool engaged: active || pointer.pressed || hovering
     readonly property real scrollRange: Math.max(0, flickable.contentHeight - flickable.height)
-    readonly property real handleHeight: Math.max(height * minimumSize, flickable.contentHeight > 0 ? height * Math.min(
-                                                                                                          1, flickable.height
-                                                                                                          / flickable.contentHeight) :
-                                                                                                      height)
+    readonly property real handleHeight: {
+        const fraction = flickable.contentHeight > 0 ? flickable.height / flickable.contentHeight : 1
+        return Math.min(height, Math.max(height * Math.max(minimumSize, fraction), overlay ? Metrics.touchTargetPx : 0))
+    }
     readonly property real availableTrack: Math.max(0, height - handleHeight)
     readonly property var letterMap: {
         if (letters.length < 2 || scrollRange <= 0 || rowHeight <= 0 || availableTrack <= 0)
@@ -294,8 +295,17 @@ Item {
         cursorShape: Qt.PointingHandCursor
 
         onPressed: mouse => {
+            // Leave the empty track to the content below. Check only on press
+            // so a finger can leave the thumb while scrubbing.
+            if (root.overlay) {
+                const padding = Metrics.scaled(6)
+                if (mouse.y < root.handleY - padding || mouse.y > root.handleY + root.handleHeight + padding) {
+                    mouse.accepted = false
+                    return
+                }
+            }
             pressY = mouse.y
-            const onHandle = mouse.y >= root.handleY && mouse.y <= root.handleY + root.handleHeight
+            const onHandle = root.overlay || (mouse.y >= root.handleY && mouse.y <= root.handleY + root.handleHeight)
             grabOffset = onHandle ? mouse.y - root.handleY : root.handleHeight / 2
             scrubbing = onHandle || !root.letterMap
             if (!onHandle && !root.letterMap)

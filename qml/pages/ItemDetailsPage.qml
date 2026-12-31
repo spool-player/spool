@@ -228,24 +228,24 @@ FocusScope {
     }
     readonly property bool showCompactArt: compactLane && (compactHeaderArt.length > 0 || detailsPending)
     readonly property int compactHeaderHeight: showCompactArt ? Math.round(width * 9 / 16) : 0
-    readonly property int regularPosterWidth: Math.min(Math.round(width * 0.24), Metrics.scaled(240))
+    // A tablet's poster keeps the size it had when its unit was smaller; any
+    // taller and it ends below the boxes beside it.
+    readonly property int regularPosterWidth: Math.min(Math.round(width * 0.24), Metrics.scaled(Metrics.mobileLayout
+                                                                                                ? 214 : 240))
     readonly property bool regularPosterCandidate: regularLane && !albumDetail && typeText !== "Episode"
     readonly property string regularPosterUrl: regularPosterCandidate ? Art.url(item, "poster", Math.max(360, regularPosterWidth
                                                                                                          * 2)) : ""
     readonly property bool stillArtIsPoster: regularPosterCandidate && regularPosterUrl.length > 0
     readonly property string stillArt: stillArtIsPoster ? regularPosterUrl : Art.url(item, albumDetail ? "poster" :
                                                                                                          "landscape")
-    readonly property int sideArtWidth: wideLane ? Math.min(Math.round(width * (albumDetail ? 0.26 : 0.38)),
-                                                            Metrics.scaled(albumDetail ? 620 : 1100)) :
-                                                   stillArtIsPoster ? regularPosterWidth : albumDetail ? Math.min(
-                                                                                                             Math.round(
-                                                                                                                 width * 0.24),
-                                                                                                             Metrics.scaled(
-                                                                                                                 260)) : Math.min(
-                                                                                                             Math.round(
-                                                                                                                 width * 0.30),
-                                                                                                             Metrics.scaled(
-                                                                                                                 320))
+    // Beside a title with little to say the picture still ends above its boxes'
+    // lower edge, so that it is the boxes the rows follow.
+    readonly property int sideArtWidth: albumDetail ? Math.min(Math.round(width * 0.24), Metrics.scaled(240)) :
+                                                      wideLane ? Math.min(Math.round(width * 0.34), Metrics.scaled(
+                                                                              540)) : stillArtIsPoster
+                                                                 ? regularPosterWidth : Math.min(Math.round(width
+                                                                                                            * 0.30), Metrics.scaled(
+                                                                                                     320))
     readonly property int sideArtGap: wideLane ? Metrics.sectionGapPx * 2 : Metrics.sectionGapPx
     // Wide and regular lanes place artwork beside the copy; compact uses the
     // full-width 16:9 header above it.
@@ -285,12 +285,14 @@ FocusScope {
             return null
         return versions.length > 0 ? App.versionInfo(pref) : Content.detailMediaInfo(pref)
     }
-    readonly property real copyWidth: showSideArt ? (wideLane ? Math.min(width * 0.56, Metrics.scaled(940)) : Math.max(Metrics.scaled(
-                                                                                                                           260), width
-                                                                                                                       - contentMargin
-                                                                                                                       * 2 - sideArtWidth
-                                                                                                                       - sideArtGap)) :
-                                                    width - contentMargin * 2
+    // Beside a picture the copy takes what the picture leaves, up to the width
+    // a form has; without one it has the page.
+    readonly property real copyWidth: {
+        if (!showSideArt)
+            return width - contentMargin * 2
+        const beside = width - contentMargin * 2 - sideArtWidth - sideArtGap
+        return wideLane ? Math.min(beside, Metrics.scaled(1280)) : Math.max(Metrics.scaled(260), beside)
+    }
     readonly property bool loadingDetailRows: Content.detailRowsBusy
     readonly property int contextCount: Content.detailSeasons ? Content.detailSeasons.count : 0
     readonly property int seasonOptionCount: Content.detailSeasonOptions ? Content.detailSeasonOptions.count : 0
@@ -870,14 +872,10 @@ FocusScope {
     function rememberLayout() {
         if (!shell || !detailsSettled)
             return
-        // Credits vary from item to item. Holding too much leaves room in the
-        // panel, too little moves the page, so lean on the larger recent count
-        // and let it shrink one row per load.
-        const credits = compactEpisodicDetail ? Math.min(2, metadataRows.length) : metadataRows.length
-        const previous = shell.detailLayoutMemory[layoutKey]
         shell.rememberDetailLayout(layoutKey, {
                                        "overview": overviewText.length > 0,
-                                       "credits": Math.max(credits, previous ? previous.credits - 1 : 0),
+                                       "credits": compactEpisodicDetail ? Math.min(2, metadataRows.length) :
+                                                                          metadataRows.length,
                                        "people": people.length > 0
                                    })
     }
@@ -939,10 +937,15 @@ FocusScope {
     // changes, often with the same item in it. Only a different item resets
     // focus and refetches; anything else would blank the page mid-load.
     property string enteredItemId: ""
-    // Space a first load reserved for this item's overview and credits; the
-    // slots keep it so a smaller answer leaves room rather than a jump.
+    // Space a first load reserved for this item's overview; the slot keeps it,
+    // so a shorter one does not pull the actions up under the focus.
     property real heldOverviewHeight: 0
+    // The same for its credits, given back as the details fill the page, or
+    // once a viewer who was already further down is back at the top.
     property real heldCreditsHeight: 0
+    readonly property bool creditsHeld: detailsPending || focusInOtherRow || detailsFlick.contentY > 0
+    onCreditsHeldChanged: if (!creditsHeld)
+                              heldCreditsHeight = 0
     onRouteItemChanged: {
         const id = String(routeItem.movieId || "")
         if (id === enteredItemId)
@@ -1096,6 +1099,8 @@ FocusScope {
         }
     }
 
+    // TODO(ui): five Connections blocks below differ only in their model and all end in updateDetailCounts(); one
+    // helper connected to each model would say it once.
     Connections {
         target: Content.detailSeasons
         function onModelReset() {
@@ -1191,6 +1196,8 @@ FocusScope {
         return false
     }
 
+    // TODO(ui): every signal of the five row models walks all album tracks here; count the walks on one album open,
+    // or let the model say whether it holds several discs.
     function updateAlbumDiscState() {
         const trackCount = Content.detailSeasons ? Content.detailSeasons.count : 0
         if (!albumDetail || trackCount <= 1) {
@@ -1985,7 +1992,7 @@ FocusScope {
         const minutes = Math.round(ticks / 600000000)
         const hours = Math.floor(minutes / 60)
         const mins = minutes % 60
-        return hours > 0 ? hours + "h " + mins + "m" : mins + "m"
+        return hours > 0 ? qsTr("%1 h %2 min").arg(hours).arg(mins) : qsTr("%1 min").arg(mins)
     }
 
     function remainingText() {
@@ -2288,10 +2295,8 @@ FocusScope {
             Item {
                 id: hero
                 width: parent.width
-                height: Math.max(heroCopy.y + heroCopy.implicitHeight + root.contentMargin * 0.5, stillPanel.visible ? stillPanel.y
-                                                                                                                       + stillPanel.height
-                                                                                                                       + root.contentMargin
-                                                                                                                       * 0.5 : 0,
+                height: Math.max(heroCopy.y + heroCopy.implicitHeight, stillPanel.visible ? stillPanel.y
+                                                                                            + stillPanel.height : 0,
                                  compactHeader.visible ? compactHeader.height : 0)
 
                 Item {
@@ -2679,7 +2684,7 @@ FocusScope {
 
                             IconAction {
                                 id: menuAction
-                                iconName: "menu"
+                                iconName: "more_horiz"
                                 label: qsTr("More")
                                 checked: root.overflowOpen
                                 visible: String(root.item.movieId || "").length > 0
@@ -2741,8 +2746,7 @@ FocusScope {
                                  !== "Hidden" && technicalInfoBar.hasContent
                     }
 
-                    // The credits panel, or the space held for it; like the
-                    // overview slot it never gives back height it has held.
+                    // The credits panel, or the space held for it.
                     Item {
                         id: creditsSlot
                         readonly property real contentHeight: metadataPanel.hasRows ? metadataPanel.implicitHeight :
@@ -2763,7 +2767,13 @@ FocusScope {
                             // Measured, not guessed: a few pixels per row adds up
                             // to a visible nudge when four credit rows arrive.
                             readonly property int rowHeight: chipProbe.implicitHeight
-                            height: rowCount * rowHeight + (rowCount - 1) * 12 + 34
+                            readonly property int rowGap: metadataPanel.touchRowPx > 0 ? metadataPanel.touchRowPx
+                                                                                         - rowHeight : 12
+                            readonly property real padding: metadataPanel.marginPx + (metadataPanel.touchRowPx > 0
+                                                                                      ? rowGap / 2
+                                                                                        - metadataPanel.touchSlackPx :
+                                                                                        0)
+                            height: rowCount * rowHeight + (rowCount - 1) * rowGap + padding * 2
                             visible: root.creditsPlaceholderShown
                             baseColor: Theme.floatingPanel
                             radius: Theme.radiusPanel
@@ -2777,8 +2787,8 @@ FocusScope {
 
                             Column {
                                 anchors.fill: parent
-                                anchors.margins: 17
-                                spacing: 12
+                                anchors.margins: metadataPlaceholder.padding
+                                spacing: metadataPlaceholder.rowGap
                                 Repeater {
                                     model: metadataPlaceholder.rowCount
                                     delegate: Row {
@@ -2816,8 +2826,10 @@ FocusScope {
                     id: stillPanel
                     objectName: "detailStillPanel"
                     visible: root.showSideArt
-                    anchors.left: heroCopy.right
-                    anchors.leftMargin: root.sideArtGap
+                    // The picture ends at the page margin, as the rows under it
+                    // and the bar above it do, however wide the window is.
+                    x: Math.max(heroCopy.x + heroCopy.width + root.sideArtGap, parent.width - root.contentMargin
+                                - root.sideArtWidth)
                     anchors.top: heroCopy.top
                     width: Math.max(0, Math.min(root.sideArtWidth, parent.width - x - root.contentMargin))
                     height: stillCard.height + (root.hasProgress ? 46 : 0)
@@ -2989,6 +3001,8 @@ FocusScope {
                                                                            0
                         readonly property real listTopInFlick: detailRowsLoader.y + detailRowsArea.contextY
                                                                + trackListArea.y
+                        // TODO(ui): contentY drives this hand-made row pool, so every pooled row re-evaluates on each
+                        // scrolled pixel; measure frame time on a 40-track album against a reusing ListView.
                         readonly property real viewTop: detailsFlick.contentY - listTopInFlick
                         readonly property real viewBottom: viewTop + Math.max(rowStride, root.height)
                         readonly property int windowBuffer: 3
@@ -3323,6 +3337,8 @@ FocusScope {
         width: inline ? Math.min(parent.width, implicitWidth) : Math.max(0, parent.width - root.contentMargin)
         height: implicitHeight
         rightInset: inline ? 0 : Metrics.scaled(12)
+        wrap: true
+        leading: inline
         info: root.technicalInfo
         z: 18
     }

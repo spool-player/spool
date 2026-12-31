@@ -346,9 +346,9 @@ void testMediaBrowserMultiEpisode(
     const MovieItem& ep3 = episodes[1];
     check(doubleEp.episodeNumber == 1 && doubleEp.episodeNumberEnd == 2
             && doubleEp.episodeCode() == QStringLiteral("S01E01\u2013E02")
-            && doubleEp.subtitle() == QStringLiteral("S01:E01\u2013E02")
+            && doubleEp.subtitle() == QStringLiteral("S01E01\u2013E02")
             && doubleEp.title == QStringLiteral("The Doorway")
-            && itemDisplaySubtitle(doubleEp) == QStringLiteral("S01:E01\u2013E02 · The Doorway")
+            && itemDisplaySubtitle(doubleEp) == QStringLiteral("S01E01\u2013E02 · The Doorway")
             && ep3.episodeNumber == 3 && ep3.episodeNumberEnd == 0,
         "provider parses IndexNumberEnd into Spool episode range labels");
 

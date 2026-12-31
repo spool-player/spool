@@ -1,5 +1,7 @@
 import QtQuick
 import QtTest
+import "../../qml/theme"
+import "../../qml/pages" as Pages
 import "../../qml/pages/SettingsNavigation.js" as SettingsNavigation
 
 TestCase {
@@ -7,7 +9,317 @@ TestCase {
     name: "SettingsNavigation"
     width: 1000
     height: 720
+    visible: true
     when: windowShown
+
+    Item {
+        id: elsewhere
+    }
+
+    Component {
+        id: settingsComponent
+        Pages.SettingsPage {
+            height: testCase.height
+        }
+    }
+
+    function test_twoPaneGroupNavigation() {
+        const page = createTemporaryObject(settingsComponent, testCase, {
+                                               width: Metrics.scaled(1000)
+                                           })
+        verify(page)
+        page.forceActiveFocus()
+        const groups = findChild(page, "settingsGroups")
+        const rows = findChild(page, "settingsRows")
+        verify(groups && rows)
+        tryVerify(() => groups.visible && groups.activeFocus && rows.count > 0)
+        compare(page.pageTitle, SettingsNavigation.categoryTitle("appearance"))
+        compare(page.selectedRowKey, "appearance/uiScalePercent")
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        tryCompare(page, "pageTitle", SettingsNavigation.categoryTitle("playback"))
+        compare(groups.currentIndex, 1)
+        verify(groups.activeFocus)
+        verify(page.routeKey(Qt.Key_Right, "press", false))
+        tryVerify(() => rows.activeFocus && rows.currentIndex === 0)
+        verify(page.back())
+        tryVerify(() => groups.activeFocus && groups.currentIndex === 1)
+        page.activate()
+        tryVerify(() => rows.activeFocus)
+        // Selectors own Left. Move to a toggle before crossing the pane boundary.
+        const toggle = SettingsNavigation.indexForRowKey(rows.model, "playback/rememberSeriesAudioTrack")
+        verify(toggle >= 0)
+        page.selectRow(toggle, true)
+        tryVerify(() => page.rowControlAt(toggle) !== null)
+        verify(page.routeKey(Qt.Key_Left, "press", false))
+        tryVerify(() => groups.activeFocus && groups.currentIndex === 1)
+        verify(!page.back())
+
+        page.width = Metrics.scaled(400)
+        tryVerify(() => !groups.visible && rows.activeFocus)
+        compare(page.categoryId, "playback")
+        compare(page.pageMode, "category")
+        page.width = Metrics.scaled(1000)
+        tryVerify(() => groups.visible && groups.currentIndex === 1)
+        compare(page.pageTitle, SettingsNavigation.categoryTitle("playback"))
+    }
+
+    // A phone keeps the one list: a group opens as a page and Back returns.
+    function test_compactSettingsIndex() {
+        const page = createTemporaryObject(settingsComponent, testCase, {
+                                               width: Metrics.scaled(400)
+                                           })
+        verify(page)
+        page.forceActiveFocus()
+        tryCompare(page, "pageMode", "index")
+        verify(!findChild(page, "settingsGroups").visible)
+        page.openCategory("playback", "")
+        tryCompare(page, "pageMode", "category")
+        compare(page.pageTitle, SettingsNavigation.categoryTitle("playback"))
+        verify(page.back())
+        compare(page.pageMode, "index")
+    }
+
+    function test_twoPaneRouteAndSearch() {
+        const page = createTemporaryObject(settingsComponent, testCase, {
+                                               width: Metrics.scaled(1000)
+                                           })
+        verify(page)
+        page.forceActiveFocus()
+        Router.push("settings", {
+                        categoryId: "playback"
+                    })
+        page.configureServer("")
+        compare(page.categoryId, "playback")
+        // The page is open already, so nobody configures it again.
+        Router.push("settings", {
+                        rowKey: "theme/reducedMotion"
+                    })
+        tryCompare(page, "selectedRowKey", "theme/reducedMotion")
+        compare(page.categoryId, "appearance")
+        page.setSearchQuery("playback/watchedThresholdPercent")
+        tryCompare(page, "selectedRowKey", "playback/watchedThresholdPercent")
+        verify(findChild(page, "settingsGroups").visible)
+        page.openSearchResult(page.currentRow())
+        compare(page.categoryId, "playback")
+        verify(page.back())
+        compare(page.pageMode, "search")
+        verify(page.back())
+        compare(page.selectedRowKey, "theme/reducedMotion")
+    }
+
+    function twoPanePage() {
+        const page = createTemporaryObject(settingsComponent, testCase, {
+                                               width: Metrics.scaled(1000)
+                                           })
+        verify(page)
+        page.forceActiveFocus()
+        tryVerify(() => findChild(page, "settingsGroups").activeFocus)
+        return page
+    }
+
+    function enterRow(page, rowKey) {
+        const rows = findChild(page, "settingsRows")
+        const index = SettingsNavigation.indexForRowKey(rows.model, rowKey)
+        verify(index > 0)
+        page.selectRow(index, true)
+        tryVerify(() => rows.activeFocus && page.rowControlAt(index) !== null)
+    }
+
+    function test_rightReturnsToTheRowLeftBehind() {
+        const page = twoPanePage()
+        const groups = findChild(page, "settingsGroups")
+        enterRow(page, "theme/reducedMotion")
+        verify(page.routeKey(Qt.Key_Left, "press", false))
+        verify(groups.activeFocus)
+        verify(page.routeKey(Qt.Key_Right, "press", false))
+        compare(page.selectedRowKey, "theme/reducedMotion")
+        // Another group in between makes no difference.
+        verify(page.back())
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        verify(page.routeKey(Qt.Key_Up, "press", false))
+        verify(page.routeKey(Qt.Key_Right, "press", false))
+        compare(page.selectedRowKey, "theme/reducedMotion")
+    }
+
+    // The first setting is the zoom: holding Right must not run on into it.
+    function test_heldRightOnlyEntersTheRows() {
+        const page = twoPanePage()
+        const zoom = Settings.uiScalePercent
+        try {
+            verify(page.routeKey(Qt.Key_Right, "press", false))
+            tryVerify(() => findChild(page, "settingsRows").activeFocus)
+            compare(page.selectedRowKey, "appearance/uiScalePercent")
+            verify(page.routeKey(Qt.Key_Right, "press", true))
+            compare(Settings.uiScalePercent, zoom)
+            page.routeKey(Qt.Key_Right, "release", false)
+            verify(page.routeKey(Qt.Key_Right, "press", false))
+            compare(Settings.uiScalePercent, zoom + 5)
+        } finally {
+            Settings.setUiScalePercent(zoom)
+        }
+    }
+
+    // Back from a page opened out of a row, or from a dialog.
+    function test_focusReturnsToThePaneItLeft() {
+        const page = twoPanePage()
+        const groups = findChild(page, "settingsGroups")
+        const rows = findChild(page, "settingsRows")
+        enterRow(page, "theme/reducedMotion")
+        elsewhere.forceActiveFocus()
+        verify(!page.activeFocus)
+        page.forceActiveFocus()
+        tryVerify(() => rows.activeFocus)
+        compare(page.selectedRowKey, "theme/reducedMotion")
+        verify(page.back())
+        elsewhere.forceActiveFocus()
+        page.forceActiveFocus()
+        tryVerify(() => groups.activeFocus)
+    }
+
+    // A finger sees no selection, so a Back that only moves it looks dead.
+    function test_backUnderAFingerLeavesAtOnce() {
+        const page = twoPanePage()
+        enterRow(page, "theme/reducedMotion")
+        Metrics.keyboardFocusActive = false
+        try {
+            verify(!page.back())
+        } finally {
+            Metrics.keyboardFocusActive = true
+        }
+    }
+
+    function test_targetRowTakesTheFocus() {
+        const page = twoPanePage()
+        Router.push("settings", {
+                        rowKey: "theme/reducedMotion"
+                    })
+        page.configureServer("")
+        tryVerify(() => findChild(page, "settingsRows").activeFocus)
+        compare(page.selectedRowKey, "theme/reducedMotion")
+        Router.reset("settingsSync")
+    }
+
+    // A target is for arriving, not for coming Back from a page opened there.
+    function test_targetIsUsedOnce() {
+        const page = twoPanePage()
+        Router.push("settings", {
+                        rowKey: "theme/reducedMotion"
+                    })
+        page.configureServer("")
+        compare(page.selectedRowKey, "theme/reducedMotion")
+        enterRow(page, "theme/accent")
+        Router.push("settingsSync")
+        verify(Router.pop())
+        page.configureServer("")
+        compare(page.selectedRowKey, "theme/accent")
+        Router.reset("settingsSync")
+    }
+
+    // Unfolding a phone keeps what was open, folding it again too.
+    function test_unfoldingKeepsThePlace() {
+        const page = createTemporaryObject(settingsComponent, testCase, {
+                                               width: Metrics.scaled(400)
+                                           })
+        verify(page)
+        page.forceActiveFocus()
+        const groups = findChild(page, "settingsGroups")
+        const rows = findChild(page, "settingsRows")
+        tryCompare(page, "pageMode", "index")
+
+        // On the index: the group it stood on.
+        page.selectRow(SettingsNavigation.indexForRowKey(rows.model, "action/category/streaming"), true)
+        page.width = Metrics.scaled(1000)
+        tryVerify(() => groups.visible && groups.activeFocus)
+        compare(page.categoryId, "streaming")
+        compare(groups.currentIndex, 3)
+        page.width = Metrics.scaled(400)
+        tryVerify(() => rows.activeFocus)
+        verify(page.back())
+        compare(page.pageMode, "index")
+        compare(page.selectedRowKey, "action/category/streaming")
+
+        // In a search begun on the index: Back has a place to go.
+        page.setSearchQuery("playback/watchedThresholdPercent")
+        page.width = Metrics.scaled(1000)
+        tryVerify(() => groups.visible)
+        compare(page.pageMode, "search")
+        verify(page.back())
+        compare(page.pageMode, "category")
+        verify(rows.count > 0)
+        compare(page.categoryId, "streaming")
+
+        // And one begun beside the groups, folded away.
+        page.setSearchQuery("playback/watchedThresholdPercent")
+        page.width = Metrics.scaled(400)
+        verify(page.back())
+        compare(page.pageMode, "category")
+        compare(page.categoryId, "streaming")
+        verify(page.back())
+        compare(page.pageMode, "index")
+    }
+
+    // The row that unfolds a group stands at the lower edge of the screen. The
+    // rows it unfolds come into view, and it stays there with the selection.
+    function test_unfoldedGroupComesIntoView_data() {
+        return [
+                    {
+                        "tag": "phone, finger",
+                        "width": 400,
+                        "pointer": true
+                    },
+                    {
+                        "tag": "phone, remote",
+                        "width": 400,
+                        "pointer": false
+                    },
+                    {
+                        "tag": "two panes, mouse",
+                        "width": 1000,
+                        "pointer": true
+                    },
+                    {
+                        "tag": "two panes, remote",
+                        "width": 1000,
+                        "pointer": false
+                    }
+                ]
+    }
+
+    function test_unfoldedGroupComesIntoView(data) {
+        const page = createTemporaryObject(settingsComponent, testCase, {
+                                               width: Metrics.scaled(data.width),
+                                               height: 420
+                                           })
+        verify(page)
+        page.forceActiveFocus()
+        page.openCategory("playback", "")
+        const rows = findChild(page, "settingsRows")
+        const opener = "action/toggleAdvanced/playback"
+        let index = -1
+        tryVerify(() => (index = SettingsNavigation.indexForRowKey(rows.model, opener)) >= 0)
+        page.selectRow(index, true)
+        rows.positionViewAtIndex(index, ListView.End)
+        tryVerify(() => rows.itemAtIndex(index) !== null)
+        const row = rows.itemAtIndex(index)
+        verify(Math.abs(row.y + row.height - rows.contentY - rows.height) <= 1, "the row is not at the lower edge")
+        const folded = rows.count
+        if (data.pointer)
+            mouseClick(row, row.width / 2, row.height - Metrics.scaled(16))
+        else
+            page.activate()
+        tryVerify(() => rows.count > folded)
+        tryVerify(() => {
+            const first = rows.itemAtIndex(index + 1)
+            return first !== null && first.y + first.height <= rows.contentY + rows.height + 1
+        }, 2000, "the first row unfolded lies under the lower edge")
+        tryVerify(() => !rows.moving && rows.itemAtIndex(index) !== null)
+        const still = rows.itemAtIndex(index)
+        verify(still.y >= rows.contentY - 1 && still.y + still.height <= rows.contentY + rows.height + 1,
+               "the row that unfolded them is at " + (still.y - rows.contentY) + " of " + rows.height)
+        compare(rows.currentIndex, index)
+        compare(page.selectedRowKey, opener)
+        Router.reset("settingsSync")
+    }
 
     function test_folderPickerReopensWithItsNewBackend() {
         if (Qt.platform.os !== "linux")

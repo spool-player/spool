@@ -197,6 +197,8 @@ Item {
             }
         }
 
+        // TODO(ui): every menu row builds this stepper (two buttons and a field) though few show one; count the
+        // objects on the playback settings page and build it only where stepperVisible.
         RowLayout {
             id: stepperRow
             objectName: "menuRowStepper"

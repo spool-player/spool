@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Spool
 import "../../qml/theme" as ThemeModule
+import "SurfaceTestUtils.js" as Utils
 
 TestCase {
     id: testCase
@@ -183,6 +184,158 @@ TestCase {
             const row = grid.currentItem
             verify(row && row.y >= grid.contentY - 1 && row.y + row.height <= grid.contentY + grid.height + 1, size
                    + " hid row 40")
+        }
+    }
+
+    // Once the number of posters in a row is known they take the whole
+    // width: the same margin at both sides, equal gaps between, whole pixels.
+    function test_postersTakeTheWholeWidth_data() {
+        return [
+                    {
+                        "tag": "small phone",
+                        "width": 360,
+                        "height": 800,
+                        "handset": true,
+                        "columns": 2
+                    },
+                    {
+                        "tag": "phone",
+                        "width": 412,
+                        "height": 915,
+                        "handset": true,
+                        "columns": 3
+                    },
+                    {
+                        "tag": "phone set to show more",
+                        "width": 480,
+                        "height": 1067,
+                        "handset": true,
+                        "columns": 3
+                    },
+                    {
+                        "tag": "fold, closed",
+                        "width": 345,
+                        "height": 882,
+                        "handset": true,
+                        "columns": 2
+                    },
+                    {
+                        "tag": "window",
+                        "width": 1280,
+                        "height": 800,
+                        "handset": false
+                    },
+                    {
+                        "tag": "full screen",
+                        "width": 1920,
+                        "height": 1080,
+                        "handset": false,
+                        "columns": 8
+                    }
+                ]
+    }
+
+    function test_postersTakeTheWholeWidth(data) {
+        const metrics = ThemeModule.Metrics
+        const saved = [metrics.mobileLayout, metrics.coarsePointer, metrics.baselinePx, metrics.viewportWidth,
+                       metrics.viewportHeight]
+
+        try {
+            metrics.mobileLayout = metrics.coarsePointer = data.handset
+            metrics.baselinePx = data.handset ? 720 : 1440
+            metrics.viewportWidth = data.width
+            metrics.viewportHeight = data.height
+            const page = openPagedList(200, 0)
+            page.width = data.width
+            page.height = data.height
+            const grid = findChild(page, "libraryResultsGrid")
+            verify(waitForPolish(grid.Window.window))
+            tryCompare(grid, "geometryAnchorIndex", -1)
+            const columns = page.columns
+            if (data.columns)
+                compare(columns, data.columns)
+            tryVerify(() => grid.itemAtIndex(columns) !== null)
+            const cards = []
+            for (let column = 0; column < columns; ++column)
+                cards.push(grid.itemAtIndex(column))
+            const left = cards[0].mapToItem(page, 0, 0).x
+            const right = page.width - cards[columns - 1].mapToItem(page, cards[columns - 1].width, 0).x
+            verify(Math.abs(left - right) <= 1, "margins of " + left + " and " + right)
+            for (let column = 1; column < columns; ++column)
+                compare(cards[column].x - cards[column - 1].x - cards[column - 1].width, metrics.gapPx)
+            compare(cards[0].width, Math.round(cards[0].width))
+            compare(findChild(cards[0], "mediaCardArtwork").height, Math.round(cards[0].width * 1.5),
+                    "a poster is half as tall again as it is wide")
+            compare(grid.cellHeight, Math.round(grid.cellHeight))
+            compare(grid.itemAtIndex(columns).y - cards[0].y, grid.cellHeight)
+        } finally {
+            [metrics.mobileLayout, metrics.coarsePointer, metrics.baselinePx, metrics.viewportWidth,
+            metrics.viewportHeight] = saved
+        }
+    }
+
+    function test_threeAcrossShowALongerTitle_data() {
+        return [
+                    {
+                        "tag": "three across",
+                        "width": 412,
+                        "height": 915,
+                        "columns": 3
+                    },
+                    {
+                        "tag": "two across",
+                        "width": 360,
+                        "height": 800,
+                        "columns": 2
+                    }
+                ]
+    }
+
+    // Three posters across a phone are too narrow for a title at the size of
+    // the page's text. Only there the caption is smaller, and may take two lines.
+    function test_threeAcrossShowALongerTitle(data) {
+        const metrics = ThemeModule.Metrics
+        const saved = [metrics.mobileLayout, metrics.coarsePointer, metrics.baselinePx, metrics.viewportWidth,
+                       metrics.viewportHeight]
+
+        try {
+            metrics.mobileLayout = metrics.coarsePointer = true
+            metrics.baselinePx = 720
+            metrics.viewportWidth = data.width
+            metrics.viewportHeight = data.height
+            const page = openPagedList(200, 0)
+            page.width = data.width
+            page.height = data.height
+            const grid = findChild(page, "libraryResultsGrid")
+            verify(waitForPolish(grid.Window.window))
+            tryCompare(grid, "geometryAnchorIndex", -1)
+            compare(page.columns, data.columns)
+            tryVerify(() => grid.itemAtIndex(data.columns) !== null)
+            const cell = grid.itemAtIndex(1)
+            const card = cell.titleOverride !== undefined ? cell : Utils.find(cell, item => item.titleOverride
+                                                                                            !== undefined)
+            const name = "After the Rain 2"
+            card.titleOverride = name
+            const title = Utils.find(card, item => item.text === name)
+            verify(title)
+            verify(waitForPolish(grid.Window.window))
+            if (data.columns === 3) {
+                tryVerify(() => !title.truncated, 1000, "sixteen letters are cut")
+                card.titleOverride = "The Long Way Round to Valparaiso"
+                tryVerify(() => title.lineCount === 2, 1000, "a longer title takes a second line")
+            } else {
+                compare(title.font.pixelSize, metrics.bodySizePx, "two across keep the size of the page's text")
+                compare(title.lineCount, 1)
+            }
+            // Whatever the title, the cell is the row's and the caption ends inside it.
+            const other = grid.itemAtIndex(0)
+            compare(cell.height, other.height)
+            const last = Utils.find(card, item => item.text !== undefined && item.visible && item !== title && item.y
+                                                  > title.y) || title
+            verify(last.mapToItem(cell, 0, last.height).y <= cell.height, "the caption ends below its cell")
+        } finally {
+            [metrics.mobileLayout, metrics.coarsePointer, metrics.baselinePx, metrics.viewportWidth,
+            metrics.viewportHeight] = saved
         }
     }
 

@@ -7,6 +7,7 @@ Text {
     antialiasing: Theme.antialiasedText
     renderType: Theme.normalTextRenderType
     font.family: Typography.sans
+    font.pixelSize: Metrics.metaSizePx
     font.hintingPreference: Typography.sansHinting
     font.preferTypoLineMetrics: true
 }

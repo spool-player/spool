@@ -394,6 +394,18 @@ void testRouting(const Client& client, AppController& application, RouterControl
         "invalid navigation leaves the current route untouched");
     require(errorCode(client.command("navigate", { { "route", "providerDetails" } })) == "invalid_argument",
         "provider details requires a module id");
+    client.result("navigate", { { "route", "settings" }, { "rowKey", "playback/watchedThresholdPercent" } });
+    require(router.route() == "settings" && router.args()["rowKey"] == "playback/watchedThresholdPercent",
+        "settings opens at one setting");
+    client.result("navigate", { { "route", "settings" }, { "categoryId", "streaming" } });
+    require(router.route() == "settings" && router.args() == QVariantMap { { "categoryId", "streaming" } },
+        "settings opens at one group");
+    require(errorCode(client.command("navigate", { { "route", "settings" }, { "rowKey", "playback/unknown" } }))
+                == "invalid_argument"
+            && errorCode(client.command("navigate", { { "route", "settings" }, { "categoryId", "unknown" } }))
+                == "invalid_argument"
+            && router.args()["categoryId"] == "streaming",
+        "an unknown setting or group leaves the route untouched");
     MovieItem first;
     first.id = QStringLiteral("fixture:first");
     first.title = QStringLiteral("First");
@@ -618,7 +630,7 @@ Item {
     }
     Item {
         objectName: "otherRow"; x: 210; y: 110; width: 100; height: 40
-        Card { label: "S01:E01 · Journey Episode" }
+        Card { label: "S01E01 · Journey Episode" }
     }
     TextInput {
         objectName: "bareSecret"; x: 10; y: 160; width: 80; height: 20

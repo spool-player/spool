@@ -16,6 +16,7 @@ TestCase {
 
     property int accepted: 0
     property int dismissals: 0
+    property int pickerDismissals: 0
     property int rows: 5
 
     property int backs: 0
@@ -42,6 +43,21 @@ TestCase {
                 y: 0
                 width: 400
                 height: 600
+
+                Primitives.LazyMenuPanel {
+                    id: picker
+                    anchors.right: parent.right
+                    onDismissed: ++testCase.pickerDismissals
+                    width: Metrics.menuPanelWidth(page.width, 320)
+                    model: [
+                        {
+                            label: "First"
+                        },
+                        {
+                            label: "Second"
+                        }
+                    ]
+                }
 
                 Primitives.PopupMenuPanel {
                     id: panel
@@ -81,10 +97,12 @@ TestCase {
         rows = 5
         accepted = 0
         dismissals = 0
+        pickerDismissals = 0
         panel.open = false
     }
 
     function cleanup() {
+        picker.open = false
         panel.open = false
     }
 
@@ -108,6 +126,35 @@ TestCase {
             touch.move(0, testCase, 200, y).commit()
         }
         touch.release(0, testCase, 200, toY).commit()
+    }
+
+    function test_lazyMenuFillsSheetHost() {
+        verify(picker.width < app.width)
+        picker.open = true
+        tryVerify(() => picker.item && picker.item.parent === app)
+        tryCompare(picker.item, "width", app.width)
+        tryCompare(picker.item, "x", 0)
+        tryVerify(() => picker.menuList.width > picker.width)
+        tryVerify(() => picker.menuList.currentItem && picker.menuList.currentItem.width === picker.menuList.width)
+    }
+
+    // Turned or unfolded with a menu open: a popup again, in its own place and width.
+    function test_lazyMenuLeavesTheSheetHost() {
+        picker.open = true
+        tryVerify(() => picker.item && picker.item.parent === app)
+        const wide = Metrics.viewportWidth
+        try {
+            Metrics.viewportWidth = 4000
+            tryVerify(() => !Metrics.sheetMenus && picker.item.parent !== app)
+            compare(picker.item.width, picker.width)
+            compare(picker.item.mapToItem(picker, 0, 0).x, 0)
+        } finally {
+            Metrics.viewportWidth = wide
+        }
+        tryVerify(() => picker.item.parent === app)
+        tryCompare(picker.item, "width", app.width)
+        verify(picker.menuList.back())
+        compare(pickerDismissals, 1)
     }
 
     function test_risesFromTheBottomEdge() {

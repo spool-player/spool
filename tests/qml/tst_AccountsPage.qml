@@ -832,7 +832,7 @@ TestCase {
         page = createTemporaryObject(addComponent, host)
         verify(page)
         const grid = control("addProviderGrid")
-        tryCompare(grid, "count", 6)
+        tryCompare(grid, "count", 6 + fixture.store.community.length)
         tryVerify(() => grid.itemAtIndex(5) !== null && grid.itemAtIndex(5).y > 0)
         return grid
     }
@@ -843,7 +843,7 @@ TestCase {
         const row = grid.itemAtIndex(3)
         const detail = findChild(row, "providerDetail")
         detail.text = "Deine Mediathek, Erweiterungen und dein Fortschritt mit deinem eigenen Streamingserver"
-        tryVerify(() => detail.lineCount === 3 && !detail.truncated)
+        tryVerify(() => detail.lineCount >= 3 && !detail.truncated)
         verify(row.height > grid.itemAtIndex(2).height)
         verify(row.y + row.height <= grid.itemAtIndex(4).y)
         verify(detail.mapToItem(row, 0, detail.height).y <= row.height)
@@ -875,6 +875,58 @@ TestCase {
         tryCompare(detail, "lineCount", 2)
         useProfile("phone")
         tryCompare(grid, "columns", 1)
+    }
+
+    // 320 dp is a small phone, or a larger one set to a large "Display size".
+    function test_welcomeOnANarrowPhone_data() {
+        return [
+                    {
+                        "tag": "320",
+                        "width": 320,
+                        "height": 640
+                    },
+                    {
+                        "tag": "360",
+                        "width": 360,
+                        "height": 800
+                    }
+                ]
+    }
+    function test_welcomeOnANarrowPhone(data) {
+        useProfile("phone")
+        host.width = data.width
+        host.height = data.height
+        ThemeModule.Metrics.viewportWidth = data.width
+        ThemeModule.Metrics.viewportHeight = data.height
+        fixture.store.community = [
+                    {
+                        "id": "example.community",
+                        "name": "Harbour Films",
+                        "summary": "Films from the harbour",
+                        "compatible": true,
+                        "installed": true,
+                        "updateAvailable": true,
+                        "version": "2.10.0"
+                    }
+                ]
+        const grid = openWelcome()
+        tryCompare(grid, "count", 7)
+        const title = control("addProviderTitle")
+        const whole = item => item.width > 0 && !item.truncated && item.mapToItem(host, item.width, 0).x <= host.width
+        compare(title.text, "Welcome to Spool")
+        tryVerify(() => whole(title), 5000, "the whole heading")
+        for (let i = 0; i < 7; ++i) {
+            const name = findChild(grid.itemAtIndex(i), "providerName")
+            tryVerify(() => whole(name), 5000, "the whole name in row " + i + ": " + name.text)
+        }
+        const update = findChild(grid.itemAtIndex(6), "providerUpdate")
+        tryVerify(() => update.visible && whole(update), 5000, "the whole update line")
+        screenshot.save(testCase, host, "welcome-narrow-" + data.tag)
+        // With an account the heading shares its line with the way back.
+        fixture.providers.hasAccounts = true
+        tryCompare(title, "text", "Add an account")
+        tryVerify(() => whole(title), 5000, "the whole heading beside the way back")
+        fixture.providers.hasAccounts = false
     }
 
     function test_welcomeOnAShortPage() {

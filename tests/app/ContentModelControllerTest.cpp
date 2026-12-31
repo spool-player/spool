@@ -839,7 +839,7 @@ SPOOL_TEST_MAIN("content-model-controller")
     const MovieItem searchEpisode = search.episodeResults()->get(0);
     require(searchEpisode.seriesPrimaryImageTag == QStringLiteral("series-primary-tag"),
         "episode search result did not retain its series primary artwork tag");
-    require(searchEpisode.subtitle() == QStringLiteral("S02:E07"),
+    require(searchEpisode.subtitle() == QStringLiteral("S02E07"),
         "episode search result did not expose its season and episode label");
 
     catalog.personFails = true;
@@ -915,7 +915,7 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(row.seriesId == QStringLiteral("series-1"), "episode detail row series context was not preserved");
     require(row.seasonId == QStringLiteral("season-1"), "episode detail row season context was not preserved");
     require(episodes->data(episodes->index(0, 0), MovieGridModel::DisplaySubtitleRole).toString()
-            == QStringLiteral("S02:E07 · The Loaded Episode"),
+            == QStringLiteral("S02E07 · The Loaded Episode"),
         "episode detail row did not use the episode display metadata");
     require(controller.detailSeasonOptions()->rowCount() == 1,
         "episode detail rows did not expose season selector options");

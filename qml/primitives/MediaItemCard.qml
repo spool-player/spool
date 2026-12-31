@@ -20,6 +20,8 @@ Item {
     property bool pressed: false
     property bool showSubtitle: true
     property bool emphasizedTitle: false
+    // See Metrics.captionsSmall.
+    property bool smallCaption: false
     property bool useSeriesPoster: false
     property bool preferEpisodeTitle: false
     property real progress: -1
@@ -39,7 +41,7 @@ Item {
     readonly property bool squareKind: kind === "square"
     readonly property real metadataHeight: showSubtitle && metadataLabel.text.length > 0 ? metadataLabel.implicitHeight :
                                                                                            0
-    readonly property real artHeight: width * (squareKind ? 1 : posterKind ? 1.5 : 9 / 16)
+    readonly property real artHeight: Math.round(width * (squareKind ? 1 : posterKind ? 1.5 : 9 / 16))
     readonly property real titleAvailableHeight: Math.max(0, height - art.height - Metrics.scaled(10) - metadataHeight)
     readonly property real effectiveProgress: !showWatchState ? 0 : progress >= 0 ? Math.min(1, progress) :
                                                                                     ItemTypes.progress(item)
@@ -316,9 +318,11 @@ Item {
         anchors.right: parent.right
         visible: text.length > 0 && root.titleAvailableHeight > 0
         text: root.titleText()
-        font.pixelSize: Metrics.bodySizePx + (root.emphasizedTitle ? Metrics.scaled(2) : 0)
+        font.pixelSize: root.smallCaption ? Metrics.scaled(13) : Metrics.bodySizePx + (root.emphasizedTitle
+                                                                                       ? Metrics.scaled(2) : 0)
         font.weight: root.emphasizedTitle ? Font.DemiBold : Font.Medium
         color: root.posterKind && !root.focused ? Theme.textSecondary : Theme.textPrimary
+        wrapMode: root.smallCaption ? Text.Wrap : Text.NoWrap
         maximumLineCount: root.titleAvailableHeight >= font.pixelSize * 2.25 ? 2 : 1
         elide: Text.ElideRight
     }
@@ -334,7 +338,7 @@ Item {
         visible: root.showSubtitle && text.length > 0 && root.height > y
         text: root.subtitleText()
         color: Theme.textMuted
-        font.pixelSize: Metrics.metaSizePx
+        font.pixelSize: root.smallCaption ? Metrics.scaled(12) : Metrics.metaSizePx
         elide: Text.ElideRight
     }
 }

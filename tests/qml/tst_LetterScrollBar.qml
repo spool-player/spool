@@ -25,6 +25,12 @@ TestCase {
             color: "#333333"
         }
 
+        MouseArea {
+            id: content
+            anchors.fill: parent
+            z: 3
+        }
+
         LetterScrollBar {
             id: bar
             anchors.top: parent.top
@@ -64,6 +70,7 @@ TestCase {
     }
 
     function init() {
+        bar.overlay = false
         bar.letters = letters
         grid.contentY = 0
         chosen = []
@@ -97,6 +104,25 @@ TestCase {
         verify(grid.contentY > 0, "dragging the thumb scrolls")
         compare(chosen.length, 0, "a drag is not a tap")
         fuzzyCompare(bar.handleY + bar.handleHeight / 2, startY + 200, 2)
+    }
+
+    function test_overlayPassesTrackPressThroughAndGrabsThumb() {
+        bar.overlay = true
+        const y = grid.height / 2
+        mousePress(grid, barX(), y)
+        const passedThrough = content.pressed
+        mouseRelease(grid, barX(), y)
+        verify(passedThrough)
+        compare(chosen.length, 0)
+        compare(grid.contentY, 0)
+
+        const start = Math.round(bar.handleHeight / 2)
+        mousePress(grid, barX(), start)
+        const grabbed = !content.pressed
+        mouseMove(grid, barX(), grid.height - 1)
+        mouseRelease(grid, barX(), grid.height - 1)
+        verify(grabbed)
+        fuzzyCompare(bar.handleY, bar.availableTrack, 1)
     }
 
     function test_withoutLettersTheTrackJumpsAtOnce() {

@@ -285,6 +285,8 @@ GridView {
         }
     }
 
+    // TODO(ui): a 16 ms Timer is not tied to the display, so a held key can step twice in one frame and not at all in
+    // the next; compare frame pacing with FrameAnimation, and share HoldNavigationController.
     Timer {
         id: holdTimer
         interval: root.holdTickInterval
