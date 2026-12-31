@@ -1647,6 +1647,7 @@ void conversionsThatEnded(Fixture& f)
                 message << "the converted film plays, givesWay=" << givesWay << " action=" << action.toStdString()
                         << " requests=" << server.requests - requests << " refused=" << server.refused - refused;
                 Access::describeStart(message, *f.app, *f.player);
+                message << " said=" << c.said.join(QStringLiteral(" | ")).toStdString();
                 SpoolTests::failRequirement(message.str().c_str());
             }
             qsizetype before = reports().size();
