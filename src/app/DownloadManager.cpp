@@ -1445,8 +1445,12 @@ void DownloadManager::close()
     m_opened = false;
     m_selectionItemId.clear();
     m_selectionAbout.clear();
+    const bool dismiss = !m_removalProblem.isEmpty();
+    m_removalProblem.clear();
     emit openedChanged();
     loadSelectionEpisodes();
+    if (dismiss)
+        emit changed();
 }
 namespace {
 
@@ -4124,6 +4128,7 @@ void DownloadManager::removeJobs(const QList<std::shared_ptr<Job>>& jobs, const 
     }
     if (folders.isEmpty() && !forgotten)
         return;
+    m_removalProblem.clear();
     const QPointer<DownloadManager> guard(this);
     if (library || forgotten) {
         m_libraryTimer->stop();
@@ -4222,7 +4227,7 @@ void DownloadManager::startRemovals(const DocumentFolders& folders)
                 persist();
             if (guard && !failed.isEmpty()) {
                 checkFiles(checks);
-                m_problem = tr("Could not remove the downloaded file. Check the folder and try again.");
+                m_removalProblem = tr("Could not remove the downloaded file. Check the folder and try again.");
                 notifyChanged();
             }
             if (guard && library)
