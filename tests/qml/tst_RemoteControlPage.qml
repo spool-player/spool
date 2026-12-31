@@ -93,6 +93,10 @@ TestCase {
         Pages.RemoteControlPage {
             width: testCase.width
             height: testCase.height
+            // The Mac Dock can leave less room than the page requests. Keep
+            // the transport buttons inside the window without changing layout.
+            transformOrigin: Item.TopLeft
+            scale: Math.min(1, Window.width / width, Window.height / height)
             remote: testCase.remoteController
             app: testCase.appController
             localPlayer: player
