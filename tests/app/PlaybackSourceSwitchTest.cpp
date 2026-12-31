@@ -1533,6 +1533,12 @@ class Conversions {
 public:
     explicit Conversions(QTcpServer& origin)
     {
+        // A phone connects ahead of a play, also while nobody listens here. One such
+        // connection left waiting would get every later request the wrong socket.
+        while (auto *stale = origin.nextPendingConnection()) {
+            stale->abort();
+            stale->deleteLater();
+        }
         QObject::connect(&origin, &QTcpServer::newConnection, &m_context, [this, &origin] {
             auto *socket = origin.nextPendingConnection();
             QObject::connect(socket, &QTcpSocket::readyRead, &m_context, [this, socket] {
