@@ -4,6 +4,12 @@
 #include "../common/UserErrorFormatter.h"
 #include "../player/PlaybackReporter.h"
 #include "../provider/Catalog.h"
+#include "DownloadManager.h"
+#include "PlayOutbox.h"
+
+#include <QDateTime>
+
+#include <algorithm>
 
 namespace Spool {
 
@@ -30,6 +36,16 @@ UserItemStateController::UserItemStateController(
     }
 }
 
+void UserItemStateController::setOutbox(PlayOutbox *outbox)
+{
+    m_outbox = outbox;
+}
+
+void UserItemStateController::attachDownloads(DownloadManager *downloads)
+{
+    m_downloads = downloads;
+}
+
 void UserItemStateController::keep(const QString& itemId, const UserState& state)
 {
     askAgain(itemId);
@@ -47,6 +63,11 @@ void UserItemStateController::askAgain(const QString& itemId)
 }
 
 namespace {
+
+    PlayOutbox::Mark markOf(bool favorite)
+    {
+        return favorite ? PlayOutbox::Mark::Favorite : PlayOutbox::Mark::Played;
+    }
 
     // A source can announce our own write, and accept it, before its lists
     // show it.
@@ -209,14 +230,29 @@ void UserItemStateController::holdAccount(const QString& accountId)
     // The old instance can finish after its replacement. Only the new
     // attempt may acknowledge the write at the head of an item's queue. What a
     // lost stop left is not sent again: something newer may be known by then.
+    QHash<QString, QList<PendingWrite>> interrupted;
     m_pendingWrites.removeIf([&](const auto& entry) {
         ItemWrites& writes = entry.value();
         if (writes.account != accountId)
             return false;
         writes.attempt = 0;
-        writes.requests.removeIf([](const PendingWrite& write) { return write.rescued; });
+        writes.requests.removeIf([&](const PendingWrite& write) {
+            if (write.rescued)
+                return true;
+            if (!m_outbox || !write.publish || write.kind == WriteKind::Position)
+                return false;
+            if (write.kind == WriteKind::Favorite || writes.playbackRevision.isCurrent(write.playbackRevision))
+                interrupted[entry.key()].append(write);
+            else
+                m_outbox->clearMark(entry.key(), PlayOutbox::Mark::Played);
+            return true;
+        });
         return writes.requests.isEmpty();
     });
+    for (auto it = interrupted.cbegin(); it != interrupted.cend(); ++it) {
+        for (const auto& write : it.value())
+            m_outbox->keepMark(it.key(), markOf(write.kind == WriteKind::Favorite), write.value != 0, write.deviceAtMs);
+    }
     const auto asked = m_asked.keys();
     for (const QString& id : asked) {
         if (m_ledger->owns(accountId, id))
@@ -419,7 +455,7 @@ bool UserItemStateController::writesPending() const
 
 bool UserItemStateController::unsaved(const QString& itemId, quint64 acceptedStop) const
 {
-    return writing(itemId) || m_settling.contains(itemId)
+    return writing(itemId) || (m_outbox && m_outbox->hasMark(itemId)) || m_settling.contains(itemId)
         || m_unacceptedStops.value(itemId, acceptedStop) != acceptedStop;
 }
 
@@ -601,15 +637,31 @@ void UserItemStateController::setMenuItem(const QVariant& item)
     }
 }
 
+QStringList UserItemStateController::markTargets(const QString& itemId, const QStringList& coveredItemIds) const
+{
+    const auto items = uniqueTargetIds(itemId, coveredItemIds);
+    if (!m_downloads)
+        return items;
+    // Keep the edit on the copy even after its account has gone.
+    auto targets = items;
+    for (const auto& id : items) {
+        for (const auto& origin : m_downloads->originItemIds(id)) {
+            if (!m_ledger->ownerOf(origin).isEmpty() && !targets.contains(origin))
+                targets.append(origin);
+        }
+    }
+    return targets;
+}
+
 void UserItemStateController::setFavorite(const QString& itemId, bool favorite)
 {
-    enqueueWrite(itemId, WriteKind::Favorite, favorite);
+    for (const auto& id : markTargets(itemId))
+        enqueueWrite(id, WriteKind::Favorite, favorite);
 }
 
 void UserItemStateController::setPlayed(const QString& itemId, bool played, const QStringList& coveredItemIds)
 {
-    const QStringList targetIds = uniqueTargetIds(itemId, coveredItemIds);
-    for (const QString& id : targetIds) {
+    for (const auto& id : markTargets(itemId, coveredItemIds)) {
         cancelPlaybackWatched(id);
         enqueueWrite(id, WriteKind::Played, played);
     }
@@ -643,10 +695,26 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
     bool rescued, quint64 reportId, qint64 deviceAtMs, std::shared_ptr<QPromise<void>> told)
 {
     const QString account = m_ledger->ownerOf(itemId);
-    if (itemId.isEmpty() || !m_api || (!m_api->signedIn() && !m_awayAccounts.contains(account)))
+    if (itemId.isEmpty() || !m_api)
         return;
     if (publish)
         m_lostStops.remove(itemId);
+    std::shared_ptr<FileLock> markLock;
+    if (publish && kind != WriteKind::Position && m_outbox && !account.isEmpty()) {
+        deviceAtMs = QDateTime::currentMSecsSinceEpoch();
+        if (m_outbox->disconnected(account) || m_awayAccounts.contains(account)
+            || !(markLock = m_outbox->lockMark(itemId))) {
+            if (kind == WriteKind::Played)
+                m_unacceptedStops.remove(itemId);
+            m_outbox->keepMark(itemId, markOf(kind == WriteKind::Favorite), value != 0, deviceAtMs);
+            return;
+        }
+    }
+    if (!m_api->signedIn() && !m_awayAccounts.contains(account))
+        return;
+    // Spool may end before the source answers.
+    if (publish && kind != WriteKind::Position && m_outbox && !account.isEmpty())
+        m_outbox->saveMark(itemId, markOf(kind == WriteKind::Favorite), value != 0, deviceAtMs);
 
     // Serialize writes for an item so the server sees the same order as the
     // client. A channel menu has the old heart to restore on refusal. Keep
@@ -656,8 +724,8 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
         pending = {};
         pending.account = account;
     }
-    pending.requests.enqueue(
-        { kind, value, publish, rescued, pending.playbackRevision.current(), reportId, deviceAtMs, std::move(told) });
+    pending.requests.enqueue({ kind, value, publish, rescued, pending.playbackRevision.current(), reportId, deviceAtMs,
+        std::move(told), std::move(markLock) });
     const bool first = pending.requests.size() == 1;
     if (kind == WriteKind::Favorite && menuItem().id == itemId && menuItem().itemType == QStringLiteral("TvChannel")) {
         if (!pending.confirmedChannelFavorite)
@@ -693,8 +761,9 @@ void UserItemStateController::startNextWrite(const QString& itemId)
            }))
         return;
     QCoro::Task<void> task = write.kind == WriteKind::Favorite ? m_api->setItemFavorite(itemId, write.value != 0)
-        : write.kind == WriteKind::Played ? m_api->setItemPlayed(itemId, write.value != 0, write.deviceAtMs)
-                                          : m_api->setItemPlaybackPosition(itemId, write.value);
+        : write.kind == WriteKind::Played
+        ? m_api->setItemPlayed(itemId, write.value != 0, write.publish ? 0 : write.deviceAtMs)
+        : m_api->setItemPlaybackPosition(itemId, write.value);
     Async::runScoped(
         this, std::move(task), [this, itemId, write, generation]() { finishWrite(itemId, write, generation); },
         [this, itemId, write, generation](
@@ -726,19 +795,41 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     }
     const bool edited = std::any_of(pending->requests.cbegin(), pending->requests.cend(),
         [](const PendingWrite& next) { return next.kind != WriteKind::Favorite; });
+    const bool saved = write.publish && write.kind != WriteKind::Position && m_outbox
+        && std::ranges::none_of(pending->requests, [&](const PendingWrite& next) { return next.kind == write.kind; });
+    const bool lastMark = saved && publish;
     if (!more)
         m_pendingWrites.erase(pending);
 
     QPointer<UserItemStateController> guard(this);
+    const auto mark = markOf(write.kind == WriteKind::Favorite);
+    const auto transient = [](const QString& detail) {
+        using Family = UserErrorFormatter::Family;
+        const auto family = UserErrorFormatter::classify(detail);
+        return family == Family::Timeout || family == Family::Unreachable || family == Family::RateLimited
+            || detail.startsWith(QStringLiteral("http_5"));
+    };
+    const bool defer
+        = error && publish && write.kind != WriteKind::Position && m_outbox && transient(exceptionMessage(error));
+    if (saved && !defer)
+        m_outbox->clearMark(itemId, mark);
     if (write.told) {
         if (error)
             write.told->setException(error);
         write.told->finish();
+    } else if (defer) {
+        if (lastMark) {
+            if (mark == PlayOutbox::Mark::Played)
+                m_unacceptedStops.remove(itemId);
+            m_outbox->keepMark(itemId, mark, write.value != 0, write.deviceAtMs);
+        }
     } else if (error && write.reportId && revisionCurrent && !edited
         && UserErrorFormatter::mayPass(UserErrorFormatter::classify(exceptionMessage(error)))) {
         // The play is kept, to be told later.
         m_unacceptedStops.insert(itemId, write.reportId);
     } else if (error) {
+        if (lastMark)
+            noteSourceChange(itemId);
         if (restore)
             keep(itemId, { .favorite = restore });
         if (write.reportId && revisionCurrent)

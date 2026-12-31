@@ -197,6 +197,7 @@ const QVector<SettingSpec>& settingSpecs();
 const SettingSpec *findSettingSpec(const QString& key);
 QVariant settingDefaultValue(const SettingSpec& spec);
 QVariant normalizedSettingValue(const SettingSpec& spec, const QVariant& value);
+bool deviceOutputOrConsent(const QString& key);
 SettingSyncPolicy settingSyncPolicy(const SettingSpec& spec, const QVariant& value);
 // Persisted settings missing a sync class, holding more than one, or classified
 // without existing. All three are empty in a correct schema.

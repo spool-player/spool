@@ -77,6 +77,7 @@ namespace {
     constexpr int kPlaybackTransitionTimeoutMs = 12000;
     // Away this long, the app asks again what other devices changed.
     constexpr qint64 kStaleAfterAwayMs = 60000;
+    constexpr qint64 kPollAfterMs = 3 * 60'000;
     // Home is read again on a visit or a return to the window this long after
     // the last time. Rows may miss what no server announced until then.
     constexpr qint64 kHomeStaleMs = 10 * 60000;
@@ -349,6 +350,7 @@ AppController::AppController(
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
     connect(m_content, &ContentModelController::movieDetailsLoaded, this, [this](const QString& id) {
+        m_pageReadAtMs = QDateTime::currentMSecsSinceEpoch();
         // Nothing is prepared for a phone in a pocket or a film for the TV.
         if (!m_busy && !m_player->sessionActive() && QGuiApplication::applicationState() > Qt::ApplicationHidden
             && (!m_remoteTargets || m_remoteTargets->selection().targetId.isEmpty()))
@@ -357,6 +359,16 @@ AppController::AppController(
     m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);
     m_itemState = new UserItemStateController(provider->itemState(), m_ledger, m_catalog, this, player->reporter());
     m_outbox = new PlayOutbox(database, provider, m_itemState, this);
+    player->reporter()->setCheckPlace(
+        [box = QPointer(m_outbox)](PastPlay play, bool newPause) {
+            if (!box)
+                throw std::runtime_error("source_changed");
+            return box->checkPlace(std::move(play), newPause);
+        },
+        [box = QPointer(m_outbox)](QString itemId, qint64 ticks) -> QCoro::Task<void> {
+            if (box)
+                co_await box->rememberStop(std::move(itemId), ticks);
+        });
     connect(player->reporter(), &PlaybackReporter::reached, m_outbox,
         [this](PastPlay play, quint64 reportId, qint64 stopDeviceAtMs) {
             // A download is reported to the library on this device only.
@@ -379,6 +391,8 @@ AppController::AppController(
     connect(m_itemState, &UserItemStateController::playUnsent, m_outbox,
         [this](const PastPlay& play, quint64 id) { m_outbox->add(play, id); });
     connect(m_itemState, &UserItemStateController::playSuperseded, m_outbox, &PlayOutbox::remove);
+    connect(m_outbox, &PlayOutbox::markDeferred, this, [this] { showToast(tr("This change will be sent later.")); });
+    connect(m_outbox, &PlayOutbox::markRefused, this, &AppController::setErrorText);
     connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);
     connect(m_player, &PlayerController::sessionActiveChanged, m_outbox,
         [this] { m_outbox->setHeld(m_shuttingDown || m_player->sessionActive()); });
@@ -464,7 +478,7 @@ AppController::AppController(
         // Install after platform setup so a mobile video pause is already pending.
         QTimer::singleShot(0, this, [this, application] {
             connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-                if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
+                if (state != Qt::ApplicationActive)
                     m_player->reportForBackground();
             });
         });
@@ -480,7 +494,7 @@ AppController::AppController(
             checkForWake({ now });
             const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
             const bool away = awaySince > 0 && now - awaySince >= kStaleAfterAwayMs;
-            if (away)
+            if (away || (awaySince && m_pageReadAtMs && now - m_pageReadAtMs >= kStaleAfterAwayMs))
                 refreshAfterAway();
             if (homeIsOld())
                 m_homeOutdated.start(away ? kHomeAfterItemsMs : 0);
@@ -991,8 +1005,21 @@ int AppController::claimInstanceSlot()
 
 void AppController::checkForWake(ClockSample now)
 {
-    if (!now.gapSince(std::exchange(m_lastTick, now), kStaleAfterAwayMs))
+    if (!now.gapSince(std::exchange(m_lastTick, now), kStaleAfterAwayMs)) {
+        if (m_awaySinceMs || QGuiApplication::applicationState() != Qt::ApplicationActive || m_player->sessionActive()
+            || homeCovered() || !m_pageReadAtMs || now.wall - m_pageReadAtMs < kPollAfterMs)
+            return;
+        const auto accounts = m_provider->accountsToPoll();
+        if (!accounts.isEmpty()) {
+            m_pageReadAtMs = now.wall;
+            for (const auto& account : accounts)
+                m_itemState->refreshAccount(account);
+            const auto& page = m_browse->descriptor();
+            if (accounts.contains(m_provider->accountOf(page)))
+                m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
+        }
         return;
+    }
     if (m_awaySinceMs)
         m_awaySinceMs = now.wall;
     emit woke();
@@ -1017,13 +1044,14 @@ bool AppController::homeCovered() const
 
 void AppController::noteHomeRead()
 {
-    m_homeReadAtMs = QDateTime::currentMSecsSinceEpoch();
+    m_pageReadAtMs = m_homeReadAtMs = QDateTime::currentMSecsSinceEpoch();
     m_homeOutdated.stop();
     m_homeWaitsForPlayer = false;
 }
 
 void AppController::refreshAfterAway()
 {
+    m_pageReadAtMs = QDateTime::currentMSecsSinceEpoch();
     m_outbox->send();
     m_itemState->refreshFromSource();
     m_prefetch->expirePages();
@@ -1164,6 +1192,7 @@ void AppController::followAccount(const AccountTransition& change)
             cancelSleepTimer();
             m_player->stopWithReason(QStringLiteral("account-identity-changed"));
         }
+        m_player->reporter()->hurryStops(owned);
         if (ownsPending) {
             m_activePlaybackItem = {};
             // Nothing is left to retry once its account is gone.
@@ -1574,7 +1603,7 @@ void AppController::takeListStep()
         return;
     const auto step = *m_listStep;
     m_listStep.reset();
-    if (m_playQueue->next())
+    if (step.afterEnd ? m_playQueue->advanceAfterCompletion() : m_playQueue->next())
         playQueueStep(false, true, step.afterEnd, step.asker);
 }
 
@@ -1820,6 +1849,7 @@ void AppController::syncLocalQueue()
 void AppController::attachDownloads(DownloadManager *downloads)
 {
     m_downloads = downloads;
+    m_itemState->attachDownloads(downloads);
     connect(m_ledger, &ItemStateLedger::itemRead, this, [this](const MovieItem& item) {
         const QString copy = m_downloads->finishedCopy(item.id);
         if (copy.isEmpty() || (m_player->sessionActive() && copy == m_player->playbackItemId())
@@ -2177,10 +2207,61 @@ void AppController::scheduleUpNextUpdate()
         Qt::QueuedConnection);
 }
 
+bool AppController::readingUpNext()
+{
+    // Give the source ten seconds before the countdown, also when the
+    // credits start early. A seek back out of the window earns a new look.
+    const auto credits = m_player->creditsStartSeconds();
+    const double position = m_player->positionSeconds();
+    const double speed = m_player->effectivePlaybackSpeed();
+    const double duration = m_player->durationSeconds();
+    if (!m_player->positionAdvancing()
+        || ((duration <= 0 || duration - position > 20 * speed) && (!credits || *credits - position > 10 * speed))) {
+        m_checkedEpisodes.clear();
+        return false;
+    }
+    const int first = m_playQueue->nextIndex();
+    if (!m_playQueue->automaticEpisode(first))
+        return false;
+    if (m_readingUpNext)
+        return true;
+    // One question covers a few consecutive episodes. Ask for another
+    // batch only if everyone in this one has already been watched.
+    int index = first;
+    while (m_playQueue->automaticEpisode(index)) {
+        const auto item = m_playQueue->itemAt(index);
+        if (!m_checkedEpisodes.contains(item.id))
+            break;
+        if (!m_playQueue->newlyWatched(index))
+            return false;
+        ++index;
+    }
+    QStringList ids;
+    for (; ids.size() < 8 && m_playQueue->automaticEpisode(index); ++index) {
+        const auto item = m_playQueue->itemAt(index);
+        ids.append(itemCoveredIds(item));
+        m_checkedEpisodes.insert(item.id);
+    }
+    if (ids.isEmpty())
+        return false;
+    m_readingUpNext = true;
+    const auto done = [this] {
+        m_readingUpNext = false;
+        scheduleUpNextUpdate();
+    };
+    Async::runScoped(
+        this, m_itemState->readNow(ids), done, [done](const std::exception_ptr&) { done(); }, "next episode");
+    return true;
+}
+
 void AppController::updateUpNext()
 {
     const bool eligible = upNextEligible();
-    MovieItem next = eligible ? m_playQueue->itemAt(m_playQueue->nextIndex()) : MovieItem {};
+    const bool reading = eligible && readingUpNext();
+    MovieItem next = eligible ? m_playQueue->itemAt(m_playQueue->advanceIndex()) : MovieItem {};
+    // The first offer waits for its answer. On resuming, keep the one we already made.
+    if (reading && next.id != m_offeredEpisodeId)
+        next = {};
     if (next.itemType != QStringLiteral("Episode") || next.id == m_activePlaybackItem.id
         || itemCoversId(m_activePlaybackItem, next.id) || itemCoversId(next, m_activePlaybackItem.id)
         || itemsShareMediaFile(m_activePlaybackItem, next))
@@ -2199,6 +2280,8 @@ void AppController::updateUpNext()
 
     if (countdown.remainingSeconds == 0)
         next = {};
+    else
+        m_offeredEpisodeId = next.id;
     if (m_upNextItem != next) {
         m_upNextItem = std::move(next);
         emit upNextItemChanged();
@@ -2223,7 +2306,7 @@ void AppController::setUpNextScrubbing(bool scrubbing)
 void AppController::playUpNext()
 {
     if (m_upNextItem.id.isEmpty() || !upNextEligible() || m_player->scrubbing() || !m_player->positionAdvancing()
-        || m_playQueue->itemAt(m_playQueue->nextIndex()).id != m_upNextItem.id || stopIfSleepTimerExpired())
+        || m_playQueue->itemAt(m_playQueue->advanceIndex()).id != m_upNextItem.id || stopIfSleepTimerExpired())
         return;
     m_player->finishForUpNext();
 }
@@ -2732,6 +2815,8 @@ void AppController::playQueueCurrent()
     if (!m_attempt)
         return;
     m_upNextPolicy = {};
+    m_offeredEpisodeId.clear();
+    m_checkedEpisodes.clear();
     m_activePlaybackItem = item;
     if (m_attempt->downloadedFrom.isEmpty() && item.itemType == QStringLiteral("Movie") && item.people.isEmpty()
         && !m_provider->needsVersionDetails(item)) {
@@ -3338,6 +3423,7 @@ void AppController::shutdown(bool windowClosed)
     if (m_shuttingDown)
         return;
     m_shuttingDown = true;
+    m_player->reporter()->prepareForShutdown();
     appendShuffledPages();
     cancelListPages();
     // Closing the window still counts as an explicit stop. Its report must
@@ -3497,6 +3583,11 @@ void AppController::showPageFailure(const QString& detail, UserErrorFormatter::C
 // outside its stream. It is not a start, and may not even stop what plays.
 void AppController::restartFailed(const std::exception_ptr& error)
 {
+    // Nothing is left to go on with.
+    if (m_player->conversionEnded()) {
+        m_player->stopWithReason(QStringLiteral("conversion ended"));
+        return startFailed(error);
+    }
     showPlaybackFailure(Diagnostics::userError(exceptionMessage(error), UserErrorFormatter::Context::Playback));
     playsOn();
 }
@@ -3743,6 +3834,7 @@ void AppController::beginBrowse(BrowseLoad mode)
         this, fetchCurrentBrowsePage(descriptor, m_libraryQueryPlan, 0, 0, std::nullopt, generation),
         m_libraryLoadGeneration, generation,
         [this, cacheKey, loaded](const BrowsePageResult& result) {
+            m_pageReadAtMs = QDateTime::currentMSecsSinceEpoch();
             m_librarySourceOffset = result.nextSourceOffset;
             showCurrentItemsPage(result.page, cacheKey, false);
             loaded();
@@ -4108,7 +4200,7 @@ bool AppController::mayAdvanceAtEnd(bool autoAdvanceAllowed) const
         return true;
     if (!autoAdvanceAllowed || !m_upNextPolicy.allowsEpisodeAdvanceAtEnd())
         return false;
-    const MovieItem next = m_playQueue->itemAt(m_playQueue->nextIndex());
+    const MovieItem next = m_playQueue->itemAt(m_playQueue->advanceIndex());
     return autoAdvanceEpisodes() || (!next.id.isEmpty() && next.itemType != QStringLiteral("Episode"));
 }
 
@@ -4118,7 +4210,7 @@ bool AppController::advancesAfterEnd(const QString& itemId, bool autoAdvanceAllo
     const bool stopping = stop == PlaybackStopPolicy::Mode::AfterCurrent
         || (stop == PlaybackStopPolicy::Mode::Timed && sleepTimerRemainingSeconds() == 0);
     return !m_shuttingDown && m_activePlaybackItem.id == itemId && !beforeOpening() && !inGroup() && !stopping
-        && m_playQueue->repeatMode() != QStringLiteral("RepeatOne") && m_playQueue->canGoNext()
+        && m_playQueue->repeatMode() != QStringLiteral("RepeatOne") && m_playQueue->advanceIndex() >= 0
         && mayAdvanceAtEnd(autoAdvanceAllowed);
 }
 

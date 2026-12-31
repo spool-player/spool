@@ -580,6 +580,12 @@ public:
         co_return co_await playback->reportPlaybackProgress(
             std::move(session), positionTicks, paused, rate, volume, muted);
     }
+    LastStop reserveStop(PlaybackSession session, double rate) override
+    {
+        auto *playback = sourceFor(session.itemId);
+        session.itemId = rawId(session.itemId);
+        return playback ? playback->reserveStop(std::move(session), rate) : LastStop {};
+    }
     QCoro::Task<PlaybackReply> reportPlaybackStopped(
         PlaybackSession session, qint64 positionTicks, bool failed, double rate) override
     {
@@ -1288,6 +1294,20 @@ std::vector<Provider *> SourceHub::sources() const
     }
     std::sort(list.begin(), list.end(), [](Provider *a, Provider *b) { return a->id() < b->id(); });
     return list;
+}
+
+QStringList SourceHub::accountsToPoll() const
+{
+    QStringList ids;
+    if (!offline()) {
+        for (const auto& entry : std::as_const(m_entries)) {
+            if (entry.browse && entry.provider && entry.provider->ready()
+                && entry.provider->capabilities().testFlag(Provider::UserItemState)
+                && m_registry->needsPolling(entry.accountId))
+                ids.append(entry.accountId);
+        }
+    }
+    return ids;
 }
 
 QVariantList SourceHub::homeProviderChoices() const
@@ -2939,7 +2959,7 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchSourceItems(QStringList item
     co_return items;
 }
 
-QCoro::Task<std::vector<MovieItem>> SourceHub::glanceAtItems(QStringList itemIds)
+QCoro::Task<std::vector<MovieItem>> SourceHub::glanceAtItems(QStringList itemIds, bool playback)
 {
     const QString account = accountOf(itemIds.value(0));
     for (QString& id : itemIds)
@@ -2947,8 +2967,8 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::glanceAtItems(QStringList itemIds
     const int count = std::min(int(itemIds.size()), 100);
     const QVariantMap arguments { { QStringLiteral("ids"), itemIds }, { QStringLiteral("limit"), count } };
     const QPointer<SourceHub> guard(this);
-    auto page
-        = co_await m_registry->callSourceMediaPage(account, QStringLiteral("items"), arguments, count, SingleTryScope);
+    auto page = co_await m_registry->callSourceMediaPage(
+        account, QStringLiteral("items"), arguments, count, playback ? PlaybackPlaceScope : SingleTryScope);
     if (!guard)
         throw std::runtime_error("source_changed");
     for (MovieItem& item : page.items)

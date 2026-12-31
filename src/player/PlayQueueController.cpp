@@ -30,6 +30,7 @@ namespace {
         std::vector<int> order;
         int currentIndex = -1;
         bool shuffled = false;
+        bool orderedByHand = false;
         QString repeat;
     };
 
@@ -59,6 +60,7 @@ namespace {
         QueueSnapshot snapshot;
         snapshot.currentIndex = current.toInt();
         snapshot.shuffled = shuffled.toBool();
+        snapshot.orderedByHand = root.value(QStringLiteral("orderedByHand")).toBool();
         snapshot.repeat = repeat;
         std::vector<bool> seen(static_cast<size_t>(items.size()), false);
         for (qsizetype i = 0; i < items.size(); ++i) {
@@ -356,7 +358,8 @@ QJsonObject PlayQueueController::queueState() const
     }
     return { { QStringLiteral("version"), kQueueStateVersion }, { QStringLiteral("items"), items },
         { QStringLiteral("currentIndex"), currentIndex() }, { QStringLiteral("order"), order },
-        { QStringLiteral("shuffled"), m_shuffled }, { QStringLiteral("repeatMode"), m_repeatMode } };
+        { QStringLiteral("shuffled"), m_shuffled }, { QStringLiteral("repeatMode"), m_repeatMode },
+        { QStringLiteral("orderedByHand"), m_orderedByHand } };
 }
 
 void PlayQueueController::keepWaitingQueue(const QString& payload, const std::vector<int>& remap)
@@ -504,7 +507,7 @@ bool PlayQueueController::rebuildWaitingQueue(const std::function<bool(const QSt
         = QJsonObject { { QStringLiteral("version"), kQueueStateVersion }, { QStringLiteral("items"), items },
               { QStringLiteral("currentIndex"), current >= 0 ? m_waiting->rows[static_cast<size_t>(current)] : 0 },
               { QStringLiteral("order"), order }, { QStringLiteral("shuffled"), m_shuffled },
-              { QStringLiteral("repeatMode"), m_repeatMode } };
+              { QStringLiteral("repeatMode"), m_repeatMode }, { QStringLiteral("orderedByHand"), m_orderedByHand } };
     if (!m_suppressPersistenceSave) {
         m_persistenceDirty = true;
         m_saveTimer.start();
@@ -740,14 +743,17 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
                     ids[row] = m_reportingIds.at(static_cast<qsizetype>(old));
             }
         }
+        m_newlyWatched.clear();
         m_entries = std::move(entries);
         m_userQueued = std::move(userQueued);
+        m_orderedByHand = snapshot->orderedByHand;
         m_reportingIds = std::move(ids);
         fillReportingIds(m_entries, m_reportingIds, 0, rowCount());
     };
     if (resolved.hadTransientFailures) {
         quint64 expectedGeneration = generation;
-        if (!matchesRestoredState(entries, userQueued, order, currentOrder, snapshot->shuffled, snapshot->repeat)) {
+        if (m_orderedByHand != snapshot->orderedByHand
+            || !matchesRestoredState(entries, userQueued, order, currentOrder, snapshot->shuffled, snapshot->repeat)) {
             const int previousCurrent = currentIndex();
             cancelEpisodeSuccessors();
             m_suppressPersistenceSave = true;
@@ -980,8 +986,16 @@ MovieItem PlayQueueController::nextUnplayedEpisode(const MovieItem& episode) con
 void PlayQueueController::applyUserState(const QString& itemId, const UserState& state)
 {
     for (int row = 0; row < rowCount(); ++row) {
-        if (!setItemUserState(m_entries[static_cast<size_t>(row)], itemId, state))
+        auto& item = m_entries[static_cast<size_t>(row)];
+        const bool played = item.played;
+        if (!setItemUserState(item, itemId, state))
             continue;
+        if (item.itemType == u"Episode" && item.played != played) {
+            if (item.played && !m_leftByHand.contains(item.id))
+                m_newlyWatched.insert(item.id);
+            else
+                m_newlyWatched.remove(item.id);
+        }
         const QModelIndex changed = index(row);
         emit dataChanged(changed, changed, { ItemRole, ProgressRole });
     }
@@ -1017,10 +1031,43 @@ int PlayQueueController::nextIndex() const
     return canGoNext() ? m_order[(static_cast<size_t>(m_orderIndex) + 1) % m_order.size()] : -1;
 }
 
+bool PlayQueueController::automaticEpisode(int index) const
+{
+    const int current = currentIndex();
+    if (current < 0 || index <= current || index >= rowCount() || m_shuffled || m_orderedByHand
+        || m_repeatMode != QStringLiteral("RepeatNone") || isUserQueued(index) || isUserQueued(current))
+        return false;
+    const auto& episode = m_entries[static_cast<size_t>(current)];
+    const auto& next = m_entries[static_cast<size_t>(index)];
+    return episode.itemType == u"Episode" && next.itemType == u"Episode" && !episode.seriesId.isEmpty()
+        && next.seriesId == episode.seriesId && episode.playlistItemId.isEmpty() && next.playlistItemId.isEmpty();
+}
+
+bool PlayQueueController::newlyWatched(int index) const
+{
+    return index >= 0 && index < rowCount() && m_newlyWatched.contains(m_entries[static_cast<size_t>(index)].id);
+}
+
+int PlayQueueController::advanceIndex() const
+{
+    int index = nextIndex();
+    while (automaticEpisode(index) && newlyWatched(index))
+        ++index;
+    return index < rowCount() ? index : -1;
+}
+
+void PlayQueueController::pickedByHand()
+{
+    m_newlyWatched.clear();
+    // The stop of the one that is left can still mark it as watched.
+    m_leftByHand.insert(currentItem().id);
+}
+
 bool PlayQueueController::next()
 {
     if (!canGoNext())
         return false;
+    pickedByHand();
     setCurrentOrderIndex((m_orderIndex + 1) % static_cast<int>(m_order.size()));
     return true;
 }
@@ -1029,6 +1076,7 @@ bool PlayQueueController::previous()
 {
     if (!canGoPrevious())
         return false;
+    pickedByHand();
     setCurrentOrderIndex(m_orderIndex > 0 ? m_orderIndex - 1 : static_cast<int>(m_order.size()) - 1);
     return true;
 }
@@ -1037,7 +1085,8 @@ bool PlayQueueController::advanceAfterCompletion()
 {
     if (m_repeatMode == QStringLiteral("RepeatOne"))
         return currentIndex() >= 0;
-    return next();
+    m_leftByHand.clear();
+    return goTo(advanceIndex());
 }
 
 void PlayQueueController::setRepeatMode(const QString& mode)
@@ -1056,6 +1105,12 @@ bool PlayQueueController::playAt(int index)
 {
     if (index < 0 || index >= rowCount())
         return false;
+    pickedByHand();
+    return goTo(index);
+}
+
+bool PlayQueueController::goTo(int index)
+{
     const auto current = std::find(m_order.begin(), m_order.end(), index);
     if (current == m_order.end())
         return false;
@@ -1097,6 +1152,7 @@ bool PlayQueueController::removeItem(int index)
     const int previousCurrent = currentIndex();
 
     beginRemoveRows({}, index, index);
+    m_newlyWatched.remove(m_entries[static_cast<size_t>(index)].id);
     m_entries.erase(m_entries.begin() + index);
     m_userQueued.erase(m_userQueued.begin() + index);
     m_reportingIds.removeAt(index);
@@ -1150,6 +1206,7 @@ void PlayQueueController::clear()
     const int previousCurrent = currentIndex();
     beginResetModel();
     m_entries.clear();
+    m_newlyWatched.clear();
     m_userQueued.clear();
     m_reportingIds.clear();
     m_order.clear();
@@ -1226,9 +1283,11 @@ bool PlayQueueController::replaceQueue(
             m_repeatMode = QStringLiteral("RepeatNone");
     }
     beginResetModel();
+    pickedByHand();
     m_entries = std::move(nextEntries);
     m_localQueue = m_persistenceEnabled;
     m_userQueued.assign(m_entries.size(), userQueued);
+    m_orderedByHand = false;
     m_reportingIds.clear();
     insertReportingIds(0, rowCount());
     rebuildNaturalOrder();
@@ -1477,6 +1536,7 @@ bool PlayQueueController::moveRange(int from, int count, int to)
     moveBlock(m_entries);
     moveBlock(m_userQueued);
     moveBlock(m_reportingIds);
+    m_orderedByHand = true;
     // Manual moves end shuffle so the visible order is also the play order.
     // Publish the final cursor before rowsMoved lets the outline inspect it.
     m_shuffled = false;
@@ -1537,7 +1597,10 @@ void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode, con
                 });
             successors = ledger() ? ledger()->joinEpisodes(std::move(successors))
                                   : collapseMultiEpisodeItems(std::move(successors));
-            const bool ready = replaceQueue(successors, 0, false, true);
+            const auto first = std::ranges::find_if_not(
+                successors, [this](const MovieItem& item) { return item.played && m_newlyWatched.contains(item.id); });
+            const bool ready = first != successors.end()
+                && replaceQueue(successors, static_cast<int>(first - successors.begin()), false, true);
             emit successorLookupFinished(ready);
         },
         [this, generation](const std::exception_ptr& error) {

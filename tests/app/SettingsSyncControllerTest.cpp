@@ -81,10 +81,11 @@ struct Server {
         registry->loadModules();
         QCoro::waitFor(registry->restore());
     }
-    QString add(const QString& name, QVariantMap config = {}, bool wait = true)
+    QString add(const QString& name, QVariantMap config = {}, bool wait = true, const QString& group = {})
     {
         const auto id = registry->finishSetup({},
-            { { "module", "fixture.settings" }, { "account", name }, { "label", name }, { "configuration", config } });
+            { { "module", "fixture.settings" }, { "account", name }, { "group", group }, { "label", name },
+                { "configuration", config } });
         registry->useAccount(id);
         if (wait)
             waitUntil([&] { return registry->sourceRunning(id); }, "source becomes active", 30000);
@@ -116,11 +117,14 @@ struct Replica {
         require(
             database.initialize(QDir(replicaDirectory).filePath("cache.sqlite"), std::move(copy)), "replica database");
         settings = std::make_unique<SettingsController>(&database, player, nullptr);
-        sync = std::make_unique<SettingsSyncController>(
-            settings.get(), &database, server.registry.get(), nullptr, deviceId);
+        attach(server.registry.get(), deviceId);
+        QCoro::waitFor(settings->loadLocalAsync());
+    }
+    void attach(ProviderRegistry *registry, const QByteArray& deviceId = {})
+    {
+        sync = std::make_unique<SettingsSyncController>(settings.get(), &database, registry, nullptr, deviceId);
         settings->attachSync(sync.get());
         QObject::connect(sync.get(), &SettingsSyncController::cycleFinished, [&] { ++cycles; });
-        QCoro::waitFor(settings->loadLocalAsync());
     }
     void load()
     {
@@ -156,6 +160,27 @@ struct Replica {
             .toVariantMap();
     }
 };
+
+void outputStaysLocal()
+{
+    Server server;
+    const auto key = QStringLiteral("settings/audioDelayMs");
+    const auto account = server.add("output", { { "document", document({ { key, entry(250) } }) } });
+    Replica first(server, "first");
+    first.start();
+    first.sync->setSettingsEnabled({ key, "playback/maxStreamingHeight" }, true);
+    first.edit(key, 100);
+    first.edit("playback/maxStreamingHeight", "720");
+    first.cycle();
+    Replica second(server, "second");
+    second.start();
+    second.sync->setSettingsEnabled({ key, "playback/maxStreamingHeight" }, true);
+    second.cycle();
+    require(!first.state(key).value("eligible").toBool() && first.settings->value(key).toInt() == 100
+            && second.settings->value(key).toInt() == 0 && remoteValue(server.stats(account), key).toInt() == 250
+            && second.settings->value("playback/maxStreamingHeight") == "720",
+        "device opt-in shares streaming limits but neither imports nor replaces output calibration");
+}
 
 void bootstrapAndChannels()
 {
@@ -243,6 +268,9 @@ void provisionalAndReadbackRaces()
     server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList {} } } } });
     waitUntil([&] { return replica.cycles > 0 && !replica.sync->busy(); }, "provisional bootstrap finishes");
     replica.cycle();
+    require(replica.sync->settingConflicts().contains("theme/reducedMotion"), "unknown baseline requires a choice");
+    replica.sync->resolveSettingConflicts({ "theme/reducedMotion" }, true);
+    replica.cycle();
     const auto saved = records(server.stats(account)).value("theme/reducedMotion").toMap();
     require(!saved.value("value").toBool() && Doc::compareClocks(saved.value("clock").toString(), "100") > 0,
         "a provisional edit is stamped above the remote clock observed after it was committed");
@@ -275,6 +303,259 @@ void provisionalAndReadbackRaces()
     replica.cycle();
     require(!remoteValue(server.stats(account), "theme/reducedMotion").toBool(),
         "document readback cannot erase a newer generation");
+}
+
+void editsWhileSourceUnloaded()
+{
+    Server server;
+    const auto account = server.add("waiting");
+    waitUntil([&] { return server.registry->accountSaved(account); }, "the account is saved");
+    ProviderRegistry waiting(&server.database);
+    Replica local(server, "local");
+    local.start();
+    Replica peer(server, "peer");
+    peer.start();
+
+    local.attach(&waiting);
+    local.load();
+    local.edit("theme/reducedMotion", true);
+    QCoro::waitFor(waiting.restore());
+    require(waiting.phase(account) == AccountPhase::Waiting && local.sync->status() == "unloaded",
+        "the selected account is kept without its source");
+    local.edit("theme/accent", "1");
+    local.edit("theme/technicalMetadata", "Hidden");
+    peer.edit("theme/accent", "2");
+    peer.cycle();
+
+    local.attach(server.registry.get());
+    local.load();
+    local.cycle();
+    const auto stats = server.stats(account);
+    require(
+        remoteValue(stats, "theme/technicalMetadata") == "Hidden" && remoteValue(stats, "theme/reducedMotion").toBool(),
+        "unopposed edits before and after registry restore reach the account when its source returns");
+    require(local.sync->settingConflicts().contains("theme/accent") && local.settings->value("theme/accent") == "1"
+            && remoteValue(stats, "theme/accent") == "2",
+        "an edit while the source is unloaded competes with the peer's edit");
+}
+
+void inactiveViewerEdits()
+{
+    Server server;
+    ProviderRegistry waiting(&server.database);
+    const auto account = server.add("primary", {}, true, "same");
+    Replica first(server, "first");
+    first.start();
+    first.sync->setForeground(false);
+    first.edit("theme/accent", "1");
+    const auto other = server.add("other", {}, true, "same");
+    first.edit("theme/accent", "0");
+    first.edit("theme/accent", "2");
+    waitUntil([&] { return server.registry->accountSaved(other); }, "the viewer switch is saved");
+    QCoro::waitFor(waiting.restore());
+    first.attach(&waiting);
+    first.load();
+    require(waiting.phase(account) == AccountPhase::Waiting && !waiting.expectedAccountIds().contains(account),
+        "the unloaded sync viewer is still switched off");
+    first.edit("theme/reducedMotion", true);
+    first.attach(server.registry.get());
+    first.sync->setForeground(false);
+    first.load();
+    server.registry->useAccount(account);
+    waitUntil([&] { return server.registry->sourceRunning(account); }, "sync viewer returns");
+    first.sync->setForeground(true);
+    first.cycle();
+    Replica peer(server, "peer");
+    peer.start();
+    require(peer.settings->value("theme/accent") == "1" && remoteValue(server.stats(account), "theme/accent") == "1"
+            && !remoteValue(server.stats(account), "theme/reducedMotion").toBool(),
+        "only the selected viewer's offline edits reach the account");
+}
+
+void onlyViewerSwitchedOff(bool otherSource)
+{
+    Server server;
+    const auto account = server.add("alone");
+    Replica first(server, "first");
+    first.start();
+    first.sync->setForeground(false);
+    server.registry->setAccountEnabled(account, false);
+    require(server.registry->expectedAccountIds().isEmpty(), "no other viewer is selected");
+    if (otherSource)
+        server.add("unrelated", {}, true, "another server");
+    first.edit("theme/reducedMotion", true);
+    first.edit("theme/accent", "1");
+    server.registry->useAccount(account);
+    waitUntil([&] { return server.registry->sourceRunning(account); }, "the only viewer returns");
+    Replica peer(server, "peer");
+    peer.start();
+    peer.edit("theme/accent", "2");
+    peer.cycle();
+    first.sync->setForeground(true);
+    first.cycle();
+    require(remoteValue(server.stats(account), "theme/reducedMotion").toBool(),
+        "the returning viewer keeps the local edit");
+    require(first.sync->settingConflicts().contains("theme/accent"), "competing edits still ask");
+}
+
+void competingEdits()
+{
+    Server server;
+    const auto account = server.add("both");
+    Replica first(server, "first");
+    first.start();
+    Replica second(server, "second");
+    second.start();
+    first.sync->setForeground(false);
+    first.edit("theme/accent", "1");
+    first.edit("audio/language", "fra");
+    second.edit("theme/accent", "2");
+    second.edit("audio/language", "deu");
+    second.cycle();
+    first.sync->setForeground(true);
+    first.cycle();
+    const auto choices = first.sync->settingConflicts();
+    require(choices.size() == 2 && choices.contains("theme/accent") && choices.contains("audio/language"),
+        "ordinary sync asks about competing edits on both channels");
+    first.sync->resolveSettingConflicts(choices.keys(), true);
+    first.cycle();
+    second.cycle();
+    require(second.settings->value("theme/accent") == "1"
+            && second.settings->value("audio/language") == first.settings->value("audio/language"),
+        "one answer settles both edits");
+    second.sync->setForeground(false);
+    second.edit("theme/accent", "2");
+    second.edit("theme/accent", "1");
+    first.edit("theme/accent", "0");
+    first.cycle();
+    second.sync->setForeground(true);
+    second.cycle();
+    require(second.sync->settingConflicts().isEmpty() && second.settings->value("theme/accent") == "0"
+            && remoteValue(server.stats(account), "theme/accent") == "0",
+        "an edit undone before sync leaves only the peer's change");
+
+    // A fresh edit with a smaller clock is still a change.
+    auto remote = records(server.stats(account));
+    remote.insert("theme/accent", entry("2", "1"));
+    server.configure(account, { { "document", document(remote) } });
+    first.edit("theme/accent", "1");
+    first.cycle();
+    require(first.sync->settingConflicts().contains("theme/accent")
+            && remoteValue(server.stats(account), "theme/accent") == "2",
+        "a higher local stamp cannot break a tie");
+    first.sync->resolveSettingConflicts({ "theme/accent" }, false);
+    first.cycle();
+    second.cycle();
+    require(first.settings->value("theme/accent") == "2" && second.settings->value("theme/accent") == "2",
+        "a remote-only change wins even with a lower clock");
+    second.edit("theme/accent", "1");
+    first.edit("theme/accent", "1");
+    second.cycle();
+    first.cycle();
+    require(first.sync->settingConflicts().isEmpty() && remoteValue(server.stats(account), "theme/accent") == "1",
+        "matching edits converge without asking");
+}
+
+void alternatingEdits()
+{
+    Server server;
+    const auto account = server.add("weak");
+    Replica first(server, "first");
+    first.start();
+    Replica second(server, "second");
+    second.start();
+    const QString key = "theme/accent";
+    QVariantMap old;
+    for (int n = 0; n < 6; ++n) {
+        auto& writer = n % 2 ? second : first;
+        auto& reader = n % 2 ? first : second;
+        const QString value = QString::number((n + 1) % 3);
+        writer.edit(key, value);
+        writer.cycle();
+        reader.cycle();
+        require(reader.settings->value(key) == value, "the other device sees each edit");
+        if (!n)
+            old = records(server.stats(account));
+    }
+    require(first.ledger().value("keys").toMap().value(key).toMap().value("seen").toMap().size() == 2,
+        "one clock per writer suffices");
+    server.configure(account, { { "document", document(old) } });
+    first.cycle();
+    second.cycle();
+    require(first.settings->value(key) == "0" && second.settings->value(key) == "0"
+            && remoteValue(server.stats(account), key) == "0",
+        "even the first replaced copy stays retired");
+    old.insert(key, entry("2", "1", QLatin1Char('f')));
+    server.configure(account, { { "document", document(old) } });
+    first.cycle();
+    second.cycle();
+    require(first.settings->value(key) == "2" && second.settings->value(key) == "2",
+        "a device with a new local ledger can start counting again");
+}
+
+// A server answers with a copy from two changes ago.
+void olderCopyReturns()
+{
+    Server server;
+    const auto account = server.add("older");
+    Replica replica(server, "older");
+    replica.start();
+    const auto put = [&](const char *value, const char *clock) {
+        auto remote = records(server.stats(account));
+        remote.insert("theme/accent", entry(value, clock));
+        server.configure(account, { { "document", document(remote) } });
+        replica.cycle();
+    };
+    put("2", "1001");
+    put("1", "1002");
+    put("0", "1003");
+    require(replica.settings->value("theme/accent") == "0", "the changes of another device arrive");
+    put("2", "1001");
+    require(replica.settings->value("theme/accent") == "0" && remoteValue(server.stats(account), "theme/accent") == "0",
+        "the last change stays and is written back");
+}
+
+void staleReadBeforeWrite()
+{
+    Server server;
+    const auto account = server.add("weak");
+    Replica first(server, "first");
+    first.start();
+    Replica second(server, "second");
+    second.start();
+    server.configure(account, { { "options", QVariantMap { { "blockNextRead", true } } } });
+    first.edit("theme/reducedMotion", true);
+    first.sync->retry();
+    waitUntil([&] { return server.stats(account).value("blockedResponses").toMap().contains("heldRead"); },
+        "one device holds an old snapshot");
+    second.edit("theme/accent", "2");
+    second.cycle();
+    server.configure(account, {});
+    waitUntil([&] { return !first.sync->busy(); }, "stale reader finishes");
+    const auto stats = server.stats(account);
+    require(remoteValue(stats, "theme/reducedMotion").toBool(), "the stale reader sent its edit");
+    require(
+        remoteValue(stats, "theme/accent") == "2", "a stale reader preserves the edit of a device that already left");
+    const auto agreed = records(stats);
+    auto lost = agreed;
+    lost.remove("theme/reducedMotion");
+    server.configure(account, { { "document", document(lost) } });
+    first.cycle();
+    require(records(server.stats(account)) == agreed, "the next refresh repairs a lost write without a new edit");
+
+    server.configure(account, { { "options", QVariantMap { { "blockNextPreferenceRead", true } } } });
+    first.edit("audio/language", "fra");
+    first.sync->retry();
+    waitUntil([&] { return server.stats(account).value("blockedResponses").toMap().contains("heldRead"); },
+        "one device holds old preferences");
+    second.edit("audio/language", "deu");
+    second.cycle();
+    server.configure(account, {});
+    first.cycle();
+    require(first.sync->settingConflicts().contains("audio/language")
+            && QLocale::codeToLanguage(server.stats(account).value("native").toMap().value("audioLanguage").toString())
+                == QLocale::German,
+        "a preference change during a stale read is not overwritten");
 }
 
 void weakConvergenceAndCas()
@@ -610,12 +891,14 @@ void reselectWhilePausing()
                     = native ? stats.value("native").toMap().value("subtitleMode") : remoteValue(stats, it.key());
                 std::cerr << " " << it.key().toStdString() << "=" << device.toString().toStdString() << "/"
                           << remote.toString().toStdString() << (conflicts.contains(it.key()) ? " asked" : " silent");
-                preserved &= conflicts.contains(it.key()) && device == it.value() && remote == there.value(it.key());
+                const bool bothChanged = it.key() != key || stage == "settled";
+                preserved &= conflicts.contains(it.key()) == bothChanged && remote == there.value(it.key())
+                    && device == (bothChanged ? it.value() : remote);
             }
             std::cerr << '\n';
         }
     }
-    require(preserved, "a fresh choice while excluded still counts when it matches the last acknowledged value");
+    require(preserved, "only a change from the last acknowledged value competes with the remote edit");
 }
 
 void evictionReturnsAnOldEdit()
@@ -778,13 +1061,12 @@ void optOutSourceAndRestart()
     replica->sync->setSettingEnabled("theme/reducedMotion", true);
     replica->cycle();
     require(replica->settings->value("theme/reducedMotion").toBool()
-            && !remoteValue(server.stats(a), "theme/reducedMotion").toBool()
-            && replica->sync->settingConflicts().contains("theme/reducedMotion"),
-        "a newer account stamp waits for a choice when the excluded setting was edited");
-    replica->sync->resolveSettingConflicts({ "theme/reducedMotion" }, true);
-    replica->cycle();
-    require(remoteValue(server.stats(a), "theme/reducedMotion").toBool() && replica->sync->settingConflicts().isEmpty(),
-        "choosing this device sends the excluded edit");
+            && remoteValue(server.stats(a), "theme/reducedMotion").toBool()
+            && replica->sync->settingConflicts().isEmpty()
+            && Doc::compareClocks(
+                   records(server.stats(a)).value("theme/reducedMotion").toMap().value("clock").toString(), "10000")
+                > 0,
+        "a higher stamp with the same value leaves only the excluded local edit to send");
     replica->edit("theme/reducedMotion", false);
     replica->cycle();
 
@@ -1018,6 +1300,9 @@ void interruptedBootstrapAndSourceCancellation()
     holdRead(false);
     replica = std::make_unique<Replica>(server, "interrupted");
     replica->start();
+    require(replica->sync->settingConflicts().contains("theme/reducedMotion"), "restart keeps the unknown baseline");
+    replica->sync->resolveSettingConflicts({ "theme/reducedMotion" }, true);
+    replica->cycle();
     const auto restored = records(server.stats(a)).value("theme/reducedMotion").toMap();
     require(restored.value("value").toBool() && Doc::compareClocks(restored.value("clock").toString(), "100") > 0,
         "restart during bootstrap retains provisional value and stamps after the first successful observation");
@@ -1947,8 +2232,17 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     syncRecoversWithoutHome();
     refusedSettingsWrite(false);
     refusedSettingsWrite(true);
+    outputStaysLocal();
     bootstrapAndChannels();
     provisionalAndReadbackRaces();
+    editsWhileSourceUnloaded();
+    onlyViewerSwitchedOff(false);
+    onlyViewerSwitchedOff(true);
+    inactiveViewerEdits();
+    competingEdits();
+    alternatingEdits();
+    olderCopyReturns();
+    staleReadBeforeWrite();
     weakConvergenceAndCas();
     unsentEditSurvivesSyncPause();
     pausedEditSurvivesAnotherWindow();

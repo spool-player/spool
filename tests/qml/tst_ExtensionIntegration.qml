@@ -1185,13 +1185,13 @@ TestCase {
             restore()
             disagree()
             const keepAll = conflictPrompt.item.buttons[3]
-            // Laid out is enough for a touch: a prompt that is drawn already and
-            // does not change draws no further frame to wait for.
-            verify(waitForItemPolished(keepAll))
+            // The surrounding layouts position the button under the touch.
+            verify(waitForPolish(keepAll.Window.window))
             const touch = touchEvent(keepAll)
             touch.press(0, keepAll).commit()
             touch.release(0, keepAll).commit()
-            tryVerify(() => !conflictPrompt.active && keys.every((key, i) => record("first", key) === here[i]))
+            tryCompare(conflictPrompt, "active", false)
+            tryVerify(() => keys.every((key, i) => record("first", key) === here[i]), 10000)
         } finally {
             Settings.setValue("appearance/uiScalePercent", zoom)
             SettingsSync.resetSettingOverrides()

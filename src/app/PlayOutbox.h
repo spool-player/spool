@@ -24,6 +24,7 @@ class FileLock;
 class SourceHub;
 class UserItemStateController;
 class MovieItem;
+struct PlaybackPlace;
 
 // The plays a source has yet to hear of, kept across restarts: a film watched
 // offline, or a last report that did not get through. The latest play of an
@@ -43,9 +44,22 @@ public:
     void add(PastPlay play, quint64 reportId = 0, bool checkpoint = false);
     bool pending(const QString& id)
     {
-        return (m_database && !m_loaded) || entryOf(id) != m_entries.end();
+        return (m_database && !m_loaded) || entryOf(id) != m_entries.end()
+            || entryOf(id, Mark::Played) != m_entries.end();
     }
     void remove(const QString& itemId);
+    // Hearts and watched marks can both wait for the same title.
+    enum class Mark { None, Played, Favorite };
+    bool disconnected(const QString& account) const;
+    bool hasMark(const QString& itemId) const;
+    // Only for the next start, while the mark is on its way to its source.
+    std::shared_ptr<FileLock> lockMark(const QString& itemId);
+    void saveMark(const QString& itemId, Mark mark, bool value, qint64 at);
+    void keepMark(const QString& itemId, Mark mark, bool value, qint64 at);
+    void clearMark(const QString& itemId, Mark mark);
+    // A live retry must give way to the same changes as a saved stop.
+    QCoro::Task<PlaybackPlace> checkPlace(PastPlay play, bool newPause);
+    QCoro::Task<void> rememberStop(QString itemId, qint64 ticks);
     // Tells every source that can be asked now.
     void send();
     // Nothing is sent while something plays, whose own play may still be here.
@@ -56,6 +70,8 @@ public:
 
 signals:
     // The source has this play, or something newer, or will never take it.
+    void markDeferred();
+    void markRefused(const QString& error);
     void settled(const QString& itemId, quint64 reportId);
 
 private:
@@ -66,6 +82,8 @@ private:
         quint64 reportId = 0;
         bool checkpoint = false;
         qint64 futureSince = 0;
+        Mark mark = Mark::None;
+        bool value = false;
     };
 
     void load(const QVariantMap& values);
@@ -73,17 +91,19 @@ private:
     bool prune();
     QCoro::Task<void> sendAll();
     QCoro::Task<void> sendAccount(const QString& account, const std::vector<Entry>& entries, bool dated);
+    // False when its source failed on this mark, but may take others.
+    QCoro::Task<bool> tellMark(const Entry& entry);
     QCoro::Task<void> tellDated(const QString& account, std::vector<PastPlay> plays);
     enum class Read { Skipped, Send, Settled, Missing, Forbidden };
     QCoro::Task<Read> check(const Entry& entry);
     QCoro::Task<void> tell(const QString& account, const PastPlay& play);
-    QString lockPath(const QString& itemId) const;
+    QString lockPath(const QString& itemId, bool mark = false) const;
     // It is still the latest of its item, and nothing here is in its way.
-    bool mayTell(const PastPlay& play) const;
+    bool mayTell(const PastPlay& play, Mark mark = Mark::None) const;
     // Its source holds what it held as the play began, or an older play.
-    bool leadsOver(const Entry& entry, const MovieItem& held) const;
-    std::vector<Entry>::iterator entryOf(const QString& itemId);
-    void settle(const PastPlay& play);
+    bool leadsOver(const Entry& entry, const MovieItem& held, qint64 offset) const;
+    std::vector<Entry>::iterator entryOf(const QString& itemId, Mark mark = Mark::None);
+    void settle(const PastPlay& play, Mark mark = Mark::None);
     // Its source took nothing: asks again after a pause, longer each time.
     void postpone(const QString& account);
 
@@ -101,6 +121,7 @@ private:
     std::optional<QDeadlineTimer> m_lastSaveLimit;
     QString m_playing;
     std::shared_ptr<FileLock> m_playLock;
+    QHash<QString, std::weak_ptr<FileLock>> m_markLocks;
     QTimer m_retry;
     std::function<qint64()> m_wallNow;
     std::function<qint64()> m_now = [] { return QDeadlineTimer::current().deadline(); };

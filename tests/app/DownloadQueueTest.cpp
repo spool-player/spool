@@ -810,14 +810,21 @@ int busyServerTest(int argc, char **argv)
     {
         auto downloads = at.manager("bad-titles");
         const QStringList bad { "bad-1", "bad-2", "bad-3" }, good { "good-1", "good-2", "good-3", "good-4" };
-        for (const auto& name : bad)
-            at.answers[name] = [](const QJsonObject&) { return QJsonObject { { "status", 500 } }; };
+        for (const auto& name : bad) {
+            at.answers[name] = [&at, name](const QJsonObject&) {
+                at.later.insert(name); // Stop at the next try.
+                return QJsonObject { { "status", 500 } };
+            };
+        }
         for (const auto& name : bad + good)
             at.start(*downloads, name);
+        waitUntil([&] { return !at.parked.isEmpty(); }, "a failed title is tried again");
+        for (const auto& name : good)
+            require(at.field(*downloads, name, "state") != "queued", "every waiting title starts before a retry");
         for (const auto& name : good)
             at.waitForState(*downloads, name, "complete");
-        for (const auto& name : bad)
-            require(at.asked("download", name) <= 2, "a title that fails goes behind the others");
+        at.later.clear();
+        at.parked.clear();
     }
     // One server is away with all it has. Another one goes on.
     {
@@ -834,7 +841,8 @@ int busyServerTest(int argc, char **argv)
             at.waitForState(*downloads, name, "complete");
         at.account = first;
         for (const auto name : { "down-1", "down-2", "down-3" })
-            require(at.field(*downloads, name, "waiting") == "server", "the server that is away is waited for");
+            waitUntil([&] { return at.field(*downloads, name, "waiting") == "server"; },
+                "the server that is away is waited for");
     }
     // The server names the pause. Only the viewer can shorten it.
     {

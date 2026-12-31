@@ -110,8 +110,12 @@ struct ScriptAccess {
     QList<OriginGrant> stagedOrigins;
     // Prepared activation sources cannot launch background authenticated work.
     std::shared_ptr<std::atomic_bool> activationApproval;
-    // What the last answer's Date said: the server's clock minus this device's, in ms.
-    std::shared_ptr<std::atomic<qint64>> serverClock;
+    // What the app can ask about the connection without waking the script thread.
+    struct Connection {
+        std::atomic<qint64> clockOffset = 0;
+        std::atomic_bool listening = false;
+    };
+    std::shared_ptr<Connection> connection;
     QStringList logSecrets;
     ScriptWatchdog *watchdog = nullptr;
     bool allows(const QUrl& url) const;
@@ -134,6 +138,7 @@ public:
     void speedTest(const QVariantMap& options, QJSValue resolve, QJSValue reject);
     void delay(int milliseconds, QJSValue resolve, QJSValue reject);
     void discover(int port, const QString& message, int timeoutMs, QJSValue resolve, QJSValue reject);
+    void dropTimers();
     void release(const char *code = nullptr);
     const char *networkCause() const
     {
@@ -171,7 +176,7 @@ class ScriptOperation final : public QObject {
     Q_OBJECT
 public:
     ScriptOperation(ScriptAccess *access, std::shared_ptr<ScriptResultSink> sink, QString scope, QObject *parent,
-        const QString& method = {});
+        const QString& method = {}, bool finishing = false);
     ~ScriptOperation() override;
     const QString& scope() const
     {
@@ -197,7 +202,7 @@ private:
     ScriptRequests m_requests;
     QTimer m_deadline;
     bool m_settled = false;
-    bool m_activationOperation = false;
+    bool m_runsLocked = false;
 };
 
 // Services that live as long as a source: websockets, events and timers.
@@ -210,6 +215,8 @@ public:
     ScriptSourceHost(ScriptAccess access, EventSink events, QString providerId, QString sourceId,
         const QVariantMap& configuration, QObject *parent);
     ~ScriptSourceHost() override;
+    // Its account has left. Only requests go on: a last report may need them.
+    void quiet();
     ScriptAccess *access()
     {
         return &m_access;
@@ -232,6 +239,7 @@ private:
     ScriptRequests m_requests;
     QHash<int, QPointer<QWebSocket>> m_sockets;
     int m_nextSocket = 1;
+    bool m_quiet = false;
 };
 
 } // namespace Spool
