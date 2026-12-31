@@ -1260,7 +1260,9 @@ int main(int argc, char **argv)
     const int result = runTests(argc, argv);
 #if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
     if (!Spool::Async::stopDriveThreads()) {
-        QThreadPool::globalInstance()->waitForDone();
+        // The selector's application is gone, and usually its pool with it.
+        if (auto *pool = QThreadPool::globalInstance())
+            pool->waitForDone();
         if (!std::ranges::all_of(Spool::Async::driveThreads, [](auto *thread) { return thread->wait(0); })) {
             std::cerr << "shutdown: drive still blocked, skipping static destruction\n";
             std::_Exit(result);
