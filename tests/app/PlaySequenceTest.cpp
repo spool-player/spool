@@ -48,6 +48,30 @@ using namespace Spool;
 
 namespace Spool {
 struct PlaySequenceTestAccess {
+    static void loadMore(AppController& app, const QString& album)
+    {
+        app.loadRestOfList({ BrowseDescriptor::folderChildren(album), {}, 2, {} }, {}, 0, false);
+    }
+    static size_t waiting(const AppController& app)
+    {
+        return app.m_pending.additions.size();
+    }
+    static bool stepWaits(const AppController& app)
+    {
+        return app.m_pending.steps.has_value();
+    }
+    static bool eligible(const AppController& app)
+    {
+        return app.upNextEligible();
+    }
+    static void playCopy(AppController& app, const QString& original)
+    {
+        // Same split as a downloaded copy. The provider supplies the silent file.
+        auto row = app.m_playQueue->currentItem();
+        row.id = original;
+        app.m_playQueue->replaceCurrent(row);
+        app.m_attempt->downloadedFrom = original;
+    }
     static void answerWait(GroupPlaybackController& group, int milliseconds)
     {
         group.m_answerWaitMs = milliseconds;
@@ -146,7 +170,7 @@ export function createSource(configuration, host) {
     }
     const of = letter => Object.values(items).filter(item => item.id[0] === letter);
     let rules = {}, held = [], failures = 0, at = 1000, entries = 0, sessions = 0;
-    let queue = [], index = -1, television = [], resolved = [];
+    let queue = [], index = -1, television = [], resolved = [], additions = [];
     function gated(operation, reply) {
         const rule = String(rules[operation] || 'ok');
         const code = {401: 'http_401', 403: 'http_403', 500: 'http_500', none: 'operation_timeout'}[
@@ -168,6 +192,8 @@ export function createSource(configuration, host) {
         else host.emit('group', event);
     }
     const setQueue = ids => ids.map(id => ({itemId: String(id), entryId: 'entry' + (++entries)}));
+    const open = new Map();
+    let mismatch = false, starts = 0, stops = 0;
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     return {
         describe() { return {capabilities: {reporting: true, remoteTargets: true, liveTv: true, groupPlayback: true}}; },
@@ -176,7 +202,7 @@ export function createSource(configuration, host) {
         items(args) { return gated('items', () => ({items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true})); },
         details(args) { return gated('details', () => ({item: items[args.itemId]})); },
         episodes() { return gated('episodes', () => ({items: of('e'), exhausted: true})); },
-        browse() { return gated('browse', () => ({items: of('t'), total: 4, exhausted: true})); },
+        browse(args) { return gated('browse', () => ({items: of('t').slice(args.offset || 0), total: 4, exhausted: true})); },
         resolve(args) {
             resolved.push(args.itemId);
             return gated('resolve', () => ({
@@ -184,11 +210,25 @@ export function createSource(configuration, host) {
                 playMethod: 'DirectPlay', live: args.itemId[0] === 'c', playSessionId: 'session' + (++sessions),
                 streams: [{index: 0, type: 'Audio', codec: 'pcm_s16le', default: true}]}));
         },
-        report() { return {}; },
+        report(args) {
+            const key = args.playSessionId;
+            if (args.event === 'start') {
+                mismatch = mismatch || open.has(key);
+                open.set(key, args.itemId);
+                ++starts;
+            } else if (args.event === 'stop') {
+                mismatch = mismatch || open.get(key) !== args.itemId;
+                open.delete(key);
+                ++stops;
+            }
+            return {};
+        },
+        balance() { return {starts, stops, mismatch, active: Array.from(open.values())}; },
         groupJoin() { return {}; },
         groupLeave() { return {}; },
         clock() { return {received: Date.now(), sent: Date.now()}; },
         groupSend(args) {
+            if (args.action === 'queue') additions.push(...args.itemIds);
             if (args.action === 'seek') return gated('seek', () => ({}));
             // Alone in the group, this member is all it waits for.
             if (args.action === 'unpause' || (args.action === 'buffering' && !args.buffering
@@ -229,6 +269,11 @@ export function createSource(configuration, host) {
             return gated('remote', () => ({}));
         },
         setRules(args) { rules = args.rules; return {}; },
+        // Nothing is watched but these.
+        watched(args) {
+            for (const id in items) items[id].played = args.ids.includes(id);
+            return {};
+        },
         release(args) {
             const from = args.last ? held.length - 1 : 0;
             held.splice(from, 1).forEach(resume => resume());
@@ -236,7 +281,7 @@ export function createSource(configuration, host) {
         },
         stats() {
             return {held: held.length, failures: failures, current: index < 0 ? '' : queue[index].itemId,
-                television: television, resolved: resolved};
+                television: television, resolved: resolved, additions: additions};
         }
     };
 }
@@ -255,6 +300,7 @@ public:
     std::unique_ptr<AppController> app;
     MovieGridModel tracks { nullptr };
     QString account;
+    QString other;
     QStringList messages;
     // Every item the player was given, in order; "file" is one from outside.
     QStringList starts;
@@ -508,7 +554,20 @@ public:
         } else if (verb == QLatin1String("next")) {
             if (f.player->localPlaylist() || toTv || !queue.canGoNext())
                 return;
-            press({ SourceHub::rawId(queue.itemAt(queue.nextIndex()).id) });
+            // It counts from what was pressed last, which may start first, and
+            // from the row that is current once that is settled.
+            const bool starting = app.playbackStarting() && last.kind == Kind::Press && !app.group()->enabled();
+            const QString from = starting ? asked.value(0) : SourceHub::rawId(queue.currentItem().id);
+            QString to = SourceHub::rawId(queue.itemAt(queue.nextIndex()).id);
+            if (from.startsWith(u't') || from.startsWith(u'e')) {
+                if (from.endsWith(u'4'))
+                    return;
+                to = from.first(1) + QString::number(from.mid(1).toInt() + 1);
+            } else if (starting)
+                return;
+            const QStringList before = starting ? last.items + earlier : QStringList();
+            press({ to });
+            earlier = before;
             app.playQueueNext();
         } else if (verb == QLatin1String("someone")) {
             if (!app.group()->enabled())
@@ -728,6 +787,7 @@ private:
         AppController& app = *f.app;
         return app.playbackStarting() || app.property("busy").toBool() || app.property("playbackTransition").toBool()
             || app.playbackRetrying() || f.remote->busy() || app.group()->waitingForPlayback()
+            || PlaySequenceTestAccess::stepWaits(app)
             || (f.player->sessionActive() && !f.player->playbackStarted() && f.player->errorText().isEmpty());
     }
 
@@ -907,6 +967,7 @@ constexpr const char *kKnown[] {
     "file slow;wait 50;film 1 details=late;settle",
     "join;someone f1 items=401;settle",
     "device e2;settle;finish episodes=500;settle",
+    "film 2;settle;episode 3 details=latenone;wait 60;finish items=late401;settle first",
     "join;track 1;settle;next send=403;settle",
     "join;track 1;settle;row 3 send=403;settle",
     "film 1 details=late401;wait 30;back;settle",
@@ -1084,6 +1145,14 @@ void refusedTitleLeavesFilesPlaying()
     f.app->playQueueNext();
     waitUntil([&] { return queue->currentItem().id == files.back().itemId && queue->canGoPrevious(); },
         "Next shows the second file with Previous available");
+    const auto title = QCoro::waitFor(f.hub->fetchItemDetails(a));
+    f.app->addToQueueFromItem(title);
+    f.app->playNextFromItem(title);
+    require(queue->count() == 2 && f.messages.filter("opened files play").size() == 2,
+        "a title that would never play behind the files is refused aloud");
+    f.command({ { "command", "play" }, { "itemIds", QVariantList { "f2", "f3" } }, { "mode", "last" } });
+    waitUntil([&] { return f.messages.filter("opened files play").size() == 3; }, "another device is refused once");
+    require(queue->count() == 2, "and nothing waits behind the files");
     queue->flushPersistence();
     require(!QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains("local-playlist:"),
         "loose files stay out of the saved queue");
@@ -1091,6 +1160,1213 @@ void refusedTitleLeavesFilesPlaying()
     f.app->retryPlay();
     waitUntil([&] { return !f.player->localPlaylist() && f.player->playbackStarted() && f.app->playingItemId() == a; },
         "Try again plays the refused film");
+}
+
+QStringList queued(const Fixture& f)
+{
+    QStringList ids;
+    for (const auto& entry : f.app->playQueue()->nowPlayingQueue())
+        ids.append(SourceHub::rawId(entry.itemId));
+    return ids;
+}
+
+QStringList queueRows(const Fixture& f)
+{
+    QStringList rows;
+    for (int position = 0; position < f.app->playQueue()->count(); ++position)
+        rows.append(f.app->playQueue()->reportingEntryId(position));
+    return rows;
+}
+
+void playFilmInTheBar(Fixture& f, const QString& film)
+{
+    f.app->playItemId(f.id(film));
+    waitUntil([&] { return f.player->playbackStarted() && f.playing() == film; }, "the film plays");
+    f.app->setProperty("playerMinimized", true);
+}
+
+void finishTitle(Fixture& f, const QString& next)
+{
+    f.player->seek(119.8);
+    waitUntil([&] { return f.playing() == next && (next.isEmpty() || f.player->playbackStarted()); },
+        next.isEmpty() ? "nothing follows" : "the next title starts");
+}
+
+MovieItem titleOf(Fixture& f, const QString& id)
+{
+    return QCoro::waitFor(f.hub->fetchItemDetails(f.id(id)));
+}
+
+// A Play that comes to nothing changes nothing: neither the film beside the
+// pages, nor its queue, nor what follows it.
+void failedPlayChangesNothing(const QVariantMap& rules)
+{
+    Fixture f;
+    const auto films = QCoro::waitFor(f.hub->fetchItemsByIds({ f.id("f2"), f.id("f4") }));
+    playFilmInTheBar(f, "f1");
+    f.app->addToQueueFromItem(films.front());
+    const QStringList rows = queueRows(f);
+    f.call("setRules", { { "rules", rules } });
+    f.app->playItemId(f.id("f3"));
+    waitUntil([&] { return f.app->playProblem().value("itemId") == f.id("f3"); }, "the other film is refused");
+    require(f.playing() == "f1" && f.app->playingItemId() == f.id("f1"), "the first film still plays");
+    require(queueRows(f) == rows && queued(f) == QStringList({ "f1", "f2" })
+            && f.app->playQueue()->currentItem().id == f.id("f1"),
+        "with its own queue");
+    f.app->dismissPlayProblem();
+    // The next title can be refused as well.
+    if (rules.contains("resolve")) {
+        const auto said = f.messages.size();
+        f.app->playQueueNext();
+        waitUntil([&] { return f.messages.size() == said + 1 && !f.app->playbackStarting(); }, "Next is refused");
+        require(f.playing() == "f1" && queueRows(f) == rows && f.app->playQueue()->currentItem().id == f.id("f1"),
+            "and the film before it plays on");
+        f.app->dismissPlayProblem();
+    }
+    f.call("setRules", { { "rules", QVariantMap {} } });
+    f.app->playNextFromItem(films.back());
+    require(queued(f) == QStringList({ "f1", "f4", "f2" }), "a title still goes next");
+    finishTitle(f, "f4");
+    finishTitle(f, "f2");
+}
+
+// What is queued while another Play is on its way goes behind whatever plays
+// in the end.
+void queuedWhileUndecided(bool refused)
+{
+    Fixture f;
+    const MovieItem film = titleOf(f, "f2");
+    playFilmInTheBar(f, "f1");
+    f.call("setRules", { { "rules", QVariantMap { { "resolve", refused ? "late500" : "late" } } } });
+    f.app->playItemId(f.id("f3"));
+    waitUntil([&] { return f.call("stats").value("held").toInt() == 1; }, "the other film is being asked for");
+    f.app->addToQueueFromItem(film);
+    f.call("setRules", { { "rules", QVariantMap {} } });
+    f.call("release");
+    const QString plays = refused ? "f1" : "f3";
+    waitUntil([&] { return queued(f) == QStringList({ plays, "f2" }); }, "the title waits behind what plays");
+    waitUntil([&] { return f.playing() == plays && f.player->playbackStarted(); }, "which is the right film");
+    f.app->dismissPlayProblem();
+    finishTitle(f, "f2");
+}
+
+void queuedWhileLeavingFiles()
+{
+    Fixture f;
+    const auto file = QUrl::fromLocalFile(f.directory.filePath("media.wav"));
+    f.app->playLocalFiles({ file });
+    waitUntil([&] { return f.player->playbackStarted() && f.player->localPlaylist(); }, "a file plays");
+    f.call("setRules", { { "rules", QVariantMap { { "resolve", "late" } } } });
+    f.command({ { "command", "play" }, { "itemIds", QVariantList { "f1" } } });
+    waitUntil([&] { return f.call("stats").value("held").toInt() == 1; }, "a remote title waits");
+    f.app->addToQueueFromItem(titleOf(f, "f2"));
+    f.command({ { "command", "play" }, { "itemIds", QVariantList { "f3" } }, { "mode", "last" } });
+    waitUntil([&] { return PlaySequenceTestAccess::waiting(*f.app) == 2; }, "both additions wait");
+    f.call("release");
+    waitUntil([&] { return f.playing() == "f1" && f.player->playbackStarted(); }, "the remote title plays");
+    require(queued(f) == QStringList({ "f1", "f2", "f3" }), "local and remote additions follow the remote title");
+}
+
+void queueingSaysWhatHappens()
+{
+    Fixture f;
+    const MovieItem second = titleOf(f, "f2");
+    const MovieItem third = titleOf(f, "f3");
+    playFilmInTheBar(f, "f1");
+    const auto said = [&](const QString& text) { return f.messages.last() == "toast: " + text; };
+    f.app->addToQueueFromItem(second);
+    require(said(QStringLiteral("“Film 2” plays next.")), "the first title plays next");
+    f.app->addToQueueFromItem(third);
+    f.app->addToQueueFromItem(second);
+    require(said(QStringLiteral("“Film 2” plays after “Film 3”.")), "the same film again plays after the last one");
+    f.app->playQueue()->setRepeatMode("RepeatOne");
+    f.app->playNextFromItem(third);
+    require(said(QStringLiteral("“Film 3” waits while “Film 1” repeats.")), "a title that repeats lets nothing follow");
+    f.chooseDevice(true);
+    f.app->addToQueueFromItem(second);
+    waitUntil([&] { return said(QStringLiteral("“Film 2” sent to the queue on TV.")); }, "a device is named");
+    f.chooseDevice(false);
+    f.app->group()->joinGroup(f.id("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the group joins");
+    f.app->addToQueueFromItem(second);
+    waitUntil([&] { return said(QStringLiteral("“Film 2” added to the group’s queue.")); }, "and so is the group");
+}
+
+// Next and Previous count from the title last asked for, in the list it is in,
+// and Back takes back that title alone.
+class Stepping : public Fixture {
+public:
+    PlayQueueController& queue = *app->playQueue();
+
+    Stepping()
+    {
+        app->settings()->setValue("playback/autoAdvanceEpisodes", true);
+    }
+    void rules(const QVariantMap& value)
+    {
+        call("setRules", { { "rules", value } });
+    }
+    void held(int count)
+    {
+        waitUntil([&] { return call("stats").value("held").toInt() == count; }, "the source holds the answers");
+    }
+    int asked(const QString& id)
+    {
+        return int(call("stats").value("resolved").toStringList().count(id));
+    }
+    // It plays, and nothing else is on its way.
+    void plays(const QString& id, const char *why)
+    {
+        waitUntil([&] { return playing() == id && player->playbackStarted() && !app->playbackStarting(); }, why);
+        turn(60);
+        require(playing() == id && !app->playbackStarting() && queue.currentItem().id == this->id(id), why);
+    }
+    void remotePlay(const QStringList& ids, const QString& mode = "now")
+    {
+        command({ { "command", "play" }, { "itemIds", ids }, { "mode", mode } });
+    }
+    void releaseAll()
+    {
+        rules({});
+        while (call("release").value("held").toInt() > 0) {
+        }
+    }
+};
+
+void addSecondSource(Fixture& f)
+{
+    f.other = f.registry->finishSetup({},
+        { { "module", "fixture.play-sequences" }, { "account", "b" }, { "group", "b" }, { "label", "b" },
+            { "configuration", QVariantMap {} } });
+    waitUntil([&] { return f.hub->sources().size() == 2; }, "the second source starts");
+}
+
+void expiredStopFromAnotherAccount(bool dialog)
+{
+    Stepping f;
+    addSecondSource(f);
+    f.app->playItemId(f.id("f1"));
+    f.plays("f1", "a film plays from the first account");
+    const auto other = [&](const QString& method, const QVariantMap& arguments = {}) {
+        return QCoro::waitFor(f.hub->call(f.other, method, arguments));
+    };
+    other("setRules", { { "rules", QVariantMap { { "resolve", dialog ? "500" : "late" } } } });
+    f.app->playItemId(f.hub->scoped(f.other, "f2"));
+    if (dialog)
+        waitUntil([&] { return !f.app->playProblem().isEmpty(); }, "the other account refuses its film");
+    else
+        waitUntil([&] { return other("stats").value("held").toInt() == 1; }, "the other account is opening its film");
+    f.rules({ { "items", "late401" } });
+    if (dialog)
+        f.app->stopAfterCurrentItem(); // Looking for a successor would dismiss the dialog.
+    finishTitle(f, {});
+    f.held(1);
+    require(dialog ? !f.app->playProblem().isEmpty() : f.app->playbackStarting(), "the stop overlaps the other film");
+    const auto said = f.messages.size();
+    f.releaseAll();
+    waitUntil([&] { return f.hub->signInExpired(f.account); }, "the first account refuses the stop check");
+    require(f.messages.mid(said) == QStringList { "toast: Sign in to Den again" },
+        "the other account cannot answer for the first");
+    if (!dialog) {
+        other("release");
+        waitUntil([&] { return f.playing() == "f2" && f.player->playbackStarted(); }, "the other film plays");
+    }
+}
+
+void localAdditionBeforeJoining(bool next)
+{
+    Stepping f;
+    playFilmInTheBar(f, "f1");
+    f.rules({ { "resolve", "late" } });
+    f.app->playItemId(f.id(next ? "e2" : "f2"));
+    f.held(1);
+    f.app->addToQueueFromItem(titleOf(f, "f3"));
+    if (next)
+        f.app->playQueueNext();
+    f.app->group()->joinGroup(f.id("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the group joins");
+    require(queued(f) == QStringList({ "f1", "f3" }), "joining settles the local addition");
+    f.releaseAll();
+    f.plays(next ? "e3" : "f2", "joining keeps the chosen title and the step from it");
+    require(f.call("stats").value("additions").toList().isEmpty(), "the group never gets the local addition");
+    if (next) {
+        require(f.call("stats").value("current") == "e3", "the group plays the requested episode");
+        require(queued(f) == QStringList({ "e1", "e2", "e3", "e4" }), "only the series reaches the group");
+    }
+}
+
+void joinDuringLookupWithNext()
+{
+    Stepping f;
+    playFilmInTheBar(f, "f1");
+    f.rules({ { "details", "late" } });
+    f.app->playItemId(f.id("e2"));
+    f.held(1);
+    f.app->playQueueNext();
+    f.app->group()->joinGroup(f.id("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the group joins");
+    f.releaseAll();
+    f.plays("e3", "Next waits for the chosen episode across the join");
+    require(f.call("stats").value("current") == "e3", "the group plays the requested episode");
+}
+
+void groupUpdateDuringNext(bool atEnd)
+{
+    Stepping f;
+    f.app->group()->joinGroup(f.id("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the group joins");
+    const QString episode = atEnd ? "e4" : "e3";
+    f.app->playItemId(f.id(episode));
+    f.plays(episode, "the group plays an episode");
+    f.rules({ { atEnd ? "episodes" : "resolve", "late" } });
+    f.app->playQueueNext();
+    f.held(1);
+    const auto said = f.messages.size();
+    f.app->playQueueNext();
+    emit f.hub->accountEvent(f.account, QStringLiteral("group"),
+        { { "type", "participants" }, { "participants", QStringList { "a", "b" } } });
+    f.releaseAll();
+    f.plays("e4", "a group update leaves the last episode playing");
+    waitUntil([&] { return f.messages.mid(said).contains("toast: There is no next episode."); },
+        "a group update leaves the press with its answer");
+}
+
+void leaveBeforeSendingAlbum(bool previous)
+{
+    Stepping f;
+    f.app->group()->joinGroup(f.id("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the group joins");
+    f.rules({ { "browse", "late" } });
+    f.app->playFromModel(&f.tracks, 3);
+    f.held(1);
+    if (previous)
+        f.app->playQueuePrevious();
+    f.app->group()->leaveGroup();
+    f.releaseAll();
+    f.plays(previous ? "t3" : "t4", "the group never got the album, so the viewer's choice plays here");
+    require(f.queue.count() == 4, "the album came with it");
+}
+
+void cancelledStepBeforePage(bool refused)
+{
+    Stepping f;
+    f.remotePlay({ "t1", "t2" });
+    f.plays("t1", "the first song plays");
+    f.rules({ { "browse", "late" }, { "resolve", refused ? "late500" : "late" } });
+    PlaySequenceTestAccess::loadMore(*f.app, f.id("album"));
+    f.held(1);
+    f.app->playQueueNext();
+    f.held(2);
+    f.app->playQueueNext();
+    if (refused) {
+        f.call("release", { { "last", true } });
+        waitUntil([&] { return !f.app->playProblem().isEmpty(); }, "the second song was refused");
+    } else {
+        require(f.app->cancelPendingPlayback(), "Back cancels the second song");
+    }
+    f.releaseAll();
+    waitUntil([&] { return f.queue.count() == 4; }, "the rest of the album arrives");
+    require(!f.app->playbackStarting() && f.playing() == "t1" && !f.asked("t3"),
+        "a page cannot revive the step past a cancelled or refused song");
+}
+
+void failedLookupWithSteps()
+{
+    Stepping f;
+    f.remotePlay({ "f1", "f2" });
+    f.plays("f1", "the old list plays");
+    f.app->stopPlayback();
+    f.rules({ { "details", "late500" } });
+    f.app->playItemId(f.id("e1"));
+    f.held(1);
+    f.command({ { "command", "next" } });
+    f.releaseAll();
+    waitUntil([&] { return !f.app->playbackStarting(); }, "the lookup ends");
+    require(!f.asked("f2") && f.playing().isEmpty() && !f.app->playProblem().isEmpty(),
+        "the failed lookup answers instead of stepping into the old list");
+}
+
+void stepsInShuffleOrder()
+{
+    Stepping f;
+    auto list = f.queue.prepare(f.tracks.movies(), 2, true, false);
+    list.order = { 2, 1, 0, 3 };
+    f.queue.playList(std::move(list), false);
+    f.app->playQueueItem(2);
+    f.plays("t3", "the shuffled list starts at row two");
+    f.rules({ { "resolve", "late" } });
+    f.app->playQueueNext();
+    f.held(1);
+    f.app->playQueueNext();
+    f.releaseAll();
+    waitUntil([&] { return !f.app->playbackStarting(); }, "the steps settle");
+    require(f.playing() == "t1", "two steps land on row zero, not order position zero");
+}
+
+void stepsAtNaturalEnd(int before, int after, bool last = false)
+{
+    Stepping f;
+    f.rules({ { "browse", "late" } });
+    f.app->playFromModel(&f.tracks, last ? 3 : 0);
+    f.plays(last ? "t4" : "t1", "the selected song plays");
+    f.held(1);
+    const auto said = f.messages.size();
+    for (int i = 0; i < before; ++i)
+        f.app->playQueueNext();
+    f.player->seek(119.8);
+    waitUntil([&] { return !f.player->sessionActive(); }, "the song ends before its album arrives");
+    for (int i = 0; i < after; ++i)
+        f.app->playQueueNext();
+    f.releaseAll();
+    if (last) {
+        waitUntil([&] { return !PlaySequenceTestAccess::stepWaits(*f.app); }, "the last song has its answer");
+        require(!f.app->property("playbackTransition").toBool(), "the end of the album leaves no wait");
+        require(f.messages.mid(said) == QStringList { "toast: End of queue." }, "the wait has one answer");
+        return;
+    }
+    waitUntil([&] { return f.player->playbackStarted(); }, "another song starts");
+    require(f.playing() == "t3", "the end of a song keeps both steps");
+}
+
+void backToEndedSong(bool nextBeforeEnd)
+{
+    Stepping f;
+    f.rules({ { "browse", "late" } });
+    f.app->playFromModel(&f.tracks, 0);
+    f.plays("t1", "the first song plays");
+    f.held(1);
+    if (nextBeforeEnd)
+        f.app->playQueueNext();
+    finishTitle(f, {});
+    if (!nextBeforeEnd)
+        f.app->playQueueNext();
+    f.app->playQueuePrevious();
+    f.releaseAll();
+    f.plays("t2", "back at a song that ended, the album goes on by itself");
+    require(!f.app->property("playbackTransition").toBool(), "the wait is over");
+}
+
+void backToRefusedSong(bool nextBeforeRefusal)
+{
+    Stepping f;
+    f.rules({ { "browse", "late" }, { "resolve", "late500" } });
+    f.app->playFromModel(&f.tracks, 0);
+    f.held(2);
+    if (nextBeforeRefusal)
+        f.app->playQueueNext();
+    f.call("release", { { "last", true } });
+    waitUntil([&] { return f.app->playProblem().value("itemId") == f.id("t1"); }, "the first song is refused");
+    if (!nextBeforeRefusal)
+        f.app->playQueueNext();
+    f.app->playQueuePrevious();
+    f.releaseAll();
+    waitUntil([&] { return f.queue.count() == 4; }, "the album arrives");
+    require(!f.app->playbackStarting() && f.playing().isEmpty() && !f.asked("t2"), "the second song stays put");
+    require(f.app->playProblem().value("itemId") == f.id("t1"), "the refusal stays on screen");
+    f.app->retryPlay();
+    f.plays("t1", "Try again still plays the first song");
+}
+
+void backToEndedEpisode()
+{
+    Stepping f;
+    f.app->settings()->setValue("playback/autoAdvanceEpisodes", false);
+    f.remotePlay({ "e1", "e2" });
+    f.plays("e1", "the first episode plays");
+    f.app->playQueueNext();
+    f.plays("e2", "the last loaded episode plays");
+    f.rules({ { "browse", "late" } });
+    PlaySequenceTestAccess::loadMore(*f.app, f.id("album"));
+    f.held(1);
+    finishTitle(f, {});
+    f.app->playQueueNext();
+    f.app->playQueuePrevious();
+    f.releaseAll();
+    waitUntil([&] { return f.queue.count() == 4; }, "the rest of the list arrives");
+    require(!f.app->playbackStarting() && f.playing().isEmpty() && !f.asked("t3"),
+        "with automatic advance off the episode stays stopped");
+}
+
+void refusedBeforeAlbumPage(bool file)
+{
+    Stepping f;
+    f.rules({ { "browse", "late" }, { "resolve", file ? "late" : "late500" }, { "file", file ? "gone" : "ok" } });
+    f.app->playFromModel(&f.tracks, 3);
+    f.held(2);
+    f.app->playQueueNext();
+    f.call("release", { { "last", true } });
+    waitUntil([&] { return !f.app->playbackStarting(); }, "the last song is refused before the page arrives");
+    const auto problem = f.app->playProblem();
+    require(problem.value("itemId") == f.id("t4") && problem.value("retry").toBool(),
+        "the dialog offers Try again for the refused song");
+    const auto said = f.messages.size();
+    f.releaseAll();
+    waitUntil([&] { return f.queue.count() == 4; }, "the album arrives");
+    require(f.messages.mid(said) == QStringList { "toast: End of queue." }, "the press has its own answer");
+    f.app->retryPlay();
+    f.plays("t4", "Try again plays the refused song");
+}
+
+void retriedAlbumPage()
+{
+    Stepping f;
+    f.rules({ { "browse", "late401" } });
+    f.app->playFromModel(&f.tracks, 0);
+    f.plays("t1", "the first song plays");
+    f.held(1);
+    const auto said = f.messages.size();
+    f.rules({});
+    f.call("release");
+    waitUntil([&] { return f.queue.count() == 4; }, "the album arrives on the second try");
+    require(f.messages.size() == said, "a page that recovered needs no account warning");
+}
+
+void expiredAlbumPage()
+{
+    Stepping f;
+    f.rules({ { "browse", "late401" } });
+    f.app->playFromModel(&f.tracks, 0);
+    f.plays("t1", "the first song plays");
+    f.held(1);
+    const auto said = f.messages.size();
+    f.app->playQueueNext();
+    f.rules({ { "browse", "401" } });
+    f.call("release");
+    waitUntil([&] { return !PlaySequenceTestAccess::stepWaits(*f.app); }, "the page failed twice");
+    const auto notice = QStringLiteral("toast: Sign in to %1 again").arg(f.hub->searchSourceName(f.account));
+    require(f.messages.mid(said) == QStringList { notice }, "the queue explains that the account needs signing in");
+}
+
+void nextAtTheEndOfASeries()
+{
+    Stepping f;
+    f.app->playItemId(f.id("e3"));
+    f.plays("e3", "the last episode but one plays");
+    require(f.queue.canGoNext(), "one more follows");
+    f.rules({ { "resolve", "late" } });
+    f.app->playQueueNext();
+    f.held(1);
+    require(!f.queue.canGoNext() && f.queue.canGoPrevious(), "the buttons count from the last episode");
+    const auto said = f.messages.size();
+    f.app->playQueueNext();
+    f.releaseAll();
+    f.plays("e4", "a second Next leaves the last episode on its way");
+    waitUntil([&] { return f.messages.size() == said + 1; }, "and is answered");
+    require(f.messages.last() == "toast: There is no next episode.", "once the source knows");
+    f.plays("e4", "which leaves the last episode alone");
+    // The same while the episode before is over.
+    f.app->playItemId(f.id("e3"));
+    f.plays("e3", "back to the one before");
+    f.rules({ { "resolve", "late" } });
+    f.app->playQueueNext();
+    f.held(1);
+    f.player->seek(119.8);
+    waitUntil([&] { return !f.player->sessionActive(); }, "the episode ends meanwhile");
+    f.app->playQueueNext();
+    f.releaseAll();
+    f.plays("e4", "the last one starts all the same");
+    // One that starts by itself is what Next counts from.
+    f.app->playItemId(f.id("e1"));
+    f.plays("e1", "the first episode plays");
+    f.rules({ { "resolve", "late" } });
+    f.player->seek(119.8);
+    f.held(1);
+    f.app->playQueueNext();
+    f.releaseAll();
+    f.plays("e3", "Next passes the episode that was starting");
+    f.app->playQueueNext();
+    f.plays("e4", "on to the last");
+    // Previous goes back to the title before it, not before the one that plays.
+    f.rules({ { "resolve", "late" } });
+    f.app->playQueuePrevious();
+    f.app->playQueuePrevious();
+    f.releaseAll();
+    f.plays("e2", "two steps back");
+    // There and back again is no new start.
+    const auto place = f.player->sampledPositionSeconds();
+    const auto starts = f.call("balance").value("starts").toInt();
+    f.rules({ { "resolve", "late" } });
+    f.app->playQueueNext();
+    f.held(1);
+    f.app->playQueuePrevious();
+    f.releaseAll();
+    f.plays("e2", "Next and Previous leave the title where it is");
+    require(f.call("balance").value("starts").toInt() == starts && f.player->sampledPositionSeconds() >= place,
+        "and it was never interrupted");
+    f.player->setPaused(true);
+    waitUntil([&] { return f.player->paused(); }, "the episode pauses");
+    f.rules({ { "resolve", "late" } });
+    f.app->playQueueNext();
+    f.held(1);
+    f.app->playQueuePrevious();
+    f.releaseAll();
+    f.plays("e2", "the paused episode stays in place");
+    require(f.player->paused() && f.call("balance").value("starts").toInt() == starts, "still paused, no new start");
+}
+
+void nextInANewList()
+{
+    Stepping f;
+    playFilmInTheBar(f, "f1");
+    // A song starts before its album is here.
+    f.rules({ { "resolve", "late" } });
+    f.app->playFromModel(&f.tracks, 1);
+    f.held(1);
+    require(f.queue.canGoNext(), "more of the album is to come");
+    f.app->playQueueNext();
+    f.releaseAll();
+    f.plays("t3", "Next waits for the album");
+    require(queued(f) == QStringList({ "t1", "t2", "t3", "t4" }), "which is the queue");
+    // An album that does not come has one answer.
+    playFilmInTheBar(f, "f1");
+    f.rules({ { "browse", "late403" } });
+    f.app->playFromModel(&f.tracks, 1);
+    f.held(1);
+    f.plays("t2", "a song plays without its album");
+    const auto told = f.messages.size();
+    f.app->playQueueNext();
+    f.rules({ { "browse", "403" } });
+    f.call("release");
+    waitUntil([&] { return !PlaySequenceTestAccess::stepWaits(*f.app); }, "the album is given up");
+    turn(20);
+    require(f.messages.mid(told) == QStringList { "toast: Could not load the rest of the queue." }, "said once");
+    f.rules({});
+    f.app->playFromModel(&f.tracks, 1);
+    waitUntil([&] { return f.queue.count() == 4; }, "asked for again it comes");
+    // Its last song has nothing behind it.
+    f.app->playQueueItem(3);
+    f.plays("t4", "the last song plays");
+    const auto said = f.messages.size();
+    f.app->playQueueNext();
+    require(f.messages.mid(said) == QStringList { "toast: End of queue." }, "a Next that leads nowhere says so");
+    f.plays("t4", "and the song plays on");
+
+    // The songs before the one that plays are to come as well.
+    playFilmInTheBar(f, "f1");
+    f.rules({ { "browse", "late" } });
+    f.app->playFromModel(&f.tracks, 2);
+    f.held(1);
+    f.plays("t3", "a song plays before its place is known");
+    require(f.queue.canGoPrevious(), "songs before it are to come");
+    f.app->playQueuePrevious();
+    f.releaseAll();
+    f.plays("t2", "Previous waits for them");
+
+    // Every press counts, also before the title has been looked up.
+    playFilmInTheBar(f, "f1");
+    f.rules({ { "items", "late" } });
+    f.remotePlay({ "t1", "t2", "t3", "t4" });
+    f.held(1);
+    f.app->playQueueNext();
+    f.app->playQueueNext();
+    f.app->playQueueNext();
+    f.app->playQueuePrevious();
+    f.releaseAll();
+    f.plays("t3", "three steps on and one back");
+    require(!f.starts.contains("t1") && queued(f) == QStringList({ "t1", "t2", "t3", "t4" }),
+        "without the songs between them");
+
+    // The song they were pressed at is refused, and they lead on without it.
+    playFilmInTheBar(f, "f1");
+    f.rules({ { "resolve", "late500" } });
+    f.app->playFromModel(&f.tracks, 1);
+    f.held(1);
+    f.app->playQueueNext();
+    f.player->seek(119.8);
+    waitUntil([&] { return !f.player->sessionActive(); }, "the film ends meanwhile");
+    f.releaseAll();
+    f.plays("t3", "Next outlasts the refused song");
+    require(f.app->playProblem().isEmpty(), "which needs no dialog any more");
+
+    // An episode another device names alone goes on in its series.
+    playFilmInTheBar(f, "f1");
+    f.rules({ { "resolve", "late" } });
+    f.remotePlay({ "e1" });
+    f.held(1);
+    f.app->playQueueNext();
+    f.releaseAll();
+    f.plays("e2", "the next episode follows");
+
+    // What was added meanwhile is what comes next.
+    playFilmInTheBar(f, "f1");
+    f.rules({ { "resolve", "late" } });
+    f.remotePlay({ "e1" });
+    f.held(1);
+    f.remotePlay({ "f3" }, "last");
+    waitUntil([&] { return PlaySequenceTestAccess::waiting(*f.app) == 1; }, "the addition waits");
+    f.app->playQueueNext();
+    f.releaseAll();
+    f.plays("f3", "Next leads to the added title");
+    require(queued(f) == QStringList({ "e1", "f3" }), "in the queue it was added to");
+}
+
+void refusedStepKeepsItsList(bool minimized)
+{
+    Stepping f;
+    playFilmInTheBar(f, "f1");
+    f.app->setProperty("playerMinimized", minimized);
+    f.rules({ { "resolve", "late" } });
+    f.remotePlay({ "t1", "t2", "t3" });
+    f.held(1);
+    f.rules({ { "resolve", "late500" } });
+    f.app->playQueueNext();
+    f.held(2);
+    f.releaseAll();
+    waitUntil([&] { return !f.app->playbackStarting() && !f.app->property("busy").toBool(); }, "the song is refused");
+    require(f.playing() == "f1" && f.app->playingItemId() == f.id("f1"), "the film plays on");
+    f.rules({});
+    if (minimized) {
+        require(!f.app->playbackRetryMessage().isEmpty(), "the message offers Try again");
+        f.app->retryPlayback();
+    } else {
+        require(!f.app->playProblem().isEmpty(), "the dialog offers Try again");
+        f.app->retryPlay();
+    }
+    f.plays("t2", "the refused song starts");
+    require(queued(f) == QStringList({ "t1", "t2", "t3" }), "with the list it is in");
+}
+
+void backLeavesTheListThatPlays(bool leave)
+{
+    Stepping f;
+    f.rules({ { "browse", "late" } });
+    f.app->playFromModel(&f.tracks, 0);
+    f.plays("t1", "a song plays before its album is here");
+    f.held(1);
+    f.rules({ { "resolve", "late" } });
+    f.app->playItemId(f.id("f2"));
+    f.held(2);
+    require(leave ? (f.app->leavePage(), true) : f.app->callOffPlay(), "Back takes back the film");
+    f.releaseAll();
+    waitUntil([&] { return queued(f) == QStringList({ "t1", "t2", "t3", "t4" }); }, "the album still arrives");
+    f.plays("t1", "and its song plays on");
+    require(!f.starts.contains("f2"), "without the film");
+}
+
+void removalOutlastsTheNextStep()
+{
+    Stepping f;
+    const auto films = QCoro::waitFor(f.hub->fetchItemsByIds({ f.id("f1"), f.id("f2"), f.id("f3"), f.id("f4") }));
+    const auto start = [&](int row) {
+        f.queue.playNow(films, row);
+        f.app->playQueueItem(row);
+        f.plays(SourceHub::rawId(films[size_t(row)].id), "a film plays");
+        f.rules({ { "resolve", "late" } });
+    };
+    start(0);
+    f.app->removeQueueItem(0);
+    f.held(1);
+    f.app->removeQueueItem(0);
+    f.app->playQueueNext();
+    f.held(2);
+    require(f.asked("f2") == 1, "the same removal again asks for nothing more");
+    f.releaseAll();
+    f.plays("f3", "Next passes the replacement");
+    require(queued(f) == QStringList({ "f2", "f3", "f4" }), "and the film taken out is gone");
+
+    start(1);
+    f.app->removeQueueItem(1);
+    f.held(1);
+    f.app->playQueuePrevious();
+    f.releaseAll();
+    f.plays("f1", "Previous passes the film that is on its way out");
+    require(queued(f) == QStringList({ "f1", "f3", "f4" }), "which is gone as well");
+
+    // The title already asked for stays the one that comes.
+    start(0);
+    f.app->playQueueItem(3);
+    f.held(1);
+    f.app->removeQueueItem(0);
+    f.releaseAll();
+    f.plays("f4", "the film asked for replaces the one taken out");
+    require(queued(f) == QStringList({ "f2", "f3", "f4" }), "and only that one is gone");
+}
+
+void refusedListStillLoads()
+{
+    Stepping f;
+    playFilmInTheBar(f, "f1");
+    f.rules({ { "resolve", "late500" } });
+    f.app->playFromModel(&f.tracks, 1);
+    f.held(1);
+    f.player->seek(119.8);
+    waitUntil([&] { return !f.player->sessionActive(); }, "the film ends while the song is asked for");
+    f.releaseAll();
+    waitUntil([&] { return !f.app->playbackStarting() && !f.messages.isEmpty(); }, "the song is refused");
+    waitUntil([&] { return queued(f) == QStringList({ "t1", "t2", "t3", "t4" }); }, "its album is the queue");
+    f.app->dismissPlayProblem();
+    f.app->playQueueNext();
+    f.plays("t3", "and goes on from the refused song");
+}
+
+// Check the reports that actually reached the source, by play session. An
+// opened file belongs to no source and generates no start or stop.
+void checkReports(Fixture& f)
+{
+    const QString now = f.playing();
+    const QStringList active = now.isEmpty() || now == u"file" ? QStringList {} : QStringList { now };
+    const auto starts = f.starts.size() - f.starts.count("file");
+    waitUntil(
+        [&] {
+            const auto reports = f.call("balance");
+            require(!reports.value("mismatch").toBool(), "a stop belongs to exactly one started session");
+            return reports.value("active").toStringList() == active && reports.value("starts").toInt() == starts
+                && reports.value("stops").toInt() == starts - active.size();
+        },
+        "every finished title reports one stop");
+    for (const auto& row : f.app->playQueue()->nowPlayingQueue())
+        require(!SourceHub::belongsTo(row.itemId, f.other), "a removed title cannot return");
+}
+
+// Vary which answer wins, what was playing, and where a new pick is made.
+void pendingOrder(Fixture& f, quint32 seed, std::vector<MovieItem> series)
+{
+    std::mt19937 random(seed);
+    const bool before = random() % 2;
+    const bool refused = random() % 2;
+    auto& app = *f.app;
+    auto& queue = *app.playQueue();
+    const auto rules = [&](const QVariantMap& value) { f.call("setRules", { { "rules", value } }); };
+    const auto held = [&](int count) {
+        waitUntil([&] { return f.call("stats").value("held").toInt() == count; }, "the source holds the answer");
+    };
+    const auto plays = [&](const QString& id) {
+        waitUntil([&] { return f.playing() == id && f.player->playbackStarted() && !app.playbackStarting(); },
+            "the expected row plays");
+        checkReports(f);
+    };
+    const int kind = int(seed % 6);
+    if (kind == 0) {
+        queue.playNow({ f.tracks.movieAt(0), f.tracks.movieAt(1) }, 0);
+        app.playQueueItem(0);
+        plays("t1");
+        rules({ { "browse", "late" }, { "resolve", "late" } });
+        PlaySequenceTestAccess::loadMore(app, f.id("album"));
+        held(1);
+        app.playQueueNext();
+        held(2);
+        app.playQueueNext();
+        rules({});
+        f.call("release", { { "last", before } });
+        if (before)
+            plays("t2");
+        f.call("release");
+        plays("t3");
+        require(queued(f) == QStringList({ "t1", "t2", "t3", "t4" }), "two steps keep the entire album");
+    } else if (kind == 1) {
+        rules({ { "resolve", "late" } });
+        queue.playNow(series, int(random() % 3));
+        app.playQueueItem(queue.currentIndex());
+        held(1);
+        const auto copy = SourceHub::rawId(queue.currentItem().id);
+        PlaySequenceTestAccess::playCopy(app, f.id("original"));
+        f.call("release");
+        plays(copy);
+        const auto rows = queueRows(f);
+        rules({ { "resolve", before ? "500" : "403" } });
+        app.playQueueNext();
+        waitUntil([&] { return !app.playbackStarting(); }, "the next title is refused");
+        app.dismissPlayProblem();
+        require(queueRows(f) == rows && PlaySequenceTestAccess::eligible(app), "the copy keeps its queue and Up Next");
+        plays(copy);
+    } else if (kind == 2) {
+        const int picked = 2 + int(random() % 2);
+        series[size_t(picked)].played = true;
+        queue.playNow(series, 0);
+        app.playQueueItem(0);
+        plays("e1");
+        app.addToQueueFromItem(series[size_t(picked)]);
+        plays("e1");
+        const auto next = SourceHub::rawId(series[size_t(picked)].id);
+        f.player->seek(119.8);
+        plays(next);
+        f.player->seek(119.8);
+        plays("e2");
+    } else {
+        if (kind == 3) {
+            f.app->playLocalFiles({ QUrl::fromLocalFile(f.directory.filePath("media.wav")) });
+            plays("file");
+        } else {
+            queue.playNow(series, int(random() % 3));
+            app.playQueueItem(queue.currentIndex());
+            plays(SourceHub::rawId(queue.currentItem().id));
+        }
+        const auto rows = queueRows(f);
+        const auto playing = f.playing();
+        const auto at = queue.nowPlayingIndex();
+        const auto next = SourceHub::rawId(queue.itemAt(queue.nextIndex()).id);
+        rules({ { "resolve", refused ? "late500" : "late" } });
+        if (kind == 4)
+            app.removeQueueItem(queue.currentIndex());
+        else
+            f.command({ { "command", "play" }, { "itemIds", QVariantList { "f1" } } });
+        held(1);
+        if (kind == 5) {
+            if (before)
+                app.stepLocalPlaybackQueue(1);
+            auto other = titleOf(f, "f3");
+            other.id = f.hub->scoped(f.other, "f3");
+            app.addToQueueFromItem(other);
+            emit f.hub->accountChanged({ f.other, AccountPhase::Running, AccountPhase::Gone, AccountData::Forget });
+        }
+        require(queueRows(f) == rows && f.playing() == playing, "no edit until handoff");
+        if (kind == 3)
+            app.addToQueueFromItem(titleOf(f, before ? "f2" : "f4"));
+        f.call("release");
+        plays(refused ? playing : kind == 4 ? next : QStringLiteral("f1"));
+        app.dismissPlayProblem();
+        if (refused)
+            require(queueRows(f) == rows && queue.nowPlayingIndex() == at, "a refusal keeps the old queue and cursor");
+        else if (kind == 4) {
+            auto kept = rows;
+            kept.removeAt(at);
+            require(queueRows(f) == kept, "only the playing row was removed");
+        } else
+            require(queued(f) == (kind == 3 ? QStringList { "f1", before ? "f2" : "f4" } : QStringList { "f1" }),
+                "the replacement takes all surviving additions");
+    }
+    rules({});
+    app.stopPlayback();
+    checkReports(f);
+}
+
+// Next, Previous, Back, a removal, an addition and the end of the film, in any
+// order while the source holds its answers. What plays at last is where the
+// presses lead, in the list they were made in, or a refusal leaves all as it was.
+void steppedOrder(Fixture& f, quint32 seed)
+{
+    std::mt19937 random(seed);
+    const auto below = [&](int count) { return int(random() % quint32(count)); };
+    auto& app = *f.app;
+    auto& queue = *app.playQueue();
+    const auto rules = [&](const QVariantMap& value) { f.call("setRules", { { "rules", value } }); };
+    queue.setShuffled(false);
+    queue.setRepeatMode("RepeatNone");
+    rules({});
+    struct Place {
+        QStringList rows;
+        int at = 0;
+    };
+    Place playing { { "f1", "f2", "f3" }, below(3) };
+    queue.playNow(QCoro::waitFor(f.hub->fetchItemsByIds({ f.id("f1"), f.id("f2"), f.id("f3") })), playing.at);
+    app.playQueueItem(playing.at);
+    const auto shows = [&](const QString& id) {
+        return f.playing() == id && f.player->playbackStarted() && !app.playbackStarting();
+    };
+    waitUntil([&] { return shows(playing.rows.at(playing.at)); }, "a film plays");
+    checkReports(f);
+
+    const bool refused = below(3) == 0;
+    rules({ { "resolve", refused ? "late500" : "late" } });
+    Place asked = playing;
+    bool pending = false, removed = false, list = false, ended = false;
+    bool added = false, waits = false; // Next leads past an addition, so it waits for the start
+    QStringList picks { "f4", "t4" };
+    QStringList steps { "at " + playing.rows.at(playing.at) + (refused ? " refused" : "") };
+    int edges = 0;
+    const auto said = f.messages.size();
+    const auto broken = [&](const char *why) {
+        return QStringLiteral("%1 (%2; %3 plays in %4, %5 is right in %6)")
+            .arg(QLatin1String(why), steps.join(u';'), f.playing(), queued(f).join(u' '), asked.rows.value(asked.at),
+                asked.rows.join(u' '))
+            .toStdString();
+    };
+    if (below(2)) {
+        steps.append("list");
+        f.command({ { "command", "play" }, { "itemIds", QStringList { "t1", "t2", "t3" } }, { "mode", "now" } });
+        waitUntil([&] { return f.call("stats").value("held").toInt() == 1; }, "a new list waits");
+        asked = { { "t1", "t2", "t3" }, 0 };
+        pending = list = true;
+    }
+    for (int left = 2 + below(7); left > 0; --left) {
+        // A source answers eight calls at once. The oldest is for a title passed.
+        if (f.call("stats").value("held").toInt() >= 5)
+            f.call("release");
+        const int kind = below(12);
+        const bool leaves = removed && !list; // the row that plays is on its way out
+        if (kind < 7) {
+            const int direction = kind < 4 ? 1 : -1;
+            int to = asked.at + direction;
+            to += leaves && to == playing.at ? direction : 0;
+            const bool edge = to < 0 || to >= asked.rows.size();
+            // The word comes once the additions are in, which takes until then.
+            if (edge && added)
+                continue;
+            steps.append(direction > 0 ? "next" : "previous");
+            direction > 0 ? app.playQueueNext() : app.playQueuePrevious();
+            edges += edge;
+            pending = pending || !edge;
+            asked.at = edge ? asked.at : to;
+            waits = waits || (added && direction > 0);
+            // Back at the film that plays, there is nothing left to wait for.
+            if (!list && !ended && !waits && asked.at == playing.at)
+                pending = added = false;
+        } else if (kind == 7 && !ended && !(waits && asked.at == playing.at)) {
+            steps.append("remove");
+            app.removeQueueItem(queue.nowPlayingIndex());
+            if (!list && asked.at == playing.at)
+                asked.at += asked.at + 1 < asked.rows.size() ? 1 : -1;
+            pending = removed = true;
+        } else if (kind == 8 && !picks.isEmpty()) {
+            const QString pick = picks.takeFirst();
+            steps.append("add " + pick);
+            app.addToQueueFromItem(titleOf(f, pick));
+            added = added || pending;
+            playing.rows.append(pick);
+            asked.rows.append(pick);
+        } else if (kind == 9 && pending && !ended) {
+            steps.append("back");
+            require(app.cancelPendingPlayback(), broken("Back finds nothing to take back").c_str());
+            asked = playing;
+            pending = removed = list = added = waits = false;
+        } else if (kind == 10 && pending && !ended) {
+            steps.append("end");
+            f.player->seek(119.8);
+            waitUntil([&] { return !f.player->sessionActive(); }, broken("the film does not end").c_str());
+            // What was asked for is the queue from here on.
+            if (leaves) {
+                asked.rows.removeAt(playing.at);
+                asked.at -= asked.at > playing.at;
+            }
+            removed = list = false;
+            ended = true;
+        }
+    }
+    if (removed && !list && !refused) {
+        asked.rows.removeAt(playing.at);
+        asked.at -= asked.at > playing.at;
+    }
+    if (refused && !ended)
+        asked = playing;
+    if (qEnvironmentVariableIsSet("SPOOL_QUEUE_SEEDS"))
+        std::cout << "play-sequences: " << qPrintable(steps.join(u';')) << std::endl;
+    const QString last = refused && ended ? QString() : asked.rows.at(asked.at);
+    const bool newest = below(2);
+    if (!refused)
+        rules({});
+    // A title asked for just now may reach the source after the others.
+    waitUntil(
+        [&] {
+            f.call("release", { { "last", newest } });
+            return last.isEmpty() ? !app.playbackStarting() && !app.property("busy").toBool() : shows(last);
+        },
+        broken("another title plays").c_str());
+    rules({});
+    while (f.call("release").value("held").toInt() > 0) {
+    }
+    turn(20);
+    app.dismissPlayProblem();
+    require(last.isEmpty() ? !f.player->sessionActive() : shows(last), broken("the title does not stay").c_str());
+    require(queued(f) == asked.rows, broken("the queue is another").c_str());
+    require(last.isEmpty() || queue.nowPlayingIndex() == asked.at, broken("another row plays").c_str());
+    const auto words = f.messages.mid(said).filter(QRegularExpression(QStringLiteral("^toast: (End|Start) of queue")));
+    require(words.size() == edges, broken("a press that leads nowhere has one word").c_str());
+    app.stopPlayback();
+    checkReports(f);
+}
+
+// Adds, marks, ends and refused Plays in any order: the running title, then
+// what was picked in its order, then the series.
+QString queueInAnyOrder(Fixture& f, quint32 seed)
+{
+    std::mt19937 random(seed);
+    const auto below = [&](int count) { return int(random() % quint32(count)); };
+    AppController& app = *f.app;
+    PlayQueueController& queue = *app.playQueue();
+    QStringList ids;
+    for (int i = 1; i <= 4; ++i)
+        ids << f.id(QStringLiteral("e%1").arg(i)) << f.id(QStringLiteral("f%1").arg(i));
+    f.call("setRules", { { "rules", QVariantMap {} } });
+    f.call("watched", { { "ids", QStringList {} } });
+    const auto titles = QCoro::waitFor(f.hub->fetchItemsByIds(ids));
+    std::vector<MovieItem> series;
+    std::ranges::copy_if(
+        titles, std::back_inserter(series), [](const MovieItem& item) { return item.itemType == u"Episode"; });
+    queue.setShuffled(false);
+    queue.setRepeatMode("RepeatNone");
+    pendingOrder(f, seed, series);
+    steppedOrder(f, seed);
+    // An episode left by hand is not skipped until a title has ended. The one
+    // that the order before this left is not to count, so a film is left here.
+    queue.setShuffled(false);
+    queue.setRepeatMode("RepeatNone");
+    queue.playNow(titles.back());
+    queue.advanceAfterCompletion();
+    queue.playNow(series, 0);
+    app.playQueueItem(0);
+    waitUntil([&] { return f.playing() == "e1" && f.player->playbackStarted(); }, "the series plays");
+    app.setProperty("playerMinimized", true);
+
+    QStringList steps;
+    QStringList picks;
+    QStringList autos;
+    QStringList marks;
+    QSet<QString> watched;
+    const auto idOf = [&](const QString& row) { return queued(f).value(queueRows(f).indexOf(row)); };
+    const auto upcoming = [&] { return queueRows(f).mid(queue.nowPlayingIndex() + 1); };
+    const auto broken = [&](const char *why) {
+        return QStringLiteral("%1 (%2; %3 plays; comes %4)")
+            .arg(QLatin1String(why), steps.join(u';'), f.playing(),
+                queued(f).mid(queue.nowPlayingIndex() + 1).join(u' '));
+    };
+    autos = upcoming();
+    for (int step = 0; step < 14; ++step) {
+        const int kind = below(12);
+        const QString current = queue.reportingEntryId(queue.nowPlayingIndex());
+        if (kind < 5) {
+            const bool next = below(2);
+            const bool whole = kind == 0;
+            const MovieItem title = titles[size_t(below(int(titles.size())))];
+            steps.append((next ? QStringLiteral("next ") : QStringLiteral("add "))
+                + (whole ? QStringLiteral("show") : SourceHub::rawId(title.id)));
+            QStringList block;
+            QStringList wanted;
+            for (const MovieItem& item : whole ? series : std::vector { title }) {
+                const QString id = SourceHub::rawId(item.id);
+                const bool episode = item.itemType == u"Episode";
+                if (episode && id == f.playing())
+                    continue;
+                QString row;
+                for (const QString& candidate : picks + autos) {
+                    if (episode && idOf(candidate) == id)
+                        row = candidate;
+                }
+                picks.removeAll(row);
+                autos.removeAll(row);
+                block.append(row);
+                wanted.append(id);
+            }
+            const auto said = f.messages.size();
+            if (whole)
+                app.queueEpisodicContainer(f.id("show"), {}, next);
+            else if (next)
+                app.playNextFromItem(title);
+            else
+                app.addToQueueFromItem(title);
+            // A whole series is announced first and confirmed once it is here.
+            waitUntil([&] { return f.messages.size() > said + whole; }, "the press is confirmed");
+            const QStringList now = upcoming();
+            const int at = next ? 0 : int(picks.size());
+            for (int i = 0; i < block.size(); ++i) {
+                const QString row = now.value(at + i);
+                if (idOf(row) != wanted.at(i) || (!block.at(i).isEmpty() && block.at(i) != row))
+                    return broken("a picked title is not in its place");
+                block[i] = row;
+            }
+            picks = picks.mid(0, at) + block + picks.mid(at);
+        } else if (kind == 5) {
+            steps.append("shuffle");
+            queue.setShuffled(!queue.shuffled());
+            const QStringList now = upcoming();
+            // Picks alone are what is shuffled.
+            if (autos.isEmpty())
+                break;
+            autos = now.mid(picks.size());
+        } else if (kind == 6) {
+            steps.append("repeat");
+            queue.setRepeatMode(queue.repeatMode() == u"RepeatOne" ? "RepeatNone" : "RepeatOne");
+        } else if (kind == 7) {
+            const MovieItem marked = series[size_t(below(4))];
+            // Only what was not watched before is skipped.
+            bool before = false;
+            for (int row = 0; row < queue.count(); ++row)
+                before |= queue.itemAt(row).id == marked.id && queue.itemAt(row).played;
+            steps.append("mark " + SourceHub::rawId(marked.id) + (before ? "(again)" : ""));
+            UserState state;
+            state.played = true;
+            if (!before)
+                watched.insert(SourceHub::rawId(marked.id));
+            marks.append(SourceHub::rawId(marked.id));
+            f.call("watched", { { "ids", marks } });
+            queue.applyUserState(marked.id, state);
+        } else if (kind < 10) {
+            // Refused, not found, no answer, for a title or for Next.
+            const MovieItem title = titles[size_t(below(int(titles.size())))];
+            const bool step = below(3) == 0 && queue.canGoNext();
+            if (!step && SourceHub::rawId(title.id) == f.playing())
+                continue;
+            const QString code = QStringList { "403", "500", "none" }.at(below(3));
+            steps.append((step ? QStringLiteral("Next") : "play " + SourceHub::rawId(title.id)) + '=' + code);
+            const QString playing = f.playing();
+            const auto rows = queueRows(f);
+            // At a paused seek mpv can report the target first and then
+            // correct for the audio buffer. Compare the displayed second.
+            const auto place = [&] { return qRound(f.player->sampledPositionSeconds().value_or(-1)); };
+            f.player->setPaused(true);
+            waitUntil([&] { return f.player->paused(); }, "the title pauses");
+            f.player->seek(40);
+            waitUntil([&] { return place() == 40; }, "the title has a place to keep");
+            const auto starts = f.starts.size();
+            const bool eligible = PlaySequenceTestAccess::eligible(app);
+            const auto said = f.messages.size();
+            f.call("setRules", { { "rules", QVariantMap { { "resolve", code } } } });
+            if (step)
+                app.playQueueNext();
+            else
+                app.playItemId(title.id);
+            waitUntil([&] { return f.messages.size() > said && !app.playbackStarting(); }, "the Play is refused");
+            f.call("setRules", { { "rules", QVariantMap {} } });
+            app.dismissPlayProblem();
+            if (f.playing() != playing || SourceHub::rawId(app.playingItemId()) != playing
+                || queue.reportingEntryId(queue.nowPlayingIndex()) != current || rows != queueRows(f))
+                return broken("a refused Play moved the running title");
+            if (!f.player->paused() || place() != 40 || f.starts.size() != starts)
+                return broken("a refused Play lost the paused position");
+            if (eligible != PlaySequenceTestAccess::eligible(app))
+                return broken("a refused Play changed Up Next");
+            f.player->setPaused(false);
+            waitUntil([&] { return !f.player->paused(); }, "the title resumes");
+        } else {
+            steps.append("end");
+            const bool again = queue.repeatMode() == u"RepeatOne";
+            if (!again && picks.isEmpty() && !queue.shuffled()) {
+                while (!autos.isEmpty() && watched.contains(idOf(autos.front())))
+                    autos.removeFirst();
+            }
+            QStringList& from = picks.isEmpty() ? autos : picks;
+            if (!again && from.isEmpty()) {
+                if (queue.advanceIndex() >= 0)
+                    return broken("an already watched episode would play again");
+                break;
+            }
+            // Turning shuffle off can put a completed episode ahead again.
+            // Finishing it changed its watched state just like marking it.
+            if (queue.currentItem().itemType == u"Episode" && !queue.currentItem().played)
+                watched.insert(f.playing());
+            const QString expected = again ? current : from.takeFirst();
+            const QString id = idOf(expected);
+            const auto starts = f.starts.size();
+            f.player->seek(119.8);
+            waitUntil([&] { return f.starts.size() > starts && f.player->playbackStarted(); }, "a title follows");
+            if (f.starts.size() != starts + 1 || f.playing() != id
+                || queue.reportingEntryId(queue.nowPlayingIndex()) != expected)
+                return broken("another title came next");
+        }
+        if (upcoming() != picks + autos)
+            return broken("the queue does not follow the rule");
+        checkReports(f);
+    }
+    app.stopPlayback();
+    checkReports(f);
+    return {};
+}
+
+bool queueHoldsInAnyOrder(const QString& seeds)
+{
+    Fixture f;
+    addSecondSource(f);
+    f.app->settings()->setValue("playback/autoAdvanceEpisodes", true);
+    const QStringList range = seeds.split(u'-');
+    for (quint32 seed = range.first().toUInt(); seed <= range.last().toUInt(); ++seed) {
+        if (qEnvironmentVariableIsSet("SPOOL_QUEUE_SEEDS"))
+            std::cout << "play-sequences: trying queue seed " << seed << std::endl;
+        if (const QString broken = queueInAnyOrder(f, seed); !broken.isEmpty()) {
+            std::cout << "play-sequences: queue seed " << seed << ": " << qPrintable(broken) << std::endl;
+            return false;
+        }
+    }
+    std::cout << "play-sequences: the queue holds" << std::endl;
+    return true;
 }
 
 QString play(const QStringList& steps)
@@ -1120,8 +2396,53 @@ SPOOL_TEST_MAIN("play-sequences")
         std::cout << "play-sequences: " << (broken.isEmpty() ? "holds" : qPrintable(broken)) << "\n";
         return broken.isEmpty() ? 0 : 1;
     }
+    if (const QString seeds = qEnvironmentVariable("SPOOL_QUEUE_SEEDS"); !seeds.isEmpty())
+        return queueHoldsInAnyOrder(seeds) ? 0 : 1;
     if (!qEnvironmentVariableIsSet("SPOOL_PLAY_SEEDS")) {
+        localAdditionBeforeJoining(true);
+        localAdditionBeforeJoining(false);
+        joinDuringLookupWithNext();
+        groupUpdateDuringNext(false);
+        groupUpdateDuringNext(true);
+        leaveBeforeSendingAlbum(false);
+        leaveBeforeSendingAlbum(true);
+        cancelledStepBeforePage(false);
+        cancelledStepBeforePage(true);
+        failedLookupWithSteps();
+        stepsInShuffleOrder();
+        stepsAtNaturalEnd(2, 0);
+        stepsAtNaturalEnd(0, 2);
+        stepsAtNaturalEnd(2, 0, true);
+        stepsAtNaturalEnd(0, 0, true);
+        backToEndedSong(false);
+        backToEndedSong(true);
+        backToRefusedSong(false);
+        backToRefusedSong(true);
+        backToEndedEpisode();
+        refusedBeforeAlbumPage(false);
+        refusedBeforeAlbumPage(true);
+        retriedAlbumPage();
+        expiredAlbumPage();
+        expiredStopFromAnotherAccount(false);
+        expiredStopFromAnotherAccount(true);
+        queuedWhileLeavingFiles();
         refusedTitleLeavesFilesPlaying();
+        for (const QVariantMap& rules : { QVariantMap { { "resolve", "500" } }, QVariantMap { { "resolve", "403" } },
+                 QVariantMap { { "resolve", "none" } }, QVariantMap { { "details", "500" }, { "items", "500" } } })
+            failedPlayChangesNothing(rules);
+        queuedWhileUndecided(true);
+        queuedWhileUndecided(false);
+        queueingSaysWhatHappens();
+        nextAtTheEndOfASeries();
+        nextInANewList();
+        refusedStepKeepsItsList(false);
+        refusedStepKeepsItsList(true);
+        backLeavesTheListThatPlays(false);
+        backLeavesTheListThatPlays(true);
+        removalOutlastsTheNextStep();
+        refusedListStillLoads();
+        if (!queueHoldsInAnyOrder(QStringLiteral("1-12")))
+            return 1;
         // The same lookup can finish on either side of opening a file.
         for (const bool before : { true, false }) {
             Sequence sequence;

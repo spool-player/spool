@@ -48,6 +48,9 @@ TestCase {
         function playNextFromItem(item) {
             testCase.calls.push(["playNextFromItem", item.movieId])
         }
+        function queueEpisodicContainer(seriesId, seasonId, next) {
+            testCase.calls.push(["queueEpisodicContainer", seriesId, seasonId, next])
+        }
     }
     QtObject {
         id: collectionEditing
@@ -482,7 +485,7 @@ TestCase {
                               tunable: data.tag === "TvChannel"
                           })
         open(item)
-        const queueable = item.playable || data.tag === "MusicAlbum" || data.tag === "Playlist"
+        const queueable = item.playable || data.tag === "MusicAlbum" || data.tag === "Playlist" || data.tag === "Series"
         compare(Boolean(option("playNext")), queueable)
         compare(Boolean(option("addQueue")), queueable)
         compare(Boolean(option("play")), item.playable || data.tag === "Series")
@@ -495,6 +498,16 @@ TestCase {
                                         }, null).item)
         compare(Boolean(option("playNext")), queueable && data.tag !== "TvChannel",
                 "a stand-in is offered to the queue only when its type can be queued")
+    }
+
+    function test_aSeasonIsQueuedWhole() {
+        open(film({
+                      itemType: "Season",
+                      seriesId: "show"
+                  }))
+        calls = []
+        choose("addQueue")
+        compare(calls, [["queueEpisodicContainer", "show", film().movieId, false]])
     }
 
     function test_removeFromPlaylistOrCollection_data() {

@@ -85,6 +85,12 @@ TestCase {
         function playsFromDevice(itemId) {
             return itemId === "01234567:detail-film"
         }
+        function playNextFromItem(item) {
+            testCase.plays.push(["playNext", item.movieId])
+        }
+        function queueEpisodicContainer(seriesId, seasonId, next) {
+            testCase.plays.push(["queueContainer", seriesId, seasonId, next])
+        }
         function playItemId(itemId, fromStart) {
             testCase.plays.push(["playItemId", itemId, Boolean(fromStart)])
         }
@@ -236,6 +242,7 @@ TestCase {
         property string route: "itemDetails"
         property var routeArgs: ({})
         property var detailLayoutMemory: ({})
+        property bool somethingPlays: false
         function rememberDetailLayout() {
         }
         function focusNavBar() {
@@ -533,6 +540,66 @@ TestCase {
     function visibleTexts(rootItem) {
         return allItems(rootItem, item => item.visible && item.text !== undefined && typeof item.text === "string"
                                           && item.text.length > 0 && item.opacity > 0)
+    }
+
+    function test_queueWhileSomethingPlays() {
+        const film = {
+            movieId: "film",
+            itemType: "Movie",
+            title: "Film",
+            playable: true
+        }
+        openDetails(film)
+        const next = findChild(page, "detailPlayNextAction")
+        const last = findChild(page, "detailAddToQueueAction")
+        verify(!next.visible && !last.visible)
+        shellFixture.somethingPlays = true
+        try {
+            verify(next.visible && last.visible)
+            const actions = page.orderedActions()
+            verify(actions.includes(next) && actions.includes(last))
+            compare(actions[0].objectName, "detailPrimaryAction")
+            plays = []
+            page.focusActionIndex(actions.indexOf(next))
+            page.activate()
+            compare(plays, [["playNext", "film"]])
+            page.destroy()
+            openDetails({
+                            movieId: "show",
+                            itemType: "Series",
+                            title: "Show"
+                        })
+            plays = []
+            const whole = findChild(page, "detailAddToQueueAction")
+            tryVerify(() => whole.visible && whole.width > 0)
+            page.focusActionIndex(page.orderedActions().indexOf(whole))
+            page.activate()
+            compare(plays, [["queueContainer", "show", "", false]])
+            page.destroy()
+            // The server's answer about a season may leave its series out.
+            const season = {
+                movieId: "season",
+                itemType: "Season",
+                title: "Season 1",
+                seriesId: "show"
+            }
+            openDetails(season)
+            content.detailItem = {
+                movieId: "season",
+                itemType: "Season",
+                title: "Season 1"
+            }
+            plays = []
+            for (const name of ["detailPlayNextAction", "detailAddToQueueAction"]) {
+                const button = findChild(page, name)
+                tryVerify(() => button.visible && button.width > 0)
+                page.focusActionIndex(page.orderedActions().indexOf(button))
+                page.activate()
+            }
+            compare(plays, [["queueContainer", "show", "season", true], ["queueContainer", "show", "season", false]])
+        } finally {
+            shellFixture.somethingPlays = false
+        }
     }
 
     function test_technicalDetailsShowUnlessHidden_data() {

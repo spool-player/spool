@@ -57,6 +57,7 @@ FocusScope {
     signal playbackBackRequested(var item)
     signal minimizeRequested
     property bool canMinimize: false
+    readonly property real pullOffset: chrome.pullOffset
 
     property bool tooltipSessionHadFile: false
     property real lastObservedSpeed: 1
@@ -374,12 +375,24 @@ FocusScope {
     readonly property var overflowTransportActions: chrome ? chrome.overflowTransportActions : []
     readonly property var barTransportActions: transportActions.filter(action => overflowTransportActions.indexOf(
                                                                                      action) < 0)
-    readonly property var barActions: barTransportActions.concat(barUtilityActions)
+    // Keep the audio buttons in place, but skip disabled ones on the remote.
+    readonly property var barActions: barTransportActions.filter(action => {
+        if (!audioOnly || syncPlayActive)
+            return true
+        if (action === "prevQueue")
+            return playQueue?.canGoPrevious
+        if (action === "nextQueue")
+            return playQueue?.canGoNext
+        return true
+    }).concat(barUtilityActions)
     readonly property int pauseActionIndex: Math.max(0, barActions.indexOf("pause"))
     readonly property var utilityActions: {
         const values = []
         if (guideAvailable)
             values.push("guide")
+        // A finger has the arrow and the pull.
+        if (canMinimize && !audioOnly && !touchscreenControls)
+            values.push("browse")
         if (!audioOnly)
             values.push("subtitles")
         if (audioSelectable)
@@ -639,19 +652,21 @@ FocusScope {
 
     function actionIcon(action) {
         if (action === "back")
-            return "fast_rewind"
+            return "replay_10"
         if (action === "pause" && syncPlayWaiting)
             return "schedule"
         if (action === "pause")
             return hasPlayer && player.paused ? "play_arrow" : "pause"
         if (action === "forward")
-            return "fast_forward"
+            return "forward_10"
         if (action === "prevQueue" || action === "prevChapter")
             return "skip_previous"
         if (action === "nextQueue" || action === "nextChapter")
             return "skip_next"
         if (action === "guide")
             return "live_tv"
+        if (action === "browse")
+            return "picture_in_picture_alt"
         if (action === "subtitles")
             return "closed_caption"
         if (action === "audio")
@@ -687,6 +702,8 @@ FocusScope {
             return qsTr("Next chapter")
         if (action === "guide")
             return qsTr("Guide")
+        if (action === "browse")
+            return qsTr("Browse")
         if (action === "subtitles")
             return qsTr("Subtitles")
         if (action === "audio")
@@ -1636,15 +1653,15 @@ FocusScope {
     }
 
     function activateAction() {
-        if (!hasPlayer || barActions.length === 0)
+        if (!hasPlayer || actionIndex < 0 || actionIndex >= barActions.length)
             return
-        const action = barActions[Math.max(0, Math.min(barActions.length - 1, actionIndex))]
+        const action = barActions[actionIndex]
         if (action === "back")
-            seekRelative(-10)
+            seekRelative(-Format.seekStepSeconds)
         else if (action === "pause")
             togglePlayback()
         else if (action === "forward")
-            seekRelative(10)
+            seekRelative(Format.seekStepSeconds)
         else if (action === "prevQueue")
             App.playQueuePrevious()
         else if (action === "nextQueue")
@@ -1655,6 +1672,8 @@ FocusScope {
             player.nextChapter()
         else if (action === "guide")
             openGuide()
+        else if (action === "browse")
+            minimizeRequested()
         else if (action === "queue")
             openQueuePanel()
         else if (action === "chapters")
@@ -1694,10 +1713,18 @@ FocusScope {
     }
 
     function leavePlayback() {
-        if (!canMinimize)
+        if (!arrowMinimizes)
             return stopPlayback("overlay-back")
         minimizeRequested()
         return true
+    }
+
+    // The arrow stands beside Browse on a television and ends a film like Back.
+    readonly property bool backMinimizes: canMinimize && player.mediaKind === "audio"
+    readonly property bool arrowMinimizes: backMinimizes || (canMinimize && !Platform.isTV)
+
+    function endOrKeepMusic() {
+        return backMinimizes ? leavePlayback() : stopPlayback("overlay-back")
     }
 
     function back() {
@@ -1741,14 +1768,14 @@ FocusScope {
             return true
         }
         if (hasError)
-            return leavePlayback()
+            return endOrKeepMusic()
 
         if (fullscreenAvailable && NativeWindow.fullScreen) {
             toggleFullScreen()
             return true
         }
-        if (canMinimize || touchscreenControls || desktopControlsAvailable)
-            return leavePlayback()
+        if (backMinimizes || touchscreenControls || desktopControlsAvailable)
+            return endOrKeepMusic()
 
         // The controls a film opens with are not in the way of leaving it.
         // Ones the viewer has used or raised need a Back of their own.
@@ -1945,7 +1972,8 @@ FocusScope {
     Binding {
         target: overlay
         property: "timelineSeconds"
-        value: overlay.player.positionSeconds
+        value: overlay.syncPlayActive && overlay.syncPlay.pendingSeekSeconds >= 0 ? overlay.syncPlay.pendingSeekSeconds :
+                                                                                    overlay.player.positionSeconds
         when: overlay.controlsVisible
         restoreMode: Binding.RestoreNone
     }

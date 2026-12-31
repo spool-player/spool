@@ -23,6 +23,7 @@
 #include <QHash>
 #include <QMargins>
 #include <QObject>
+#include <QPointF>
 #include <QPointer>
 #include <QSemaphore>
 #include <QSslCertificate>
@@ -92,6 +93,9 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QStringList audioTracks READ audioTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedAudioIndex READ selectedAudioIndex NOTIFY tracksChanged)
     Q_PROPERTY(bool backAllowed READ backAllowed NOTIFY playbackStateChanged)
+    Q_PROPERTY(QPointF bufferedRange READ bufferedRange NOTIFY bufferedRangeChanged)
+    Q_PROPERTY(int cacheAheadMiB READ cacheAheadMiB NOTIFY cacheTargetChanged)
+    Q_PROPERTY(int cacheBehindMiB READ cacheBehindMiB NOTIFY cacheTargetChanged)
     Q_PROPERTY(double positionSeconds READ positionSeconds NOTIFY positionChanged)
     Q_PROPERTY(double durationSeconds READ durationSeconds NOTIFY durationChanged)
     Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
@@ -229,7 +233,20 @@ public:
         return m_fileLoaded && m_seekDispatchReady;
     }
     double positionSeconds() const;
-    Q_INVOKABLE double bufferedUntil() const
+    Q_INVOKABLE void requestBufferedRange();
+    QPointF bufferedRange() const
+    {
+        return m_bufferedRange;
+    }
+    int cacheAheadMiB() const
+    {
+        return qRound(m_activeDemuxerTarget.forwardBytes / (1024.0 * 1024));
+    }
+    int cacheBehindMiB() const
+    {
+        return qRound(m_activeDemuxerTarget.backBytes / (1024.0 * 1024));
+    }
+    double bufferedUntil() const
     {
         return m_sessionActive && !m_seeking && m_networkBufferSeconds > 0 ? positionSeconds() + m_networkBufferSeconds
                                                                            : 0;
@@ -558,6 +575,8 @@ signals:
     void seriesTrackPreferenceChanged(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
     void transportCapabilitiesChanged();
+    void bufferedRangeChanged();
+    void cacheTargetChanged();
     void audioPassthroughEnabledChanged();
     void audioFilterBypassedChanged();
     void audioFilterOutputChanged();
@@ -721,6 +740,8 @@ private:
     void updateBackgroundNetwork();
     void updateNetworkTransport();
     void queryDemuxerUsage();
+    void setBufferedRange(QPointF range);
+    void updateBufferedRange(const QList<QPointF>& ranges);
     void setBuffering(bool buffering);
     void checkBrokenStream();
     double networkMediaBitrate() const;
@@ -980,6 +1001,8 @@ private:
     bool m_demuxerUsageKnown = false;
     QElapsedTimer m_memoryPressure;
     bool m_demuxerUsagePending = false;
+    std::atomic_bool m_bufferedRangeRequested = false;
+    QPointF m_bufferedRange;
     std::function<PlatformStreamingMemoryState()> m_memoryProbe = platformStreamingMemoryState;
     std::function<int(mpv_handle *, quint64, const char *, qint64)> m_cachePropertyWriter;
     quint64 m_memorySampleSerial = 0;

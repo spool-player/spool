@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtTest
 import "../../qml/pages" as Pages
+import "../../qml/pages/SettingsNavigation.js" as SettingsNavigation
 import "../../qml/primitives" as Primitives
 import "../../qml/browse" as Browse
 import "../../qml/shell" as Shell
@@ -933,6 +934,24 @@ TestCase {
                 compare(mediaRow.cardWidth, Math.floor(contentW),
                         "1-column landscape card should match contentWidth at " + entry.w + " @" + entry.s + "%")
             }
+        }
+    }
+
+    function test_streamingMemoryOnFoldedPhone() {
+        const col = createTemporaryObject(settingsRowsComponent, testCase)
+        col.toggleRow.title = "Set my own memory limit"
+        col.toggleRow.description = SettingsNavigation.cacheDescription(1024, 32)
+        for (const zoom of [100, 150]) {
+            Audit.applyViewport(ThemeModule.Metrics, 320, 700, zoom, true)
+            ThemeModule.Metrics.mobileLayout = true
+            ThemeModule.Metrics.baselinePx = 720
+            col.width = 320 - 2 * ThemeModule.Metrics.pageMargin(320)
+            settle(col)
+            const row = col.toggleRow
+            tryVerify(() => Boolean(Utils.find(row, item => item.visible && item.text === row.description &&
+                                                            !item.truncated)))
+            compare(Audit.auditTree(row, row, {}), "")
+            screenshot.save(testCase, row, "cache-folded-" + zoom)
         }
     }
 

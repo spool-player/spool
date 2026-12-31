@@ -1,4 +1,5 @@
 import QtQuick
+import Spool
 import "../theme"
 import "../primitives"
 
@@ -20,7 +21,7 @@ MultiPointTouchArea {
     // the shade from the top, Home from the bottom. It can still be a tap.
     property real systemEdge: 32
     readonly property real slop: Math.max(12, Qt.styleHints.startDragDistance)
-    readonly property int skipSeconds: 10
+    readonly property int skipSeconds: Format.seekStepSeconds
     readonly property real secondsPerPixel: 0.25
 
     property string gesture: ""
@@ -132,14 +133,12 @@ MultiPointTouchArea {
             else if (across >= slop * 2)
                 begin("seek")
         } else if (along > across * 1.5) {
-            if (overlay.canMinimize)
-                gesture = dy > 0 ? "pull" : "none"
-            else if (levelsAvailable && pressX < width / 3)
+            if (levelsAvailable && pressX < width / 3)
                 begin("brightness")
             else if (levelsAvailable && overlay.appVolumeAvailable && pressX > width * 2 / 3)
                 begin("volume")
             else
-                gesture = "none"
+                gesture = dy > 0 && overlay.canMinimize ? "pull" : "none"
         } else if (Math.max(across, along) > slop * 4) {
             gesture = "none"
         }

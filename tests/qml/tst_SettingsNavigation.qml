@@ -42,6 +42,13 @@ TestCase {
         }
     }
 
+    function test_streamingMemory() {
+        compare(SettingsNavigation.cacheDescription(64, 32),
+                "Keeps about 34 sec behind (32 MB) and loads about 1 min ahead (64 MB) for a typical film.")
+        compare(SettingsNavigation.cacheDescription(512, 128),
+                "Keeps about 2 min behind (128 MB) and loads about 9 min ahead (512 MB) for a typical film.")
+    }
+
     function test_progressiveDisclosureLevels() {
         compare(SettingsNavigation.detailLevel({}), 0)
         compare(SettingsNavigation.detailLevel({

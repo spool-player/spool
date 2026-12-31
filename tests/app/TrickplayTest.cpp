@@ -27,6 +27,16 @@
 #else
 #include <jpeglib.h>
 #endif
+namespace Spool {
+struct TrickplayServiceTestAccess {
+    static void expireRetry(TrickplayService& service, int sheet)
+    {
+        auto& deadline = service.m_failedSheets[sheet];
+        SpoolTests::require(deadline.remainingTime() > 0 && deadline.remainingTime() <= 15'100, "retry backs off");
+        deadline = QDeadlineTimer();
+    }
+};
+}
 using namespace Spool;
 namespace {
 using SpoolTests::require;
@@ -504,6 +514,16 @@ SPOOL_TEST_MAIN("trickplay")
     info.url = fixture(directory, "index.bif", sequence);
     service.setSession(info, 4.5);
     require(!service.frame(4.5).value("available").toBool(), "BIF stays unavailable until index and dimensions load");
+    {
+        TrickplayService remote(&source, nullptr);
+        remote.setRemote();
+        remote.setWarmingAllowed(false);
+        const int before = source.resolutions;
+        remote.setSession(info, 0);
+        require(remote.available() && source.resolutions == before, "a metered BIF waits for a drag");
+        waitUntil([&] { return remote.frame(4.5).value("available").toBool(); });
+        color(frame(remote, 4.5), Qt::blue);
+    }
     waitUntil([&] { return service.frame(4.5).value("available").toBool(); });
     color(frame(service, 4.5), Qt::blue);
     const auto blueFrame = backingFor(service, 4.5);
@@ -741,6 +761,8 @@ SPOOL_TEST_MAIN("trickplay")
     smallSheet.fill(Qt::red);
     const QByteArray smallBytes = jpeg(smallSheet);
     int sheetRequests[4] = {};
+    QList<int> order;
+    QSet<int> failures;
     QPointer<QTcpSocket> speculativeSocket;
     QObject::connect(&windowServer, &QTcpServer::newConnection, &windowServer, [&] {
         while (auto *socket = windowServer.nextPendingConnection()) {
@@ -758,7 +780,11 @@ SPOOL_TEST_MAIN("trickplay")
                 const int sheetIndex = request.split(' ').value(1).split('/').last().split('.').first().toInt(&ok);
                 require(ok && sheetIndex >= 0 && sheetIndex < 4, "prefetch never requests beyond descriptor bounds");
                 ++sheetRequests[sheetIndex];
-                if (sheetIndex == 1)
+                order.append(sheetIndex);
+                if (failures.contains(sheetIndex)) {
+                    socket->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    socket->disconnectFromHost();
+                } else if (sheetIndex == 1)
                     speculativeSocket = socket;
                 else
                     serve(socket, smallBytes);
@@ -796,5 +822,99 @@ SPOOL_TEST_MAIN("trickplay")
     waitUntil([&] { return !speculativeSocket || speculativeSocket->state() == QAbstractSocket::UnconnectedState; },
         "session clear aborts speculative transfers");
     require(!service.frame(0).value("available").toBool(), "cleared prefetch cannot revive the session");
+    // Metering blocks automatic work only. Local playback can also pause
+    // warm-up, without throwing away the sheets a user already downloaded.
+    service.setRemote();
+    service.setWarmingAllowed(false);
+    order.clear();
+    fetching.clear();
+    service.setSession(info, 0);
+    color(frame(service, 6), Qt::red);
+    require(order == QList<int>({ 3 }) && fetching == QList<bool>({ true, false }),
+        "only the dragged sheet loads while metered and reports its network activity");
+    service.setWarmingAllowed(true);
+    waitUntil([&] { return order.contains(1); });
+    require(fetching.last(), "automatic loading is reported to the transport");
+    service.setWarmingAllowed(false);
+    require(!service.fetching() && !fetching.last(), "local playback pauses background work");
+    color(frame(service, 0), Qt::red);
+    color(frame(service, 6), Qt::red);
+    require(order == QList<int>({ 3, 0, 1 }), "pausing leaves completed sheets resident");
+    service.clear();
+    service.setWarmingAllowed(true);
+    // Both surfaces join the same warm-up even when the request changes mid-flight.
+    order.clear();
+    service.setEnabled(false);
+    service.setSession(info, 0);
+    require(!service.available() && !service.fetching(), "a blocked remote session stays off the network");
+    service.setEnabled(true);
+    color(frame(service, 0), Qt::red);
+    waitUntil([&] { return order.contains(1); });
+    const auto requestAt = [&](double seconds) {
+        const QString id = QUrl(service.frame(seconds).value("url").toString()).path().mid(1);
+        return std::unique_ptr<QQuickImageResponse>(service.requestImageResponse(id));
+    };
+    auto joining = requestAt(2);
+    auto bar = requestAt(6);
+    auto page = requestAt(7);
+    int delivered = 0;
+    for (auto *response : { joining.get(), bar.get(), page.get() })
+        QObject::connect(response, &QQuickImageResponse::finished, [&] { ++delivered; });
+    // The image-provider jobs are queued. Answer the held request after
+    // they have reached the service, before the next background admission.
+    QMetaObject::invokeMethod(
+        &service,
+        [&] {
+            if (speculativeSocket && speculativeSocket->state() == QAbstractSocket::ConnectedState)
+                serve(speculativeSocket, smallBytes);
+        },
+        Qt::QueuedConnection);
+    waitUntil([&] { return delivered == 3; });
+    require(joining->errorString().isEmpty(), "a drag can join the sheet already on the network");
+    require(bar->errorString().isEmpty() && page->errorString().isEmpty(), "both preview surfaces receive the sheet");
+    waitUntil([&] { return order.contains(2) && !service.fetching(); }, "background finishes the remaining sheet");
+    color(frame(service, 2), Qt::red);
+    color(frame(service, 6), Qt::red);
+    color(frame(service, 8), Qt::red);
+    require(order == QList<int>({ 0, 1, 3, 2 }), "one request per sheet before, during and after the drag");
+
+    order.clear();
+    service.setSession(info, 2);
+    waitUntil([&] { return order.contains(1); });
+    auto old = requestAt(2);
+    bool retired = false;
+    QObject::connect(old.get(), &QQuickImageResponse::finished, [&] { retired = true; });
+    failures = { 3 };
+    order.clear();
+    service.setSession(info, 6);
+    frame(service, 6, false);
+    frame(service, 6, false);
+    waitUntil([&] { return retired; });
+    require(!old->errorString().isEmpty() && order.count(3) == 1,
+        "title change retires old work and failures stay bounded");
+    waitUntil([&] { return order.contains(1); }, "one failure still warms the next sheets");
+    require(order.endsWith(1) && order.contains(0), "a failed sheet does not end warming");
+    failures.clear();
+    serve(speculativeSocket, smallBytes);
+    waitUntil([&] { return order.contains(2) && !service.fetching(); });
+    TrickplayServiceTestAccess::expireRetry(service, 3);
+    color(frame(service, 6), Qt::red);
+    require(order.count(3) == 2, "a new drag can retry after the delay");
+    service.clear();
+
+    order.clear();
+    failures = { 0, 1, 2 };
+    service.setSession(info, 0);
+    waitUntil([&] { return order.size() >= 3 && !service.fetching(); }, "three failed sheets stop warm-up");
+    require(order == QList<int>({ 0, 1, 2 }), "three consecutive errors stop the walk");
+    failures.clear();
+    color(frame(service, 6), Qt::red);
+    require(order == QList<int>({ 0, 1, 2, 3 }), "a drag still works after repeated failures");
+    service.networkRestored();
+    waitUntil([&] { return order.count(1) == 2; });
+    serve(speculativeSocket, smallBytes);
+    waitUntil([&] { return order.count(2) == 2 && !service.fetching(); });
+    require(order.count(3) == 1, "network recovery retries failures and keeps the successful sheet");
+    service.clear();
     return 0;
 }

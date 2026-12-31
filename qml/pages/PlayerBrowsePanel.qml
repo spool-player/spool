@@ -2,6 +2,7 @@ import QtQuick
 import Spool
 import "../primitives"
 import "../browse"
+import "../shell/ItemActivation.js" as ItemActivation
 import "../theme"
 
 // The sheet you add to the queue from, in the same right-edge slot the queue
@@ -74,22 +75,6 @@ FocusScope {
     function finishOpeningGesture() {
     }
 
-    // Queue a thing, or everything inside it. A season queued whole is the
-    // difference between one press and twenty-two.
-    function queue(item, action) {
-        const next = action === "next"
-        const type = String(item.itemType || "")
-        if (type === "Series" || type === "Season") {
-            App.queueEpisodicContainer(String(type === "Season" ? item.seriesId || "" : item.movieId || item.id || ""), type
-                                       === "Season" ? String(item.movieId || item.id || "") : "", next)
-            return
-        }
-        if (next)
-            App.playNextFromItem(item)
-        else
-            App.addToQueueFromItem(item)
-    }
-
     transform: Translate {
         y: panelSurface.slide
     }
@@ -123,6 +108,6 @@ FocusScope {
         focus: true
 
         onDismissed: root.dismissed()
-        onActionTriggered: (item, action) => root.queue(item, action)
+        onActionTriggered: (item, action) => ItemActivation.queue(App, item, action === "next")
     }
 }

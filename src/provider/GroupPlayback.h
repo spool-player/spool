@@ -31,7 +31,11 @@ public:
     virtual void requestPlayItem(const QString& playlistItemId) = 0;
     virtual void requestMoveItem(const QString& playlistItemId, int newIndex) = 0;
     virtual void requestRemoveItems(const QStringList& playlistItemIds) = 0;
-    virtual void requestQueueItems(const QStringList& itemIds, bool queueNext) = 0;
+    virtual void requestQueueItems(
+        const QStringList& itemIds, bool queueNext, const std::function<void()>& accepted = {})
+        = 0;
+    // Back from a queue the group never took.
+    virtual void showQueue() = 0;
     // The group's repeat policy ("RepeatNone", "RepeatAll" or "RepeatOne"),
     // which the server applies for every member when the queue moves on.
     virtual void requestRepeatMode(const QString& mode) = 0;

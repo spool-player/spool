@@ -600,6 +600,8 @@ void onePressIsOneAnswer()
     require(f.toasts.size() == 1 && f.problem().isEmpty(), "a launch from outside toasts");
     f.app->addToQueueFromItem(QCoro::waitFor(f.hub->fetchItemDetails(a)));
     waitUntil([&] { return f.app->playQueue()->count() >= 2; }, "the title joins the queue");
+    require(f.toasts.size() == 2, "which is said");
+    f.toasts.removeLast();
     f.press([&] { f.app->playQueueNext(); }, f.den, "a queue step fails");
     require(f.toasts.size() == 1 && f.problem().value(QStringLiteral("itemId")).toString() == a,
         "a queue step gets the dialog");
@@ -1744,6 +1746,7 @@ void aStreamThatBreaksShowsTheDialog()
         // Append another item to the queue while playing.
         f.app->addToQueueFromItem(QCoro::waitFor(f.hub->fetchItemDetails(b)));
         require(f.app->playQueue()->count() == 2, "a next queue item is waiting");
+        f.toasts.clear();
 
         if (kind == Case::Silent) {
             waitUntil(
@@ -2157,6 +2160,7 @@ void nobodyWatchingGetsNoDialog()
         waitUntil([&] { return f.player->playbackStarted() && !f.app->playbackStarting(); }, "the first track plays");
         f.app->addToQueueFromItem(QCoro::waitFor(f.hub->fetchItemDetails(b)));
         require(f.app->playQueue()->count() == 2, "another track is queued");
+        f.toasts.clear();
         if (minimized)
             require(f.app->setProperty("playerMinimized", true), "the shell says that the player is minimised");
         StallClock clock(*f.player);

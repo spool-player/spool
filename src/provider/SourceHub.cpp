@@ -2962,6 +2962,9 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchSourceItems(QStringList item
 QCoro::Task<std::vector<MovieItem>> SourceHub::glanceAtItems(QStringList itemIds, bool playback)
 {
     const QString account = accountOf(itemIds.value(0));
+    // A download reports locally. Its origin is compared separately by the outbox.
+    if (account == kDownloadsAccount)
+        co_return {};
     for (QString& id : itemIds)
         id = rawId(id);
     const int count = std::min(int(itemIds.size()), 100);

@@ -177,37 +177,53 @@ Item {
         color: Theme.borderStrong
 
         Rectangle {
-            id: buffered
-            objectName: "bufferedRange"
-            property double fromPosition: 0
-            property double until: 0
-            x: track.width * root.ratio
-            width: root.duration > 0 ? Math.max(0, track.width * Math.min(1, until / root.duration) - x) : 0
-            height: parent.height
-            visible: width > 0 && sample.running && Math.abs(root.position - fromPosition) <= 5
-            color: Theme.textSecondary
-            opacity: 0.62
-
-            Timer {
-                id: sample
-                running: track.visible && !root.liveMode && root.hasPlayer && root.overlay.controlsVisible
-                interval: 1000
-                triggeredOnStart: true
-                repeat: true
-                onTriggered: {
-                    buffered.fromPosition = root.overlay.player.positionSeconds
-                    buffered.until = root.overlay.player.bufferedUntil?.() || 0
-                }
-            }
-        }
-
-        Rectangle {
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             width: Math.max(parent.height, parent.width * root.ratio)
             radius: parent.radius
             color: root.hasPlayer && root.overlay.player.bufferingShown ? Qt.lighter(Theme.accent, 1.2) : Theme.accent
+        }
+
+        // The cache stays put during a seek. Only the split between
+        // played and unplayed packets follows the thumb.
+        Item {
+            id: buffered
+            objectName: "bufferedRange"
+            readonly property point range: sample.running && root.overlay.player.bufferedRange || Qt.point(0, 0)
+            x: root.duration > 0 ? track.width * Math.max(0, range.x / root.duration) : 0
+            width: root.duration > 0 ? Math.max(0, track.width * Math.min(1, range.y / root.duration) - x) : 0
+            height: track.height
+            visible: width > 0
+
+            Rectangle {
+                id: behind
+                objectName: "cachedBehind"
+                width: Math.max(0, Math.min(buffered.width, track.width * root.ratio - buffered.x))
+                height: parent.height
+                radius: track.radius
+                color: Qt.tint(Theme.accent, "#BDFFFFFF")
+            }
+
+            Rectangle {
+                objectName: "cachedAhead"
+                x: behind.width
+                width: buffered.width - x
+                height: parent.height
+                radius: track.radius
+                color: Theme.textSecondary
+                opacity: 0.62
+            }
+        }
+
+        Timer {
+            id: sample
+            objectName: "bufferSample"
+            running: track.visible && !root.liveMode && root.hasPlayer && root.overlay.controlsVisible
+            interval: 500
+            triggeredOnStart: true
+            repeat: true
+            onTriggered: root.overlay.player.requestBufferedRange?.()
         }
 
         Repeater {

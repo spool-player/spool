@@ -47,6 +47,10 @@ public:
     {
         return hasPlaybackPosition() && (m_played || m_parked);
     }
+    bool parkedSeek() const
+    {
+        return m_parked;
+    }
     // Whether playback has run since the last seek, or since a start that is
     // not the beginning. The clock must have moved after a seek: one whose data
     // never comes can still report its target.
@@ -58,6 +62,12 @@ public:
     void expectNewPosition(bool parked);
     void setDuration(double seconds);
     double clamp(double seconds) const;
+    // mpv may end a file as soon as its last sound is buffered, 0.4 s early.
+    static constexpr double minimumDurationForEndMargin = 5.0;
+    static double endMargin(double duration, double rate)
+    {
+        return duration < minimumDurationForEndMargin ? 0.0 : 0.6 * qMax(1.0, rate);
+    }
 
     // A seek has gone to mpv. The reported position moves to the target at
     // once, so a gesture chained onto it compounds rather than starting again

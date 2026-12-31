@@ -393,6 +393,8 @@ KeyRouter {
     readonly property var player: Player
     readonly property bool playerSessionActive: player.sessionActive
     readonly property bool playerExpanded: miniPlayer.playerExpanded
+    // Here or on the chosen device: a title page then offers to queue.
+    readonly property bool somethingPlays: playerSessionActive || App.playbackTransition || miniPlayer.remotePlaying
     readonly property bool videoExpanded: player.visible && player.mediaKind === "video"
     onVideoExpandedChanged: Art.setVideoExpanded(videoExpanded)
     // The player owns the screen for a whole queue step, not only while a file
@@ -897,7 +899,7 @@ KeyRouter {
         const betweenItems = App.playbackTransition
         if (playerExpanded || miniPlayer.localMinimized || !(betweenItems || App.playbackStarting && busyValue))
             return false
-        if (miniPlayer.canMinimize) {
+        if (miniPlayer.backMinimizes) {
             minimizePlayback()
             return true
         }
@@ -1121,7 +1123,8 @@ KeyRouter {
     }
 
     function exitPlaybackForRemoteNavigation(reason) {
-        if (!playerSessionActive)
+        // What already plays beside the pages goes on.
+        if (!playerSessionActive || miniPlayer.localMinimized)
             return
         pendingPlaybackBackItem = ({})
         player.stopWithReason(reason, true)
@@ -1345,7 +1348,7 @@ KeyRouter {
         if (navigationTarget === updatePrompt && updatePrompt.visibleNow)
             return updatePrompt.back()
         if (root.playerExpanded) {
-            if (miniPlayer.canMinimize) {
+            if (miniPlayer.backMinimizes) {
                 root.minimizePlayback()
                 return true
             }
@@ -1762,6 +1765,8 @@ KeyRouter {
                 anchors.right: parent.right
                 anchors.leftMargin: root.navBarAtSide ? navBar.width : 0
                 bottomInset: root.navBarAtBottom ? navBar.height : 0
+                gestureInsets: Platform.isAndroid && NativeWindow.gestureInsets ? NativeWindow.gestureInsets : Qt.point(
+                                                                                      0, 0)
                 player: root.player
                 remote: RemoteTargets
                 queue: PlayQueue
@@ -1770,10 +1775,14 @@ KeyRouter {
                 isTV: Platform.isTV
                 browsing: !root.setupRoute && !root.choosingViewer
                 keyboardVisible: Qt.inputMethod.visible
+                pictureCovered: root.navBarAtBottom && navBar.menuOpen
                 playbackTransition: App.playbackTransition
+                canRetry: !App.hasOneShotFiles
+                retrying: App.playbackRetrying
                 remoteControlsOpen: root.chromeRoute === "remoteControl" || navBar.remoteMenuOpen
                 onExpandRemoteRequested: root.pushRoute("remoteControl")
                 onToggleLocalRequested: videoSurface.togglePlayback()
+                onRetryLocalRequested: App.retryPlayback()
                 onStepLocalRequested: direction => App.stepLocalPlaybackQueue(direction)
                 onSkipLocalRequested: seconds => {
                     if (group)
@@ -1815,9 +1824,10 @@ KeyRouter {
         id: videoSurface
         anchors.fill: parent
         active: root.playerExpanded
-        miniPicture: miniPlayer.showVideo ? Qt.rect(contentLayer.x + miniPlayer.x + Metrics.scaled(16), contentLayer.y
-                                                    + miniPlayer.y + Metrics.scaled(8), miniPlayer.pictureWidth,
-                                                    miniPlayer.pictureHeight) : Qt.rect(0, 0, 0, 0)
+        miniPicture: miniPlayer.showVideo ? Qt.rect(contentLayer.x + miniPlayer.x + miniPlayer.picture.x,
+                                                    contentLayer.y + miniPlayer.y + miniPlayer.picture.y,
+                                                    miniPlayer.pictureWidth, miniPlayer.pictureHeight) : Qt.rect(0, 0, 0,
+                                                                                                                 0)
         notice: toast.playerNotice
         canMinimize: miniPlayer.canMinimize
         shellFocused: root.activeFocus
@@ -1978,7 +1988,7 @@ KeyRouter {
                                             ? qsTr("Loading next item…") : root.busyTextValue
                 // Between songs Back minimizes playback, leaving the queue running.
                 cancellable: (App.playbackStarting || App.changingChannel) && !(App.playbackTransition
-                                                                                && miniPlayer.canMinimize)
+                                                                                && miniPlayer.backMinimizes)
                 onCancelled: {
                     if (!root.callOffNextItem())
                         App.cancelPendingPlayback()

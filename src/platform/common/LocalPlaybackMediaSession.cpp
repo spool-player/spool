@@ -72,7 +72,7 @@ LocalPlaybackMediaSession::LocalPlaybackMediaSession(
         &m_player, &PlayerController::effectivePlaybackSpeedChanged, this, &LocalPlaybackMediaSession::scheduleUpdate);
     connect(&m_player, &PlayerController::localPlaylistChanged, this, &LocalPlaybackMediaSession::scheduleUpdate);
     connect(&m_player, &PlayerController::stopRequested, this, &LocalPlaybackMediaSession::clear);
-    connect(&m_queue, &PlayQueueController::queueChanged, this, &LocalPlaybackMediaSession::scheduleUpdate);
+    connect(&m_queue, &PlayQueueController::stepsChanged, this, &LocalPlaybackMediaSession::scheduleUpdate);
     connect(&hooks, &ApplicationHooks::playbackTransitionChanged, this, &LocalPlaybackMediaSession::scheduleUpdate);
     connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, [this] {
         m_stopping = true;

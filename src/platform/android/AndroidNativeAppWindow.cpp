@@ -5,6 +5,7 @@
 #include <QExposeEvent>
 #include <QJniEnvironment>
 #include <QJniObject>
+#include <QPointer>
 #include <QResizeEvent>
 #include <QStyleHints>
 
@@ -76,6 +77,36 @@ NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
     android_overlay_set_callbacks(&PlatformData::overlayAcquire, &PlatformData::overlayPresent, m_platform.get());
     if (platformCapabilities().isTV)
         return;
+    // Back may take a wider strip on one side. Read the decor insets on
+    // Android's UI thread, including after a fold or a navigation mode change.
+    const auto updateGestures = [this] {
+        using Android = QNativeInterface::QAndroidApplication;
+        if (Android::sdkVersion() < 29)
+            return;
+        Android::runOnAndroidMainThread([window = QPointer(this)] {
+            if (!Android::isActivityContext())
+                return;
+            const QJniObject activity = Android::context();
+            const auto decor = activity.callObjectMethod("getWindow", "()Landroid/view/Window;")
+                                   .callObjectMethod("getDecorView", "()Landroid/view/View;");
+            const auto insets = decor.callObjectMethod("getRootWindowInsets", "()Landroid/view/WindowInsets;");
+            if (!insets.isValid())
+                return;
+            const auto gestures = insets.callObjectMethod("getSystemGestureInsets", "()Landroid/graphics/Insets;");
+            const QPointF edges(gestures.getField<jint>("left"), gestures.getField<jint>("right"));
+            QMetaObject::invokeMethod(
+                qApp,
+                [window, edges] {
+                    if (window)
+                        window->setProperty("gestureInsets", edges / window->devicePixelRatio());
+                },
+                Qt::QueuedConnection);
+        });
+    };
+    connect(this, &QWindow::activeChanged, this, updateGestures);
+    connect(this, &QWindow::widthChanged, this, updateGestures);
+    connect(this, &QWindow::heightChanged, this, updateGestures);
+    connect(this, &QWindow::safeAreaMarginsChanged, this, updateGestures);
     // The interface is dark whatever the system's theme, and so must be what
     // the clock and the gesture bar are drawn for.
     QStyleHints *hints = QGuiApplication::styleHints();

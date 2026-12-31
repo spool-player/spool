@@ -67,9 +67,12 @@ TestCase {
         }
         function setUpNextScrubbing() {
         }
+        property int queueSteps: 0
         function playQueuePrevious() {
+            --queueSteps
         }
         function playQueueNext() {
+            ++queueSteps
         }
         function playQueueItem() {
         }
@@ -149,6 +152,7 @@ TestCase {
         property bool enabled: false
         property bool waitingForPlayback: false
         property bool followsGroup: true
+        property real pendingSeekSeconds: -1
         property string groupState: ""
         property string groupStateReason: ""
         property string repeatMode: "RepeatNone"
@@ -263,9 +267,10 @@ TestCase {
         property bool muted: false
         property double positionSeconds: 15
         property double durationSeconds: 90
-        property double bufferedEnd: 0
-        function bufferedUntil() {
-            return bufferedEnd
+        property point bufferedRange: Qt.point(0, 0)
+        property int samples: 0
+        function requestBufferedRange() {
+            ++samples
         }
         property double activeSegmentEndSeconds: 30
         property string activeSegmentType: "Intro"
@@ -528,6 +533,8 @@ TestCase {
         player.mediaKind = "video"
         player.title = "Horizon Drift"
         player.positionSeconds = 15
+        player.bufferedRange = Qt.point(0, 0)
+        player.samples = 0
         player.durationSeconds = 90
         player.activeSegmentEndSeconds = 30
         player.activeSegmentType = "Intro"
@@ -562,6 +569,9 @@ TestCase {
         liveTv.waitingForChannels = false
         liveTv.recalls = 0
         playQueue.count = 2
+        playQueue.canGoPrevious = true
+        playQueue.canGoNext = true
+        app.queueSteps = 0
         playQueue.shuffled = false
         capabilities.groupPlayback = false
         group.enabled = false
@@ -766,6 +776,16 @@ TestCase {
             group.followsGroup = true
             group.groupState = group.groupStateReason = ""
         }
+    }
+
+    function test_groupThumbFollowsPendingSeek() {
+        capabilities.groupPlayback = group.enabled = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.showControls("timeline")
+        group.pendingSeekSeconds = 75
+        compare(overlay.positionSeconds(), 75)
+        group.pendingSeekSeconds = -1
+        compare(overlay.positionSeconds(), player.positionSeconds)
     }
 
     function test_seekWhileGroupPaused() {
@@ -1239,6 +1259,8 @@ TestCase {
 
     function test_liveSeekableKeysButtonsAndRemoteReadout() {
         const overlay = liveOverlay(true)
+        compare(overlay.actionIcon("back"), "replay_10")
+        compare(overlay.actionIcon("forward"), "forward_10")
         verify(overlay.canPreviewSeek())
         verify(overlay.routeKey(Qt.Key_Right, "press", false, Qt.NoModifier))
         verify(overlay.scrubbing)
@@ -1292,6 +1314,33 @@ TestCase {
         verify(!airing.text.includes("until"))
         compare(Utils.find(overlay, it => it.objectName === "seekPositionLabel").text, "0:15")
         compare(Utils.find(overlay, it => it.objectName === "playerSeekBar").ratio, 0)
+    }
+
+    function test_audioQueueEnds() {
+        player.mediaKind = "audio"
+        playQueue.canGoPrevious = false
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.showControls("actions")
+        const bar = Utils.find(overlay, it => it.objectName === "playerTransportBar")
+        tryVerify(() => bar.actionTarget("prevQueue") && bar.actionTarget("nextQueue"))
+        compare(bar.actionTarget("prevQueue").enabled, false)
+        compare(bar.actionTarget("nextQueue").enabled, true)
+        verify(!overlay.barActions.includes("prevQueue"))
+        overlay.actionIndex = overlay.barActions.indexOf("prevQueue")
+        overlay.activateAction()
+        compare(app.queueSteps, 0)
+        playQueue.canGoPrevious = true
+        playQueue.canGoNext = false
+        compare(bar.actionTarget("prevQueue").enabled, true)
+        compare(bar.actionTarget("nextQueue").enabled, false)
+        verify(!overlay.barActions.includes("nextQueue"))
+        overlay.actionIndex = overlay.barActions.indexOf("nextQueue")
+        overlay.activateAction()
+        compare(app.queueSteps, 0)
+        overlay.actionIndex = overlay.barActions.indexOf("prevQueue")
+        overlay.activateAction()
+        compare(app.queueSteps, -1)
     }
 
     function test_audioModeHasNoEpBadgeNoFullscreenAndChaptersOnlyWhenPresent() {
@@ -2491,17 +2540,57 @@ TestCase {
         overlay.showControls("timeline")
         const range = findChild(overlay, "bufferedRange")
         verify(range && !range.visible)
-        player.bufferedEnd = 45
-        tryVerify(() => range.visible, 2000)
-        fuzzyCompare(range.x + range.width, range.parent.width / 2, 1)
+        player.bufferedRange = Qt.point(6, 45)
+        tryVerify(() => range.visible)
+        const behind = findChild(range, "cachedBehind")
+        const ahead = findChild(range, "cachedAhead")
+        verify(behind && ahead)
+        compare(range.y, 0)
+        compare(range.height, range.parent.height)
+        compare(behind.radius, range.parent.radius)
+        compare(ahead.radius, range.parent.radius)
+        compare(ahead.color, PlayerTheme.Theme.textSecondary)
+        fuzzyCompare(ahead.opacity, 0.62, 0.01)
+        const accent = PlayerTheme.Theme.accent
+        verify(behind.color.r > accent.r && behind.color.g > accent.g && behind.color.b > accent.b)
+        const check = (start, end, position) => {
+            verify(range.visible)
+            fuzzyCompare(range.x, range.parent.width * start / 90, 1)
+            fuzzyCompare(range.x + range.width, range.parent.width * end / 90, 1)
+            const split = Math.max(start, Math.min(position, end))
+            fuzzyCompare(behind.width, range.parent.width * (split - start) / 90, 1)
+            fuzzyCompare(ahead.x, behind.width, 1)
+            fuzzyCompare(ahead.width + behind.width, range.width, 1)
+        }
+        check(6, 45, 15)
         overlay.dragSeekTo(-12)
-        verify(!range.visible)
-        wait(1100)
-        verify(!range.visible)
+        check(6, 45, 3)
         overlay.cancelSeekPreview()
-        verify(range.visible)
-        player.bufferedEnd = 0
-        tryVerify(() => !range.visible, 2000)
+        player.positionSeconds = 34
+        player.paused = true
+        check(6, 45, 34)
+        player.bufferingShown = true
+        player.positionSeconds = 71
+        check(6, 45, 71)
+        player.bufferedRange = Qt.point(69, 95)
+        check(69, 90, 71)
+        player.bufferingShown = player.paused = false
+        check(69, 90, 71)
+        player.bufferedRange = Qt.point(0, 0)
+        verify(!range.visible)
+    }
+
+    function test_bufferSamplesOnlyWithControls() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.showControls("timeline")
+        const timer = findChild(overlay, "bufferSample")
+        verify(timer && timer.running && timer.interval >= 500)
+        tryVerify(() => player.samples > 0)
+        overlay.controlsVisible = false
+        verify(!timer.running)
+        player.live = true
+        overlay.showControls("timeline")
+        verify(!timer.running)
     }
 
     function test_sleepChoicesAndRunningTimer() {
@@ -2818,6 +2907,65 @@ TestCase {
         verify(speedToast.visible)
         verify(Utils.text(speedToast, "Playback speed 1.00×"))
         verify(durationLabel.text.indexOf("×") < 0, "returning to 1x removes speed indicator from seek label")
+    }
+
+    function test_captureBufferedRange() {
+        if (!TestScreenshots.directory)
+            return
+        const before = [Platform.isTV, Platform.touchscreen, Platform.hasDesktopPointer]
+        const accent = PlayerTheme.Theme.accentIndex
+        const sizes = [Screens.sizes[0], Screens.sizes[2],
+                       {
+                           name: "desktop",
+                           width: 1440,
+                           height: 900,
+                           touch: false
+                       }
+              ]
+        try {
+            for (const size of sizes) {
+                Platform.isTV = size.name === "tv"
+                Platform.touchscreen = size.touch
+                Platform.hasDesktopPointer = size.name === "desktop"
+                timeProfile(size.width, size.height, 100)
+                player.activeSegmentType = ""
+                player.paused = true
+                const frame = createTemporaryObject(framedOverlayComponent, testCase, {
+                                                        width: size.width,
+                                                        height: size.height
+                                                    })
+                const bar = findChild(frame, "playerSeekBar")
+                for (const light of [false, true]) {
+                    PlayerTheme.Theme.accentIndex = light ? 1 : 0
+                    frame.color = light ? "#f6f1ea" : "#141820"
+                    const capture = (phase, at, start, end, busy) => {
+                        frame.overlay.showControls("timeline")
+                        player.positionSeconds = at
+                        player.bufferedRange = Qt.point(start, end)
+                        player.bufferingShown = Boolean(busy)
+                        tryCompare(bar, "position", at)
+                        tryVerify(() => findChild(bar, "bufferedRange").visible)
+                        screenshot.save(testCase, frame, "cache-" + size.name + (light ? "-light-" : "-dark-") + phase)
+                    }
+                    capture("start", 0, 0, 31)
+                    capture("inside-before", 31, 12, 58)
+                    capture("inside-during", 45, 12, 58, true)
+                    capture("inside-after", 45, 12, 58)
+                    capture("outside-before", 45, 12, 58)
+                    capture("outside-during", 73, 12, 58, true)
+                    capture("outside-after", 73, 68, 86)
+                    capture("end", 90, 62, 90)
+                }
+                frame.destroy()
+            }
+        } finally {
+            PlayerTheme.Theme.accentIndex = accent
+            Platform.isTV = before[0]
+            Platform.touchscreen = before[1]
+            Platform.hasDesktopPointer = before[2]
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
     }
 
     function test_capturePreviousChannel() {

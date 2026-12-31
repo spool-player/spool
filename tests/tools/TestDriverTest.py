@@ -38,11 +38,11 @@ class TestPhaseDriver(unittest.TestCase):
             build = Path(directory)
             (build / "spool-device-tests.json").touch()  # no host display for this fixture
             workload = build / "workload.py"
-            workload.write_text('''import json, os, pathlib, sys
+            workload.write_text('''import json, os, pathlib, sys, time
 name = sys.argv[1]
 retry = os.environ["SPOOL_TEST_RETRY_FAILED"] == "1"
-with open("runs", "a") as runs:
-    print(name, int(retry), file=runs)
+# A file each: on Windows two programs that append at once can lose a line.
+pathlib.Path(f"run-{time.time_ns()}-{name}").write_text(f"{name} {int(retry)}")
 if retry:
     assert os.environ["SPOOL_TEST_RESUME"] == os.environ["SPOOL_TEST_WORKERS"] == "1"
 if name == "traditional-native":
@@ -61,14 +61,15 @@ if name == "gui":
             (build / "CTestTestfile.cmake").write_text("\n".join(tests), encoding="utf-8")
             summary = build / "summary"
             for case, expected in (("recovered", 0), ("persistent", 1), ("crash", 1)):
-                (build / "runs").write_text("")
+                for run in build.glob("run-*"):
+                    run.unlink()
                 summary.write_text("")
                 result = subprocess.run([sys.executable, str(ROOT / "tools/run-tests.py"), "--build-dir", directory,
                                          "--workers", "3", "--retry-once"], timeout=30, text=True,
                                         env=dict(os.environ, CASE=case, GITHUB_STEP_SUMMARY=str(summary)),
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 self.assertEqual(result.returncode, expected, result.stdout)
-                runs = (build / "runs").read_text().splitlines()
+                runs = [run.read_text() for run in sorted(build.glob("run-*"))]
                 self.assertCountEqual(runs[:2], ["pass 0", "traditional-native 0"])
                 self.assertEqual(runs[2:], ["traditional-native 1", "gui 0", "gui 1"])
                 warnings = "\n".join(line for line in result.stdout.splitlines() if line.startswith("::warning::"))

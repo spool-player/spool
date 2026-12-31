@@ -28,10 +28,9 @@ class PlaybackReporter final : public QObject {
 public:
     explicit PlaybackReporter(PlaybackSource *api, QObject *parent = nullptr);
 
-    // A live session owns a tuner and a converted film an encoder, even before
-    // the first frame.
-    void hold(const PlaybackSession& session);
-    void start(const PlaybackSession& session, double playbackRate, int volume, bool muted);
+    // Remember which play this stream opens, even if it fails before the first frame.
+    void hold(const PlaybackSession& session, bool paused = false);
+    void start(const PlaybackSession& session, double playbackRate, int volume, bool muted, bool paused = false);
     bool setStreamIndexes(int audioStreamIndex, int subtitleStreamIndex);
     // `reason` is one of the contract's report reasons. A reason other than
     // the periodic "tick" reaches the source even when its report is retried
@@ -103,16 +102,41 @@ signals:
     void userStateReceived(const QString& itemId, const UserState& state, quint64 reportId);
 
 private:
+    // A pause belongs to the play. Replacement streams can open before the
+    // old stream's last check comes back, and must see its answer too.
+    struct Pause {
+        qint64 since = 0;
+        bool fresh = false; // waiting for the first attempt
+        bool taken = false;
+        QElapsedTimer checked;
+        bool recentlyChecked() const
+        {
+            return since && checked.isValid() && checked.elapsed() <= 15'000 && !taken;
+        }
+    };
+    // A start or progress reply can arrive after resume() copied the play.
+    struct Delivered {
+        bool started = false;
+        std::optional<qint64> toldTicks;
+    };
+    struct Play {
+        QString itemId;
+        PastPlay::Known known;
+        std::shared_ptr<Delivered> delivered = std::make_shared<Delivered>();
+        // Where the play last moved to, and when. No time until it moves.
+        qint64 movedToTicks = 0;
+        qint64 movedAtMs = 0;
+        qint64 reachedAtMs = 0;
+        Pause pause;
+    };
+    using PlayPtr = std::shared_ptr<Play>;
+
     struct Report {
         PlaybackSession session;
         QPointer<PlaybackSource> context;
         quint64 id = 0;
         qint64 stopPositionTicks = 0;
-        // Where the play last moved to, and when. No time until it moves.
-        qint64 movedToTicks = 0;
-        qint64 movedAtMs = 0;
-        qint64 pausedAtMs = 0;
-        qint64 reachedAtMs = 0;
+        PlayPtr play;
         double stopPlaybackRate = 1.0;
         bool active = true;
         // Its first picture or sound came.
@@ -120,28 +144,17 @@ private:
         // Its source keeps what is reported.
         bool kept = false;
         bool placeKept = false;
-        UserState known;
         bool startInFlight = false;
         bool startReported = false;
         bool startDelivered() const
         {
-            return kept && startReported;
+            return kept && play->delivered->started;
         }
         bool progressInFlight = false;
-        // A pause or jump waiting for its first attempt.
-        bool newPause = false;
-        std::optional<qint64> toldTicks;
-        // Another play took the place while paused. The local player stays open.
-        bool gaveWay = false;
-        // The pause whose place another play took.
-        qint64 takenAtMs = -1;
+        // Closing a session ends only this stream's reports.
+        bool closed = false;
         bool stopPending = false;
-        QElapsedTimer checked;
         std::shared_ptr<QPromise<PlaybackPlace>> stopReading;
-        bool recentlyChecked() const
-        {
-            return pausedAtMs && checked.isValid() && checked.elapsed() <= 15'000 && takenAtMs != pausedAtMs;
-        }
         PlaybackSource::LastStop lastStop;
         bool stopFailed = false;
         bool watched = false;
@@ -155,13 +168,13 @@ private:
     using ReportPtr = std::shared_ptr<Report>;
 
     void sendStart();
+    QCoro::Task<std::optional<PlaybackReply>> tryStart(ReportPtr report);
     void sendProgress();
     QCoro::Task<PlaybackReply> tryProgress(ReportPtr report, PlaybackSession session, qint64 positionTicks, bool paused,
         double playbackRate, int volume, bool muted);
-    static void setKnown(const ReportPtr& report, const PastPlay::Known& held);
+    void resume();
     QCoro::Task<PlaybackPlace> checkPlace(ReportPtr report, bool newPause);
-    // `pausedAtMs`: when the pause began that was compared.
-    QCoro::Task<void> giveWay(ReportPtr report, PlaybackPlace place, qint64 pausedAtMs);
+    QCoro::Task<void> giveWay(ReportPtr report, PlaybackPlace place, PlayPtr play);
     void sendStopIfReady(const ReportPtr& report);
     void sendStop(const ReportPtr& report, int attempt);
     QCoro::Task<std::optional<PlaybackReply>> tryStop(ReportPtr report, int attempt);
@@ -178,6 +191,7 @@ private:
     CheckPlace m_checkPlace;
     AfterStop m_afterStop;
     bool m_quitting = false;
+    PlayPtr m_play;
     ReportPtr m_report;
     quint64 m_nextReportId = 0;
     // The latest outstanding stop for each scoped item.

@@ -7,6 +7,7 @@ import QtQuick.Layouts
 import "../theme"
 import "../primitives"
 import "../primitives/Artwork.js" as Artwork
+import "../primitives/ItemTypes.js" as ItemTypes
 import "../shell"
 import "RemoteVisibility.js" as RemoteVisibility
 
@@ -77,6 +78,7 @@ FocusScope {
                                                snapshot.queueRevision)
     onQueueAvailableChanged: if (!queueAvailable)
                                  queueOpen = false
+    readonly property bool music: ItemTypes.isSong(snapshot.item?.type, remote.runtimeTicks)
     readonly property bool canSkip: supports("seek") && Boolean(remote.positionTicks)
     readonly property bool seekKnown: supports("seek") && Number(remote.runtimeTicks) > 0
     readonly property string toggleAction: snapshot.state === "paused" || snapshot.state === "stopped" ? "unpause" :
@@ -84,15 +86,17 @@ FocusScope {
 
     readonly property var transport: {
         const result = []
-        if (supports("previous"))
+        const typed = Boolean(snapshot.item?.type)
+        const skips = !music && (supports("seek") || typed)
+        if (typed || supports("previous"))
             result.push("previous")
-        if (canSkip)
+        if (skips)
             result.push("back")
-        if (supports(toggleAction))
+        if (typed || supports(toggleAction))
             result.push("toggle")
-        if (canSkip)
+        if (skips)
             result.push("forward")
-        if (supports("next"))
+        if (typed || supports("next"))
             result.push("next")
         return result
     }
@@ -104,32 +108,6 @@ FocusScope {
     onFocusedIndexChanged: if (focusedIndex >= 0 && !rows[focusedIndex].section && rows[focusedIndex].key
                                    !== "queueHint")
                                menuAnchor = focusedIndex
-    readonly property var preview: snapshot.preview || null
-    readonly property bool previewActive: visible && !customContext && editingKey === "seek" && preview !== null
-                                          && remote.trickplayAvailable
-    property var previewFrame: ({})
-    property bool previewSelectionPending: previewActive
-    onPreviewActiveChanged: {
-        previewSelectionPending = previewActive
-        if (!previewActive)
-            previewFrame = ({})
-    }
-    onEditedValueChanged: if (previewActive)
-                              previewSelectionPending = true
-    onRemoteChanged: {
-        previewFrame = ({})
-        previewSelectionPending = previewActive
-    }
-
-    // Selection belongs to the page, not the image-ready item below.
-    FrameAnimation {
-        running: root.previewActive && root.previewSelectionPending
-        onTriggered: {
-            root.previewSelectionPending = false
-            root.previewFrame = root.remote.trickplayForSeconds(root.editedValue)
-        }
-    }
-
     function supports(action) {
         return attached && commands.indexOf(action) >= 0
     }
@@ -326,11 +304,6 @@ FocusScope {
     Connections {
         target: root.remote
         ignoreUnknownSignals: true
-        function onTrickplayChanged() {
-            if (!root.previewActive)
-                root.previewFrame = ({})
-            root.previewSelectionPending = root.previewActive
-        }
         function onQueueChanged() {
             // A state poll can arrive between command completion and the
             // replacement queue. Retire the edit only after the rows update.
@@ -358,20 +331,33 @@ FocusScope {
     ListModel {
         id: menu
     }
+    // Occurrence IDs can all change on one poll. They identify commands,
+    // not delegate types. Keep the same slots while their contents change.
+    function rowKind(row) {
+        return row.entry ? "entry" : row.key.split(":")[0]
+    }
     onRowsChanged: {
         let first = 0
-        while (first < menu.count && first < rows.length && menu.get(first).key === rows[first].key)
+        // When the queue shrinks or grows, identify the actual insertion
+        // or removal so ListView can anchor the row on screen.
+        while (first < menu.count && first < rows.length && menu.get(first).kind === rowKind(rows[first])) {
+            if (rows[first].entry && menu.get(first).key !== rows[first].key) {
+                if (menu.count !== rows.length)
+                    break
+                menu.setProperty(first, "key", rows[first].key)
+            }
             ++first
+        }
         let tail = 0
-        while (tail < menu.count - first && tail < rows.length - first && menu.get(menu.count - tail - 1).key
-               === rows[rows.length - tail - 1].key)
+        while (tail < menu.count - first && tail < rows.length - first && menu.get(menu.count - tail - 1).kind
+               === rowKind(rows[rows.length - tail - 1]))
             ++tail
         if (first + tail < menu.count)
             menu.remove(first, menu.count - first - tail)
         for (let i = first; i < rows.length - tail; ++i)
             menu.insert(i, {
-                            key: rows[i].key,
-                            kind: rows[i].entry ? "entry" : rows[i].key
+                            kind: rowKind(rows[i]),
+                            key: rows[i].key
                         })
         const edit = pendingEdit
         let focused = rows.find(entry => entry.key === focusedKey)
@@ -395,7 +381,8 @@ FocusScope {
                 focusedKey = rows[lastFocusedIndex]?.key || ""
             focused = rows.find(entry => entry.key === focusedKey)
             editingKey = ""
-            Qt.callLater(revealFocusedRow)
+            if (edit)
+                Qt.callLater(revealFocusedRow)
         }
         if (queueAction && !hasAction(focused, queueAction)) {
             const other = queueAction === "up" ? "down" : "up"
@@ -406,10 +393,12 @@ FocusScope {
     }
     onSeekKnownChanged: if (!seekKnown && focusedKey === "seek") {
                             editingKey = ""
-                            focusMenu(lastFocusedIndex)
+                            focusedKey = rows[lastFocusedIndex]?.key || ""
                         }
-    onTransportChanged: if (!headerFocused && focusedIndex < 0 && rows.length && pendingEdit?.key !== focusedKey)
-                            focusMenu(lastFocusedIndex)
+    onTransportChanged: {
+        if (!transport.includes(focusedKey) && ["previous", "back", "toggle", "forward", "next"].includes(focusedKey))
+            focusTransport()
+    }
     function revealFocusedRow() {
         if (visible && Metrics.keyboardFocusActive && focusedIndex >= 0) {
             list.forceLayout()
@@ -451,7 +440,8 @@ FocusScope {
     function adjust(key, direction) {
         beginEditing(key)
         const maximum = key === "seek" ? Math.floor(Number(remote.runtimeTicks) / 10000000) : 100
-        editedValue = Math.max(0, Math.min(maximum, editedValue + direction * (key === "seek" ? 10 : 5)))
+        editedValue = Math.max(0, Math.min(maximum, editedValue + direction * (key === "seek" ? Format.seekStepSeconds :
+                                                                                                5)))
     }
     function commitEditing() {
         if (!editingKey)
@@ -479,19 +469,19 @@ FocusScope {
     }
     function transportEnabled(key) {
         if (key === "back" || key === "forward")
-            return !remote.seekBlocked
-        return key === "toggle" || !remote.commandBusy
+            return canSkip && !remote.seekBlocked
+        return key === "toggle" ? supports(toggleAction) : supports(key) && !remote.commandBusy
     }
     function pressTransport(key) {
         if (!transportEnabled(key))
             return
         editingKey = ""
-        // A skip from the transport must leave the queue selection in place.
-        if (!focusedRow?.entry || key === "toggle")
+        // A pointer press in the header leaves the list selection alone.
+        if (!focusedRow)
             focusedKey = key
         InputKeys.focus(root)
         if (key === "back" || key === "forward")
-            remote.seekRelativeMs(key === "back" ? -10000 : 10000)
+            remote.seekRelativeMs((key === "back" ? -1 : 1) * Format.seekStepSeconds * 1000)
         else
             remote.send({
                             action: key === "toggle" ? toggleAction : key
@@ -716,12 +706,18 @@ FocusScope {
                 GridLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: panel.stacked
+                    // The timeline already shows the time. On a short header
+                    // give its title slot to the picture without moving the rows.
+                    opacity: preview.visible && !panel.stacked ? 0 : 1
                     columns: panel.stacked ? 1 : 2
                     rowSpacing: Metrics.scaled(18)
                     columnSpacing: Metrics.scaled(16)
                     ArtworkImage {
                         objectName: "remoteArtwork"
-                        visible: source.toString().length > 0
+                        // Keep the title and controls together at the foot of a
+                        // tall panel, even when there is no cover to show.
+                        visible: panel.stacked || source.toString().length > 0
+                        opacity: panel.stacked && preview.visible ? 0 : 1
                         picture: Artwork.source(root.snapshot.artwork || "")
                         Layout.alignment: Qt.AlignHCenter
                         Layout.fillHeight: panel.stacked
@@ -733,6 +729,7 @@ FocusScope {
                         Accessible.ignored: true
                     }
                     ColumnLayout {
+                        id: titleBlock
                         Layout.fillWidth: true
                         Layout.fillHeight: false
                         Layout.alignment: panel.stacked ? Qt.AlignBottom : Qt.AlignVCenter
@@ -766,8 +763,8 @@ FocusScope {
                 PlayerSeekBar {
                     id: timeline
                     objectName: "remoteSeekBar"
-                    visible: root.seekKnown
-                    enabled: !root.remote.seekBlocked
+                    visible: root.seekKnown || (Boolean(root.snapshot.item?.type) && duration > 0)
+                    enabled: root.seekKnown && !root.remote.seekBlocked
                     opacity: enabled ? 1 : 0.6
                     Layout.preferredHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(76))
                     duration: Number(root.remote.runtimeTicks) / 10000000
@@ -804,32 +801,16 @@ FocusScope {
                         }
                         onCanceled: root.editingKey = ""
                     }
-                    Item {
-                        id: seekPreview
-                        readonly property bool ready: root.previewFrame.available === true
-                        readonly property real previewScale: typeof Settings !== "undefined" ? Math.max(25, Math.min(200,
-                                                                                                                     Number(Settings.values["playback/trickplayPreviewScalePercent"])
-                                                                                                                     || 100))
-                                                                                               / 100 : 1
-                        readonly property real aspect: ready && root.previewFrame.height > 0 ? root.previewFrame.width
-                                                                                               / root.previewFrame.height :
-                                                                                               16 / 9
-                        visible: ready && seekPreviewImage.ready
-                        anchors.bottom: parent.top
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: Math.min(Metrics.scaled(320) * previewScale, parent.width, Math.max(0, timeline.y)
-                                        * aspect)
-                        height: ready ? width / aspect : 0
-                        clip: true
-                        TrickplayPreviewItem {
-                            id: seekPreviewImage
-                            objectName: "remoteTrickplayTexture"
-                            anchors.fill: parent
-                            source: seekPreview.ready ? root.previewFrame.url : ""
-                            crop: seekPreview.ready ? Qt.rect(-root.previewFrame.offsetX, -root.previewFrame.offsetY,
-                                                              root.previewFrame.width, root.previewFrame.height) :
-                                                      Qt.rect(0, 0, 0, 0)
-                        }
+                    SeekPreview {
+                        id: preview
+                        showTime: false
+                        textureName: "remoteTrickplayTexture"
+                        controller: root.remote
+                        active: timeline.visible && root.editingKey === "seek"
+                        seconds: root.editedValue
+                        fraction: timeline.ratio
+                        anchors.bottomMargin: panel.stacked ? titleBlock.height + 2 * controls.spacing : 0
+                        availableHeight: timeline.y + panel.padding - anchors.bottomMargin
                     }
                 }
                 RowLayout {
@@ -844,7 +825,7 @@ FocusScope {
                     }
                     TransportButton {
                         control: "back"
-                        iconName: "fast_rewind"
+                        iconName: "replay_10"
                         accessibleName: qsTr("Back 10 seconds")
                     }
                     TransportButton {
@@ -854,7 +835,7 @@ FocusScope {
                     }
                     TransportButton {
                         control: "forward"
-                        iconName: "fast_forward"
+                        iconName: "forward_10"
                         accessibleName: qsTr("Forward 10 seconds")
                     }
                     TransportButton {

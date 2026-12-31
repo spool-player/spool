@@ -5,6 +5,7 @@
 #include "common/DriveTask.h"
 #include "common/OpenSslProviderPin.h"
 #include "common/TrimHeap.h"
+#include "common/WholeCollections.h"
 #include <QSqlDatabase>
 #include <QThreadPool>
 #endif
@@ -1065,6 +1066,7 @@ static int runTests(int argc, char **argv)
 {
 #if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
     Spool::limitHeapArenas();
+    Spool::collectGarbageWhole();
     // As in the app's main(): without it a hash on one thread frees what a
     // certificate parse on another is reading. See OpenSslProviderPin.h.
     if (!Spool::pinOpenSslDefaultProvider())

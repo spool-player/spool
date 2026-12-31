@@ -237,7 +237,8 @@ FocusScope {
                              checked: false
                          })
         if (actionable) {
-            if (queueable) {
+            const severalEpisodes = itemType === "Season" || itemType === "Series"
+            if (queueable || itemType === "Series" || (itemType === "Season" && item.seriesId)) {
                 options.push({
                                  action: "playNext",
                                  icon: "playlist_play",
@@ -261,7 +262,6 @@ FocusScope {
                              })
             options.push(favoriteOption())
             const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
-            const severalEpisodes = itemType === "Season" || itemType === "Series"
             if (Downloads.supported && (queueable || severalEpisodes) && (Downloads.statusFor(itemId, fileItems).id || (
                                                                               Downloads.enabled
                                                                               && Sources.downloadOptions(itemId,
@@ -484,9 +484,9 @@ FocusScope {
                                                                                                      ), String(
                                             item.seriesName || ""), String(context.returnRoute || "home"))
         } else if (action === "playNext") {
-            App.playNextFromItem(item)
+            ItemActivation.queue(App, item, true)
         } else if (action === "addQueue") {
-            App.addToQueueFromItem(item)
+            ItemActivation.queue(App, item, false)
         } else if (action === "played" || action === "clear") {
             ItemActivation.mark(item, action, ItemState)
         } else if (action === "favorite") {

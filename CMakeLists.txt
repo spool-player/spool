@@ -859,6 +859,7 @@ qt_add_qml_module(spool
         qml/primitives/TouchTapHandler.qml
         qml/shell/AppShell.qml
         qml/shell/MiniPlayerBar.qml
+        qml/shell/SeekPreview.qml
         qml/shell/HdrUiLayer.qml
         qml/shell/KeyRouter.qml
         qml/shell/LiveTvKeys.js
@@ -1168,6 +1169,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         play-outbox-reconnect tests/app/PlayOutboxTest.cpp
         play-outbox-history tests/app/PlayOutboxTest.cpp
         play-outbox-shutdown tests/app/PlayOutboxTest.cpp
+        play-outbox-place-orders tests/app/PlayOutboxTest.cpp
         playback-source-switch tests/app/PlaybackSourceSwitchTest.cpp
         play-problem-start tests/app/PlayProblemTest.cpp
         play-problem-recovery tests/app/PlayProblemTest.cpp
@@ -1224,6 +1226,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         meta-json tests/common/MetaJsonTest.cpp
         byte-size tests/common/ByteSizeTest.cpp
         bounded-zstd tests/common/BoundedZstdTest.cpp
+        qml-collection tests/common/QmlCollectionTest.cpp
         test-supervisor tests/common/TestSupervisorTest.cpp
     )
     set(SPOOL_TESTS_diagnostics

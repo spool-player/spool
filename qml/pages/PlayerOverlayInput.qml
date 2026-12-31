@@ -19,7 +19,7 @@ Item {
     // A tap nudges by tapSeconds. A held key picks up where the tap left off
     // and builds, over five seconds, to a rate set by the running time: about a
     // third of the file every second, so the far end is always within reach.
-    readonly property real tapSeconds: 10
+    readonly property real tapSeconds: Format.seekStepSeconds
     readonly property real holdInitialRate: 50
     readonly property real holdMaximumRate: {
         const duration = overlay.hasPlayer ? Number(overlay.player.durationSeconds) || 0 : 0

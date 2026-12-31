@@ -752,6 +752,7 @@ QCoro::Task<PlayOutbox::Read> PlayOutbox::check(const Entry& entry)
     const QPointer<Provider> source = m_sources->source(entry.account);
     const QStringList ids { play.itemId };
     try {
+        const auto quiet = m_asking ? m_asking(entry.account) : nullptr;
         const auto held = co_await m_sources->fetchSourceItems(ids);
         if (!guard || !source || source != m_sources->source(entry.account) || !mayTell(play))
             co_return Read::Skipped;
@@ -923,9 +924,10 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
     const auto held = co_await m_sources->glanceAtItems(ids, true);
     if (!guard)
         co_return PlaybackPlace {};
-    // Some sources leave out a title they cannot look up, though they keep its place.
+    // A missing title need not interrupt an existing session. On a new
+    // account there is no place we can safely replace yet.
     if (held.empty())
-        co_return PlaybackPlace { play.known, true };
+        co_return PlaybackPlace { play.known, newPause || play.startReported || play.known.resumeTicks.has_value() };
     const auto& item = held.front();
     // A stop in the credits is a place too. The watched mark follows it.
     play.played = false;
@@ -936,10 +938,15 @@ QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)
     const auto known = play.known.resumeTicks.value_or(0);
     const bool early = !item.played && !item.resumeTicks && play.positionTicks <= play.runtimeTicks / 10
         && (!known || !isSamePosition(known, play.positionTicks));
+    // During a pause we know the order even without a date. A change
+    // from the place we read or reported can also be a rewind.
+    const bool changed
+        = item.datePlayed.isEmpty() && play.known.resumeTicks && !isSamePosition(item.resumeTicks, known);
     if (newPause || early
         || (isSamePosition(placeOf(item), play.positionTicks) && (!item.played || play.known.played.value_or(true)))
-        || leadsOver({ account, play }, item,
-            source && source == m_sources->source(account) ? m_sources->serverClockOffset(account) : offset))
+        || (!changed
+            && leadsOver({ account, play }, item,
+                source && source == m_sources->source(account) ? m_sources->serverClockOffset(account) : offset)))
         co_return PlaybackPlace { stateOf(item), true };
     // Preserve even a small offset the player would round to the beginning.
     co_return PlaybackPlace { { item.played, item.resumeTicks, item.datePlayed }, false };
@@ -959,6 +966,12 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item, qint64 off
     }
     const auto held = stateOf(item);
     const qint64 position = *held.resumeTicks;
+    // Both devices advanced from the same place. Without dates neither
+    // advance has priority, so keep the farther one.
+    if (held.datePlayed.isEmpty() && !item.played && !play.known.played.value_or(false)
+        && position > play.known.resumeTicks.value_or(0) && position < play.positionTicks
+        && !isSamePosition(position, play.positionTicks))
+        return true;
     if (entry.checkpoint) {
         // Some sources leave an item watched while it is watched again.
         if ((item.played && position == 0) || position >= play.positionTicks
@@ -997,8 +1010,10 @@ bool PlayOutbox::leadsOver(const Entry& entry, const MovieItem& item, qint64 off
             && (at.toMSecsSinceEpoch() < played
                 || (clearedByStop && known.stopServerSecond && at.toSecsSinceEpoch() <= known.stopServerSecond));
     }
+    // A download opened offline has no baseline. Without a date either,
+    // prefer the farther place, never undo a completion.
     if (!known.resumeTicks)
-        return position == 0 && !item.played;
+        return !item.played && (position == 0 || position < play.positionTicks);
     // Its own reports count as known: the last one, after which `played` is not
     // known, one somewhat older, or the stop, which clears the position in the credits.
     return known.played.value_or(item.played) == item.played

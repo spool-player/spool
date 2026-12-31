@@ -589,6 +589,9 @@ FocusScope {
 
     function rowDescription(row) {
         let capability = ""
+        const description = row.key === "playback/manualStreamingMemory" ? SettingsNavigation.cacheDescription(
+                                                                               Player.cacheAheadMiB,
+                                                                               Player.cacheBehindMiB) : row.description
         if (row.key === "playback/streamingHttpVersion") {
             const capabilities = Player.transportCapabilities
             if (String(settingsValue(row)) === "http3" && capabilities && (capabilities.http3 === false
@@ -602,18 +605,17 @@ FocusScope {
             const reason = availabilityReason(row)
             return (Settings.hasServerOverride(row.key, sourceId) ? qsTr("Custom") : qsTr(
                                                                         "Default · Follows your settings")) + (
-                        row.description ? " · " + row.description : "") + (reason.length ? " · " + reason : "")
-                    + capability
+                        description ? " · " + description : "") + (reason.length ? " · " + reason : "") + capability
         }
         if (pageMode === "search")
             return SettingsNavigation.categoryTitle(row.categoryId) + " · " + (row.groupLabel || row.group) + (
                         availabilityReason(row).length ? " · " + availabilityReason(row) : "")
         const reason = availabilityReason(row)
         if (reason.length)
-            return (row.description ? row.description + " · " : "") + reason
+            return (description ? description + " · " : "") + reason
         if (row.destination === "subtitleSettings")
-            return row.description ? qsTr("Open in Subtitle appearance · %1").arg(row.description) : qsTr(
-                                         "Open in Subtitle appearance")
+            return description ? qsTr("Open in Subtitle appearance · %1").arg(description) : qsTr(
+                                     "Open in Subtitle appearance")
         if (row.destination === "player")
             return qsTr("Open in the playback audio sync panel")
         if (row.key === "action/checkUpdates" && Platform.updateController)
@@ -623,7 +625,7 @@ FocusScope {
         if (row.key === "action/connectionSpeed")
             return App.connectionSpeedDescription
         if (row.key === "artwork/downloads" && Art.downloadStatus.length > 0)
-            return row.description + qsTr(" · Now ") + Art.downloadStatus
+            return description + qsTr(" · Now ") + Art.downloadStatus
         if (row.key === "action/downloads")
             return Downloads.jobs.length ? qsTr("%n downloads · Play downloads offline", "", Downloads.jobs.length) :
                                            qsTr("Manage downloads and play them offline")
@@ -637,7 +639,7 @@ FocusScope {
             return qsTr("%n accounts", "", Providers.accounts.length)
         if (row.key === "action/providers" && Store.updates.length > 0)
             return qsTr("%n updates", "", Store.updates.length)
-        return (row.description || "") + capability
+        return (description || "") + capability
     }
 
     // Another page or dialog lies behind the row.

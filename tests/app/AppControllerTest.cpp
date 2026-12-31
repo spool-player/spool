@@ -50,6 +50,18 @@ using namespace Spool;
 
 namespace Spool {
 struct AppControllerTestAccess {
+    // Reproduce the two identities of a download without touching a drive.
+    static void downloaded(AppController& app, const QString& original)
+    {
+        auto row = app.m_playQueue->currentItem();
+        row.id = original;
+        app.m_playQueue->replaceCurrent(row);
+        app.m_attempt->downloadedFrom = original;
+    }
+    static bool eligible(AppController& app)
+    {
+        return app.upNextEligible();
+    }
     static void wake(AppController& app, qint64 steady)
     {
         app.m_lastTick = { 1000, 1000 };
@@ -2438,8 +2450,9 @@ void transferAfterFailedNext()
     f.player->seek(25);
     waitUntil([&] { return f.player->sampledPositionSeconds().value_or(0) >= 24; }, "the track advances");
     f.app->stepLocalPlaybackQueue(1);
-    waitUntil([&] { return !f.retryMessage().isEmpty(); }, "the second track fails to resolve");
-    require(f.player->playbackItemId() == f.scoped("m0"), "the first track is still playing");
+    waitUntil([&] { return f.errorToasts == 1; }, "the second track fails to resolve");
+    require(f.player->playbackItemId() == f.scoped("m0") && f.current() == "m0",
+        "the first track is still playing, and Next leads to the second one again");
 
     RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
     connectRemote(f, remote);
@@ -3742,7 +3755,7 @@ void pageBoundary(bool offline)
     const auto before = f.browses();
     f.hold("browse");
     // Otherwise the fixture refuses the next film while the page retry waits.
-    f.hold("resolve:m100");
+    f.hold("resolve:m101");
     f.app->playFromModel(f.app->browse()->items(), 99);
     waitUntil([&] { return f.current() == "m99" && f.heldCalls("browse") == 1; }, "page two is pending");
     QMetaObject::invokeMethod(f.app.get(), "playQueueNext");
@@ -3764,12 +3777,12 @@ void pageBoundary(bool offline)
         auto pages = f.stats().value("browses").toList().mid(before);
         pages.removeAll(0);
         require(pages == QVariantList { 100, 200, 200 }, "retry the failed third page once");
-        require(f.queue().size() == 200 && f.current() == "m100", "keep the loaded rows and the remembered step");
+        require(f.queue().size() == 200 && f.current() == "m101", "keep the loaded rows and the remembered steps");
     } else {
         waitUntil([&] { return f.queue().size() == 305; }, "the whole list arrives");
-        require(f.current() == "m100", "repeated Next at the edge remembers one step");
+        require(f.current() == "m101", "every Next at the edge counts");
     }
-    f.release("resolve:m100");
+    f.release("resolve:m101");
 }
 
 void longPlaylist()
@@ -4147,8 +4160,188 @@ void watchedDuringPlayback(bool manual, bool watchedAgain = false)
     f.player->stop();
 }
 
+// Queued beside a playing episode: it starts by itself, in the bar, whatever
+// the viewer has said about the automatic next episode.
+void queueWhileWatching(bool dismissed)
+{
+    Fixture f;
+    const auto media = f.enableAudio();
+    for (int i = 0; i < 3; ++i)
+        f.set(QStringLiteral("m%1").arg(i),
+            { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", i + 1 },
+                { "runtimeTicks", "600000000" } });
+    f.set("m3", { { "type", "Movie" }, { "runtimeTicks", "600000000" } });
+    f.setMedia(media, { "m0", "m1", "m2", "m3" }, false);
+    f.app->settings()->setValue("playback/autoAdvanceEpisodes", dismissed);
+    auto items = f.movies(4);
+    const MovieItem film = items.back();
+    items.pop_back();
+    auto *queue = f.app->playQueue();
+    require(queue->playNow(items, 0), "a series is queued");
+    f.app->playQueueItem(0);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the episode starts");
+    int expansions = 0;
+    QStringList toasts;
+    QObject::connect(f.app.get(), &AppController::expandPlayerRequested, [&] { ++expansions; });
+    QObject::connect(f.app.get(), &AppController::toastMessage, [&](const QString& text) { toasts.append(text); });
+    if (dismissed) {
+        f.player->seek(55);
+        waitUntil([&] { return f.app->upNextItem().id == f.scoped("m1"); }, "the next episode is offered");
+        f.app->dismissUpNext();
+    }
+    f.app->setProperty("playerMinimized", true);
+    f.app->addToQueueFromItem(film);
+    require(
+        toasts == QStringList { QStringLiteral("“%1” plays next.").arg(film.title) }, "the viewer hears when it plays");
+    require(f.queue() == QStringList({ "m0", "m3", "m1", "m2" }), "the film comes before the automatic episodes");
+    f.app->addToQueueFromItem(items[2]);
+    require(toasts.last() == QStringLiteral("“%1” plays after “%2”.").arg(items[2].title, film.title)
+            && f.queue() == QStringList({ "m0", "m3", "m2", "m1" }),
+        "an episode of the series that is picked too comes right after the film");
+    f.player->seek(59.5);
+    waitUntil([&] { return f.player->playbackItemId() == film.id && f.player->playbackStarted(); },
+        "the queued film starts at the end");
+    require(expansions == 0, "without taking the screen");
+    f.player->seek(59.5);
+    waitUntil([&] { return f.player->playbackItemId() == f.scoped("m2") && f.player->playbackStarted(); },
+        "the picked episode follows the film");
+    f.player->seek(59.5);
+    waitUntil([&] { return !f.player->sessionActive() || f.player->playbackItemId() != f.scoped("m2"); },
+        "the picked episode ends");
+    if (dismissed)
+        waitUntil([&] { return f.player->playbackItemId() == f.scoped("m1"); }, "then the series goes on");
+    else
+        require(
+            !f.player->sessionActive() && !f.app->playbackStarting() && !f.app->property("playbackTransition").toBool(),
+            "with automatic episodes off the series does not start again by itself");
+    f.app->stopPlayback();
+}
+
+void creditsBesideThePages()
+{
+    Fixture f;
+    const auto media = f.enableAudio();
+    for (int i = 0; i < 2; ++i)
+        f.set(QStringLiteral("m%1").arg(i),
+            { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", i + 1 },
+                { "runtimeTicks", "600000000" } });
+    f.setMedia(media, { "m0", "m1" }, false);
+    f.app->settings()->setValue("playback/autoAdvanceEpisodes", true);
+    require(f.app->playQueue()->playNow(f.movies(2), 0), "two episodes are queued");
+    f.app->playQueueItem(0);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the episode starts");
+    MediaSegment credits;
+    credits.id = credits.type = QStringLiteral("Outro");
+    credits.startTicks = playbackPositionTicks(20);
+    credits.endTicks = playbackPositionTicks(60);
+    f.player->setMediaSegments(f.player->playbackItemId(), { credits });
+    f.player->seek(22);
+    waitUntil([&] { return f.app->upNextHasCredits(); }, "the credits offer the next episode");
+    f.app->setProperty("playerMinimized", true);
+    f.player->seek(24);
+    waitUntil([&] { return !f.player->seeking() && f.player->positionSeconds() > 24.3; }, "the credits go on");
+    require(!f.app->upNextHasCredits() && f.app->upNextItem().id.isEmpty(),
+        "beside the pages nothing cuts the credits short");
+    f.app->setProperty("playerMinimized", false);
+    waitUntil([&] { return f.app->upNextHasCredits(); }, "back in the full player the offer returns");
+    f.app->stopPlayback();
+}
+
+enum class PendingCase { RemoveAddition, RemoteNext, RemoveSource, PageBoundary, RemoveCurrent, Download };
+
+void pendingPlay(PendingCase scenario)
+{
+    Fixture f;
+    auto& app = *f.app;
+    auto& queue = *app.playQueue();
+    const auto media = f.enableAudio();
+    const auto playing
+        = [&](const QString& id) { return f.player->playbackStarted() && f.player->playbackItemId() == f.scoped(id); };
+    if (scenario == PendingCase::PageBoundary) {
+        QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 105 } }));
+        f.setMedia(media, { "m98", "m99", "m100" });
+        openPlaylist(f);
+        waitUntil([&] { return f.gridShows("m99"); }, "the first page arrives");
+        f.hold("browse");
+        f.hold("resolve:m99");
+        app.playFromModel(app.browse()->items(), 98);
+        waitUntil([&] { return playing("m98") && f.heldCalls("browse"); }, "the page is still loading");
+        app.playQueueNext();
+        waitUntil([&] { return f.heldCalls("resolve:m99"); }, "the last song is opening");
+        app.playQueueNext();
+        f.release("browse");
+        waitUntil([&] { return f.heldCalls("resolve:m99") > 1 || playing("m100"); }, "both steps settle");
+        require(playing("m100"), "the second Next crosses the page boundary");
+        f.release("resolve:m99");
+    } else {
+        const auto other = scenario == PendingCase::RemoveAddition || scenario == PendingCase::RemoveSource
+            ? f.addServer()
+            : QString();
+        if (scenario == PendingCase::Download) {
+            for (int i = 0; i < 2; ++i)
+                f.set(QStringLiteral("m%1").arg(i),
+                    { { "type", "Episode" }, { "seriesId", "show" }, { "season", 1 }, { "episode", i + 1 } });
+            app.settings()->setValue("playback/autoAdvanceEpisodes", true);
+        }
+        f.setMedia(media, { "m0", "m2" }, false);
+        require(queue.playNow(f.movies(3), 0), "three titles are ready");
+        if (scenario == PendingCase::Download)
+            f.hold("resolve:m0");
+        app.playQueueItem(0);
+        if (scenario == PendingCase::Download) {
+            waitUntil([&] { return f.heldCalls("resolve:m0"); }, "the copy is opening");
+            AppControllerTestAccess::downloaded(app, f.scoped("original"));
+            f.release("resolve:m0");
+        }
+        waitUntil([&] { return playing("m0") && !app.playbackStarting(); }, "the first title plays");
+        if (scenario == PendingCase::RemoveAddition) {
+            f.hold("resolve:m2");
+            app.playItemId(f.scoped("m2"));
+            waitUntil([&] { return f.heldCalls("resolve:m2"); }, "a replacement waits");
+            app.addToQueueFromItem(QCoro::waitFor(f.hub->fetchItemDetails(f.hub->scoped(other, "m4"))));
+            f.leaves(other, AccountData::Forget);
+            f.release("resolve:m2");
+            waitUntil([&] { return playing("m2"); }, "the replacement plays");
+            require(f.queue() == QStringList({ "m2" }), "a removed account cannot return in a waiting addition");
+        } else if (scenario == PendingCase::RemoteNext) {
+            f.hold("resolve:m4");
+            f.remotePlay({ "m4" }, "now");
+            waitUntil([&] { return f.heldCalls("resolve:m4"); }, "a remote title waits");
+            app.stepLocalPlaybackQueue(1);
+            f.release("resolve:m4");
+            waitUntil([&] { return !app.playbackStarting(); }, "the remote title is refused");
+            require(playing("m0") && f.current() == "m0" && queue.count() == 3, "Next cannot publish a refused list");
+        } else if (scenario == PendingCase::RemoveSource) {
+            QCoro::waitFor(f.hub->call(other, "hold", { { "call", "resolve:m4" } }));
+            app.playItemId(f.hub->scoped(other, "m4"));
+            waitUntil(
+                [&] { return f.stat(other, "held").toMap().value("resolve:m4").toInt(); }, "the other source waits");
+            f.leaves(other, AccountData::Forget);
+            require(playing("m0") && app.playingItemId() == f.scoped("m0"), "removal keeps the playing identity");
+            QCoro::waitFor(f.hub->call(other, "release", { { "call", "resolve:m4" } }));
+        } else if (scenario == PendingCase::RemoveCurrent) {
+            app.removeQueueItem(0);
+            waitUntil([&] { return !app.playbackStarting(); }, "the replacement is refused");
+            require(playing("m0") && f.current() == "m0" && queue.nextIndex() == 1,
+                "a failed removal leaves its successor next");
+        } else {
+            require(AppControllerTestAccess::eligible(app), "the downloaded episode offers Up Next");
+            app.playQueueNext();
+            waitUntil([&] { return !app.playbackStarting(); }, "the next episode is refused");
+            require(AppControllerTestAccess::eligible(app), "the downloaded episode still offers Up Next");
+        }
+    }
+    app.stopPlayback();
+}
+
 void appBrowseAndQueue(QGuiApplication&)
 {
+    for (const auto scenario : { PendingCase::RemoveAddition, PendingCase::RemoteNext, PendingCase::RemoveSource,
+             PendingCase::PageBoundary, PendingCase::RemoveCurrent, PendingCase::Download })
+        pendingPlay(scenario);
+    queueWhileWatching(false);
+    queueWhileWatching(true);
+    creditsBesideThePages();
     replayEpisodes(false);
     replayEpisodes(true);
     watchedDuringPlayback(false);

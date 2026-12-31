@@ -418,7 +418,7 @@ private:
     int claimInstanceSlot();
     void setBusy(bool busy, const QString& busyText = {});
     void setPlaybackRetrying(bool retrying);
-    void offerPlaybackRetry(const QString& message);
+    void offerPlaybackRetry(const QString& message, std::optional<PlayAttempt> refused = {});
     void clearPlaybackRetry();
     void syncLocalQueue();
     void rememberLocalQueue();
@@ -452,6 +452,7 @@ private:
     QCoro::Task<void> releaseLiveStream();
     enum class PlayStart {
         Fresh, // a title, with the tracks its series remembers
+        Version, // another file of the same play, with its own stream numbers
         Rejoin, // the same film, which stopped, from the given position
         Seek, // the playing film, from the given position
         Replace, // the playing film in another stream, wherever it is by then
@@ -462,6 +463,7 @@ private:
         std::optional<SeriesTrackPreferences> carriedTracks = {}, bool resumeQueueItem = false,
         bool autoAdvance = false, std::optional<qint64> switchingFromRuntime = {}, QList<int> remainingVersions = {});
     void noteDetails(const QString& itemId, const MovieItem& details);
+    void updatePeople(const QString& itemId, const QList<PersonItem>& people);
     QCoro::Task<SeriesTrackPreferences> rememberedTracks(SeriesTrackScope scope);
     void restartForTracks();
     void playsOn();
@@ -522,26 +524,69 @@ private:
     ListPages listPages(MovieGridModel *model) const;
     // Without `shuffled` the list that plays stays as it is, and another starts in order.
     void playList(const std::vector<MovieItem>& items, int start, std::optional<bool> shuffled, ListPages pages);
+    // Without a `batch` the list plays already, and the rest joins it page by page.
+    void loadRestOfList(ListPages pages, std::vector<MovieItem> batch, int start, std::optional<bool> shuffled);
     QCoro::Task<void> loadListPages(ListPages pages, RequestGeneration::Token generation, std::vector<MovieItem> batch,
         int start, std::optional<bool> shuffled);
     void cancelListPages();
-    void takeListStep();
     void appendShuffledPages();
     void playEpisodeWithContext(const MovieItem& episode, int direction);
     void playQueuedItem(const MovieItem& item);
-    bool playQueuedItems(
-        const std::vector<MovieItem>& items, int startIndex, std::optional<bool> shuffled = false, bool more = false);
+    void playQueuedItems(const std::vector<MovieItem>& items, int startIndex, std::optional<bool> shuffled = false)
+    {
+        playQueuedItems(items, startIndex, shuffled, ListPages {});
+    }
+    // `more`: only the list's first page is in `items`.
+    void playQueuedItems(
+        const std::vector<MovieItem>& items, int startIndex, std::optional<bool> shuffled, ListPages more);
+    struct Addition {
+        std::vector<MovieItem> rows;
+        bool next;
+        std::optional<QString> title;
+        bool group;
+    };
+    struct Steps {
+        PlayAttempt::Asker asker;
+        bool local;
+        int count; // negative for Previous, zero for automatic advance
+        QString from = {}; // the queue entry once we are waiting for its pages
+        bool told = false;
+        bool advanceAtEnd = false; // the title ended and would have gone on by itself
+    };
+    // Either a new list or a step by reporting ID. Until handoff the player
+    // still owns the visible queue, and a pick can belong to either list.
+    struct PendingPlay {
+        PlayQueueController::List list;
+        ListPages more;
+        QString entry;
+        QString remove;
+        std::vector<Addition> additions;
+        std::optional<Steps> steps;
+        bool changesQueue() const
+        {
+            return list.at >= 0 || !entry.isEmpty();
+        }
+    };
+    PendingPlay m_pending;
+    bool decideQueue(bool accept);
+    bool queueUndecided() const;
+    void returnToPlaying();
+    void queueTitles(Addition addition);
+    void addTitles(Addition addition, bool replacingFiles = false);
     void startQueuedPlayback();
     QString playbackCopy(const QString& id) const;
     bool retryWithoutDownload(const QString& id);
     QCoro::Task<MovieItem> itemForPlay(QString id, QString copy);
     void playQueueCurrent();
-    // The queue's current item, resuming where it was asked to.
+    MovieItem startingQueueItem() const;
+    // The same item, resuming where it was asked to.
     MovieItem queueItemToPlay();
-    // Starts the item the queue has moved to.
-    void playQueueRow(const QString& id, bool transition = false);
-    void playQueueStep(bool fromStart = false, bool autoAdvance = false, bool transition = false,
-        PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
+    int rowAskedFor() const;
+    void playQueueRow(const QString& id, const QString& remove = {});
+    void playQueueStep(int row, bool fromStart = false, bool autoAdvance = false,
+        PlayAttempt::Asker asker = PlayAttempt::Asker::Queue, const QString& remove = {});
+    void playListStep(int at, bool fromStart, bool autoAdvance, PlayAttempt::Asker asker);
+    void playNextAfterEnd(bool repeated);
 
     // Every start that fails is answered here, by who asked for it.
     void startFailed(const std::exception_ptr& error);
@@ -575,19 +620,24 @@ private:
     bool mayAdvanceAtEnd(bool autoAdvanceAllowed) const;
     bool advancesAfterEnd(const QString& itemId, bool autoAdvanceAllowed) const;
     QString queueEntryId(int index) const;
-    bool enqueueForGroup(const MovieItem& item, bool queueNext);
-    // Into the group's queue while in a group, otherwise the local one.
     // `load` gets how many rows it need not go beyond.
     void queueList(const QString& id, const QString& title, bool next,
         const std::function<QCoro::Task<std::vector<MovieItem>>(int)>& load);
     void queueContainer(const MovieItem& item, bool next);
-    int queueRoom() const;
-    // How many rows were taken, from the front.
-    int enqueueItems(std::vector<MovieItem> items, bool next);
+    void confirmQueued(int row, const QString& title);
+    int queueRoom(bool group) const;
+    // Queue at the destination chosen when the viewer pressed Add. With a
+    // title, which may be empty, the viewer hears how it went.
+    int enqueueItems(Addition addition);
     // A uniformly random playable row, or -1 when there is none.
     static int randomPlayableIndex(const std::vector<MovieItem>& items);
-    void playAdjacentEpisode(int direction, bool local, PlayAttempt::Asker asker);
+    void playAdjacentEpisode(const MovieItem& current, int direction, bool local, PlayAttempt::Asker asker);
     void stepPlaybackQueue(int direction, bool local, PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
+    bool takeSteps(bool page = false);
+    int rowBeside(int direction, int from) const;
+    bool moreToCome(int direction) const;
+    // Whether Next and Previous lead anywhere from there.
+    void updateSteps();
     // AppControllerRemote.cpp: commands another client sent through a source.
     void handleRemoteCommand(const QString& accountId, const QVariantMap& command);
     void playRemoteItems(const QString& accountId, const QVariantMap& command);
@@ -656,10 +706,13 @@ private:
     // Whom the last library listing went without; none before the first.
     std::optional<QSet<QString>> m_unansweredAccounts;
     WatchHistoryModel m_watchHistory;
-    // A new lookup may replace m_activePlaybackItem before the old player
-    // session emits its final checkpoint, including when the IDs are equal.
-    MovieItem m_historyPlaybackItem;
-    QString m_historyPlaybackAccount;
+    // A new lookup may own m_activePlaybackItem before the old session
+    // sends its last checkpoint. Only handoff replaces this identity.
+    struct Playing {
+        MovieItem item;
+        QString account;
+        QString origin; // source ID while a downloaded copy plays
+    } m_playing;
     MovieItem m_activePlaybackItem;
     // The active stream is live, and how many times in a row it dropped
     // before playing for long enough to count as recovered.
@@ -673,7 +726,6 @@ private:
     int m_activeSourceHeight = 0;
     int m_activeSourceWidth = 0;
     QString m_activePlayMethod;
-    QString m_playingAccountId;
     bool m_retryQueueWhenStopped = false;
     bool m_loweredForBuffering = false;
     RebufferMonitor m_rebuffer;
@@ -715,6 +767,7 @@ private:
     bool m_changingChannel = false;
     bool m_playerMinimized = false;
     QString m_playbackRetryMessage;
+    std::optional<PlayAttempt> m_refusedPlay;
     bool m_playbackRetrying = false;
     qint64 m_retryPositionTicks = 0;
     // Fresh until the title reaches the player: no tracks to go back to yet.
@@ -762,14 +815,13 @@ private:
     int m_librarySourceOffset = 0;
     RequestGeneration m_libraryListGeneration;
     RequestGeneration m_listGeneration;
-    // Empty when no list is loading. A membership change ends the load.
+    // Empty when no list is loading. A list still being gathered for the
+    // group can finish locally if the viewer leaves before it is sent.
     std::optional<bool> m_listInGroup;
-    struct PendingListStep {
-        PlayAttempt::Asker asker;
-        bool local;
-        bool afterEnd;
-    };
-    std::optional<PendingListStep> m_listStep;
+    // The song that plays has yet to find its place in the album.
+    bool m_songsBefore = false;
+    // The list that is loading has yet to start.
+    bool m_listStarts = false;
     std::vector<MovieItem> m_shuffledPages;
     // Lists still loading for the queue, by ID and place.
     QSet<QString> m_queueingLists;
