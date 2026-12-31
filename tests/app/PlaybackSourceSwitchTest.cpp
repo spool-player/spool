@@ -1973,7 +1973,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
             });
         };
         const auto downloadEntry = [](const QString& path, const QString& title) {
-            return QVariantMap { { QStringLiteral("path"), path },
+            return QVariantMap { { QStringLiteral("downloadId"), title }, { QStringLiteral("path"), path },
                 { QStringLiteral("metadata"),
                     QVariantMap { { QStringLiteral("title"), title },
                         { QStringLiteral("type"), QStringLiteral("Audio") },

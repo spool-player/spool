@@ -91,6 +91,10 @@ public:
         artwork.setSource(this);
         qmlRegisterSingletonInstance("Spool", 1, 0, "Art", &artwork);
     }
+    Q_INVOKABLE void setOffline(bool offline)
+    {
+        artwork.setOffline(offline);
+    }
     Q_INVOKABLE QString playbackPoster(int index) const
     {
         return QStringLiteral("image://artwork/")

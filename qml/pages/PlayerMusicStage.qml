@@ -69,9 +69,9 @@ Item {
 
     // The cover again, filling the screen behind everything, dimmed far enough
     // to read as a tint rather than as a second copy of the artwork.
-    Image {
+    ArtworkImage {
         anchors.fill: parent
-        source: Artwork.source(root.coverImageUrl)
+        picture: Artwork.source(root.coverImageUrl)
         visible: status === Image.Ready
         fillMode: Image.PreserveAspectCrop
         asynchronous: true

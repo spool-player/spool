@@ -138,6 +138,16 @@ public class SpoolActivity extends QtActivity {
             requestOpen(getIntent());
     }
 
+    static Runnable downloadsInterrupted;
+
+    @Override protected void onDestroy()
+    {
+        // QtActivityBase exits the process on ordinary destruction.
+        if (!isChangingConfigurations() && downloadsInterrupted != null)
+            downloadsInterrupted.run();
+        super.onDestroy();
+    }
+
     @Override public void onNewIntent(Intent intent)
     {
         super.onNewIntent(intent);
@@ -161,6 +171,10 @@ public class SpoolActivity extends QtActivity {
     private void requestOpen(Intent intent)
     {
         final String action = intent.getAction();
+        if ("com.sachk.spool.DOWNLOADS".equals(action)) {
+            queueOpenRequest(action, "", "", false);
+            return;
+        }
         if (Intent.ACTION_SEND.equals(action)) {
             // Text beside a shared file is about that file. The file is what
             // was shared, and Spool offers to take links only.

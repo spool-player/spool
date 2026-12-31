@@ -33,11 +33,11 @@ Rectangle {
         iconSize: Math.round(root.height * 0.56)
     }
 
-    Image {
+    ArtworkImage {
         id: image
         anchors.fill: parent
         anchors.margins: Math.round(root.width * 0.14)
-        source: root.source
+        picture: root.source
         sourceSize.width: width * 2
         sourceSize.height: height * 2
         fillMode: Image.PreserveAspectFit

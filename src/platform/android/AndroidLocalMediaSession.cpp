@@ -39,6 +39,13 @@ AndroidLocalMediaSession::AndroidLocalMediaSession(ApplicationHooks& hooks)
     , m_queue(*hooks.playQueue)
     , m_video(m_player, setVideoFocus)
 {
+    if (hooks.artwork)
+        connect(hooks.artwork, &ArtworkService::retryPicture, this, [this](const QString& url) {
+            if (url == m_artworkUrl && !m_artworkResponse && m_active) {
+                m_artworkUrl.clear();
+                updateArtwork(url);
+            }
+        });
     localMediaSession = this;
     // End-of-file first clears PlayerController, then the app negotiates the
     // successor. Observe the settled transition, not that intermediate empty player.

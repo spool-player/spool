@@ -757,6 +757,10 @@ private:
         }
         for (const Waiter& waiter : std::as_const(fetch.waiters))
             m_waiting.remove(waiter.requestId);
+        const bool transient
+            = (fetch.url.scheme() == QLatin1String("http") || fetch.url.scheme() == QLatin1String("https"))
+            && (Http::retryDelay(reply, 0).has_value()
+                || (!Http::status(reply) && reply->error() == QNetworkReply::HostNotFoundError));
         finishReply(reply, [&](QByteArray bytes, QString error) {
             // Cached here, before anything can ask for it again, and whether
             // or not the tiles that asked are still there.
@@ -765,7 +769,8 @@ private:
             for (const Waiter& waiter : std::as_const(fetch.waiters)) {
                 const qint64 since = std::max(fetch.startedNs, waiter.queuedNs);
                 deliverRender(waiter.requestId, bytes, error, diskCache,
-                    std::max<qint64>(0, fetch.startedNs - waiter.queuedNs), std::max<qint64>(0, finishedNs - since));
+                    std::max<qint64>(0, fetch.startedNs - waiter.queuedNs), std::max<qint64>(0, finishedNs - since),
+                    transient);
             }
         });
         drainRender();
@@ -845,8 +850,8 @@ private:
             callback(std::move(bytes), error);
     }
 
-    void deliverRender(
-        int requestId, QByteArray bytes, QString error, bool diskCache, qint64 queueNs = 0, qint64 fetchNs = 0)
+    void deliverRender(int requestId, QByteArray bytes, QString error, bool diskCache, qint64 queueNs = 0,
+        qint64 fetchNs = 0, bool transient = false)
     {
         if (!bytes.isEmpty()) {
             m_reserved += bytes.size();
@@ -855,11 +860,11 @@ private:
         QPointer<ArtworkService> service = m_service;
         QMetaObject::invokeMethod(
             m_service,
-            [service, requestId, bytes = std::move(bytes), error = std::move(error), diskCache, queueNs,
-                fetchNs]() mutable {
+            [service, requestId, bytes = std::move(bytes), error = std::move(error), diskCache, queueNs, fetchNs,
+                transient]() mutable {
                 if (service)
                     service->handleRenderFetched(
-                        requestId, std::move(bytes), std::move(error), diskCache, queueNs, fetchNs);
+                        requestId, std::move(bytes), std::move(error), diskCache, queueNs, fetchNs, transient);
             },
             Qt::QueuedConnection);
     }
@@ -900,6 +905,7 @@ public:
     ArtworkImageResponse(ArtworkService *service, QUrl url, QSize requestedSize)
         : m_service(service)
         , m_requestedSize(std::move(requestedSize))
+        , identity(url)
     {
         const QPointer<ArtworkImageResponse> self(this);
         QObject *context = service ? static_cast<QObject *>(service) : QCoreApplication::instance();
@@ -986,8 +992,10 @@ public:
     }
 
 private:
+    friend class ArtworkService;
     QPointer<ArtworkService> m_service;
     QSize m_requestedSize;
+    const QUrl identity;
     int m_requestId = 0;
     QImage m_image;
     QString m_error;
@@ -1047,6 +1055,29 @@ ArtworkService::ArtworkService(QString cacheRoot, qint64 networkCacheBytes, int 
     m_decodePool.setExpiryTimeout(30000);
     m_thumbnailPool->setMaxThreadCount(1);
     m_thumbnailPool->setExpiryTimeout(1000);
+    // Offer a retry only to views still showing a failed picture. Fresh
+    // requests (including a new viewport) take the first slots.
+    m_retryTimer.setInterval(60);
+    connect(&m_retryTimer, &QTimer::timeout, this, [this] {
+        for (auto left = m_retryQueue.size(); left > 0 && m_responses.size() < 3; --left) {
+            const auto url = m_retryQueue.takeFirst();
+            auto *failure = m_failed.object(url);
+            if (!failure)
+                continue;
+            if (failure->next > monotonicNs()) {
+                m_retryQueue.append(url);
+                continue;
+            }
+            failure->next = monotonicNs() + failure->pause * 1000000LL;
+            failure->pause = std::min(60000, failure->pause * 2);
+            if (m_retryQueue.isEmpty())
+                m_retryTimer.stop();
+            emit retryPicture(url.toString());
+            return;
+        }
+        if (m_retryQueue.isEmpty())
+            m_retryTimer.stop();
+    });
     m_timingBatchTimer.setSingleShot(true);
     m_timingBatchTimer.setInterval(120);
     connect(&m_timingBatchTimer, &QTimer::timeout, this, &ArtworkService::flushTimingBatch);
@@ -1347,6 +1378,11 @@ void ArtworkService::seedOrigin(const QUrl& url)
 
 void ArtworkService::setOffline(bool offline)
 {
+    m_offline = offline;
+    if (offline)
+        m_retryTimer.stop();
+    else
+        retryFailed();
     invokeWorker([offline](ArtworkFetchWorker *worker) {
         worker->m_offline = offline;
         if (!offline) {
@@ -1354,6 +1390,14 @@ void ArtworkService::setOffline(bool offline)
                 origin.connectionRetried = false;
         }
     });
+}
+
+void ArtworkService::retryFailed()
+{
+    if (m_offline || m_failed.isEmpty() || m_retryTimer.isActive())
+        return;
+    m_retryQueue = m_failed.keys();
+    m_retryTimer.start();
 }
 
 void ArtworkService::setMetered(bool metered)
@@ -1391,6 +1435,9 @@ void ArtworkService::cancelPrefetches()
 
 void ArtworkService::cancelRequests()
 {
+    m_failed.clear();
+    m_retryQueue.clear();
+    m_retryTimer.stop();
     for (const auto& response : std::as_const(m_responses)) {
         if (response)
             response->cancel();
@@ -1526,7 +1573,7 @@ void ArtworkService::cancelRequest(int requestId)
 // The bytes are in the byte cache already, put there where they arrived, so
 // a response cancelled meanwhile loses nothing.
 void ArtworkService::handleRenderFetched(
-    int requestId, QByteArray bytes, QString error, bool diskCache, qint64 queueNs, qint64 fetchNs)
+    int requestId, QByteArray bytes, QString error, bool diskCache, qint64 queueNs, qint64 fetchNs, bool transient)
 {
     const qint64 startedNs = m_requestStarts.take(requestId);
     const QPointer<ArtworkImageResponse> response = m_responses.take(requestId);
@@ -1534,6 +1581,10 @@ void ArtworkService::handleRenderFetched(
         invokeWorker([requestId](ArtworkFetchWorker *worker) { worker->delivered(requestId); });
         return;
     }
+    if (!transient)
+        m_failed.remove(response->identity);
+    else if (!m_failed.contains(response->identity))
+        m_failed.insert(response->identity, new Failure);
     // Hold the worker's byte reservation through decode and frame delivery.
     // A tile may disappear without ever emitting finished().
     auto release = [worker = m_worker, requestId] { worker->delivered(requestId); };

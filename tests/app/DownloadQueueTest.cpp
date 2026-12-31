@@ -12,6 +12,7 @@
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
 #include "provider/SourceHub.h"
+#include "providers/local/LocalProvider.h"
 #include <QCoreApplication>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -20,6 +21,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QSemaphore>
 #include <QSslConfiguration>
 #include <QSslKey>
 #include <QSslServer>
@@ -27,6 +29,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QUuid>
 #include <QtEndian>
 #include <atomic>
 #include <csignal>
@@ -190,6 +193,11 @@ struct Source {
     QString row(const DownloadManager& downloads, const QString& name) const
     {
         return field(downloads, name, "id").toString();
+    }
+    void removeAndWait(DownloadManager& downloads, const QString& name) const
+    {
+        downloads.remove(row(downloads, name));
+        waitUntil([&] { return row(downloads, name).isEmpty(); }, "the file is removed");
     }
     void waitForState(const DownloadManager& downloads, const QString& name, const char *state) const
     {
@@ -434,6 +442,8 @@ int answersTest(int argc, char **argv)
         auto *question = at.question(1);
         waitUntil(
             [&] { return at.field(*downloads, "film", "waiting") == "choice"; }, "the row says what it waits for");
+        int waiting = -1;
+        require(!downloads->activeTransfer(&waiting) && waiting == 0, "a question is not a stopped download");
         question->complete({ { "variantId", "b" } });
         const auto arrived = [&] { return at.field(*downloads, "film", "received").toLongLong() == 64; };
         waitUntil(arrived, "the chosen version arrives");
@@ -663,7 +673,7 @@ int answersTest(int argc, char **argv)
         };
         const auto clear = [&] {
             downloads->pause(at.row(*downloads, "plain-values"));
-            downloads->remove(at.row(*downloads, "plain-values"));
+            at.removeAndWait(*downloads, "plain-values");
         };
         const QVariantList secret { "https://media.example/film?key=abc", "https://media.example/film", "film?key=abc",
             "magnet:film", QString(513, 'a'), QVariantList { "a" }, QVariantMap { { "a", 1 } } };
@@ -689,10 +699,199 @@ int answersTest(int argc, char **argv)
     return 0;
 }
 
+QJsonObject listed(const QString& id, const QString& item, const QString& dest, const QString& path,
+    const QString& part, const char *state)
+{
+    return { { "id", id }, { "itemId", item }, { "title", item }, { "destination", dest }, { "path", path },
+        { "temporary", part }, { "state", state }, { "received", "5" }, { "total", part.isEmpty() ? "5" : "50" },
+        { "metadata", QJsonObject { { "container", "mp4" }, { "title", item } } } };
+}
+void writeList(const QString& folder, const QJsonArray& jobs, const QJsonObject& mounts = {})
+{
+    require(QDir().mkpath(folder), "create the download list folder");
+    QFile list(QDir(folder).filePath("downloads.json"));
+    require(list.open(QIODevice::WriteOnly)
+            && list.write(
+                   QJsonDocument(QJsonObject { { "version", 2 }, { "mounts", mounts }, { "jobs", jobs } }).toJson())
+                > 0,
+        "write the saved downloads");
+}
+QString uuid()
+{
+    return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+void sameName(Source& at)
+{
+    const auto a = uuid();
+    const QString ta = "content://fixture/tree/usb/document/albumA", tb = "content://fixture/tree/usb/document/albumB";
+    const auto dir = at.root.filePath("same");
+    auto removing = listed(a, at.id("a"), ta, "01 Intro.mp3", ta + "/part1", "paused");
+    removing["removing"] = true;
+    writeList(dir, { removing, listed(uuid(), at.id("b"), tb, "01 Intro.mp3", tb + "/part2", "paused") });
+    DownloadManager downloads(at.hub.get(), dir, nullptr, nullptr, DownloadManager::Storage::Selectable,
+        [](const QUrl&, const QStringList& names) {
+            QHash<QString, QUrl> files;
+            for (const auto& name : names)
+                files.insert(name, name.startsWith("content") ? QUrl(name) : QUrl());
+            return files;
+        });
+
+    waitUntil([&] { return !downloads.problem().isEmpty() || at.row(downloads, "a").isEmpty(); },
+        "the document removal answers");
+    require(at.row(downloads, "a") == a && downloads.problem().contains("Could not remove"),
+        "an unreachable part keeps its row even when another folder has a song of that name");
+}
+void downloadAgain(Source& at)
+{
+    static QSemaphore drive;
+    const auto dir = at.root.filePath("again");
+    const auto films = at.root.filePath("downloads");
+    const auto folder = QDir(films).filePath("Movies/Title replace");
+    require(QDir().mkpath(folder), "the original movie folder");
+    QFile film(QDir(folder).filePath("Title replace.mp4"));
+    require(film.open(QIODevice::WriteOnly) && film.write("12345") == 5, "the original movie");
+    film.close();
+    writeList(
+        dir, { listed(uuid(), at.id("replace"), films, film.fileName(), {}, "complete") }, { { films, "/media" } });
+    DownloadManager downloads(
+        at.hub.get(), dir, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, [](const QString&) {
+            if (!QThread::isMainThread()) {
+                drive.acquire();
+                drive.release();
+            }
+            return DownloadVolume { .connected = true, .mountPoint = "/media" };
+        });
+
+    downloads.remove(at.row(downloads, "replace"));
+    require(downloads.markFor(at.id("replace")).isEmpty(), "the done mark goes away on Remove");
+    at.start(downloads, "replace");
+    waitUntil([&] { return downloads.jobs().size() == 2; }, "a new request does not join the row being removed");
+    drive.release();
+    waitUntil([&] { return downloads.jobs().size() == 1 && at.field(downloads, "replace", "state") == "complete"; },
+        "the replacement finishes");
+    require(at.fetched["replace"] == 1, "the replacement was fetched once");
+    require(downloads.libraryFiles().size() == 1, "only the replacement is in the library");
+    const auto file = downloads.libraryFiles().first().toMap();
+    const auto path = file.value("path").toString();
+    require(read(path) == at.film, "the old removal leaves the replacement intact");
+    require(file.value("modified").toDateTime() == QFileInfo(path).lastModified(), "the library uses the date on disk");
+}
+void lastFilm(Source& at)
+{
+    const auto dir = at.root.filePath("last");
+    const auto films = QDir(dir).filePath("films");
+    require(QDir().mkpath(films), "films");
+    auto row = listed(uuid(), at.id("one"), films, QDir(films).filePath("Movies/One/One.mp4"), {}, "complete");
+    row["createdFolders"] = QJsonArray { films + "/Movies", films + "/Movies/One" };
+    row["removing"] = true;
+    writeList(dir, { row });
+    DownloadManager downloads(at.hub.get(), dir, nullptr, nullptr, DownloadManager::Storage::Selectable);
+
+    waitUntil(
+        [&] { return downloads.jobs().isEmpty() || !downloads.problem().isEmpty(); }, "the saved removal settles");
+    require(downloads.jobs().isEmpty(), "removal survives losing the last subfolder before the list was saved");
+}
+void manySongs(Source& at, bool returning)
+{
+    constexpr int count = 2000;
+    const auto dir = at.root.filePath(returning ? "back" : "start");
+    const auto films = QDir(dir).filePath("films");
+    require(QDir().mkpath(films), "films");
+    QJsonArray rows;
+    for (int i = 0; i < count; ++i) {
+        const auto path = QDir(films).filePath(QString("song%1.mp3").arg(i));
+        QFile f(path);
+        require(f.open(QIODevice::WriteOnly) && f.write("12345") == 5, "song");
+        f.close();
+        rows.append(listed(uuid(), at.id(QString("s%1").arg(i)), films, path, {}, "complete"));
+    }
+    writeList(dir, rows, { { films, "/music" } });
+    LocalProvider library("spool-downloads", {}, nullptr, {}, QDir(dir).filePath("offline"));
+    int rebuilds = 0;
+    QObject::connect(&library, &Provider::contentChanged, &library, [&] { ++rebuilds; });
+    waitUntil([&] { return rebuilds == 1; }, "initial library scan");
+    rebuilds = 0;
+    static std::atomic_bool plugged;
+    plugged = !returning;
+    DownloadManager downloads(at.hub.get(), dir, nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr,
+        [](const QString&) { return DownloadVolume { .connected = plugged, .mountPoint = "/music" }; });
+    if (returning)
+        waitUntil([&] { return downloads.libraryFiles().isEmpty(); }, "the drive is away");
+    int changes = 0;
+    QObject::connect(&downloads, &DownloadManager::libraryChanged, &library, [&] {
+        ++changes;
+        const auto files = downloads.libraryFiles();
+        library.setDownloadedFiles(files);
+        require(changes == 1, "one library signal for a folder");
+    });
+    if (returning) {
+        plugged = true;
+        downloads.open();
+    }
+    waitUntil([&] { return rebuilds > 0; }, "the library rebuilds");
+    const auto files = downloads.libraryFiles();
+    require(files.size() == count
+            && std::ranges::all_of(
+                files, [](const auto& file) { return file.toMap().value("modified").toDateTime().isValid(); }),
+        "all songs checked");
+    require(changes == 1 && rebuilds == 1, "one library rebuild for all checked songs");
+}
+
 int seasonsTest(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     Source at;
+    if (!DownloadManager::mobile()) {
+        sameName(at);
+        downloadAgain(at);
+        lastFilm(at);
+        manySongs(at, false);
+        manySongs(at, true);
+        at.toasts.clear();
+    }
+    // The notification pauses the queue in one step. No waiting episode starts in the gap.
+    {
+        const QStringList names { "first", "second", "third" };
+        auto downloads = at.manager("background");
+        downloads->setAllowMobileData(false);
+        downloads->setMetered(true);
+        for (const auto& name : names) {
+            at.files[name] = { at.film, true, true, 64 };
+            at.start(*downloads, name);
+        }
+        int pending = 0;
+        require(!downloads->activeTransfer(&pending) && pending == 3, "all three wait for Wi-Fi");
+        downloads->setMetered(false);
+        waitUntil(
+            [&] {
+                return at.field(*downloads, "first", "received").toLongLong() == 64
+                    && at.field(*downloads, "second", "received").toLongLong() == 64;
+            },
+            "two transfers have begun");
+        const auto transfer = downloads->activeTransfer();
+        require(transfer && !transfer->title.isEmpty() && transfer->received == 64 && transfer->total == at.film.size()
+                && transfer->waiting == 1,
+            "the notification has progress and the waiting count");
+        downloads->pauseAll();
+        for (const auto& name : names)
+            at.waitForState(*downloads, name, "paused");
+        int waiting = -1;
+        require(!downloads->activeTransfer(&waiting) && waiting == 0 && !at.fetched["third"],
+            "pause leaves no active transfer");
+        downloads.reset();
+        downloads = at.manager("background");
+        for (const auto& name : names) {
+            at.waitForState(*downloads, name, "paused");
+            at.files[name].holdAt = -1;
+        }
+        downloads->resumeAll();
+        for (const auto& name : names)
+            at.waitForState(*downloads, name, "complete");
+        require(at.offsets["first"] == 64 && at.offsets["second"] == 64 && !downloads->activeTransfer(),
+            "the queue resumes from disk and releases the notification at the end");
+        at.toasts.clear();
+    }
     // The first answer serves the whole season.
     {
         const QStringList season { "one", "two", "three", "four" };
@@ -851,6 +1050,23 @@ int busyServerTest(int argc, char **argv)
         const auto pause = [&] { return downloads->findChild<QTimer *>("pause"); };
         const auto refusal
             = [](const char *seconds) { return QJsonObject { { "status", 429 }, { "retryAfter", seconds } }; };
+        const QStringList songs { "a", "b", "c", "d", "e", "f" };
+        at.later = { "a", "b" };
+        for (const auto& song : songs)
+            at.start(*downloads, song);
+        at.answer("a", refusal("20"));
+        waitUntil([&] { return at.field(*downloads, "a", "waiting") == "server"; }, "a short retry");
+        const auto last = downloads->activeTransfer();
+        at.answer("b", at.plan("b"));
+        at.waitForState(*downloads, "b", "complete");
+        const auto waiting = downloads->activeTransfer();
+        require(last && waiting && waiting->title == last->title, "a short retry keeps the last title");
+        at.later.clear();
+        pause()->start(0);
+        for (const auto& song : songs)
+            at.waitForState(*downloads, song, "complete");
+        require(!downloads->activeTransfer(), "the last song releases protection");
+
         at.later = { "named", "beside", "sooner", "longer" };
         at.start(*downloads, "named");
         at.start(*downloads, "beside");
@@ -865,6 +1081,9 @@ int busyServerTest(int argc, char **argv)
         require(at.asked("download", "named") == 1 && at.asked("details", "after") == 0
                 && at.field(*downloads, "after", "waiting") == "server",
             "neither an answer nor a new network ends the pause");
+        int pending = 0;
+        require(!downloads->activeTransfer(&pending) && pending == 2,
+            "a long retry releases protection with two titles waiting");
         require(pause()->remainingTime() > 500'000, "it lasts as long as the server said");
         at.later.remove("named");
         pause()->start(0);
@@ -888,7 +1107,7 @@ int busyServerTest(int argc, char **argv)
             pause()->start(0);
             for (const auto name : { "sooner", "longer" }) {
                 at.waitForState(*downloads, name, "complete");
-                downloads->remove(at.row(*downloads, name));
+                at.removeAndWait(*downloads, name);
             }
         }
         at.instead = [] { return QJsonObject { { "status", 503 }, { "retryAfter", "600" } }; };
@@ -949,7 +1168,7 @@ int lengthTest(int argc, char **argv)
         at.files[name].body = body;
         downloads->retry(at.row(*downloads, name));
         at.waitForState(*downloads, name, "complete");
-        downloads->remove(at.row(*downloads, name));
+        at.removeAndWait(*downloads, name);
     }
     // It cannot go on where it was, and the row knows.
     serve("paused", hour, 60);
@@ -959,7 +1178,7 @@ int lengthTest(int argc, char **argv)
     require(at.field(*downloads, "paused", "restarts").toBool(), "a conversion has no way back");
     downloads->pause(at.row(*downloads, "paused"));
     require(at.field(*downloads, "paused", "restarts").toBool(), "also while it is paused");
-    downloads->remove(at.row(*downloads, "paused"));
+    at.removeAndWait(*downloads, "paused");
     // Broken off within a cluster, twice at the same place, and a film with nothing in it.
     const QByteArray minute = matroska(60), empty = matroska(0, 3600);
     for (const auto& [name, body, minutes] : { std::tuple { "torn", hour.first(hour.size() * 26 / 60), 60 },
@@ -972,12 +1191,12 @@ int lengthTest(int argc, char **argv)
         // Counted by its questions: Qt may ask a server that closes the connection twice.
         require(at.calls[QString("download/") + name].size() == 2 && downloads->libraryFiles().isEmpty(),
             "what is broken is never taken, however often it comes");
-        downloads->remove(at.row(*downloads, name));
+        at.removeAndWait(*downloads, name);
     }
     // Whole as far as it goes, but neither its header nor the library ends there.
     serve("promise", matroska(1500, 3600), 60);
     ends("promise", "failed");
-    downloads->remove(at.row(*downloads, "promise"));
+    at.removeAndWait(*downloads, "promise");
     // Its header alone says too much, which is no reason to throw a whole file away.
     serve("overstated", matroska(3600, 7200), 60);
     ends("overstated", "complete");
@@ -1024,7 +1243,7 @@ int lengthTest(int argc, char **argv)
     require(
         at.field(*downloads, "half-again", "state") == "paused" && !at.field(*downloads, "half-again", "keep").toBool(),
         "a piece is nothing to keep");
-    downloads->remove(at.row(*downloads, "half-again"));
+    at.removeAndWait(*downloads, "half-again");
     // A shorter version of a longer film.
     serve("versions", hour, 90);
     at.versionTicks["versions"] = { { "long", ticks(90) }, { "short", ticks(60) } };
@@ -1059,7 +1278,7 @@ int lengthTest(int argc, char **argv)
     at.start(*downloads, "half", true);
     at.question(3)->complete({ { "variantId", "long" }, { "partId", "2" } });
     at.waitForState(*downloads, "half", "complete");
-    downloads->remove(at.row(*downloads, "half"));
+    at.removeAndWait(*downloads, "half");
     said = ticks(90);
     at.start(*downloads, "half", true);
     at.question(4)->complete({ { "variantId", "long" }, { "partId", "2" } });
@@ -1148,13 +1367,24 @@ int spaceTest(int argc, char **argv)
         // Room for one of them: it goes on by itself when something is deleted.
         roomLeft = 11 * size;
         at.files["big"].holdAt = 64;
-        downloads->remove(at.row(*downloads, "small"));
+        at.removeAndWait(*downloads, "small");
         waitUntil([&] { return at.fetched["big"] == 1; }, "a download goes on once there is room");
         SpoolTests::turn(200);
         require(at.field(*downloads, "bigger", "state") == "paused", "the room is given out once");
         at.release("big");
         at.waitForState(*downloads, "big", "complete");
         at.waitForState(*downloads, "bigger", "complete");
+    }
+    // A viewer's pause supersedes the automatic retry when room returns.
+    {
+        roomLeft = 0;
+        auto downloads = at.manager("pause-all", smallDrive);
+        sized("blocked", 1);
+        at.start(*downloads, "blocked");
+        at.waitForState(*downloads, "blocked", "paused");
+        require(!downloads->activeTransfer(), "waiting for room needs no service");
+        downloads->pauseAll();
+        require(!savedRow(at.root.filePath("pause-all")).value("noSpace").toBool(), "the viewer decides when to go on");
     }
     // Two films that fit only one at a time.
     {

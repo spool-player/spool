@@ -13,6 +13,7 @@ class QGuiApplication;
 namespace Spool {
 
 class ArtworkService;
+class DownloadManager;
 class NativeAppWindow;
 class PlayQueueController;
 class PlayerController;
@@ -32,6 +33,7 @@ public:
     SettingsController *settings = nullptr;
     PlayQueueController *playQueue = nullptr;
     ArtworkService *artwork = nullptr;
+    DownloadManager *downloads = nullptr;
     // A platform memory warning at the given level ("low" or "critical").
     std::function<void(const QString& level)> memoryPressure;
     // Local playback, for the system media controls.

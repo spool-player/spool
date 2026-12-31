@@ -1338,6 +1338,10 @@ class JourneyOwner:
             if self.platform == "android":
                 if "Success" not in self.call("shell", "pm", "clear", self.bundle).stdout:
                     raise OwnershipError("isolated production application sandbox could not be reset")
+                # The first download asks to send notifications. Its system dialog
+                # would still cover the display when we check the video plane.
+                if int(self.call("shell", "getprop", "ro.build.version.sdk").stdout) >= 33:
+                    self.call("shell", "pm", "grant", self.bundle, "android.permission.POST_NOTIFICATIONS")
                 port = value["reversePort"]
                 if type(port) is not int or not 0 < port < 65536:
                     raise OwnershipError("invalid journey fixture endpoint")

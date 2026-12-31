@@ -719,10 +719,10 @@ FocusScope {
                     columns: panel.stacked ? 1 : 2
                     rowSpacing: Metrics.scaled(18)
                     columnSpacing: Metrics.scaled(16)
-                    Image {
+                    ArtworkImage {
                         objectName: "remoteArtwork"
                         visible: source.toString().length > 0
-                        source: Artwork.source(root.snapshot.artwork || "")
+                        picture: Artwork.source(root.snapshot.artwork || "")
                         Layout.alignment: Qt.AlignHCenter
                         Layout.fillHeight: panel.stacked
                         Layout.preferredHeight: panel.stacked ? Math.min(layout.height * 0.42, controls.width * 0.86) :

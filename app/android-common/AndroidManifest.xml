@@ -19,6 +19,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
     <application
         android:name="org.qtproject.qt.android.bindings.QtApplication"
         android:allowBackup="false"
@@ -96,6 +97,17 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <service
+            android:name="com.sachk.spool.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
+            android:name="com.sachk.spool.DownloadService$TransferJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name="com.sachk.spool.DownloadService$Pause"
+            android:exported="false" />
         <service
             android:name="com.sachk.spool.LocalMediaPlaybackService"
             android:exported="false"

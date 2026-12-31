@@ -1,4 +1,5 @@
 #include "AppController.h"
+#include <QDeadlineTimer>
 
 #include "ArtworkService.h"
 #include "DownloadManager.h"
@@ -34,6 +35,7 @@
 #include "UserItemStateController.h"
 
 #include <QCoreApplication>
+#include <QCoroSignal>
 #include <QCoroTimer>
 #include <QDateTime>
 #include <QDebug>
@@ -1052,6 +1054,8 @@ void AppController::noteHomeRead()
 void AppController::refreshAfterAway()
 {
     m_pageReadAtMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_artwork)
+        m_artwork->retryFailed();
     m_outbox->send();
     m_itemState->refreshFromSource();
     m_prefetch->expirePages();
@@ -3064,6 +3068,28 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     const bool liveChannel = playItem.itemType == QStringLiteral("TvChannel");
     m_retryPositionTicks = liveChannel ? 0 : std::max<qint64>(0, playItem.resumeTicks);
     try {
+        if (m_downloads && m_provider->accountOf(playItem.id) == QStringLiteral("spool-downloads")) {
+            const bool canStream = m_attempt && !m_attempt->downloadedFrom.isEmpty();
+            const QDeadlineTimer deadline(canStream ? 3000 : 10000);
+            while (true) {
+                const auto available = m_downloads->fileAvailable(playItem.id);
+                if (available) {
+                    if (!*available)
+                        throw std::runtime_error("playback_unavailable");
+                    break;
+                }
+                if (deadline.hasExpired()) {
+                    if (canStream)
+                        throw std::runtime_error("playback_unavailable");
+                    throw std::runtime_error("drive_unresponsive");
+                }
+                // Back and a later Play invalidate this start even if the
+                // operating system never returns from the file check.
+                co_await qCoro(m_downloads, &DownloadManager::changed, std::chrono::milliseconds(250));
+                if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+                    co_return;
+            }
+        }
         if (liveChannel) {
             // A channel change lets the playing channel go first: one tuner
             // cannot hold both. A quality change on the same channel shares

@@ -75,7 +75,7 @@ FocusScope {
     Surface {
         anchors.centerIn: parent
         width: Math.min(parent.width - Metrics.pageMarginPx * 2, Metrics.scaled(560))
-        height: Math.min(parent.height - Metrics.scaled(24), content.implicitHeight + Metrics.scaled(48))
+        height: Math.min(parent.height - Metrics.scaled(24), content.implicitHeight + 2 * viewport.anchors.margins)
         elevated: true
         baseColor: Theme.bgPanel
 
@@ -105,6 +105,7 @@ FocusScope {
 
                 AppText {
                     Layout.fillWidth: true
+                    visible: text.length > 0
                     text: root.message
                     color: Theme.textSecondary
                     font.pixelSize: Metrics.bodySizePx
