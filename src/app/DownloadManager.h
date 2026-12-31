@@ -126,7 +126,8 @@ public:
     }
     QString problem() const
     {
-        return m_problem.isEmpty() ? lockedNotice() : m_problem;
+        const auto notice = m_problem.isEmpty() ? lockedNotice() : m_problem;
+        return notice.isEmpty() ? m_removalProblem : notice;
     }
     QString lostNotice() const;
     qint64 freeBytes();
@@ -437,6 +438,8 @@ private:
     bool m_answered = false;
     bool m_firstPicker = false;
     QString m_problem;
+    // A successful background save says nothing about a refused removal.
+    QString m_removalProblem;
     // Locked: the saved list stays as it is. Nothing is written and no download
     // starts, because neither could be remembered.
     StateFile::Status m_listStatus = StateFile::Status::Missing;

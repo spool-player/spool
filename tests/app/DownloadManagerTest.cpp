@@ -931,7 +931,15 @@ export function createSource(config, sourceHost) {
         row.insert("metadata", QJsonObject { { "runtimeTicks", "600000000" } });
         films.rows = { row };
         films.save();
-        DownloadManager manager(&hub, films.root.path());
+        // Let the mount lookup finish after the drive has refused the removal.
+        static QSemaphore answer;
+        const auto volume = [](const QString& folder) {
+            require(answer.tryAcquire(1, SpoolTests::kHangGuardMs), "release the mount lookup");
+            answer.release();
+            return DownloadVolume { .mountPoint = folder };
+        };
+        DownloadManager manager(
+            &hub, films.root.path(), nullptr, nullptr, DownloadManager::Storage::Selectable, nullptr, volume);
         waitUntil([&] { return manager.fileAvailable(manager.offlineItemId(id)) == true; }, "film is ready");
         LocalProvider local("spool-downloads", {}, nullptr, manager.libraryFiles(), films.root.filePath("state"));
         local.scan();
@@ -940,13 +948,26 @@ export function createSource(config, sourceHost) {
         QObject::connect(&manager, &DownloadManager::libraryChanged, &local,
             [&] { local.setDownloadedFiles(manager.libraryFiles()); });
         require(::chmod(QFile::encodeName(films.folder).constData(), 0500) == 0, "make the film folder read-only");
+        manager.open();
         manager.remove(id);
         QCoro::waitFor(local.setItemPlaybackPosition(id, 300000000));
         local.scan();
         require(QCoro::waitFor(local.fetchLatestItems()).empty(), "a pending removal leaves the library immediately");
         require(manager.playbackCopy("film").isEmpty() && manager.finishedCopy("film").isEmpty(),
             "the server title no longer uses the pending copy");
-        waitUntil([&] { return manager.problem().contains("Could not remove"); }, "the drive refuses removal");
+        waitUntil([&] { return manager.statusFor("film").value("state") == "complete"; },
+            "the refused removal restores the row");
+        require(manager.problem().contains("Could not remove"), "the drive refuses removal");
+        answer.release();
+        waitUntil(
+            [&] {
+                const auto saved = QJsonDocument::fromJson(readFile(films.root.filePath("downloads.json"))).object();
+                return saved.value("mounts").toObject().value(films.folder) == films.folder;
+            },
+            "the late drive answer saves the mount");
+        require(manager.problem().contains("Could not remove"), "saving the mount keeps the removal error visible");
+        manager.close();
+        require(manager.problem().isEmpty(), "closing Downloads dismisses the removal error");
         require(::chmod(QFile::encodeName(films.folder).constData(), 0700) == 0, "restore the film folder");
         local.scan();
         const auto film = QCoro::waitFor(local.fetchItemDetails(id));
