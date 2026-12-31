@@ -882,6 +882,44 @@ TestCase {
                                      })
     }
 
+    function test_removeAboveViewport() {
+        const item = openQueue(60)
+        Metrics.keyboardFocusActive = false
+        const view = findChild(item, "remoteControlsList")
+        tryVerify(() => view.contentHeight > 2000)
+        view.positionViewAtIndex(37, ListView.Beginning)
+        verify(waitForPolish(item.Window.window))
+        const at = () => {
+            const i = view.indexAt(5, view.contentY + 20)
+            return item.rows[i].label
+        }
+        const label = at()
+        remote.queue = remote.queue.slice(1)
+        verify(waitForPolish(item.Window.window))
+        compare(at(), label)
+    }
+
+    function test_transportDuringTrackChange() {
+        preparePlayback()
+        const item = page()
+        item.width = 360
+        remote.positionTicks = ""
+        verify(waitForPolish(item.Window.window))
+        compare(item.transport, ["previous", "back", "toggle", "forward", "next"])
+        verify(!findChild(item, "remote-forward").enabled)
+        remote.positionTicks = "0"
+        item.focusedKey = "forward"
+        remote.state = Object.assign({}, remote.state, {
+                                         item: {
+                                             type: "Audio"
+                                         }
+                                     })
+        compare(item.transport, ["previous", "toggle", "next"])
+        compare(item.focusedKey, "toggle")
+        remote.runtimeTicks = "18000000000"
+        compare(item.transport, ["previous", "back", "toggle", "forward", "next"])
+    }
+
     function test_seekDragIgnoresPositionAndCommitsOnce() {
         preparePlayback()
         const item = page()
@@ -912,6 +950,110 @@ TestCase {
         mouseClick(volume, volume.width / 2, volume.height / 2)
         compare(remote.sent[1].action, "volume")
         compare(remote.sent[1].value, 50)
+    }
+
+    function test_transportAndPollKeepViewport_data() {
+        return [
+                    {
+                        tag: "touch",
+                        keyboard: false
+                    },
+                    {
+                        tag: "keys",
+                        keyboard: true
+                    }
+                ]
+    }
+
+    function test_transportAndPollKeepViewport(data) {
+        const item = openQueue(60)
+        Metrics.keyboardFocusActive = data.keyboard
+        const view = findChild(item, "remoteControlsList")
+        tryVerify(() => view.contentHeight > 2000)
+        view.positionViewAtIndex(37, ListView.Beginning)
+        verify(waitForPolish(item.Window.window))
+        const top = view.contentY
+        const index = view.indexAt(5, top + 20)
+        tryVerify(() => top > 0 && view.itemAtIndex(index) !== null)
+        const row = view.itemAtIndex(index)
+        mouseClick(row)
+        for (const key of ["toggle", "forward", "back"]) {
+            if (data.keyboard) {
+                item.focusedKey = key
+                item.activate()
+            } else {
+                mouseClick(findChild(item, "remote-" + key))
+            }
+            remote.state = Object.assign({}, remote.state, {
+                                             volume: 45,
+                                             currentEntryId: "new2"
+                                         })
+            remote.queue = replaceIds(remote.queue)
+            verify(waitForPolish(item.Window.window))
+            compare(view.contentY, top)
+            compare(view.itemAtIndex(index), row)
+        }
+        compare(remote.sent.length, 4)
+    }
+
+    function test_audioAndSubtitlePollKeepViewport_data() {
+        return test_transportAndPollKeepViewport_data()
+    }
+
+    function test_audioAndSubtitlePollKeepViewport(data) {
+        preparePlayback()
+        Metrics.keyboardFocusActive = data.keyboard
+        const tracks = Array.from({
+                                      length: 30
+                                  }, (_, i) => ({
+                                      id: String(i),
+                                      label: "Track " + i
+                                  }))
+        remote.state = Object.assign({}, remote.state, {
+                                         commands: remote.state.commands.concat(["audioTrack", "mute"]),
+                                         audioTracks: tracks,
+                                         subtitleTracks: tracks,
+                                         muted: false
+                                     })
+        const item = page()
+        const view = findChild(item, "remoteControlsList")
+        tryVerify(() => view.contentHeight > 2000)
+        for (const kind of ["audio", "subtitle"]) {
+            const index = item.rows.findIndex(row => row.key === kind + ":16")
+            view.positionViewAtIndex(index, ListView.Center)
+            tryVerify(() => Boolean(view.itemAtIndex(index)))
+            verify(waitForPolish(item.Window.window))
+            const top = view.contentY
+            const row = view.itemAtIndex(index)
+            if (data.keyboard) {
+                item.focusedKey = kind + ":16"
+                item.activate()
+            } else {
+                mouseClick(row)
+            }
+            compare(remote.sent[remote.sent.length - 1].action, kind + "Track")
+            const update = {}
+            update[kind + "Tracks"] = tracks.map((track, i) => Object.assign({}, track, {
+                                                                                 id: "new" + i,
+                                                                                 selected: i === 16
+                                                                             }))
+            remote.state = Object.assign({}, remote.state, update)
+            verify(waitForPolish(item.Window.window))
+            compare(view.contentY, top)
+            compare(view.itemAtIndex(index), row)
+        }
+    }
+
+    function test_numberedSkips() {
+        preparePlayback()
+        const item = page()
+        compare(findChild(item, "remote-back").iconName, "replay_10")
+        compare(findChild(item, "remote-forward").iconName, "forward_10")
+        verify(waitForPolish(item.Window.window))
+        const title = findChild(item, "remoteTitle")
+        const back = findChild(item, "remote-back")
+        verify(title.mapToItem(item, 0, 0).y > item.height / 2)
+        verify(back.mapToItem(title, 0, 0).y < Metrics.scaled(200))
     }
 
     function test_touchPreservesQueueDuringCommandsAndFold() {
@@ -980,7 +1122,7 @@ TestCase {
         item.activate()
         compare(remote.sent[0].positionTicks, "200000000")
         remote.positionTicks = ""
-        verify(!forward.visible)
+        verify(forward.visible && !forward.enabled)
         remote.runtimeTicks = "1000000000"
         verify(findChild(item, "remoteSeekBar").visible)
     }

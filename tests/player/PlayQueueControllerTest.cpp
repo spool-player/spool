@@ -17,9 +17,12 @@
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <random>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -751,6 +754,220 @@ void testSuccessorsKeepWaitingRows()
         "what waits is saved behind it");
 }
 
+MovieItem episodeOf(const QString& show, int season, int number)
+{
+    auto entry = item(QStringLiteral("%1-%2x%3").arg(show).arg(season).arg(number), QStringLiteral("Episode"));
+    entry.itemType = QStringLiteral("Episode");
+    entry.seriesId = show;
+    entry.seasonNumber = season;
+    entry.episodeNumber = number;
+    return entry;
+}
+
+std::vector<MovieItem> seasonOf(const QString& show, int season, int episodes)
+{
+    std::vector<MovieItem> rows;
+    for (int number = 1; number <= episodes; ++number)
+        rows.push_back(episodeOf(show, season, number));
+    return rows;
+}
+
+MovieItem filmNamed(const QString& id)
+{
+    auto entry = item(id, id);
+    entry.itemType = QStringLiteral("Movie");
+    return entry;
+}
+
+// Any order of presses and endings follows the one rule: what plays, then what
+// the viewer picked, one press after the other, then what comes by itself.
+// SPOOL_QUEUE_SEEDS=5000 tries more of them.
+void testAnyOrderOfPicksFollowsTheRule()
+{
+    const int seeds = std::max(300, qEnvironmentVariableIntValue("SPOOL_QUEUE_SEEDS"));
+    const std::vector<MovieItem> first = seasonOf("show", 1, 6);
+    const std::vector<MovieItem> second = seasonOf("show", 2, 4);
+    const std::vector<MovieItem> other = seasonOf("other", 1, 3);
+    for (int seed = 1; seed <= seeds; ++seed) {
+        std::mt19937 random(seed);
+        const auto below = [&random](int bound) { return int(random() % unsigned(bound)); };
+        PlayQueueController queue(nullptr);
+        std::vector<MovieItem> series = first;
+        series.insert(series.end(), second.begin(), second.end());
+        // Prepare a mixed list. Dropping one source must keep every other
+        // occurrence in order, including the selected one under shuffle.
+        auto mixedList = series;
+        for (const auto& item : other)
+            mixedList.insert(mixedList.begin() + below(int(mixedList.size())), item);
+        auto list = queue.prepare(mixedList, below(int(mixedList.size())), below(2), false);
+        const auto removed
+            = [&](const QString& id) { return std::ranges::find(other, id, &MovieItem::id) != other.end(); };
+        QStringList kept;
+        for (int row : list.order) {
+            if (!removed(list.rows[size_t(row)].id))
+                kept.append(list.rows[size_t(row)].id);
+        }
+        const auto selected = list.rows[size_t(list.row())].id;
+        list.prune(removed);
+        require(queue.playList(std::move(list), false) == !removed(selected), "the selected source decides the start");
+        if (!removed(selected)) {
+            QStringList actual;
+            for (const auto& row : queue.nowPlayingQueue())
+                actual.append(row.itemId);
+            require(actual == kept && queue.currentItem().id == selected, "removal preserves order and cursor");
+        }
+        queue.setShuffled(false);
+        require(queue.playNow(series, below(6)), "a series plays");
+        // Rows by their reporting ID, in the order they are to play.
+        QStringList picks;
+        QStringList autos;
+        QSet<QString> watched;
+        bool mixed = false;
+        QStringList steps { QStringLiteral("seed %1").arg(seed) };
+        const auto upcoming = [&queue] {
+            QStringList rows;
+            for (int position = queue.nowPlayingIndex() + 1; position < queue.count(); ++position)
+                rows.append(queue.reportingEntryId(position));
+            return rows;
+        };
+        const auto itemOf = [&queue](const QString& entry) { return queue.itemAt(queue.rowOf(entry)); };
+        const auto check = [&](bool holds) {
+            if (!holds) {
+                const auto names = [&](const QStringList& entries) {
+                    QStringList list;
+                    for (const QString& entry : entries)
+                        list.append(itemOf(entry).id
+                            + (queue.isUserQueued(queue.rowOf(entry)) ? QStringLiteral("*") : QString()));
+                    return list.join(u' ');
+                };
+                std::cerr << qPrintable(steps.join(QStringLiteral("; ")) + QStringLiteral("\nplays ")
+                    + queue.currentItem().id + QStringLiteral("\ncomes ") + names(upcoming())
+                    + QStringLiteral("\nwanted ") + names(picks) + QStringLiteral(" | ") + names(autos))
+                          << std::endl;
+            }
+            require(holds, "the queue follows the rule");
+        };
+        autos = upcoming();
+        int count = queue.count();
+        for (int step = 0; step < 30; ++step) {
+            const int kind = below(10);
+            if (kind < 5) {
+                const bool next = below(2);
+                std::vector<MovieItem> items;
+                switch (below(5)) {
+                case 0:
+                    items = below(2) ? first : second;
+                    break;
+                case 1:
+                    items = other;
+                    break;
+                case 2:
+                    items = { series[size_t(below(int(series.size())))] };
+                    break;
+                default:
+                    items = { filmNamed(QStringLiteral("film-%1").arg(below(4))) };
+                }
+                steps.append((next ? QStringLiteral("next ") : QStringLiteral("add ")) + items.front().id + u'+'
+                    + QString::number(items.size()));
+                // What is queued moves, what plays stays, and the rest is new.
+                QStringList block;
+                QStringList wanted;
+                int added = 0;
+                for (const MovieItem& entry : items) {
+                    const bool episode = entry.itemType == u"Episode";
+                    if (episode && entry.id == queue.currentItem().id)
+                        continue;
+                    QString row;
+                    for (const QString& candidate : picks + autos) {
+                        if (episode && itemOf(candidate).id == entry.id)
+                            row = candidate;
+                    }
+                    picks.removeAll(row);
+                    autos.removeAll(row);
+                    added += row.isEmpty();
+                    block.append(row);
+                    wanted.append(entry.id);
+                }
+                const int row = queue.pick(items, next);
+                count += added;
+                check(queue.count() == count);
+                const QStringList now = upcoming();
+                const int at = next ? 0 : int(picks.size());
+                for (int i = 0; i < block.size(); ++i) {
+                    const QString entry = now.value(at + i);
+                    check(itemOf(entry).id == wanted.at(i) && (block.at(i).isEmpty() || block.at(i) == entry));
+                    block[i] = entry;
+                }
+                check(row == (block.isEmpty() ? queue.currentIndex() : queue.rowOf(block.front())));
+                picks = picks.mid(0, at) + block + picks.mid(at);
+            } else if (kind == 5) {
+                steps.append(QStringLiteral("shuffle"));
+                const auto titles = [&queue] {
+                    QSet<QString> ids;
+                    for (int row = 0; row < queue.count(); ++row)
+                        ids.insert(queue.itemAt(row).id);
+                    return ids;
+                };
+                const QSet<QString> before = titles();
+                queue.setShuffled(!queue.shuffled());
+                check(titles() == before);
+                count = queue.count();
+                const QStringList now = upcoming();
+                bool automatic = false;
+                for (int row = 0; row < queue.count(); ++row)
+                    automatic |= row != queue.currentIndex() && !queue.isUserQueued(row);
+                // With nothing but picks, those are what is shuffled, and what
+                // goes back into the order they were picked in.
+                if (!automatic) {
+                    picks = now;
+                    mixed = queue.shuffled();
+                } else if (std::exchange(mixed, false)) {
+                    const QStringList kept = now.mid(0, picks.size());
+                    check(QSet(kept.begin(), kept.end()) == QSet(picks.begin(), picks.end()));
+                    picks = kept;
+                }
+                autos = now.mid(picks.size());
+                QSet<QString> once { queue.currentItem().id };
+                for (const QString& entry : std::as_const(picks))
+                    once.insert(itemOf(entry).id);
+                for (const QString& entry : std::as_const(autos)) {
+                    check(!queue.isUserQueued(queue.rowOf(entry)) && !once.contains(itemOf(entry).id));
+                    once.insert(itemOf(entry).id);
+                }
+            } else if (kind == 6) {
+                steps.append(QStringLiteral("repeat"));
+                queue.setRepeatMode(below(2) ? QStringLiteral("RepeatNone") : QStringLiteral("RepeatOne"));
+            } else if (kind == 7) {
+                const MovieItem marked = series[size_t(below(int(series.size())))];
+                steps.append(QStringLiteral("mark ") + marked.id);
+                UserState state;
+                state.played = true;
+                queue.applyUserState(marked.id, state);
+                watched.insert(marked.id);
+            } else {
+                steps.append(QStringLiteral("end"));
+                const QString before = queue.reportingEntryId(queue.nowPlayingIndex());
+                const bool again = queue.repeatMode() == QStringLiteral("RepeatOne");
+                if (!again && picks.isEmpty() && !queue.shuffled()) {
+                    while (!autos.isEmpty() && watched.contains(itemOf(autos.front()).id))
+                        autos.removeFirst();
+                }
+                QStringList& from = picks.isEmpty() ? autos : picks;
+                const QString expected = again ? before : from.isEmpty() ? QString() : from.takeFirst();
+                check(queue.advanceAfterCompletion() == !expected.isEmpty());
+                if (expected.isEmpty())
+                    break;
+                check(queue.reportingEntryId(queue.nowPlayingIndex()) == expected);
+            }
+            check(upcoming() == picks + autos);
+            std::set<QString> entries;
+            for (int position = 0; position < queue.count(); ++position)
+                entries.insert(queue.reportingEntryId(position));
+            check(int(entries.size()) == count);
+        }
+    }
+}
+
 // A row chosen but not playing yet is current when the episode ends. The start
 // that waits for the next episodes still has to hear that there are none.
 void testSuccessorsAnswerForARowThatIsNotCurrent()
@@ -805,6 +1022,71 @@ SPOOL_TEST_MAIN("play-queue-controller")
             "a provider row keeps its identity and a second copy gets its own");
     }
     {
+        PlayQueueController queue(nullptr);
+        const auto ids = [&] {
+            QStringList list;
+            for (int row = 0; row < queue.count(); ++row)
+                list.append(queue.itemAt(row).id);
+            return list;
+        };
+        const auto episode = [](const QString& id, int number) {
+            auto entry = item(id, id);
+            entry.itemType = "Episode";
+            entry.seriesId = "show";
+            entry.seasonNumber = 1;
+            entry.episodeNumber = number;
+            return entry;
+        };
+        const auto film = [](const QString& id) {
+            auto entry = item(id, id);
+            entry.itemType = "Movie";
+            return entry;
+        };
+        require(queue.playNow({ episode("e1", 1), episode("e2", 2), episode("e3", 3), episode("e4", 4) }, 1),
+            "a series plays");
+        require(queue.addToQueue(film("a")) && queue.addToQueue(std::vector { film("b"), film("c") }, false)
+                && ids() == QStringList({ "e1", "e2", "a", "b", "c", "e3", "e4" }),
+            "what the viewer queues comes in order before the episodes that follow by themselves");
+        require(queue.itemBefore(2).id == "e2" && queue.itemBefore(4).id == "b" && queue.itemBefore(0).id.isEmpty(),
+            "the queue says what a row plays after");
+        require(queue.advanceAfterCompletion() && queue.currentItem().id == "a" && queue.addToQueue(film("d"))
+                && ids() == QStringList({ "e1", "e2", "a", "b", "c", "d", "e3", "e4" }),
+            "also while a queued film plays");
+        const QString third = queue.entryId(6);
+        require(queue.pick({ episode("e4", 4), episode("e3", 3) }, false) == 6 && queue.entryId(7) == third
+                && ids() == QStringList({ "e1", "e2", "a", "b", "c", "d", "e4", "e3" }) && queue.isUserQueued(7),
+            "episodes that follow anyway move up behind the other picks, in the order picked, and stay the same rows");
+        require(queue.pick({ film("b") }, true) == 3 && queue.itemBefore(3).id == "a" && queue.itemBefore(5).id == "b"
+                && ids() == QStringList({ "e1", "e2", "a", "b", "b", "c", "d", "e4", "e3" }),
+            "the same film twice is two rows, and the queue tells which one was added");
+        require(queue.playNow({ film("x"), episode("e1", 1), episode("e2", 2) }, 0) && queue.addToQueue(film("a"))
+                && ids().last() == "a",
+            "a list the viewer started is not taken for a series that goes on by itself");
+        const auto playing = [&] {
+            QStringList list;
+            for (int position = queue.nowPlayingIndex(); position < queue.count(); ++position)
+                list.append(queue.itemAt(queue.rowOf(queue.reportingEntryId(position))).id);
+            return list;
+        };
+        const std::vector<MovieItem> show = seasonOf("show", 1, 9);
+        require(queue.playNow(show, 0) && queue.addToQueue(film("a")), "a film waits before a series is shuffled");
+        queue.setShuffled(true);
+        require(queue.addToQueue(film("b")) && queue.addToQueue({ show[4], show[3] }, false)
+                && playing().mid(0, 5) == QStringList({ show[0].id, "a", "b", show[4].id, show[3].id })
+                && queue.count() == 11,
+            "shuffled, the picks still come before the series, in the order picked");
+        queue.setShuffled(false);
+        require(playing().mid(0, 5) == QStringList({ show[0].id, "a", "b", show[4].id, show[3].id }),
+            "and once more in order");
+        UserState seen;
+        seen.played = true;
+        require(queue.playNow(show, 0) && queue.addToQueue(film("a")) && queue.advanceAfterCompletion(),
+            "a queued film plays");
+        queue.applyUserState(show[1].id, seen);
+        require(queue.advanceAfterCompletion() && queue.currentItem().id == show[2].id,
+            "after it the series skips what was watched meanwhile");
+    }
+    {
         PlayQueueController album(nullptr);
         auto first = item("one", "First");
         first.itemType = "Audio";
@@ -838,6 +1120,7 @@ SPOOL_TEST_MAIN("play-queue-controller")
     }
     testSuccessorsKeepWaitingRows();
     testSuccessorsAnswerForARowThatIsNotCurrent();
+    testAnyOrderOfPicksFollowsTheRule();
 
     PlayQueueController queue(nullptr);
     std::vector<MovieItem> entries = {
@@ -1069,6 +1352,18 @@ SPOOL_TEST_MAIN("play-queue-controller")
     laterSeason.id = QStringLiteral("0123abcd:season-2-first");
     laterSeason.seasonNumber = 2;
     laterSeason.episodeNumber = 1;
+    {
+        MovieItem third = laterSeason;
+        third.played = true;
+        const std::vector<MovieItem> run { completed, successor, third };
+        require(episodicQueue.playNow(run, 0) && episodicQueue.addToQueue(third)
+                && episodicQueue.advanceAfterCompletion() && episodicQueue.currentItem().id == third.id
+                && episodicQueue.advanceAfterCompletion() && episodicQueue.currentItem().id == successor.id,
+            "the picked episode plays before the rest of the series");
+        episodicQueue.enqueueEpisodeSuccessors(successor);
+        source.reply(run);
+        require(episodicQueue.currentItem().id == successor.id, "a previously watched pick cannot play twice");
+    }
     MovieItem otherViewer = successor;
     otherViewer.id = QStringLiteral("89abcdef:episode-2");
     otherViewer.seriesId = QStringLiteral("89abcdef:series");

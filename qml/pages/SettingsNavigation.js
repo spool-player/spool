@@ -39,6 +39,16 @@ function platformLabel(platform) {
     return ""
 }
 
+function cacheDescription(ahead, behind) {
+    // At 8 megabits per second a film uses one decimal MB per second.
+    const duration = mib => {
+        const seconds = mib * 1.048576
+        return seconds < 60 ? qsTr("%1 sec").arg(Math.round(seconds)) : qsTr("%1 min").arg(Math.round(seconds / 60))
+    }
+    return qsTr("Keeps about %1 behind (%2 MB) and loads about %3 ahead (%4 MB) for a typical film.")
+        .arg(duration(behind)).arg(behind).arg(duration(ahead)).arg(ahead)
+}
+
 function dependencyLabel(row, value) {
     if (row.type === "toggle" || row.serverToggle)
         return String(value) === "true" ? qsTr("On") : qsTr("Off")

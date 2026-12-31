@@ -123,6 +123,8 @@ GroupPlaybackController::GroupPlaybackController(
     });
     m_timeSyncTimer.setSingleShot(true);
     m_commandTimer.setSingleShot(true);
+    m_seekTimeout.setSingleShot(true);
+    connect(&m_seekTimeout, &QTimer::timeout, this, &GroupPlaybackController::clearPendingSeeks);
     // mpv's seeking flag is often a short transition, not starvation; wait
     // a second before telling the group this client is buffering.
     m_bufferingDebounceTimer.setSingleShot(true);
@@ -550,6 +552,7 @@ void GroupPlaybackController::forgetPlayback()
 
 void GroupPlaybackController::clearCommand()
 {
+    clearPendingSeeks();
     m_deferredCommand.clear();
     m_commandTimer.stop();
     m_commandDue = false;
@@ -602,6 +605,20 @@ void GroupPlaybackController::requestPause(bool paused)
     });
 }
 
+double GroupPlaybackController::pendingSeekSeconds() const
+{
+    return m_pendingSeeks.isEmpty() ? -1.0 : double(m_pendingSeeks.last()) / kTicksPerSecond;
+}
+
+void GroupPlaybackController::clearPendingSeeks()
+{
+    if (m_pendingSeeks.isEmpty())
+        return;
+    m_seekTimeout.stop();
+    m_pendingSeeks.clear();
+    emit pendingSeekChanged();
+}
+
 void GroupPlaybackController::requestSeek(double positionSeconds)
 {
     if (!enabled() || !std::isfinite(positionSeconds))
@@ -611,18 +628,26 @@ void GroupPlaybackController::requestSeek(double positionSeconds)
     m_seekResume.arm(!m_player->paused());
     // Ask for a place this member can stand at itself.
     const qint64 ticks = playbackPositionTicks(m_player->reachablePosition(positionSeconds));
+    // The player follows the server. The controls and the next press follow
+    // the last request, even while an earlier echo is landing.
+    m_pendingSeeks.append(ticks);
+    m_seekTimeout.start(15'000);
+    emit pendingSeekChanged();
     send(QStringLiteral("seek"), { { QStringLiteral("positionTicks"), QString::number(ticks) } },
-        [this, generation = m_playbackCancellationGeneration](const std::exception_ptr& error) {
-            if (!error || generation != m_playbackCancellationGeneration)
+        [this, ticks, generation = m_playbackCancellationGeneration](const std::exception_ptr& error) {
+            if (!error || generation != m_playbackCancellationGeneration || !m_pendingSeeks.removeOne(ticks))
                 return;
-            m_seekResume.cancel();
+            emit pendingSeekChanged();
+            if (m_pendingSeeks.isEmpty())
+                m_seekResume.cancel();
             report("Seek")(error);
         });
 }
 
 void GroupPlaybackController::requestRelativeSeek(double deltaSeconds)
 {
-    requestSeek(m_player->positionSeconds() + deltaSeconds);
+    const double position = m_pendingSeeks.isEmpty() ? m_player->positionSeconds() : pendingSeekSeconds();
+    requestSeek(position + deltaSeconds);
 }
 
 // Goes to a row, or on from one. The group's queue is the answer.
@@ -661,11 +686,27 @@ void GroupPlaybackController::requestRemoveItems(const QStringList& entryIds)
         send(QStringLiteral("remove"), { { QStringLiteral("entryIds"), entryIds } });
 }
 
-void GroupPlaybackController::requestQueueItems(const QStringList& itemIds, bool queueNext)
+void GroupPlaybackController::requestQueueItems(
+    const QStringList& itemIds, bool queueNext, const std::function<void()>& accepted)
 {
     if (enabled() && !itemIds.isEmpty())
-        send(
-            QStringLiteral("queue"), { { QStringLiteral("itemIds"), itemIds }, { QStringLiteral("next"), queueNext } });
+        send(QStringLiteral("queue"), { { QStringLiteral("itemIds"), itemIds }, { QStringLiteral("next"), queueNext } },
+            [this, accepted](const std::exception_ptr& error) {
+                if (error)
+                    report("Queue")(error);
+                else if (accepted)
+                    accepted();
+            });
+}
+
+// The queue shown here was never the group's, which plays on in its own.
+void GroupPlaybackController::showQueue()
+{
+    if (m_lastQueue.isEmpty() || !m_player->sessionActive() || m_player->playbackItemId() != m_entryItemId)
+        return;
+    QVariantMap event = m_lastQueue;
+    event.remove(QStringLiteral("reason"));
+    applyQueue(event);
 }
 
 void GroupPlaybackController::requestRepeatMode(const QString& mode)
@@ -943,6 +984,8 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
 
     const QString before = std::exchange(m_entryId, entryIds.at(playingIndex));
     const bool sameEntry = m_entryId == before;
+    if (!sameEntry)
+        clearPendingSeeks();
     const QString selectedItemId = itemIds.at(playingIndex);
     m_entryItemId = selectedItemId;
     m_queueEntryIds = entryIds;
@@ -1029,6 +1072,7 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
         emit queuePlaysHere();
         return;
     }
+    clearPendingSeeks();
     m_queueLoading = true;
     m_entryOnScreen = false;
     m_suppressSeekBufferingUntilMs = 0;
@@ -1169,6 +1213,11 @@ void GroupPlaybackController::executeScheduledCommand()
         finishSpeedCorrection();
         m_player->setPaused(true);
         m_player->seek(targetSeconds);
+        const auto echo = m_pendingSeeks.indexOf(positionTicks);
+        if (echo < 0 || echo == m_pendingSeeks.size() - 1)
+            clearPendingSeeks();
+        else
+            m_pendingSeeks.remove(0, echo + 1);
         // The server waits for everybody after a seek.
         m_toldReady.sure = false;
         tellAgainIn(250);
@@ -1179,6 +1228,7 @@ void GroupPlaybackController::executeScheduledCommand()
         setWaitingForGroupPlayback(false);
         setPlaybackDiff(0, false);
         setSyncMethod(QStringLiteral("None"));
+        clearPendingSeeks();
         // The group itself stops, so nobody waits; it waits for this member
         // again when it starts the next film.
         const QScopedValueRollback stopping(m_groupStopping, true);

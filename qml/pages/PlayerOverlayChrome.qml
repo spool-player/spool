@@ -277,12 +277,12 @@ Item {
         border.color: highlighted ? Theme.accent : Theme.overlayPillBorder
         antialiasing: true
         Accessible.role: Accessible.Button
-        Accessible.name: root.overlay.canMinimize ? qsTr("Minimize player") : qsTr("Back")
+        Accessible.name: root.overlay.arrowMinimizes ? qsTr("Minimize player") : qsTr("Back")
         Accessible.onPressAction: root.overlay.leavePlayback()
 
         MaterialIcon {
             anchors.centerIn: parent
-            name: root.overlay.canMinimize ? "expand_more" : "arrow_back"
+            name: root.overlay.arrowMinimizes ? "expand_more" : "arrow_back"
             iconColor: Theme.textPrimary
             iconSize: root.dp(34)
         }
@@ -336,6 +336,11 @@ Item {
         hasCredits: App.upNextHasCredits
         onPlayNowRequested: App.playUpNext()
         onWatchCreditsRequested: App.watchUpNextCredits()
+        canBrowse: root.overlay.canMinimize
+        onBrowseRequested: {
+            App.dismissUpNext()
+            root.overlay.minimizeRequested()
+        }
         onDismissed: App.dismissUpNext()
     }
 

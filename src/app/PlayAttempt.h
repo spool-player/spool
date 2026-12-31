@@ -63,6 +63,7 @@ struct PlayAttempt {
     QString downloadedFrom = {};
     bool local = false; // never sent to a selected device
     bool queueStep = false;
+    QString queueEntry = {}; // the row of the queue it asks for, if it is one
     bool remoteList = false; // a new list, not a step sent by the same device
     bool muted = false;
     bool autoAdvance = false; // nobody opened this item; the queue went on to it

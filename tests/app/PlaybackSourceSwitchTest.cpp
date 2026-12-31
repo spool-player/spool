@@ -60,9 +60,19 @@ struct PlaybackSourceSwitchTestAccess {
     {
         return !app.m_askedAccounts.isEmpty();
     }
+    static void missingFile(PlayerController& player)
+    {
+        player.scheduleMpvTeardown();
+        player.stopProgressReporting(true, false, false, 404);
+    }
     static void pausedTick(PlayerController& player)
     {
-        player.reportProgressNow(true, false, QStringLiteral("tick"));
+        player.sendProgressReport(
+            true, player.m_session.playSessionId.isEmpty() ? QStringLiteral("track") : QStringLiteral("tick"));
+    }
+    static bool reporting(const PlayerController& player)
+    {
+        return player.m_progressTimer.isActive();
     }
     static void forgetOffers(AppController& app)
     {
@@ -1619,6 +1629,161 @@ private:
     int m_ended = 0;
 };
 
+// Another quality or track is a new stream, but no new pause: what was watched
+// elsewhere since stays the newer place.
+void changedWhilePaused(Fixture& f)
+{
+    Conversions server(f.origin);
+    const QVariantMap streams { { "stream", QStringLiteral("http://127.0.0.1:%1/").arg(f.origin.serverPort()) } };
+    const auto reports = [&] {
+        return QCoro::waitFor(f.hub->call(f.first, QStringLiteral("stats"))).value(QStringLiteral("reports")).toList();
+    };
+    qint64 bitrate = 5'000'000;
+    for (const QString change : { "converted", "direct", "version", "missing" }) {
+        const bool converted = change == "converted";
+        const bool versions = change == "version" || change == "missing";
+        for (const bool closed : { true, false }) {
+            Converted c(f);
+            const auto usual
+                = converted ? streams : QVariantMap { { "answer", "DirectPlay" }, { "versions", versions } };
+            c.answer(usual);
+            f.app->playItemIdFrom(c.episode, 150'000'000, 1'000'000'000);
+            c.settles("the film plays");
+            auto before = reports().size();
+            f.player->setPaused(true);
+            waitUntil(
+                [&] {
+                    const auto told = reports().mid(before);
+                    return f.player->paused() && !f.hub->inFlightRequests()
+                        && std::ranges::any_of(told, [](const QVariant& report) {
+                               const auto row = report.toMap();
+                               return row.value("event") == "progress" && row.value("paused").toBool();
+                           });
+                },
+                "and is paused");
+            const auto hereSeconds = f.player->positionSeconds();
+            before = reports().size();
+            auto elsewhere = usual;
+            elsewhere.insert("elsewhere",
+                QVariantMap { { "resumeTicks", "850000000" },
+                    { "datePlayed", QDateTime::currentDateTimeUtc().addSecs(60).toString(Qt::ISODateWithMs) } });
+            c.answer(elsewhere);
+            if (closed) {
+                bool taken = false;
+                const auto listener = QObject::connect(f.player->reporter(), &PlaybackReporter::placeTaken,
+                    [&](const QString& item) { taken |= item == c.episode; });
+                Access::pausedTick(*f.player);
+                waitUntil([&] { return taken && !f.hub->inFlightRequests(); }, "the source has the newer play");
+                QObject::disconnect(listener);
+            }
+            c.catchUp();
+            if (change == "version") {
+                const auto current = f.resolves(f.first).last().toMap().value("variantId");
+                f.app->selectVersion(
+                    c.episode, current == "small-episode" ? "large-episode" : "small-episode", true, false);
+            } else if (change == "missing")
+                Access::missingFile(*f.player);
+            else
+                f.app->selectStreamingQuality(bitrate++, 720);
+            c.asked(1, "the replacement is requested");
+            c.settles("which opens");
+            waitUntil([&] { return Access::reporting(*f.player) && !f.hub->inFlightRequests(); },
+                "and has said all it has to say");
+            require(f.player->paused() && std::abs(f.player->positionSeconds() - hereSeconds) < 2,
+                "the picture stays paused here");
+            for (const auto& report : reports().mid(before)) {
+                const auto row = report.toMap();
+                const bool here = row.value("positionTicks").toLongLong() < 800'000'000;
+                if (here && !row.value("failed").toBool()) {
+                    std::cerr << change.toStdString() << " closed " << closed << ": "
+                              << row.value("event").toString().toStdString() << "\n";
+                    require(false, "no report undoes the newer place");
+                }
+            }
+            const auto paused = reports().size();
+            if (converted)
+                server.end(); // A long pause without heartbeats expires this stream too.
+            f.player->setPaused(false);
+            if (converted) {
+                c.asked(1, "Play opens a fresh conversion");
+                c.settles("the new conversion is ready");
+                require(!server.refused, "Play never asks the expired conversion for pieces");
+            }
+            waitUntil(
+                [&] {
+                    const auto told = reports().mid(paused);
+                    return std::ranges::any_of(told, [](const QVariant& report) {
+                        const auto row = report.toMap();
+                        return row.value("event") == "progress" && !row.value("paused").toBool();
+                    });
+                },
+                "Play is the newest again, and told");
+            f.app->stopPlayback();
+            waitUntil([&] { return !f.player->sessionActive() && !f.hub->inFlightRequests(); }, "the film is left");
+        }
+    }
+}
+
+// A title refused in between ends neither the play that is paused nor what is
+// known of its place: its next stream still leaves the newer one alone.
+void refusedWhilePaused(Fixture& f)
+{
+    const auto reports = [&] {
+        return QCoro::waitFor(f.hub->call(f.first, QStringLiteral("stats"))).value(QStringLiteral("reports")).toList();
+    };
+    qint64 bitrate = 3'000'000;
+    for (const bool noticed : { true, false }) {
+        Converted c(f);
+        const QVariantMap usual { { "answer", "DirectPlay" } };
+        c.answer(usual);
+        f.app->playItemIdFrom(c.episode, 150'000'000, 1'000'000'000);
+        c.settles("the first episode plays");
+        auto before = reports().size();
+        f.player->setPaused(true);
+        waitUntil(
+            [&] {
+                return !f.hub->inFlightRequests() && std::ranges::any_of(reports().mid(before), [](const auto& report) {
+                    return report.toMap().value("paused").toBool();
+                });
+            },
+            "and is paused");
+        const auto here = f.player->positionSeconds();
+        before = reports().size();
+        auto elsewhere = usual;
+        elsewhere.insert("elsewhere",
+            QVariantMap { { "resumeTicks", "850000000" },
+                { "datePlayed", QDateTime::currentDateTimeUtc().addSecs(60).toString(Qt::ISODateWithMs) } });
+        c.answer(elsewhere);
+        if (noticed) {
+            bool taken = false;
+            QObject listener;
+            QObject::connect(f.player->reporter(), &PlaybackReporter::placeTaken, &listener,
+                [&](const QString& item) { taken |= item == c.episode; });
+            Access::pausedTick(*f.player);
+            waitUntil([&] { return taken && !f.hub->inFlightRequests(); }, "the source has the newer place");
+        }
+        f.configure(f.first, "failResolves", { { "failing", true } });
+        const auto asked = f.resolves(f.first).size();
+        f.app->playItemId(c.next);
+        waitUntil([&] { return f.resolves(f.first).size() > asked && !f.app->playbackStarting(); },
+            "the next episode is refused");
+        f.configure(f.first, "failResolves", { { "failing", false } });
+        f.app->dismissPlayProblem();
+        require(f.player->playbackItemId() == c.episode && f.player->paused(), "the first one stays, paused");
+        f.opens([&] { f.app->selectStreamingQuality(bitrate++, 720); }, "its other quality opens");
+        c.settles("and is ready");
+        waitUntil([&] { return Access::reporting(*f.player) && !f.hub->inFlightRequests(); }, "all is said");
+        require(f.player->paused() && std::abs(f.player->positionSeconds() - here) < 2, "it is paused where it was");
+        c.stop();
+        waitUntil([&] { return !f.hub->inFlightRequests(); }, "the film is left");
+        for (const auto& report : reports().mid(before)) {
+            const auto row = report.toMap();
+            require(row.value("failed").toBool() || row.value("positionTicks").toLongLong() > 800'000'000,
+                "no report undoes the newer place");
+        }
+    }
+}
+
 // A server ends a conversion when the film goes on elsewhere, and by itself
 // after a long pause. The film goes on in a new one, as the same play.
 void conversionsThatEnded(Fixture& f)
@@ -1860,7 +2025,14 @@ SPOOL_TEST_MAIN("playback-source-switch")
     f.app->playQueue()->replaceCurrent(queued);
     // The other copy is a longer cut: the switch keeps the moment, not the second.
     f.configure(f.second, "setRuntime", { { QStringLiteral("runtime"), QStringLiteral("1500000000") } });
-    f.configure(f.second, "setAnswer", { { "answer", "Transcode" }, { "fromPosition", true } });
+    const auto secondReports
+        = [&] { return QCoro::waitFor(f.hub->call(f.second, QStringLiteral("stats"))).value("reports").toList(); };
+    const auto beforeSwitch = secondReports().size();
+    f.configure(f.second, "setAnswer",
+        { { "answer", "Transcode" }, { "fromPosition", true },
+            { "elsewhere",
+                QVariantMap { { "resumeTicks", "900000000" },
+                    { "datePlayed", QDateTime::currentDateTimeUtc().addSecs(60).toString(Qt::ISODateWithMs) } } } });
     f.configure(f.second, "hold", { { "holding", true } });
     const qsizetype firstResolves = f.resolves(f.first).size();
     const qsizetype secondResolves = f.resolves(f.second).size();
@@ -1893,7 +2065,13 @@ SPOOL_TEST_MAIN("playback-source-switch")
     require(std::llabs(requests.constLast().toMap().value("positionTicks").toLongLong() - 30 * second) < second
             && std::abs(f.player->positionSeconds() - 30) < 0.5,
         "the other copy starts at the latest point of its longer cut");
+    waitUntil([&] { return Access::reporting(*f.player) && !f.hub->inFlightRequests(); }, "the paused switch settles");
+    require(secondReports().size() == beforeSwitch, "the other copy keeps its newer place while paused");
     f.player->setPaused(false);
+    waitUntil([&] { return secondReports().size() > beforeSwitch; }, "playing here counts on the new copy");
+    require(secondReports().at(beforeSwitch).toMap().value("event") == "start"
+            && secondReports().at(beforeSwitch).toMap().value("transition").toString().isEmpty(),
+        "the first start on this copy counts");
     f.configure(f.second, "setAnswer", {});
     require(f.app->playQueue()->currentItem().id == b, "the queue now holds the copy that plays");
     require(f.resolves(f.first).size() == firstResolves, "the first server is not asked again");
@@ -2044,6 +2222,8 @@ SPOOL_TEST_MAIN("playback-source-switch")
     markedSubtitles(f);
     remoteChoiceBeforeLoading(f);
     conversionsThatEnded(f);
+    changedWhilePaused(f);
+    refusedWhilePaused(f);
     Access::remote(*f.app, f.first, { { "command", "volume" }, { "value", 42 } });
     require(f.player->volume() == 42, "the remote sets the player volume");
     const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync(QStringLiteral("playback/volume"))); };

@@ -327,6 +327,16 @@ SPOOL_TEST_MAIN("remote-targets")
 
     setup({ { "commandDelay", 120 } });
     select();
+    remote.send({ { "action", "seek" }, { "positionTicks", remote.runtimeTicks() } });
+    const auto end = remote.runtimeTicks().toLongLong() - 6'000'000;
+    require(remote.positionTicks().toLongLong() == end, "a remote jump leaves the local player's end margin");
+    remote.seekRelativeMs(10000);
+    settledCommand();
+    require(stats().value("commands").toList().last().toMap().value("positionTicks").toLongLong() == end,
+        "a queued skip keeps the same end margin");
+
+    setup({ { "commandDelay", 120 } });
+    select();
     skipClock += 2500;
     remote.seekRelativeMs(10000);
     require(remote.positionTicks() == "135000000", "skips start at the playing clock between polls");
@@ -372,6 +382,14 @@ SPOOL_TEST_MAIN("remote-targets")
     publish({ { "state", QVariantMap { { "state", "playing" }, { "positionTicks", "4100000000" } } } });
     waitUntil([&] { return remote.positionTicks() == "4100000000" && remote.state().value("state") == "playing"; },
         "backend confirmation releases optimism for later genuine changes");
+
+    setup({ { "ignoreCommands", true } });
+    select();
+    remote.send({ { "action", "seek" }, { "positionTicks", "4000000000" } });
+    settledCommand();
+    publish({ { "state", QVariantMap { { "currentEntryId", "second" }, { "positionTicks", "0" } } } });
+    waitUntil([&] { return remote.state().value("currentEntryId") == "second"; }, "the next entry starts");
+    require(remote.positionTicks() == "0", "a new occurrence does not inherit an unanswered seek");
 
     setup({ { "ack", true }, { "ignoreCommands", true }, { "staleAck", true } });
     select();

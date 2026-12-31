@@ -129,7 +129,7 @@ TestCase {
     function init() {
         wait(700)
         overlay.canSeek = true
-        overlay.canMinimize = false
+        overlay.canMinimize = overlay.audioOnly = false
         overlay.modalOpen = overlay.dialogOpen = false
         overlay.left = 1000
         overlay.controlsVisible = false
@@ -662,8 +662,19 @@ TestCase {
         compare(overlay.exits, 1)
     }
 
-    function test_musicIsPulledDownToTheMiniPlayer() {
+    function test_aFilmIsPulledDownBetweenItsLevels() {
         overlay.canMinimize = true
+        drag(100, 60, 100, 260)
+        verify(device.ownScreenBrightness >= 0)
+        drag(700, 60, 700, 260)
+        verify(speaker.volume < 50)
+        compare(overlay.exits, 0, "the sides keep brightness and volume")
+        drag(400, 60, 400, 260)
+        compare(overlay.exits, 1)
+    }
+
+    function test_musicIsPulledDownToTheMiniPlayer() {
+        overlay.canMinimize = overlay.audioOnly = true
         drag(100, 60, 100, 90)
         compare(overlay.exits, 0, "a short pull springs back")
         tap(400, 200)

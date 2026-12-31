@@ -120,7 +120,7 @@ void AppController::selectVersion(const QString& itemId, const QString& file, bo
     Async::runScoped(
         this,
         startPlayback(
-            item, m_player->pauseRequested(), false, PlayStart::Fresh, {}, m_player->selectedTrackPreferences()),
+            item, m_player->pauseRequested(), false, PlayStart::Version, {}, m_player->selectedTrackPreferences()),
         []() {}, [this](const std::exception_ptr& error) { startFailed(error); }, "playback version switch");
 }
 

@@ -1306,6 +1306,52 @@ struct PlayerControllerTestAccess {
         player.stop();
     }
 
+    static void runBufferedRangeContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_sessionActive = player.m_fileLoaded = player.m_paused = true;
+        player.m_session.timelineOriginTicks = 1000000000;
+        player.m_timeline.setSession(player.m_session);
+        char start[] = "start", end[] = "end", ranges[] = "seekable-ranges";
+        char *keys[] = { start, end };
+        char *stateKeys[] = { ranges };
+        mpv_node bounds[] = { { { .double_ = 5 }, MPV_FORMAT_DOUBLE }, { { .double_ = 45 }, MPV_FORMAT_DOUBLE },
+            { { .double_ = 70 }, MPV_FORMAT_DOUBLE }, { { .double_ = 85 }, MPV_FORMAT_DOUBLE } };
+        mpv_node_list first { 2, bounds, keys }, second { 2, bounds + 2, keys };
+        mpv_node entries[]
+            = { { { .list = &first }, MPV_FORMAT_NODE_MAP }, { { .list = &second }, MPV_FORMAT_NODE_MAP } };
+        mpv_node_list list { 1, entries, nullptr };
+        mpv_node array { { .list = &list }, MPV_FORMAT_NODE_ARRAY };
+        mpv_node_list state { 1, &array, stateKeys };
+        mpv_node node { { .list = &state }, MPV_FORMAT_NODE_MAP };
+        mpv_event_property property { "demuxer-cache-state", MPV_FORMAT_NODE, &node };
+        mpv_event event { MPV_EVENT_GET_PROPERTY_REPLY, 0, 0x6475000000000000ULL, &property };
+        const auto sample = [&](double position) {
+            player.m_positionTracker.reset(position);
+            player.m_demuxerUsagePending = true;
+            player.requestBufferedRange();
+            player.handleMpvEvent(&event, player.m_mpvEventGeneration, nullptr, {});
+            QCoreApplication::sendPostedEvents(&player, QEvent::MetaCall);
+            return player.bufferedRange();
+        };
+        require(sample(115) == QPointF(105, 145), "both cache endpoints include the conversion offset");
+        player.m_seeking = true;
+        require(sample(137) == QPointF(105, 145), "an inside jump keeps both endpoints");
+        require(sample(174) == QPointF(105, 145), "an outside jump retains the old island while it exists");
+        list.num = 0;
+        require(sample(174) == QPointF(105, 145), "a seek without a complete keyframe interval does not blink");
+        list.num = 2;
+        require(sample(174) == QPointF(170, 185), "the new island replaces the old one without bridging the gap");
+        player.m_seeking = false;
+        list.num = 1;
+        require(sample(174).isNull(), "evicted packets are no longer advertised");
+        player.m_timeline.clear();
+        require(sample(15) == QPointF(5, 45), "direct playback uses stream time");
+        player.stop();
+        require(player.bufferedRange().isNull(), "no cache survives the item");
+    }
+
     static void runCacheContract(NativeAppWindow& window)
     {
         using SpoolTests::require;
@@ -1457,6 +1503,9 @@ struct PlayerControllerTestAccess {
         require(player.m_extraMemoryAllowanceBytes == 0, "None turns off extra borrowing");
         player.setManualStreamingMemory(false);
         require(player.m_extraMemoryAllowanceBytes > 0, "automatic ignores the last manual amount");
+        require(player.cacheAheadMiB() == qRound(player.m_activeDemuxerTarget.forwardBytes / 1048576.0)
+                && player.cacheBehindMiB() == qRound(player.m_activeDemuxerTarget.backBytes / 1048576.0),
+            "settings expose the automatic targets for this device");
         player.m_memoryProbe = [&] {
             release.acquire();
             return PlatformStreamingMemoryState { 64 * gib, true };
@@ -6060,6 +6109,7 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runIdleMemoryContract(window);
 #endif
     PlayerControllerTestAccess::runCacheLogContract(window, silence);
+    PlayerControllerTestAccess::runBufferedRangeContract(window);
     PlayerControllerTestAccess::runCacheContract(window);
     PlayerControllerTestAccess::runMemorySampleContract(window);
     PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(window, directory.path());

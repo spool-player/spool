@@ -853,6 +853,81 @@ TestCase {
         }
     }
 
+    function test_browseWithMusic_data() {
+        return [
+                    {
+                        tag: "folded",
+                        w: 362,
+                        h: 926
+                    },
+                    {
+                        tag: "phone",
+                        w: 412,
+                        h: 915
+                    },
+                    {
+                        tag: "open",
+                        w: 984,
+                        h: 1092
+                    },
+                    {
+                        tag: "tablet",
+                        w: 1200,
+                        h: 800
+                    },
+                    {
+                        tag: "desktop",
+                        w: 1280,
+                        h: 720
+                    },
+                    {
+                        tag: "tv",
+                        w: 1920,
+                        h: 1080
+                    }
+                ]
+    }
+
+    function test_browseWithMusic(data) {
+        const coarse = Metrics.coarsePointer
+        Spool.Platform.isTV = data.tag === "tv"
+        Spool.Platform.hasDesktopPointer = data.tag === "desktop"
+        Spool.Platform.touchscreen = !Spool.Platform.isTV && !Spool.Platform.hasDesktopPointer
+        width = data.w
+        height = data.h
+        try {
+            const shell = openHome()
+            const stack = findChild(shell, "shellRouteStack")
+            const bar = findChild(shell, "shellMiniPlayer")
+            PlayQueue.currentEntry = {
+                itemType: "Audio",
+                title: "Song"
+            }
+            Player.mediaKind = "audio"
+            Player.visible = Player.fileLoaded = true
+            tryVerify(() => shell.playerExpanded)
+            keyClick(Qt.Key_Back)
+            tryVerify(() => bar.visible && Player.visible)
+            for (const route of ["home", "libraryGrid", "settings"]) {
+                if (route !== "home")
+                    openPage(shell, route)
+                tryVerify(() => shell.chromeRoute === route && shell.activePage && bar.visible)
+                verify(waitForPolish(shell.Window.window))
+                compare(stack.y + stack.height, bar.y)
+                const nav = findChild(shell, "shellNavigationBar")
+                verify(bar.y + bar.height <= (shell.navBarAtBottom ? nav.y : bar.parent.height))
+                verify(!shell.navBarAtSide || bar.x >= nav.width)
+            }
+        } finally {
+            host.active = false
+            width = 1280
+            height = 720
+            Spool.Platform.isTV = true
+            Spool.Platform.hasDesktopPointer = false
+            Metrics.coarsePointer = coarse
+        }
+    }
+
     function test_tvMiniPlayerFocus() {
         const {
             shell,
@@ -1238,7 +1313,111 @@ TestCase {
         keyClick(Qt.Key_Back)
         tryCompare(bar, "visible", true)
         Player.mediaKind = "video"
-        tryVerify(() => shell.playerExpanded && !bar.visible && !bar.localMinimized)
+        wait(0)
+        verify(!shell.playerExpanded && bar.visible, "a queued film takes no screen from the page")
+    }
+
+    function test_browseWhileAFilmPlays_data() {
+        return [
+                    {
+                        tag: "phone",
+                        size: [390, 844]
+                    },
+                    {
+                        tag: "tablet",
+                        size: [1024, 768]
+                    },
+                    {
+                        tag: "desktop",
+                        size: [1280, 720]
+                    },
+                    {
+                        tag: "tv",
+                        size: [1920, 1080]
+                    }
+                ]
+    }
+
+    function test_browseWhileAFilmPlays(data) {
+        const tvSet = data.tag === "tv"
+        const coarse = Metrics.coarsePointer
+        Spool.Platform.isTV = tvSet
+        Spool.Platform.hasDesktopPointer = data.tag === "desktop"
+        Spool.Platform.touchscreen = !tvSet && data.tag !== "desktop"
+        width = data.size[0]
+        height = data.size[1]
+        try {
+            const shell = openHome()
+            PlayQueue.currentEntry = {
+                itemType: "Movie",
+                title: "The Crossing"
+            }
+            Player.embeddedVideoOutput = !tvSet
+            Player.mediaKind = "video"
+            Player.title = "The Crossing"
+            Player.positionSeconds = 1200
+            Player.backAllowed = Player.fileLoaded = Player.sessionActive = Player.visible = true
+            tryVerify(() => shell.playbackTarget?.overlay)
+            const overlay = shell.playbackTarget.overlay
+            const bar = findChild(shell, "shellMiniPlayer")
+            verify(!shell.navBar?.visible)
+            // The remote's button, or the arrow for a finger and a mouse.
+            compare(overlay.barActions.includes("browse"), !Spool.Platform.touchscreen)
+            const browse = () => {
+                if (tvSet) {
+                    overlay.actionIndex = overlay.barActions.indexOf("browse")
+                    overlay.activateAction()
+                } else {
+                    overlay.showControls("timeline")
+                    const arrow = findChild(overlay, "playerBackButton")
+                    tryVerify(() => arrow.visible && arrow.width > 0)
+                    mouseClick(arrow)
+                }
+                tryVerify(() => bar.visible && !shell.playerExpanded)
+            }
+            browse()
+            for (const route of ["search", "libraryGrid", "home"]) {
+                if (route === "home")
+                    shell.handleRemoteUiAction("home")
+                else
+                    shell.pushRoute(route)
+                tryCompare(shell, "chromeRoute", route)
+                verify(Player.visible && Player.sessionActive && bar.visible, "the film goes on beside " + route)
+                compare(bar.showVideo, !tvSet)
+            }
+            compare(shell.somethingPlays, true)
+            bar.expand()
+            tryVerify(() => shell.playerExpanded && !bar.visible)
+            verify(Player.visible && !Player.paused)
+            compare(Player.positionSeconds, 1200)
+
+            // Between two queued films the bar stays, and Back in the full player ends the film.
+            browse()
+            App.playbackTransition = true
+            Player.visible = false
+            wait(0)
+            verify(bar.visible && !shell.playerHoldsScreen)
+            Player.visible = true
+            App.playbackTransition = false
+            wait(0)
+            verify(bar.visible && !shell.playerExpanded)
+            bar.expand()
+            tryVerify(() => shell.playerExpanded)
+            overlay.hideControls()
+            keyClick(Qt.Key_Back)
+            tryVerify(() => !Player.visible && !bar.visible)
+        } finally {
+            host.active = false
+            Player.embeddedVideoOutput = false
+            Player.title = "Song"
+            Player.positionSeconds = 0
+            Spool.Platform.isTV = true
+            Spool.Platform.hasDesktopPointer = false
+            Spool.Platform.touchscreen = false
+            width = 1280
+            height = 720
+            Metrics.coarsePointer = coarse
+        }
     }
 
     function test_guideOwnsSeekKeysBeforeMiniPlayer() {

@@ -15,6 +15,7 @@ Rectangle {
     required property int remainingSeconds
     required property real progress
     required property bool hasCredits
+    property bool canBrowse: false
     property bool navigationFocused: false
     property real uiScale: 1
     property int actionIndex: 0
@@ -22,6 +23,7 @@ Rectangle {
 
     signal playNowRequested
     signal watchCreditsRequested
+    signal browseRequested
     signal dismissed
 
     implicitWidth: dp(412)
@@ -45,6 +47,8 @@ Rectangle {
             playNowRequested()
         else if (actionIndex === 1)
             watchCreditsRequested()
+        else if (actionIndex === 3)
+            browseRequested()
         else
             dismissed()
     }
@@ -55,6 +59,15 @@ Rectangle {
         if (!enabled)
             return false
         const tab = key === Qt.Key_Tab || key === Qt.Key_Backtab
+        const last = canBrowse ? 3 : 2
+        // "Find something else" lies below the others.
+        if (!stacked && canBrowse && InputKeys.isVertical(key) && (key === Qt.Key_Down) === (actionIndex < 3)) {
+            if (phase === "release" && !repeat)
+                actionIndex = key === Qt.Key_Down ? 3 : 0
+            return true
+        }
+        if (!stacked && actionIndex === 3 && InputKeys.isHorizontal(key))
+            return true
         const axis = stacked ? InputKeys.isVertical(key) : InputKeys.isHorizontal(key)
         if (!tab && !axis)
             return false
@@ -63,15 +76,17 @@ Rectangle {
         let next = actionIndex + step
         if (next === 1 && !hasCredits)
             next += step
-        if (stacked && !tab && (next < 0 || next > 2))
+        if (stacked && !tab && (next < 0 || next > last))
             return false
         if (phase === "release" && !repeat)
-            actionIndex = tab ? (next + 3) % 3 : Math.max(0, Math.min(2, next))
+            actionIndex = tab ? (next + last + 1) % (last + 1) : Math.max(0, Math.min(stacked ? last : 2, next))
         return true
     }
 
     onVisibleChanged: if (!visible)
                           actionIndex = 0
+    onCanBrowseChanged: if (!canBrowse && actionIndex === 3)
+                            actionIndex = 0
     onHasCreditsChanged: if (!hasCredits && actionIndex === 1)
                              actionIndex = 0
 
@@ -175,6 +190,14 @@ Rectangle {
                 index: 2
                 text: qsTr("Dismiss")
                 onClicked: root.dismissed()
+            }
+            UpNextAction {
+                objectName: "upNextBrowse"
+                index: 3
+                visible: root.canBrowse
+                Layout.columnSpan: parent.columns
+                text: qsTr("Find something else")
+                onClicked: root.browseRequested()
             }
         }
     }

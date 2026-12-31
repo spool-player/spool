@@ -89,17 +89,20 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
     const auto selection = *target;
     // What starts here meanwhile is newer than this.
     const auto press = m_press.current();
-    auto send = [this, selection, ids, index, ticks, mode, startsPlayback, press] {
+    const QString title = ids.size() == 1 ? items[size_t(startIndex)].title : QString();
+    auto send = [this, selection, ids, index, ticks, mode, startsPlayback, press, title] {
         Async::runScoped(
             this, m_remoteTargets->play(selection, ids, index, QString::number(ticks), mode),
-            [this, selection, startsPlayback, press, list = ids.size() > 1, quiet = asking(selection.accountId)](
-                bool accepted) {
+            [this, selection, startsPlayback, press, title, quiet = asking(selection.accountId)](bool accepted) {
                 if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
                     return;
                 if (accepted && startsPlayback && m_press.isCurrent(press))
                     stopPlayback();
-                else if (accepted && !startsPlayback && list)
-                    showToast(tr("Added to the queue."));
+                if (!accepted || startsPlayback)
+                    return;
+                const QString device = m_remoteTargets->selectedTarget().value(QStringLiteral("name")).toString();
+                showToast(title.isEmpty() ? tr("Sent to the queue on %1.").arg(device)
+                                          : tr("“%1” sent to the queue on %2.").arg(title, device));
             },
             [this, selection](const std::exception_ptr& error) {
                 if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
@@ -167,24 +170,20 @@ QString AppController::queueEntryId(int index) const
     return m_playQueue->itemAt(index).playlistItemId;
 }
 
-bool AppController::enqueueForGroup(const MovieItem& item, bool queueNext)
+int AppController::enqueueItems(Addition addition)
 {
-    if (!inGroup())
-        return false;
-    if (item.id.isEmpty() || !item.isPlayable()) {
-        setErrorText(tr("This item cannot be queued."));
-        return true;
+    auto& [items, next, title, group] = addition;
+    if (!group) {
+        const int row = m_playQueue->pick(items, next);
+        if (row < 0)
+            return 0;
+        // Asking for the dismissed next episode after all counts as a new wish.
+        if (std::ranges::find(items, m_offeredEpisodeId, &MovieItem::id) != items.end())
+            m_offeredEpisodeId.clear();
+        if (title)
+            confirmQueued(row, title->isEmpty() ? m_playQueue->itemAt(row).title : *title);
+        return int(items.size());
     }
-    m_group->requestQueueItems({ item.id }, queueNext);
-    return true;
-}
-
-int AppController::enqueueItems(std::vector<MovieItem> items, bool next)
-{
-    if (const auto room = size_t(queueRoom()); items.size() > room)
-        items.resize(room);
-    if (!inGroup())
-        return m_playQueue->addToQueue(items, next) ? int(items.size()) : 0;
     QStringList ids;
     for (const MovieItem& item : items) {
         if (!item.id.isEmpty() && isPlayableItem(item))
@@ -192,7 +191,10 @@ int AppController::enqueueItems(std::vector<MovieItem> items, bool next)
     }
     if (ids.isEmpty())
         return 0;
-    m_group->requestQueueItems(ids, next);
+    m_group->requestQueueItems(ids, next, [this, title, first = items.front().title] {
+        if (title)
+            showToast(tr("“%1” added to the group’s queue.").arg(title->isEmpty() ? first : *title));
+    });
     return int(items.size());
 }
 
@@ -399,13 +401,12 @@ void AppController::queueRemoteItems(const QStringList& itemIds, bool next)
 {
     Async::runScoped(
         this, m_catalog->fetchItemsByIds(itemIds),
-        [this, itemIds, next, quiet = asking(m_provider->accountOf(itemIds.value(0)))](
+        [this, itemIds, next, group = inGroup(), quiet = asking(m_provider->accountOf(itemIds.value(0)))](
             const std::vector<MovieItem>& items) {
             const std::vector<MovieItem> ordered = inRequestedOrder(itemIds, items);
             if (ordered.empty())
-                showErrorToast(tr("That item isn’t available here."));
-            else if (!enqueueItems(ordered, next))
-                showErrorToast(queueRoom() ? tr("This item cannot be queued.") : tr("The queue is full."));
+                return showErrorToast(tr("That item isn’t available here."));
+            queueTitles({ ordered, next, {}, group });
         },
         [this](const std::exception_ptr& error) { showFailure(exceptionMessage(error)); }, "remote queue");
 }

@@ -2,6 +2,7 @@
 
 #include "../common/AsyncTask.h"
 #include "../platform/PlatformRemoteMediaSession.h"
+#include "../player/PlaybackPositionTracker.h"
 #include "../provider/ProviderRegistry.h"
 #include "../provider/ProviderUiContext.h"
 #include "../provider/SourceHub.h"
@@ -704,6 +705,12 @@ void RemoteTargetsController::applyState(QVariantMap response)
     const auto now = nowMs();
     const bool acknowledged = m_ackSequence && response.contains("commandSequence")
         && response.value("commandSequence").toULongLong() >= *m_ackSequence;
+    // A new title (or another occurrence of the same title) has its own clock.
+    if (response.value("itemId") != m_state.value("itemId")
+        || response.value("currentEntryId") != m_state.value("currentEntryId")) {
+        m_optimistic.remove("positionTicks");
+        m_optimistic.remove("state");
+    }
     // Until the target acknowledges our pause/unpause/stop, its polls describe
     // the old running clock; the captured position must survive them.
     const bool transportPending
@@ -748,7 +755,8 @@ void RemoteTargetsController::applyState(QVariantMap response)
     const QString revision = response.value("queueRevision").toString();
     const bool revisionChanged = revision != m_state.value("queueRevision").toString();
     if (m_trickplay
-        && (m_state.value("preview") != response.value("preview") || m_state.value("item") != response.value("item"))) {
+        && (m_state.value("preview") != response.value("preview")
+            || m_state.value("itemId") != response.value("itemId"))) {
         const auto descriptor = response.value("preview").toMap();
         TrickplayInfo info;
         info.width = descriptor.value("width").toInt();
@@ -963,8 +971,12 @@ void RemoteTargetsController::send(QVariantMap value)
         ticks = std::max<qint64>(0, ticks);
         // An unknown runtime must not clamp a positive seek to zero.
         const qint64 runtime = m_runtime.toLongLong();
-        if (runtime > 0)
-            ticks = std::min(ticks, runtime);
+        if (runtime > 0) {
+            const double margin
+                = PlaybackPositionTracker::endMargin(runtime / 1e7, m_state.value("rate", 1.0).toDouble());
+            const qint64 last = std::max(predictedPositionTicks(), runtime - qRound64(margin * 1e7));
+            ticks = std::min({ ticks, runtime, last });
+        }
         value.insert("positionTicks", QString::number(ticks));
         // A skip on the old timeline must never seek into a new item.
         if (seekBlocked())
@@ -1175,7 +1187,7 @@ void RemoteTargetsController::setTrickplayService(TrickplayService *service)
 {
     m_trickplay = service;
     if (service) {
-        service->setImageProviderName(QStringLiteral("remote-trickplay"));
+        service->setRemote();
         connect(service, &TrickplayService::changed, this, &RemoteTargetsController::trickplayChanged);
     }
 }

@@ -176,3 +176,19 @@ function play(item, entryId, app, model, index, fromStart) {
     }
     return kind.length > 0
 }
+
+// Queue a thing, or everything inside it. A season queued whole is the
+// difference between one press and twenty-two.
+// A season's own details need not name its series; the page that knows it says so.
+function queue(app, item, next, seriesId) {
+    const type = String(item.itemType || "")
+    const id = String(item.movieId || item.id || "")
+    if (type === "Season")
+        app.queueEpisodicContainer(String(seriesId || item.seriesId || ""), id, next)
+    else if (type === "Series")
+        app.queueEpisodicContainer(id, "", next)
+    else if (next)
+        app.playNextFromItem(item)
+    else
+        app.addToQueueFromItem(item)
+}

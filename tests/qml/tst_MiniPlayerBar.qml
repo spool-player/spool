@@ -27,6 +27,7 @@ TestCase {
         property string mediaKind: "none"
         property bool fileLoaded: false
         property string title: ""
+        property string errorText: ""
         property bool paused: false
         property bool bufferingShown: false
         property bool seekable: true
@@ -34,6 +35,11 @@ TestCase {
         property bool live: false
         property real durationSeconds: 120
         property real positionSeconds: 30
+        property bool trickplayAvailable: false
+        property var seeks: []
+        function seek(seconds) {
+            seeks = seeks.concat([seconds])
+        }
     }
 
     QtObject {
@@ -49,9 +55,18 @@ TestCase {
         function seekRelativeMs(delta) {
             sent = sent.concat([delta])
         }
+        property bool seekBlocked: false
+        property bool trickplayAvailable: true
+        property real previewAt: -1
+        function trickplayForSeconds(seconds) {
+            previewAt = seconds
+            return {
+                available: false
+            }
+        }
         property var sent: []
         function send(command) {
-            sent = sent.concat([command.action])
+            sent = sent.concat([command.action === "seek" ? command.positionTicks : command.action])
         }
         function disconnectTarget() {
             selectedTargetId = ""
@@ -78,6 +93,7 @@ TestCase {
             property int localExpansions: 0
             property int remoteExpansions: 0
             property int localToggles: 0
+            property int localRetries: 0
             property int localStops: 0
             property int localSkip: 0
             activeTarget: miniPlayer.activeFocus ? miniPlayer : null
@@ -120,6 +136,7 @@ TestCase {
                         ++fixture.localToggles
                         player.paused = !player.paused
                     }
+                    onRetryLocalRequested: ++fixture.localRetries
                     onSkipLocalRequested: seconds => fixture.localSkip += seconds
                     onStopLocalRequested: {
                         ++fixture.localStops
@@ -133,6 +150,7 @@ TestCase {
     function init() {
         endLocal()
         player.title = ""
+        player.errorText = ""
         player.paused = false
         player.bufferingShown = false
         player.live = false
@@ -140,6 +158,8 @@ TestCase {
         remote.busy = false
         remote.commandBusy = false
         remote.sent = []
+        remote.previewAt = -1
+        player.seeks = []
         Metrics.pixelsPerMm = 3.8
         Metrics.baselinePx = 1440
         Metrics.viewportWidth = 1200
@@ -180,6 +200,142 @@ TestCase {
         const fixture = createTemporaryObject(barComponent, testCase, properties || {})
         verify(fixture)
         return fixture
+    }
+
+    function test_trackChange_data() {
+        const cases = []
+        for (const type of ["Audio", "AudioBook"])
+            for (const w of [360, 384, 400, 412, 440, 480, 520])
+                cases.push({
+                               tag: type + w,
+                               w,
+                               type
+                           })
+        return cases
+    }
+
+    function test_trackChange(data) {
+        Metrics.mobileLayout = Metrics.coarsePointer = true
+        Metrics.baselinePx = 720
+        Metrics.pixelsPerMm = 6.3
+        Metrics.viewportWidth = data.w
+        const fixture = createFixture({
+                                          width: data.w
+                                      })
+        const bar = fixture.bar
+        bar.queue = {
+            canGoNext: true,
+            canGoPrevious: true
+        }
+        bar.localItem = {
+            itemType: data.type
+        }
+        startLocal()
+        verify(bar.minimizeLocal())
+        const steps = []
+        bar.stepLocalRequested.connect(direction => steps.push(direction))
+        const pair = data.type === "Audio" ? ["Next", "Previous"] : ["Back", "Forward"]
+        for (const name of pair.concat(["Toggle", "Stop"])) {
+            player.fileLoaded = true
+            verify(waitForPolish(bar.Window.window))
+            const button = findChild(bar, "miniPlayer" + name)
+            if (name === "Stop" && !button.visible)
+                continue
+            verify(button.visible, name)
+            verify(button.width >= 44 && button.height >= 44)
+            verify(findChild(bar, "miniPlayerTitle").width >= 90)
+            const at = button.mapToItem(bar, button.width / 2, button.height / 2)
+            mouseClick(bar, at.x, at.y)
+            if (name === "Stop") {
+                startLocal()
+                verify(bar.minimizeLocal())
+            }
+            player.fileLoaded = false
+            verify(waitForPolish(bar.Window.window))
+            const before = [fixture.localStops, fixture.localToggles, fixture.localSkip, steps.length]
+            mouseClick(bar, at.x, at.y)
+            compare(fixture.localExpansions, 0, name)
+            compare(fixture.localStops, before[0] + (name === "Stop" ? 1 : 0), name)
+            compare(fixture.localToggles, before[1] + (name === "Toggle" && bar.canToggle ? 1 : 0), name)
+            compare(fixture.localSkip, before[2], name)
+            if (name !== "Next" && name !== "Previous")
+                compare(steps.length, before[3], name)
+            else if (steps.length > before[3])
+                compare(steps[before[3]], name === "Next" ? 1 : -1)
+            if (name !== "Stop")
+                verify(button.visible && button.contains(button.mapFromItem(bar, at.x, at.y)), name)
+        }
+    }
+
+    function test_loadingAndNarrowingMoveFocusToPlay() {
+        const fixture = createFixture()
+        const bar = fixture.bar
+        bar.localItem = {
+            itemType: "AudioBook"
+        }
+        startLocal()
+        verify(bar.minimizeLocal())
+        verify(waitForPolish(bar.Window.window))
+        const forward = findChild(bar, "miniPlayerForward")
+        const toggle = findChild(bar, "miniPlayerToggle")
+        forward.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        compare(fixture.localSkip, 10)
+        player.fileLoaded = false
+        verify(waitForPolish(bar.Window.window))
+        keyClick(Qt.Key_Return)
+        compare(fixture.localExpansions, 0)
+        verify(toggle.activeFocus)
+        player.fileLoaded = true
+        const stop = findChild(bar, "miniPlayerStop")
+        stop.forceActiveFocus()
+        fixture.width = 320
+        tryVerify(() => !stop.visible && toggle.activeFocus)
+        keyClick(Qt.Key_Enter)
+        compare(fixture.localExpansions, 0)
+    }
+
+    function test_gestureEdgesAndReturn() {
+        Metrics.mobileLayout = Metrics.coarsePointer = true
+        const bar = createFixture({
+                                      width: 360
+                                  }).bar
+        selectRemote("playing", ["seek", "pause"])
+        verify(waitForPolish(bar.Window.window))
+        const track = findChild(bar, "miniPlayerSeek")
+        const y = track.height / 2
+        mousePress(track, 100, y)
+        mouseMove(track, 150, y - track.height - 3)
+        mouseMove(track, 160, y)
+        mouseRelease(track, 160, y)
+        compare(remote.sent.length, 1)
+    }
+
+    function test_systemGestureMargins() {
+        Metrics.mobileLayout = Metrics.coarsePointer = true
+        const bar = createFixture({
+                                      width: 360
+                                  }).bar
+        selectRemote("playing", ["seek", "pause"])
+        verify(waitForPolish(bar.Window.window))
+        const track = findChild(bar, "miniPlayerSeek")
+        verify(track.x >= 24 && track.x + track.width <= bar.width - 24)
+        mouseClick(bar, 10, track.height / 2)
+        mouseClick(bar, bar.width - 10, track.height / 2)
+        compare(remote.sent.length, 0)
+        const thumb = findChild(bar, "miniPlayerThumb")
+        mousePress(track, 100, track.height / 2)
+        for (const x of [0, track.width]) {
+            mouseMove(track, x, track.height / 2)
+            verify(thumb.x >= 0 && thumb.x + thumb.width <= track.width)
+        }
+        mouseRelease(track, track.width, track.height / 2)
+        bar.gestureInsets = Qt.point(30, 40)
+        compare(track.x, 30)
+        compare(track.width, bar.width - 70)
+        bar.anchors.leftMargin = 70
+        compare(track.x, 0)
+        compare(track.width, bar.width - 40)
     }
 
     function test_desktopLocalTransport() {
@@ -253,9 +409,8 @@ TestCase {
         bar.playbackTransition = true
         startLocal("video")
         bar.playbackTransition = false
-        tryCompare(bar, "localMinimized", false)
-        verify(bar.playerExpanded)
-        compare(bar.height, 0)
+        wait(0)
+        verify(bar.localMinimized && bar.visible && !bar.playerExpanded, "a film after a song stays in the bar")
     }
 
     function test_narrowMobileElidesWithoutCoveringNavigation() {
@@ -324,7 +479,7 @@ TestCase {
                 verify(control.x >= right && control.x + control.width <= bar.width)
                 right = control.x + control.width
             }
-            fuzzyCompare(line.width, bar.width * 0.2, 1)
+            fuzzyCompare(line.width, line.parent.width * 0.2, 1)
         }
         fixture.width = 412
         fixture.height = testCase.height
@@ -345,11 +500,104 @@ TestCase {
         startLocal()
         verify(bar.minimizeLocal())
         waitForPolish(bar)
-        fuzzyCompare(line.width, bar.width / 4, 1)
+        fuzzyCompare(line.width, line.parent.width / 4, 1)
         mouseClick(back)
         compare(fixture.localSkip, -10)
         mouseClick(forward)
         compare(fixture.localSkip, 0)
+    }
+
+    function test_scrubRemoteAndLocal() {
+        Metrics.mobileLayout = Metrics.coarsePointer = true
+        const fixture = createFixture({
+                                          width: 360,
+                                          bottomNav: true,
+                                          safeBottom: 20
+                                      })
+        const bar = fixture.bar
+        selectRemote("playing", ["seek", "pause"])
+        const line = findChild(bar, "miniPlayerProgress")
+        verify(waitForPolish(bar.Window.window))
+        verify(line.height >= 6)
+        const track = findChild(bar, "miniPlayerSeek")
+        verify(track && track.height >= Metrics.touchTargetPx)
+        verify(track.mapToItem(fixture, 0, 0).y >= fixture.browsingArea.height)
+        verify(track.mapToItem(findChild(bar, "miniPlayerToggle"), 0, track.height).y <= 0)
+        const y = track.height / 2
+        mousePress(track, track.width / 4, y)
+        mouseMove(track, track.width * 0.75, y)
+        tryCompare(remote, "previewAt", 75)
+        remote.positionTicks = "300000000"
+        compare(bar.progress, 0.75)
+        remote.positionTicks = "200000000"
+        const bubble = findChild(bar, "miniPlayerPreview")
+        verify(bubble.visible && bubble.x >= 0 && bubble.x + bubble.width <= track.width)
+        compare(remote.sent.length, 0)
+        mouseRelease(track, track.width * 0.75, y)
+        compare(remote.sent, ["750000000"])
+        mouseClick(track, track.width / 4, y)
+        compare(remote.sent, ["750000000", "250000000"])
+        mousePress(track, track.width / 4, y)
+        mouseMove(track, 100, -100)
+        mouseRelease(track, 100, -100)
+        compare(remote.sent.length, 2)
+        mousePress(track, track.width / 4, y)
+        remote.state = Object.assign({}, remote.state, {
+                                         itemId: "another"
+                                     })
+        mouseRelease(track, track.width / 2, y)
+        compare(remote.sent.length, 2)
+        startLocal()
+        verify(bar.minimizeLocal())
+        const touch = touchEvent(track)
+        touch.press(0, track, 30, y).commit()
+        touch.move(0, track, track.width / 2, y).commit()
+        tryVerify(() => bubble.visible)
+        compare(player.seeks.length, 0)
+        touch.release(0, track, track.width / 2, y).commit()
+        tryCompare(player, "seeks", [60])
+        compare(fixture.localExpansions, 0)
+        const groupSeeks = []
+        bar.group = {
+            pendingSeekSeconds: -1,
+            requestSeek: seconds => {
+                groupSeeks.push(seconds)
+                bar.group = {
+                    pendingSeekSeconds: seconds
+                }
+            }
+        }
+        mouseClick(track, track.width * 0.75, y)
+        compare(groupSeeks, [90])
+        compare(bar.progress, 0.75)
+        compare(player.seeks, [60])
+    }
+
+    function test_musicKeepsTrackPairWhileBuffering() {
+        const bar = createFixture().bar
+        selectRemote("playing", ["previous", "next", "seek", "pause"])
+        remote.state = Object.assign({}, remote.state, {
+                                         item: {
+                                             type: "Audio"
+                                         }
+                                     })
+        verify(waitForPolish(bar.Window.window))
+        for (const name of ["Previous", "Toggle", "Next"]) {
+            const button = findChild(bar, "miniPlayer" + name)
+            verify(button && button.visible, name)
+            mouseClick(button)
+        }
+        compare(remote.sent, ["previous", "pause", "next"])
+        const next = findChild(bar, "miniPlayerNext")
+        const at = next.x
+        remote.state = Object.assign({}, remote.state, {
+                                         state: "buffering",
+                                         commands: []
+                                     })
+        verify(waitForPolish(bar.Window.window))
+        verify(next.visible && !next.enabled)
+        compare(next.x, at)
+        verify(!findChild(bar, "miniPlayerForward").visible)
     }
 
     function test_keyboardAvoidance() {
@@ -451,7 +699,7 @@ TestCase {
                                              type: "Audio"
                                          }
                                      }, remote.state)
-        for (const name of ["Back", "Forward", "Toggle", "Stop"]) {
+        for (const name of ["Previous", "Next", "Toggle", "Stop"]) {
             const button = findChild(bar, "miniPlayer" + name)
             button.forceActiveFocus()
             verify(button.activeFocus)
@@ -475,7 +723,7 @@ TestCase {
         }
         for (const next of [true, false]) {
             bar.queue = middle
-            const button = findChild(bar, next ? "miniPlayerForward" : "miniPlayerBack")
+            const button = findChild(bar, next ? "miniPlayerNext" : "miniPlayerPrevious")
             button.forceActiveFocus()
             verify(button.activeFocus)
             bar.queue = {
@@ -520,7 +768,13 @@ TestCase {
                     {
                         tag: "single",
                         type: "Audio",
-                        single: true
+                        tracks: true,
+                        missing: "both"
+                    },
+                    {
+                        tag: "podcast",
+                        type: "Audio",
+                        runtimeTicks: 18000000000
                     },
                     {
                         tag: "book",
@@ -559,6 +813,7 @@ TestCase {
                     },
                     {
                         tag: "remote seek",
+                        tracks: true,
                         type: "Audio",
                         missing: "both",
                         remote: true
@@ -592,12 +847,12 @@ TestCase {
         } else {
             startLocal()
             bar.localItem = {
-                itemType: data.type
+                itemType: data.type,
+                runtimeTicks: data.runtimeTicks
             }
             bar.queue = {
-                hasMultipleMusicTracks: !data.single,
-                canGoPrevious: true,
-                canGoNext: true
+                canGoPrevious: data.missing !== "both",
+                canGoNext: data.missing !== "both"
             }
             bar.stepLocalRequested.connect(direction => steps.push(direction))
             if (data.group)
@@ -608,13 +863,22 @@ TestCase {
             verify(bar.minimizeLocal())
         }
         verify(waitForPolish(bar.Window.window))
-        const back = findChild(bar, "miniPlayerBack")
-        const next = findChild(bar, "miniPlayerForward")
-        compare(back.enabled, data.missing !== "previous")
-        compare(next.enabled, data.missing !== "next")
-        compare(back.iconName, data.tracks ? "skip_previous" : "fast_rewind")
-        compare(next.iconName, data.tracks ? "skip_next" : "fast_forward")
+        const skipBack = findChild(bar, "miniPlayerBack")
+        const skipAhead = findChild(bar, "miniPlayerForward")
+        compare(skipBack.visible, !data.tracks)
+        compare(skipAhead.visible, !data.tracks)
+        compare(skipBack.iconName, "replay_10")
+        compare(skipAhead.iconName, "forward_10")
         verify(!findChild(bar, "miniPlayerStop").visible)
+        compare(findChild(bar, "miniPlayerPrevious").visible, Boolean(data.tracks))
+        compare(findChild(bar, "miniPlayerNext").visible, Boolean(data.tracks))
+        const back = data.tracks ? findChild(bar, "miniPlayerPrevious") : skipBack
+        const next = data.tracks ? findChild(bar, "miniPlayerNext") : skipAhead
+        verify(back.visible && next.visible)
+        compare(back.enabled, data.missing !== "previous" && data.missing !== "both")
+        compare(next.enabled, data.missing !== "next" && data.missing !== "both")
+        compare(back.iconName, data.tracks ? "skip_previous" : "replay_10")
+        compare(next.iconName, data.tracks ? "skip_next" : "forward_10")
         const toggle = findChild(bar, "miniPlayerToggle")
         const title = findChild(bar, "miniPlayerTitle")
         tryVerify(() => title.width > 0 && title.mapToItem(back, title.width, 0).x <= 0)
@@ -624,7 +888,9 @@ TestCase {
             compare(fixture.localSkip, -10)
         mouseClick(next)
         compare(fixture.localSkip, 0)
-        if (data.remote)
+        if (data.missing === "both")
+            compare(data.remote ? remote.sent : steps, [])
+        else if (data.remote)
             compare(remote.sent, data.tracks ? ["previous", "next"].filter(c => c !== data.missing) : [-10000, 10000])
         else
             compare(steps, data.group ? ["previous", "next"] : data.tracks ? [-1, 1] : [])
@@ -647,8 +913,124 @@ TestCase {
         player.live = true
         verify(bar.minimizeLocal())
         verify(bar.visible)
+        compare(findChild(bar, "miniPlayerSeek").height, 0)
         bar.isTV = true
         verify(!bar.canMinimize && bar.playerExpanded)
+    }
+
+    function test_filmGoesOnInTheBar_data() {
+        return [
+                    {
+                        tag: "folded",
+                        width: 345
+                    },
+                    {
+                        tag: "phone",
+                        width: 412
+                    },
+                    {
+                        tag: "desktop",
+                        width: 1200,
+                        roomy: true
+                    },
+                    {
+                        tag: "tv",
+                        width: 1200,
+                        roomy: true,
+                        isTV: true
+                    }
+                ]
+    }
+
+    function test_filmGoesOnInTheBar(data) {
+        const fixture = createFixture({
+                                          width: data.width,
+                                          height: 720
+                                      })
+        const bar = fixture.bar
+        bar.isTV = Boolean(data.isTV)
+        bar.localItem = {
+            title: "The Crossing",
+            itemType: "Episode",
+            seriesName: "Harbour",
+            episodeCode: "S02E03"
+        }
+        startLocal("video")
+        player.title = "The Crossing"
+        player.embeddedVideoOutput = true
+        verify(bar.canMinimize && !bar.backMinimizes)
+        verify(bar.minimizeLocal())
+        verify(bar.visible && !bar.playerExpanded && bar.showVideo)
+        compare(bar.subtitle, "Harbour · S02E03")
+        verify(waitForPolish(bar.Window.window))
+        // The picture stays inside the bar and clear of the seek strip, the title and the buttons.
+        verify(bar.picture.y >= bar.seekHeight && bar.picture.y + bar.picture.height <= bar.height)
+        const title = findChild(bar, "miniPlayerTitle")
+        const stop = findChild(bar, "miniPlayerStop")
+        verify(title.mapToItem(bar, 0, 0).x >= bar.picture.x + bar.picture.width)
+        verify(title.width >= Metrics.scaled(60), "the title keeps " + title.width)
+        const forward = findChild(bar, "miniPlayerForward")
+        verify(findChild(bar, "miniPlayerBack").visible && forward.visible)
+        verify(forward.mapToItem(bar, forward.width, 0).x <= bar.width)
+        compare(stop.visible, Boolean(data.roomy))
+        compare(bar.videoRoom > 0, Boolean(data.roomy))
+
+        const artwork = findChild(bar, "miniPlayerArtwork")
+        verify(!artwork.visible)
+        bar.pictureCovered = true
+        verify(!bar.showVideo, "a menu over the bar is not covered by the picture")
+        bar.pictureCovered = false
+        player.embeddedVideoOutput = false
+        verify(!bar.showVideo)
+        tryVerify(() => artwork.width === bar.pictureWidth)
+
+        // The next one in the queue stays in the bar, also a song after a film.
+        bar.playbackTransition = true
+        endLocal()
+        wait(0)
+        verify(bar.localMinimized && bar.visible)
+        startLocal("video")
+        bar.playbackTransition = false
+        wait(0)
+        verify(bar.localMinimized && !bar.playerExpanded)
+        startLocal("audio")
+        wait(0)
+        verify(bar.localMinimized && !bar.playerExpanded)
+        startLocal("video")
+        mouseClick(findChild(bar, "miniPlayerExpand"))
+        compare(fixture.localExpansions, 1)
+        compare(fixture.localToggles + fixture.localStops, 0)
+        verify(bar.playerExpanded)
+    }
+
+    function test_failureStandsInTheBar() {
+        const fixture = createFixture({
+                                          width: 412,
+                                          height: 600
+                                      })
+        const bar = fixture.bar
+        startLocal("video")
+        player.embeddedVideoOutput = true
+        verify(bar.minimizeLocal() && bar.showVideo)
+        const button = findChild(bar, "miniPlayerToggle")
+        player.errorText = "Could not draw the picture"
+        verify(!bar.showVideo, "a picture that stands still is not shown")
+        compare(bar.subtitle, "The picture stopped.")
+        verify(button.enabled)
+        compare(button.accessibleName, "Try again")
+        verify(waitForPolish(bar.Window.window))
+        mouseClick(button)
+        compare(fixture.localRetries, 1)
+        compare(fixture.localToggles, 0)
+        bar.retrying = true
+        compare(bar.subtitle, "Trying again…")
+        bar.retrying = false
+        // A file that cannot be opened again offers nothing it cannot do.
+        bar.canRetry = false
+        compare(button.accessibleName, "Pause playback")
+        player.errorText = ""
+        verify(bar.showVideo)
+        verify(bar.subtitle !== "The picture stopped.")
     }
 
     function test_connecting() {
@@ -715,10 +1097,12 @@ TestCase {
         bar.remoteControlsOpen = false
         verify(bar.visible)
         startLocal("video")
+        player.live = true
         verify(!bar.canMinimize)
         verify(!bar.visible)
         compare(bar.height, 0)
 
+        player.live = false
         player.mediaKind = "audio"
         verify(bar.minimizeLocal())
         verify(bar.visible)

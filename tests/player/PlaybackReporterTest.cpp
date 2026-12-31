@@ -215,6 +215,104 @@ void goingOnWhileTheSessionCloses()
     }
 }
 
+// A retry can follow a failed open, or race the answer to the first start.
+void firstSuccessfulStart()
+{
+    for (const QString opening : { "unopened", "refused", "delivered" }) {
+        ReportingSource source;
+        PlaybackReporter reporter(&source);
+        auto next = film();
+        if (opening != "unopened") {
+            source.holdStart = true;
+            reporter.start(next, 1, 100, false);
+            reporter.stop(0, true);
+            source.holdStart = false;
+        }
+        next.report.transition = "restart";
+        reporter.start(next, 1, 100, false);
+        if (opening != "unopened")
+            source.release(0, opening == "refused");
+        waitUntil([&] { return source.calls.size() == (opening == "unopened" ? 1 : 3); }, "the retry opens");
+        const auto& start = *source.calls.back();
+        require(start.kind == ReportingSource::Start
+                && start.session.report.transition == (opening == "delivered" ? "restart" : ""),
+            "only a start the source accepted makes the next one a restart");
+    }
+}
+
+// The queue or the volume can change while a stream is still opening.
+void progressBeforeTheFirstFrame()
+{
+    ReportingSource source;
+    PlaybackReporter reporter(&source);
+    const auto opening = film();
+    reporter.hold(opening);
+    reporter.reportProgress(0, false, 1, 100, false, QStringLiteral("volume"));
+    require(source.calls.empty(), "a stream that has yet to open reports nothing");
+    source.holdStart = true;
+    reporter.start(opening, 1, 100, false);
+    source.release(0, false);
+    waitUntil([&] { return source.calls.front()->completed; }, "the start is answered");
+    require(
+        std::ranges::count_if(source.calls, [](const auto& call) { return call->kind == ReportingSource::Start; }) == 1,
+        "and starts once");
+}
+
+// The other stream opens and plays on before the first one's start is answered.
+void lateStartOfAnotherStream()
+{
+    ReportingSource source;
+    PlaybackReporter reporter(&source);
+    auto next = film();
+    source.holdStart = true;
+    reporter.start(next, 1, 100, false);
+    reporter.reportProgress(1000, true, 1, 100, false, QStringLiteral("pause"));
+    source.holdStart = false;
+    reporter.stop(1000, false, 1, false, QStringLiteral("restart"));
+    next.report.transition = QStringLiteral("restart");
+    reporter.start(next, 1, 100, false);
+    source.release(0, false);
+    waitUntil([&] { return source.calls.size() == 3; }, "the other stream starts after the stop");
+    require(source.calls.back()->kind == ReportingSource::Start
+            && source.calls.back()->session.report.transition == QStringLiteral("restart"),
+        "it goes on with a play that the source knows by now");
+}
+
+void latePauseBeforeRewind()
+{
+    constexpr qint64 minute = 60 * 10'000'000LL;
+    ReportingSource source;
+    PlaybackReporter reporter(&source);
+    auto next = film();
+    qint64 held = 20 * minute;
+    reporter.setCheckPlace([&](PastPlay play, bool newPause) -> QCoro::Task<PlaybackPlace> {
+        // An undated change could belong to another device.
+        co_return PlaybackPlace { { false, held, {} }, newPause || play.known.resumeTicks == held };
+    });
+    reporter.start(next, 1, 100, false);
+    reporter.reportProgress(held, false, 1, 100, false, QStringLiteral("tick"));
+    source.holdProgress = true;
+    reporter.reportProgress(30 * minute, true, 1, 100, false, QStringLiteral("pause"));
+    waitUntil([&] { return source.calls.size() == 3; }, "the pause is on its way");
+    reporter.stop(30 * minute, false, 1, false, QStringLiteral("restart"));
+    next.report.transition = QStringLiteral("restart");
+    reporter.start(next, 1, 100, false);
+    held = 30 * minute;
+    source.release(2);
+    waitUntil([&] { return source.calls.size() == 5; }, "the new stream starts after the old pause");
+    reporter.reportProgress(15 * minute, false, 1, 100, false, QStringLiteral("seek"));
+    source.holdStop = true;
+    reporter.stop(15 * minute, false);
+    source.release(5, true);
+    waitUntil([&] { return source.calls.size() == 7; }, "the rewind reaches Stop");
+    source.holdStop = false;
+    source.release(6, true);
+    waitUntil([&] { return !reporter.holdsStop(next.itemId); }, "the retried stop settles");
+    require(source.calls.size() == 8 && source.calls.back()->kind == ReportingSource::Stop
+            && source.calls.back()->ticks == 15 * minute && !source.calls.back()->failed,
+        "a late pause from the same play cannot undo a rewind");
+}
+
 // The jump lands at the starting place. While Start waits to retry,
 // another device plays on from there.
 void jumpBehindFailedStart()
@@ -286,6 +384,10 @@ void stopWithoutAStart()
     ReportingSource source;
     PlaybackReporter reporter(&source);
     reporter.hold(session());
+    require(!reporter.stop(500, true) && source.calls.empty(), "an unopened direct file has no session to close");
+    auto converted = session();
+    converted.playMethod = "Transcode";
+    reporter.hold(converted);
     require(reporter.stop(500, false) != 0 && source.calls.size() == 1 && source.calls[0]->kind == ReportingSource::Stop
             && source.calls[0]->failed,
         "a play nobody saw ends on the server without moving its place");
@@ -884,6 +986,10 @@ void destructionDuringReport()
 SPOOL_TEST_MAIN("playback-reporter")
 {
     QCoreApplication app(argc, argv);
+    firstSuccessfulStart();
+    progressBeforeTheFirstFrame();
+    lateStartOfAnotherStream();
+    latePauseBeforeRewind();
     stopWithoutAStart();
     pausedWithoutASession();
     goingOnWhileTheSessionCloses();

@@ -2048,7 +2048,13 @@ void DownloadManager::waitForConnection(const std::shared_ptr<Job>& job, bool an
         pauseAccount(accountKey(job->itemId), pauseMs);
     const auto held = m_holds.constFind(accountKey(job->itemId));
     // A title that cannot be had while the rest can is not waiting for a network.
-    if (held == m_holds.cend() && ++job->drops >= maximumDrops) {
+    // Nor are the last ones left, which all failed while the server was there for others.
+    const auto ownTrouble = [this](const QString& id) {
+        const auto other = m_jobs.value(id);
+        return !other || other->behind;
+    };
+    const bool alone = held == m_holds.cend() || (!answered && std::ranges::all_of(held->tried, ownTrouble));
+    if (alone && ++job->drops >= maximumDrops) {
         finish(job, tr("Connection lost. Try again to carry on."), true);
         return;
     }
@@ -3159,7 +3165,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
         if (status == 200 || !modified.isEmpty())
             job->lastModified = modified;
         job->headersChecked = true;
-        job->refused = false;
+        job->refused = job->behind = false;
         connected(*job);
         if (!checkSpace(job))
             return;

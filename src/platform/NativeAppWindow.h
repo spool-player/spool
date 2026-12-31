@@ -15,6 +15,9 @@ namespace Spool {
 class InputLatencyMonitor;
 class NativeAppWindow final : public QQuickView {
     Q_OBJECT
+#ifdef Q_OS_ANDROID
+    Q_PROPERTY(QPointF gestureInsets MEMBER m_gestureInsets NOTIFY gestureInsetsChanged)
+#endif
     Q_PROPERTY(int overlayRevision READ overlayRevision NOTIFY overlayRevisionChanged)
     Q_PROPERTY(int overlayX READ overlayX NOTIFY overlayRevisionChanged)
     Q_PROPERTY(int overlayY READ overlayY NOTIFY overlayRevisionChanged)
@@ -201,6 +204,9 @@ public:
     }
 
 signals:
+#ifdef Q_OS_ANDROID
+    void gestureInsetsChanged();
+#endif
     void closeRequested();
     void overlayRevisionChanged();
     void fullScreenChanged();
@@ -218,6 +224,9 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+#ifdef Q_OS_ANDROID
+    QPointF m_gestureInsets;
+#endif
     bool ensureShellSurface();
     bool ensureVideoSurface();
     bool bindPlatformGlobals();

@@ -61,7 +61,7 @@ AndroidLocalMediaSession::AndroidLocalMediaSession(ApplicationHooks& hooks)
     connect(&m_player, &PlayerController::effectivePlaybackSpeedChanged, this, &AndroidLocalMediaSession::update,
         Qt::QueuedConnection);
     connect(
-        &m_queue, &PlayQueueController::queueChanged, this, &AndroidLocalMediaSession::update, Qt::QueuedConnection);
+        &m_queue, &PlayQueueController::stepsChanged, this, &AndroidLocalMediaSession::update, Qt::QueuedConnection);
     connect(&hooks, &ApplicationHooks::playbackTransitionChanged, this, &AndroidLocalMediaSession::update,
         Qt::QueuedConnection);
     connect(qGuiApp, &QCoreApplication::aboutToQuit, this, [this] {

@@ -120,6 +120,7 @@ class GroupPlaybackController final : public GroupPlayback {
     Q_PROPERTY(bool ignoreWait READ ignoreWait NOTIFY groupChanged)
     Q_PROPERTY(double clockOffsetMs READ clockOffsetMs NOTIFY clockChanged)
     Q_PROPERTY(double pingMs READ pingMs NOTIFY clockChanged)
+    Q_PROPERTY(double pendingSeekSeconds READ pendingSeekSeconds NOTIFY pendingSeekChanged)
     Q_PROPERTY(bool followsGroup READ followsGroup NOTIFY syncStatusChanged)
     Q_PROPERTY(bool waitingForPlayback READ waitingForPlayback NOTIFY syncStatusChanged)
     Q_PROPERTY(double playbackDiffMs READ playbackDiffMs NOTIFY syncStatusChanged)
@@ -223,13 +224,16 @@ public:
     }
     Q_INVOKABLE void requestTogglePause() override;
     Q_INVOKABLE void requestPause(bool paused) override;
+    double pendingSeekSeconds() const;
     Q_INVOKABLE void requestSeek(double positionSeconds) override;
     Q_INVOKABLE void requestRelativeSeek(double deltaSeconds) override;
     Q_INVOKABLE void requestNextItem() override;
     Q_INVOKABLE void requestPreviousItem() override;
     void requestMoveItem(const QString& entryId, int newIndex) override;
     void requestRemoveItems(const QStringList& entryIds) override;
-    void requestQueueItems(const QStringList& itemIds, bool queueNext) override;
+    void requestQueueItems(
+        const QStringList& itemIds, bool queueNext, const std::function<void()>& accepted = {}) override;
+    void showQueue() override;
     Q_INVOKABLE void requestRepeatMode(const QString& mode) override;
     Q_INVOKABLE void requestShuffle(bool shuffled);
     // The server does not echo this; the property follows the request and
@@ -276,6 +280,7 @@ signals:
     void groupChanged();
     void clockChanged();
     void syncStatusChanged();
+    void pendingSeekChanged();
     void errorText(const QString& text);
     void membershipNotice(const QString& text);
     // The item the group moved to cannot be fetched or queued here, or the
@@ -325,6 +330,7 @@ private:
     void clearGroup();
     void executeScheduledCommand();
     void clearCommand();
+    void clearPendingSeeks();
     bool clockJumped(ClockSample now);
     void correctPlaybackDrift(ClockSample now);
     void finishSpeedCorrection();
@@ -418,6 +424,8 @@ private:
     int m_greedyTimeSyncRemaining = 0;
     GroupQueueHandoff m_queueHandoff;
     GroupSeekResume m_seekResume;
+    QList<qint64> m_pendingSeeks;
+    QTimer m_seekTimeout;
     int m_syncCorrectionAttempts = 0;
     bool m_timeSyncInFlight = false;
     bool m_toldStalled = false;

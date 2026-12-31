@@ -125,6 +125,47 @@ TestCase {
         verify(!card.routeKey(Qt.Key_Tab, "release", false))
     }
 
+    function test_findSomethingElse_data() {
+        return [
+                    {
+                        tag: "row",
+                        width: 412
+                    },
+                    {
+                        tag: "stacked",
+                        width: 290
+                    }
+                ]
+    }
+
+    function test_findSomethingElse(data) {
+        const card = createTemporaryObject(cardComponent, testCase)
+        const button = findChild(card, "upNextBrowse")
+        verify(!button.visible)
+        card.canBrowse = true
+        card.width = data.width
+        verify(waitForPolish(card.Window.window))
+        verify(button.visible && button.width > 0)
+        const browse = createTemporaryObject(signalSpy, testCase, {
+                                                 target: card,
+                                                 signalName: "browseRequested"
+                                             })
+        mouseClick(button)
+        compare(browse.count, 1)
+        compare(card.stacked, data.tag === "stacked")
+        for (let i = 0; i < (card.stacked ? 3 : 1); ++i)
+            verify(card.routeKey(Qt.Key_Down, "release", false))
+        verify(button.selected)
+        card.activate()
+        compare(browse.count, 2)
+        verify(!card.routeKey(Qt.Key_Down, "release", false), "Down again leaves the card")
+        verify(card.routeKey(Qt.Key_Up, "release", false))
+        verify(!button.selected)
+        card.actionIndex = 3
+        card.canBrowse = false
+        compare(card.actionIndex, 0)
+    }
+
     function test_withoutCreditsOffersTwoActions() {
         const card = createTemporaryObject(cardComponent, testCase, {
                                                hasCredits: false

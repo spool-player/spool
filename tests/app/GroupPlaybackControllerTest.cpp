@@ -585,14 +585,23 @@ void localRequestsAndServerReconciliation()
         "unpause waits for the authoritative server echo");
     f.command(QStringLiteral("unpause"), 100'000'000);
     require(!f.player->paused() && !f.group->waitingForPlayback(), "follower and initiator apply server unpause alike");
+    f.group->requestRelativeSeek(10);
+    f.group->requestRelativeSeek(10);
+    require(f.lastAction().value("positionTicks") == "300000000" && f.player->positionSeconds() == 10,
+        "two skips add up before the first group echo without moving the player");
+    require(f.group->pendingSeekSeconds() == 30, "the thumb holds the sum of both jumps");
+    f.command(QStringLiteral("seek"), 200'000'000);
+    require(f.group->pendingSeekSeconds() == 30, "an older echo leaves the latest jump in place");
     f.group->requestSeek(-10);
-    require(f.player->positionSeconds() == 10
+    require(f.player->positionSeconds() == 20
             && f.lastAction().value(QStringLiteral("positionTicks")) == QStringLiteral("0"),
         "seek publishes clamped ticks without changing local position before echo");
     const int seeks = f.actionCount(QStringLiteral("seek"));
     f.group->requestSeek(std::numeric_limits<double>::quiet_NaN());
     f.group->requestSeek(std::numeric_limits<double>::infinity());
     require(f.actionCount(QStringLiteral("seek")) == seeks, "nonfinite seek cannot reach the provider");
+    f.command(QStringLiteral("seek"), 0);
+    require(f.group->pendingSeekSeconds() < 0, "the last echo hands the clock back to the player");
     f.command(QStringLiteral("seek"), 300'000'000);
     require(f.player->paused() && f.player->positionSeconds() == 30,
         "server seek pauses and lands at authoritative position");

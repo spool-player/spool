@@ -55,9 +55,11 @@ void AppController::connectPlayProblems()
         QMetaObject::invokeMethod(
             this,
             [this] {
-                if (m_attempt && !m_player->sessionActive()
-                    && (m_attempt->stage == PlayAttempt::Stage::Opening
-                        || m_attempt->stage == PlayAttempt::Stage::Playing))
+                if (!m_attempt || m_player->sessionActive())
+                    return;
+                if (m_attempt->stage == PlayAttempt::Stage::Playing)
+                    takeAttempt(); // the song ended, but its list may still be coming
+                else if (m_attempt->stage == PlayAttempt::Stage::Opening)
                     endAttempt();
             },
             Qt::QueuedConnection);
@@ -118,7 +120,8 @@ QVariantMap AppController::playProblem() const
     QVariantMap problem = shown.problem;
     if (!problem.isEmpty())
         problem.insert(QStringLiteral("next"),
-            !inGroup() && m_playQueue->canGoNext() && m_playQueue->currentItem().id == shown.attempt.playedId);
+            !inGroup() && m_playQueue->neighbour(rowAskedFor(), 1) >= 0
+                && m_playQueue->itemAt(rowAskedFor()).id == shown.attempt.playedId);
     if (refusals.size() < 2)
         return problem;
     QVariantMap issue = problem.value(QStringLiteral("issue")).toMap();
@@ -225,6 +228,15 @@ void AppController::setStage(PlayAttempt::Stage stage)
         m_attempt->refusals.clear();
         m_attempt->rejoining = m_attempt->askedAgain = false;
         setBusy(false);
+        if (m_pending.steps) {
+            QMetaObject::invokeMethod(
+                this,
+                [this, generation = m_playbackLoadGeneration.current()] {
+                    if (m_playbackLoadGeneration.isCurrent(generation))
+                        takeSteps();
+                },
+                Qt::QueuedConnection);
+        }
     }
     if (playbackStarting() != starting || startingPlayItemId() != item)
         emit playbackStartingChanged();
@@ -252,9 +264,16 @@ bool AppController::beginAttempt(PlayAttempt attempt)
         attempt.asker = PlayAttempt::Asker::Device;
     // From the dialog the same start goes on, with what was chosen for it.
     const StreamChoice chosen = attempt.itemId == m_playProblemItem ? m_player->awaitedTracks() : StreamChoice {};
-    if (!attempt.queueStep && attempt.asker != PlayAttempt::Asker::Queue)
+    // Pages of the list that plays go on arriving, in case it stays.
+    if (!attempt.queueStep && attempt.asker != PlayAttempt::Asker::Queue
+        && (m_listStarts || !m_player->sessionActive()))
         cancelListPages();
+    // A step takes along what waits to be added.
+    auto additions = attempt.queueStep ? std::exchange(m_pending.additions, {}) : std::vector<Addition> {};
     const auto generation = cancelPendingPlaybackRequests(false, !attempt.afterEnd);
+    if (guard)
+        m_pending.additions.insert(m_pending.additions.begin(), std::make_move_iterator(additions.begin()),
+            std::make_move_iterator(additions.end()));
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return false;
     m_player->awaitTracks(chosen);
@@ -379,19 +398,21 @@ bool AppController::attemptPlays(const QString& itemId) const
 
 void AppController::endAttempt()
 {
-    if (!m_attempt || m_attempt->stage == PlayAttempt::Stage::SigningIn)
+    if (m_attempt && m_attempt->stage == PlayAttempt::Stage::SigningIn)
+        return;
+    if (!m_attempt && !m_pending.steps)
         return;
     setAttempt({});
     setBusy(false);
+    decideQueue(false);
 }
 
 bool AppController::cancelPendingPlayback()
 {
     if (!playbackStarting() && !m_changingChannel)
         return false;
-    // A lookup has not touched what plays behind it. Once it has replaced the
-    // queue there is nothing to go back to, and the whole request stops.
-    if (replacing() && m_player->sessionActive())
+    // Until the player is given the new title, the one before it plays on.
+    if (m_attempt && (replacing() || m_pending.changesQueue()) && m_player->sessionActive())
         cancelPendingPlaybackRequests(true);
     else
         m_player->stopWithReason(QStringLiteral("pending-playback-cancelled"), true);
@@ -445,13 +466,16 @@ void AppController::noteAttemptItem(const MovieItem& item)
 // While it runs, the account's own notice stays quiet (showAccountProblem).
 void AppController::startFailed(const std::exception_ptr& error)
 {
-    const auto attempt = takeAttempt();
-    if (m_player->localPlaylist() && !m_activePlaybackItem.id.isEmpty()) {
-        m_activePlaybackItem = {};
-        syncLocalQueue();
-    }
+    auto attempt = takeAttempt();
+    const bool channel = m_activePlaybackItem.itemType == QStringLiteral("TvChannel");
+    // With nothing left playing, the viewer goes on in the queue they asked for.
+    const bool refused = m_player->sessionActive() && m_pending.changesQueue();
+    const bool follow = attempt && !attempt->lookingUp() && !m_player->sessionActive();
+    decideQueue(follow);
     if (m_liveTv->stepping())
         return clearPlaybackWait();
+    if (follow && takeSteps())
+        return;
     const bool lookingUp = attempt && attempt->lookingUp();
     const QString code = exceptionMessage(error);
     QString message = Diagnostics::userError(
@@ -462,7 +486,7 @@ void AppController::startFailed(const std::exception_ptr& error)
         problem = std::make_exception_ptr(ProviderIssue::PlaybackUnavailable(
             ProviderIssue::make(code, QStringLiteral("error"), message, {}, QStringLiteral("retry"))));
     }
-    if (!lookingUp && m_activePlaybackItem.itemType == QStringLiteral("TvChannel") && !PlayProblem::cancelled(code)) {
+    if (!lookingUp && channel && !PlayProblem::cancelled(code)) {
         // A channel step has only a toast. Give it the same reason as a direct press.
         try {
             std::rethrow_exception(error);
@@ -484,6 +508,9 @@ void AppController::startFailed(const std::exception_ptr& error)
         clearPlaybackWait();
         if (!lookingUp)
             m_player->reportStartFailure(message);
+    } else if (refused && attempt && attempt->asker == PlayAttempt::Asker::Queue && attempt->run) {
+        // The toast retries the requested row. The active item is the film still playing.
+        offerPlaybackRetry(message, std::move(attempt));
     } else if (lookingUp || m_player->localPlaylist()) {
         clearPlaybackWait();
         showErrorToast(message);
@@ -507,6 +534,8 @@ void AppController::streamFailed(const QString& detail)
         || (broken && m_attempt && m_attempt->stage == PlayAttempt::Stage::Playing
             && m_attempt->playedId == m_activePlaybackItem.id)) {
         const auto attempt = takeAttempt();
+        if (takeSteps())
+            return;
         const std::string code = broken ? std::string("stream_broken")
             : UserErrorFormatter::classify(detail, context) == UserErrorFormatter::Family::Media
             ? std::string("media_failed")

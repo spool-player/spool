@@ -31,8 +31,9 @@ class PlayQueueController final : public QAbstractListModel, public ItemStateFol
     // Repeat policy for this local queue: RepeatNone, RepeatAll or RepeatOne.
     // The queue owns one repeat state; a SyncPlay group takes it over.
     Q_PROPERTY(QString repeatMode READ repeatMode WRITE setRepeatMode NOTIFY queueChanged)
-    Q_PROPERTY(bool canGoNext READ canGoNext NOTIFY queueChanged)
-    Q_PROPERTY(bool canGoPrevious READ canGoPrevious NOTIFY queueChanged)
+    // From the title last asked for, which may have yet to play.
+    Q_PROPERTY(bool canGoNext READ canGoNext NOTIFY stepsChanged)
+    Q_PROPERTY(bool canGoPrevious READ canGoPrevious NOTIFY stepsChanged)
     Q_PROPERTY(bool hasMultipleMusicTracks READ hasMultipleMusicTracks NOTIFY queueChanged)
     // What is playing, as the same snapshot get() hands out. A queue can be
     // replaced under an unchanged index -- one item swapped for another at the
@@ -142,10 +143,17 @@ public:
     // RepeatOne replays the current row; otherwise traversal advances, and
     // RepeatAll wraps through the playback order at the end.
     bool advanceAfterCompletion();
+    struct Steps {
+        bool previous = false;
+        bool next = false;
+        bool operator==(const Steps&) const = default;
+    };
+    // Set while another title is asked for, or more of the list is on its way;
+    // without it the row that plays decides.
+    void setSteps(std::optional<Steps> steps);
     bool canGoNext() const
     {
-        return m_orderIndex >= 0
-            && (m_orderIndex + 1 < static_cast<int>(m_order.size()) || m_repeatMode == QStringLiteral("RepeatAll"));
+        return m_steps ? m_steps->next : neighbour(currentIndex(), 1) >= 0;
     }
     int nextIndex() const;
     // Next by hand follows the queue exactly. Only an automatic series run
@@ -155,8 +163,7 @@ public:
     int advanceIndex() const;
     bool canGoPrevious() const
     {
-        return m_orderIndex > 0
-            || (m_orderIndex == 0 && !m_order.empty() && m_repeatMode == QStringLiteral("RepeatAll"));
+        return m_steps ? m_steps->previous : neighbour(currentIndex(), -1) >= 0;
     }
     MovieItem itemAt(int index) const
     {
@@ -181,6 +188,19 @@ public:
     std::vector<PlaybackQueueItem> nowPlayingQueue() const;
     // Reporting identity in playback order. Ordinary rows have no provider playlist ID.
     QString reportingEntryId(int orderIndex) const;
+    // The same identity by row, and the row that has it now, if any.
+    QString entryId(int row) const
+    {
+        return m_reportingIds.value(row);
+    }
+    int rowOf(const QString& entryId) const
+    {
+        return entryId.isEmpty() ? -1 : int(m_reportingIds.indexOf(entryId));
+    }
+    // What plays right before a row still to come, empty for any other.
+    MovieItem itemBefore(int row) const;
+    // The row one step on (1) or back (-1) from another in playback order, or -1.
+    int neighbour(int row, int direction) const;
     // Index in nowPlayingQueue(), including when the same item occurs twice.
     int nowPlayingIndex() const
     {
@@ -195,6 +215,8 @@ public:
     Q_INVOKABLE bool next();
     Q_INVOKABLE bool previous();
     Q_INVOKABLE bool playAt(int index);
+    // Resolve both occurrences after any intervening queue edits.
+    bool playEntry(const QString& entry, const QString& remove);
     Q_INVOKABLE void setShuffled(bool shuffled);
     Q_INVOKABLE bool moveItem(int from, int to);
     // Move a whole folded run in one gesture, so dragging a collapsed group
@@ -207,6 +229,25 @@ public:
     // `more`: only the list's first page is here yet.
     bool playNow(const std::vector<MovieItem>& items, int startIndex, bool userQueued = false, bool more = false);
     bool playNow(const MovieItem& item, bool userQueued = false);
+    // A new list can be stepped through before it replaces the one that plays.
+    struct List {
+        std::vector<MovieItem> rows;
+        std::vector<int> order;
+        int at = -1;
+        bool shuffled = false;
+        bool wraps = false;
+        int neighbour(int from, int direction) const; // its place in `order`, or -1
+        int row() const
+        {
+            return at < 0 ? -1 : order[size_t(at)];
+        }
+        void prune(const std::function<bool(const QString&)>& owned);
+    };
+    List prepare(const std::vector<MovieItem>& items, int start, std::optional<bool> shuffled, bool more) const;
+    bool playList(List list, bool more, bool userQueued = false, bool keepWaiting = false);
+    // Queues what the viewer picked. The first row it became, the playing one
+    // if that is it already, or -1 when nothing can be queued.
+    int pick(const std::vector<MovieItem>& items, bool next);
     bool playNext(const MovieItem& item);
     bool addToQueue(const MovieItem& item);
     // Queue a whole season or series in one go, either next or at the end.
@@ -225,6 +266,8 @@ public:
 
 signals:
     void queueChanged();
+    // Follows every queueChanged() as well.
+    void stepsChanged();
     void currentIndexChanged();
 
     // Nothing follows, or `error` says why nobody knows.
@@ -232,6 +275,15 @@ signals:
 
 private:
     static bool isQueueable(const MovieItem& item);
+    // Behind what the viewer queued, before the rest of a series that only
+    // follows by itself.
+    bool followsSeries() const;
+    int endOfPicks() const;
+    void layOutPicks();
+    void dropRepeats();
+    int orderPosition(int row) const;
+    void takeOut(int row);
+    void insertRows(const std::vector<MovieItem>& items, int at, bool userQueued, const QStringList& reportingIds = {});
     // The row an incoming episode joins instead of adding one: a row for the
     // same file that is playing or still to play. Played history is left as
     // it was, so queueing that file again adds it again.
@@ -239,6 +291,8 @@ private:
     MovieItem joined(const MovieItem& left, const MovieItem& right) const;
     int mergeTargetRow(const MovieItem& item) const;
     void replaceEntry(int row, const MovieItem& item);
+    // The rows these items become, and where `index` is among them, or -1.
+    std::vector<MovieItem> rowsFor(const std::vector<MovieItem>& items, int& index) const;
     QCoro::Task<void> runRestore(ItemResolver resolve, bool isRetry);
     void armDeferredRestore(ItemResolver resolve, const QStringList& deferredAccounts);
     void clearDeferredRestore();
@@ -263,10 +317,11 @@ private:
     bool goTo(int index);
     QSet<QString> m_leftByHand;
     QStringList m_reportingIds;
-    void insertReportingIds(int first, int count);
+    void insertReportingIds(int first, int count, const QStringList& kept = {});
     std::vector<int> m_order;
     quint64 m_listId = 1;
     int m_orderIndex = -1;
+    std::optional<Steps> m_steps;
     bool m_shuffled = false;
     bool m_orderedByHand = false;
     QString m_repeatMode = QStringLiteral("RepeatNone");
@@ -296,10 +351,6 @@ private:
     bool showsWaitingQueue() const;
     void saveWaitingQueue();
     // Playing on into the next episodes keeps what waits; the viewer's own choice does not.
-    enum class Insert { Next, Last, EarlierPage, LaterPage };
-    bool insertItems(const std::vector<MovieItem>& items, Insert where);
-    bool replaceQueue(
-        const std::vector<MovieItem>& items, int startIndex, bool userQueued, bool keepWaiting, bool more = false);
     bool holdsList(const std::vector<MovieItem>& items, bool more) const;
     bool rebuildWaitingQueue(const std::function<bool(const QString&)>& dropped = {});
     QJsonObject queueState() const;

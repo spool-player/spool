@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace Spool {
@@ -64,6 +65,11 @@ public:
     void send();
     // Nothing is sent while something plays, whose own play may still be here.
     void setHeld(bool held);
+    using Asking = std::function<std::shared_ptr<void>(const QString&)>;
+    void setAsking(Asking asking)
+    {
+        m_asking = std::move(asking);
+    }
     // As Spool ends: waits for the last save, a second at most in all. A disk
     // that hangs must keep neither the window open nor the stop from its source.
     void finishSaving();
@@ -132,6 +138,7 @@ private:
     };
     // By account, while it keeps failing.
     QHash<QString, Pause> m_pauses;
+    Asking m_asking;
     bool m_sending = false;
     bool m_sendAgain = false;
     bool m_held = false;

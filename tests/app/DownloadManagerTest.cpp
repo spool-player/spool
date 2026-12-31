@@ -887,8 +887,10 @@ export function createSource(config, sourceHost) {
                 return {url:config.origin + '/resume-fat.mp4',container:'mp4',size:'4294967296',headers:{Authorization:'Download account-secret'}};
             if (args.itemId === 'resume-no-space')
                 return {url:config.origin + '/resume-no-space.mp4',container:'mp4',size:'9000000000000000',headers:{Authorization:'Download account-secret'},cleanup:{id:args.itemId}};
-            if (args.itemId.indexOf('refused-') === 0)
+            if (args.itemId.indexOf('refused-') === 0) {
+                sourceHost.emit('refused', {id:args.itemId});
                 throw new Error(args.itemId.slice(8));
+            }
             if (args.itemId.indexOf('picker-') === 0) {
                 if (!args.variantId)
                     return {pick:{kind:'download',variants:[{id:'edition',label:'Edition'}]}};
@@ -1098,9 +1100,12 @@ export function createSource(config, sourceHost) {
             "the second answer settles its own row");
     }
     int releases = 0;
+    QHash<QString, int> refusals;
     int retiredReleases = 0;
     QObject::connect(
         &hub, &SourceHub::accountEvent, &app, [&](const QString&, const QString& type, const QVariantMap& data) {
+            if (type == "refused")
+                ++refusals[data.value("id").toString()];
             if (type == "released") {
                 ++releases;
                 if (data.value("id") == "queue-retired-transfer")
@@ -2311,6 +2316,8 @@ export function createSource(config, sourceHost) {
         downloads->cancel(idFor(queueItems[1]));
         require(!QFileInfo::exists(cancelledPart) && downloads->statusFor(queueItems[1]).value("state") == "cancelled",
             "explicit cancel deletes even a paused partial");
+        waitUntil([&] { return downloads->statusFor(queueItems[0]).value("state") == "complete"; },
+            "the first transfer is in its place");
         downloads->cancelAll();
         for (const auto& queueItem : queueItems)
             removeAndWait(*downloads, idFor(queueItem));
@@ -2480,6 +2487,48 @@ export function createSource(config, sourceHost) {
         removeAndWait(downloads, field(reachable, "id").toString());
         removeAndWait(downloads, field(unreachable, "id").toString());
 
+        // The last titles left cannot be reached, but their server was there for the one before.
+        const auto besideTransfer = [&](const QStringList& names) {
+            const QString transfer = begin("queue-before");
+            waitUntil([&] { return field(transfer, "received").toLongLong() == 64; }, "a transfer runs");
+            refusals.clear();
+            for (const QString& name : names)
+                begin(name);
+            waitUntil(
+                [&] {
+                    return std::ranges::all_of(names, [&](const QString& name) {
+                        return refusals.value(name) > 0 && field(hub.scoped(account, name), "state") == "queued";
+                    });
+                },
+                "the titles beside it cannot be had");
+            queuedSockets.value("/queue-before.mp4")->write(media.mid(64));
+            queuedSockets.value("/queue-before.mp4")->disconnectFromHost();
+            waitUntil([&] { return field(transfer, "state") == "complete"; }, "the transfer completes");
+            removeAndWait(downloads, field(transfer, "id").toString());
+        };
+        const QStringList gone { "refused-network_error", "refused-timeout" };
+        besideTransfer(gone);
+        waitUntil(
+            [&] {
+                downloads.retryWaiting();
+                return std::ranges::all_of(
+                    gone, [&](const QString& name) { return field(hub.scoped(account, name), "state") == "failed"; });
+            },
+            "the last titles do not wait for ever");
+        for (const QString& name : gone)
+            removeAndWait(downloads, field(hub.scoped(account, name), "id").toString());
+        const QString busy = "refused-http_503";
+        besideTransfer({ busy });
+        waitUntil(
+            [&] {
+                downloads.retryWaiting();
+                return refusals.value(busy) > 5;
+            },
+            "a server that says it is busy is waited for");
+        const QString busyId = field(hub.scoped(account, busy), "id").toString();
+        downloads.cancel(busyId);
+        removeAndWait(downloads, busyId);
+
         // On mobile data only what the viewer asks for goes ahead.
         QStringList news;
         QObject::connect(
@@ -2569,7 +2618,10 @@ export function createSource(config, sourceHost) {
                 && downloads.statusFor(item).value("received").toLongLong() == 64
                 && requests["/queue-restart.mp4"].size() == asked,
             "a restart on mobile data asks the server for nothing");
+        waitUntil([&] { return downloads.fileAvailable(downloads.statusFor(item).value("id").toString()).has_value(); },
+            "the drive holding the part answers");
         downloads.cancelAll();
+        require(downloads.statusFor(item).value("state") == "cancelled", "the waiting transfer takes its part along");
     }
     // A failed download that turns out to be here already takes its part along.
     {

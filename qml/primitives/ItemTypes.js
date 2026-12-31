@@ -97,6 +97,11 @@ function keepsPlace(item) {
     return runtimeTicks > 0 ? runtimeTicks >= 12000000000 : Number(item.resumeTicks || 0) > 6000000000
 }
 
+// Some sources call both songs and long spoken recordings Audio.
+function isSong(type, runtimeTicks) {
+    return type === "Audio" && !keepsPlace({itemType: type, runtimeTicks})
+}
+
 // Audiobooks, trailers and long recordings resume like films but carry no watched mark.
 function showsProgress(item) {
     return Boolean(item) && !item.tunable && keepsPlace(item)

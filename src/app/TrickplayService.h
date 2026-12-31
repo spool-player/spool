@@ -4,6 +4,7 @@
 #include "../provider/ArtworkSource.h"
 #include "TrickplayDecoder.h"
 #include <QCache>
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -38,10 +39,12 @@ public:
     TrickplayService(const ArtworkSource *source, TlsTrustController *trust, QObject *parent = nullptr);
     ~TrickplayService() override;
     void setSession(const TrickplayInfo& info, double startSeconds);
-    void setImageProviderName(QString name)
+    void setRemote()
     {
-        m_providerName = std::move(name);
+        m_remote = true;
     }
+    void setWarmingAllowed(bool allowed);
+    void networkRestored();
     void clear();
     void releaseMemory();
     void setAccurateDecoding(bool accurate);
@@ -61,6 +64,7 @@ signals:
 
 private:
     friend class TrickplayImageResponse;
+    friend struct TrickplayServiceTestAccess;
     bool residentSheet() const;
     int textureIndex(int index) const;
     QString resourceUrl(int index) const;
@@ -73,6 +77,7 @@ private:
     void decode(int index, QByteArray backing, bool speculative = false, qsizetype offset = 0, qsizetype length = -1);
     void startDecode(int index, bool speculative = false);
     void prefetch();
+    void advanceRemote();
     void complete(int index, std::shared_ptr<const TrickplayTexture> image, const QString& error, bool speculative);
     const ArtworkSource *m_source;
     QNetworkAccessManager *m_network;
@@ -89,7 +94,11 @@ private:
     std::shared_ptr<std::atomic_bool> m_decodeCancelled;
     QString m_fetchUrl;
     QByteArray m_fetchBytes;
-    QString m_providerName = QStringLiteral("trickplay");
+    bool m_remote = false;
+    int m_warmSheet = -1;
+    bool m_warmingAllowed = true;
+    int m_consecutiveFailures = 0;
+    QHash<int, QDeadlineTimer> m_failedSheets;
     quint64 m_generation = 0;
     bool m_decoding = false;
     bool m_decodeSpeculative = false;

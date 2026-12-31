@@ -94,10 +94,6 @@ namespace {
     constexpr int kAliveMisses = 15;
     // Servers close an idle connection after a minute or so, some much sooner.
     constexpr int kMediaConnectionFreshMs = 30000;
-    // What a seek to the end leaves to play, and the shortest film it is taken
-    // off. mpv ends a file once the last of its sound is buffered, 0.4 s early.
-    constexpr double kEndMarginSeconds = 0.6;
-    constexpr double kEndMarginFilmSeconds = 5.0;
 
     bool isHttpUrl(const QString& url)
     {
@@ -278,6 +274,30 @@ namespace {
                 text.replace(header.trimmed(), "<redacted:credential>");
         }
         return text;
+    }
+
+    QList<QPointF> seekableRanges(const mpv_node_list& list)
+    {
+        QList<QPointF> ranges;
+        for (int i = 0; i < list.num; ++i) {
+            const auto& entry = list.values[i];
+            if (entry.format != MPV_FORMAT_NODE_MAP || !entry.u.list)
+                continue;
+            std::optional<double> start, end;
+            for (int field = 0; field < entry.u.list->num; ++field) {
+                const auto& value = entry.u.list->values[field];
+                if (value.format != MPV_FORMAT_DOUBLE || !std::isfinite(value.u.double_))
+                    continue;
+                const auto key = QLatin1String(entry.u.list->keys[field]);
+                if (key == "start")
+                    start = value.u.double_;
+                else if (key == "end")
+                    end = value.u.double_;
+            }
+            if (start && end && *end > *start)
+                ranges.emplaceBack(*start, *end);
+        }
+        return ranges;
     }
 
     QVariantList localPlaylistRows(const mpv_node& node)
@@ -2297,7 +2317,7 @@ void PlayerController::playSession(
             return;
     }
     m_session = session;
-    m_session.report.transition = restartingSession ? QStringLiteral("restart") : QString();
+    m_session.report.transition = continuing ? QStringLiteral("restart") : QString();
     if (m_session.segments.empty())
         m_session.segments = std::move(previousSegments);
     m_segmentTracker.setSegments(m_session.segments);
@@ -2359,6 +2379,7 @@ void PlayerController::playSession(
         m_positionTracker.setDuration(static_cast<double>(session.runtimeTicks) / 10000000.0);
     m_paused = m_pausedSinceOpen = startPaused;
     m_fileLoaded = false;
+    setBufferedRange({});
     m_seekable = false;
     m_seekDispatchReady = false;
     m_buffering = false;
@@ -2381,10 +2402,8 @@ void PlayerController::playSession(
     // transport chrome over a now playing stage instead of playing unseen.
     m_visible = true;
     m_sessionActive = true;
-    // The server already works for these. Their stop is owed even if nothing
-    // was ever seen.
-    if (session.live || session.playMethod != QLatin1String("DirectPlay"))
-        m_reporter.hold(session);
+    if (!m_localPlaylist)
+        m_reporter.hold(m_session, startPaused);
     if (m_logPlayerStats)
         m_playerStatsTimer.start();
     updateUiPositionTimer();
@@ -2989,6 +3008,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     m_segmentSeekFrom.reset();
     m_positionTracker.reset(static_cast<double>(startTicks) / 10000000.0);
     m_fileLoaded = false;
+    setBufferedRange({});
     m_seekable = false;
     m_seekDispatchReady = false;
     m_pendingSeek = false;
@@ -4627,7 +4647,14 @@ void PlayerController::releaseStreamingMemory()
 
 void PlayerController::setMaxExtraStreamingMemoryMiB(int size)
 {
-    m_streamingOptions.maxExtraBytes = qBound(0, size, 1024) * 1024LL * 1024;
+    const qint64 bytes = qBound(0, size, 1024) * 1024LL * 1024;
+    if (m_streamingOptions.maxExtraBytes == bytes)
+        return;
+    m_streamingOptions.maxExtraBytes = bytes;
+    if (m_streamingOptions.manualMemory && !m_sessionActive) {
+        m_demuxerCacheScaler = {};
+        updateStreamingMemoryGrant();
+    }
 }
 
 void PlayerController::setStreamingReceiveWindowMode(const QString& mode)
@@ -4796,7 +4823,9 @@ void PlayerController::startProgressReporting()
         return;
     if (m_progressTimer.isActive())
         return;
-    m_pauseReportPending = m_seekReportPending = false;
+    m_pauseReportPending = false;
+    // A seek outside a conversion first lands in its replacement stream.
+    m_seekReportPending = m_positionTracker.parkedSeek();
     m_pausedReportSeconds.reset();
     m_checkpointSeconds.reset();
     m_progressTimer.start(m_paused ? kPausedReportMs : kPlayingReportMs);
@@ -4807,9 +4836,11 @@ void PlayerController::startProgressReporting()
     // The stream may start at a retry target the viewer has yet to reach.
     auto report = m_session;
     report.startTimeTicks = playbackPositionTicks(m_positionTracker.confirmedPosition());
-    m_reporter.start(report, effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+    m_reporter.start(report, effectivePlaybackSpeed(), m_volume.load(), m_muted.load(), m_paused);
     // The start report cannot say that playback starts paused.
-    if (m_paused)
+    if (m_seekReportPending)
+        reportRefreshedPosition();
+    else if (m_paused)
         sendProgressReport(true, QStringLiteral("pause"));
 }
 
@@ -5011,6 +5042,7 @@ void PlayerController::resetPlaybackUiState()
     m_visible = false;
     m_sessionActive = false;
     m_fileLoaded = false;
+    setBufferedRange({});
     m_seekable = false;
     m_seekDispatchReady = false;
     if (m_hdrPlayback) {
@@ -5528,13 +5560,17 @@ void PlayerController::handleMpvEvent(
             qint64 bytes = -1, forward = -1;
             bool underrun = false, eof = true;
             double ahead = 0, end = 0;
+            std::optional<QList<QPointF>> ranges;
             if (event->error >= 0 && property && property->data && property->format == MPV_FORMAT_NODE) {
                 const auto& node = *static_cast<const mpv_node *>(property->data);
                 if (node.format == MPV_FORMAT_NODE_MAP && node.u.list) {
                     for (int i = 0; i < node.u.list->num; ++i) {
                         const auto key = QLatin1String(node.u.list->keys[i]);
                         const auto& value = node.u.list->values[i];
-                        if (key == "total-bytes" && value.format == MPV_FORMAT_INT64)
+                        if (key == "seekable-ranges" && m_bufferedRangeRequested
+                            && value.format == MPV_FORMAT_NODE_ARRAY && value.u.list)
+                            ranges = seekableRanges(*value.u.list);
+                        else if (key == "total-bytes" && value.format == MPV_FORMAT_INT64)
                             bytes = value.u.int64;
                         else if (key == "fw-bytes" && value.format == MPV_FORMAT_INT64)
                             forward = value.u.int64;
@@ -5549,8 +5585,10 @@ void PlayerController::handleMpvEvent(
                     }
                 }
             }
-            postMpvEvent(generation, [this, bytes, forward, underrun, eof, ahead, end] {
+            postMpvEvent(generation, [this, bytes, forward, underrun, eof, ahead, end, ranges = std::move(ranges)] {
                 m_demuxerUsagePending = false;
+                if (m_bufferedRangeRequested.exchange(false) && ranges)
+                    updateBufferedRange(*ranges);
                 m_demuxerUsageKnown = bytes >= 0;
                 if (m_demuxerUsageKnown)
                     m_committedDemuxerBytes = bytes;
@@ -6063,6 +6101,7 @@ void PlayerController::handleMpvEvent(
                     readLocalPlaylist();
                 m_picture = Picture::None;
                 m_fileLoaded = false;
+                setBufferedRange({});
                 m_seekable = false;
                 m_seekDispatchReady = false;
                 m_pendingSeek = false;
@@ -6075,6 +6114,7 @@ void PlayerController::handleMpvEvent(
             // Its session goes on in the stream that was asked for.
             if (m_conversionEnded) {
                 m_fileLoaded = m_seekDispatchReady = false;
+                setBufferedRange({});
                 return;
             }
             if (badCert && !m_fileLoaded)
@@ -6202,7 +6242,8 @@ bool PlayerController::playedSinceSeek() const
 {
     // The last moment of a file may pass between two reports of the clock, and
     // a clip too short to keep one is taken at its word.
-    return m_positionTracker.played() || m_positionTracker.duration() < kEndMarginFilmSeconds
+    return m_positionTracker.played()
+        || m_positionTracker.duration() < PlaybackPositionTracker::minimumDurationForEndMargin
         || (positionAdvancing() && m_positionTracker.sampleAgeMs() >= 50);
 }
 
@@ -6240,10 +6281,10 @@ double PlayerController::reachablePosition(double seconds) const
     // something played before it, or a lost connection would look the same.
     const double target = clampedPosition(seconds);
     const double duration = m_positionTracker.duration();
-    if (m_session.live || duration < kEndMarginFilmSeconds)
+    if (m_session.live || duration <= 0)
         return target;
-    return qMin(
-        target, qMax(m_positionTracker.position(), duration - kEndMarginSeconds * qMax(1.0, effectivePlaybackSpeed())));
+    const double margin = PlaybackPositionTracker::endMargin(duration, effectivePlaybackSpeed());
+    return qMin(target, qMax(m_positionTracker.position(), duration - margin));
 }
 
 double PlayerController::seekAnchorSeconds()
@@ -6366,7 +6407,10 @@ void PlayerController::dismissActiveSegment()
 
 void PlayerController::applyDemuxerCacheTarget(const StreamingCacheTarget& target, bool applyLive)
 {
-    m_activeDemuxerTarget = target;
+    if (m_activeDemuxerTarget != target) {
+        m_activeDemuxerTarget = target;
+        emit cacheTargetChanged();
+    }
     const auto changedByQuarter = [](qint64 previous, qint64 current) {
         return current != previous && 4 * std::abs(current - previous) >= previous;
     };
@@ -6515,6 +6559,49 @@ void PlayerController::applyStreamingMemory(
     m_committedMemoryExcessBytes = allocation.committedExcessBytes;
     if (m_mpvOptionPlatform != MpvOptionProfile::Platform::WebOS)
         queryDemuxerUsage();
+}
+
+void PlayerController::requestBufferedRange()
+{
+    if (!m_fileLoaded || live())
+        return;
+    m_bufferedRangeRequested = true;
+    queryDemuxerUsage();
+    if (!m_demuxerUsagePending)
+        m_bufferedRangeRequested = false;
+}
+
+void PlayerController::setBufferedRange(QPointF range)
+{
+    m_bufferedRangeRequested = false;
+    if (m_bufferedRange == range)
+        return;
+    m_bufferedRange = range;
+    emit bufferedRangeChanged();
+}
+
+void PlayerController::updateBufferedRange(const QList<QPointF>& ranges)
+{
+    // A seek may temporarily have no complete keyframe interval to report.
+    if (ranges.isEmpty() && (m_seeking || m_pendingSeek || m_buffering || m_positionTracker.seekInFlight()))
+        return;
+    const double position = m_positionTracker.position();
+    QPointF retained;
+    for (const auto& range : ranges) {
+        const double start = std::max(0.0, m_timeline.sourceSeconds(range.x()));
+        const double end = m_timeline.sourceSeconds(range.y());
+        if (start <= position && position <= end) {
+            setBufferedRange({ start, end });
+            return;
+        }
+        // During an outside seek mpv can still hold the old island. Keep
+        // only its surviving part, never the uncached gap to the new one.
+        const double left = std::max(start, m_bufferedRange.x());
+        const double right = std::min(end, m_bufferedRange.y());
+        if (right > left)
+            retained = { left, right };
+    }
+    setBufferedRange(retained);
 }
 
 void PlayerController::queryDemuxerUsage()

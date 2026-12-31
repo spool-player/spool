@@ -84,7 +84,7 @@ Item {
             }
         }
 
-        const overflowOrder = ["syncplay", "chapters", "queue"]
+        const overflowOrder = ["browse", "syncplay", "chapters", "queue"]
         const overflow = []
         let remaining = allUtilities.length
         for (let i = 0; i < overflowOrder.length; ++i) {
@@ -167,8 +167,10 @@ Item {
         id: targetRoot
         required property string action
         property int targetSize: root.fullTarget
-        objectName: action === "debug" ? "playerSettingsButton" : action === "guide" ? "playerGuideButton" : ""
+        objectName: action === "debug" ? "playerSettingsButton" : action === "guide" ? "playerGuideButton" : action === "browse"
+                                                                                       ? "playerBrowseButton" : ""
         readonly property int globalIndex: root.overlay.barActions.indexOf(action)
+        enabled: globalIndex >= 0
         readonly property bool focused: root.overlay.isControlsActive() && root.overlay.focusZone === "actions"
                                         && root.overlay.actionIndex === globalIndex && Metrics.keyboardFocusActive
         readonly property bool selected: action === "syncplay" && root.overlay.syncPlayMenuOpen
@@ -177,7 +179,7 @@ Item {
                                                                    && Metrics.pointerActive)
         Accessible.role: Accessible.Button
         Accessible.name: root.overlay.actionTooltip(action)
-        Accessible.focusable: true
+        Accessible.focusable: enabled
         Accessible.focused: focused
         Accessible.onPressAction: {
             root.overlay.controlsVisible = true
@@ -201,7 +203,9 @@ Item {
         MaterialIcon {
             anchors.centerIn: parent
             name: targetRoot.action.length > 0 ? root.overlay.actionIcon(targetRoot.action) : ""
-            iconColor: targetRoot.emphasized ? Theme.textPrimary : Theme.textSecondary
+            iconColor: !targetRoot.enabled ? Theme.textDisabled : targetRoot.emphasized ? Theme.textPrimary :
+                                                                                          Theme.textSecondary
+
             iconSize: Math.min(Math.max(12, Math.round(targetRoot.width * 0.72)), root.overlay.dp(targetRoot.action
                                                                                                   === "debug" ? 32 :
                                                                                                                 38))

@@ -138,6 +138,8 @@ FocusScope {
     readonly property bool canPlayAlbum: albumDetail && contextCount > 0
     readonly property bool showPrimaryAction: canPlayEpisodicContainer || canPlayAlbum || (Boolean(item.movieId)
                                                                                            && canPlay)
+    readonly property bool canQueue: Boolean(shell && shell.somethingPlays) && showPrimaryAction && !lookupOnly
+                                     && pageItemId.length > 0 && pageItemId !== App.playingItemId
     // Search merges one title from several sources; each copy stays playable.
     property int alternatesRevision: 0
     readonly property var sourceIds: {
@@ -1551,7 +1553,7 @@ FocusScope {
 
     function orderedActions() {
         const icons = [playedAction, favoriteAction, downloadAction, menuAction]
-        const longer = [restartAction, sourceAction]
+        const longer = [restartAction, sourceAction, playNextAction, addToQueueAction]
         return [lookupOtherAction, lookupFixAction, primaryAction].concat(Metrics.sheetMenus ? icons.concat(longer) :
                                                                                                longer.concat(icons),
                                                                           problemFixAction).filter(function (action) {
@@ -1935,6 +1937,8 @@ FocusScope {
                 toggleOverflow()
             else if (action === restartAction)
                 activatePrimary(true)
+            else if (action === playNextAction || action === addToQueueAction)
+                action.activated()
             else if (action === lookupFixAction)
                 runIssueAction(lookupAccountIssue, false)
             else if (action === lookupOtherAction)
@@ -2612,6 +2616,24 @@ FocusScope {
                             visible: (root.chooseSource || root.versions.length > 0) && root.showPrimaryAction
                             enabledButton: visible && !App.busy
                             onActivated: root.openSourcePicker(false, sourceAction)
+                        }
+
+                        DetailAction {
+                            id: playNextAction
+                            objectName: "detailPlayNextAction"
+                            iconName: "playlist_play"
+                            label: qsTr("Play next")
+                            visible: root.canQueue
+                            onActivated: ItemActivation.queue(App, root.item, true, root.seriesIdText)
+                        }
+
+                        DetailAction {
+                            id: addToQueueAction
+                            objectName: "detailAddToQueueAction"
+                            iconName: "playlist_add"
+                            label: qsTr("Add to queue")
+                            visible: root.canQueue
+                            onActivated: ItemActivation.queue(App, root.item, false, root.seriesIdText)
                         }
 
                         // One piece, so that none of them wraps alone.

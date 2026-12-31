@@ -115,7 +115,7 @@ struct PlatformApplicationServices::PlatformData : QObject {
             Qt::QueuedConnection);
         connect(&player, &PlayerController::volumeChanged, this, &PlatformData::update, Qt::QueuedConnection);
         connect(&player, &PlayerController::localPlaylistChanged, this, &PlatformData::update, Qt::QueuedConnection);
-        connect(&queue, &PlayQueueController::queueChanged, this, &PlatformData::update, Qt::QueuedConnection);
+        connect(&queue, &PlayQueueController::stepsChanged, this, &PlatformData::update, Qt::QueuedConnection);
         connect(
             &hooks, &ApplicationHooks::playbackTransitionChanged, this, &PlatformData::update, Qt::QueuedConnection);
         connect(qGuiApp, &QCoreApplication::aboutToQuit, this, &PlatformData::clear);

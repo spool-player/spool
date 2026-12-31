@@ -36,6 +36,7 @@
 #include "common/StorageSpace.h"
 #include "common/TlsTrust.h"
 #include "common/TrimHeap.h"
+#include "common/WholeCollections.h"
 #include "diagnostics/Diagnostics.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "diagnostics/RenderBenchmark.h"
@@ -867,6 +868,12 @@ double splashPixelsPerDp()
 int main(int argc, char **argv)
 {
     Spool::limitHeapArenas();
+#if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(Q_OS_TVOS)
+    // Not on televisions and phones: there a library costs a pause of 30 to
+    // 70 ms, forty times a minute while it scrolls (estimated from a PC). We
+    // build Qt for them ourselves; Qt's repair, QTBUG-152364, belongs there.
+    Spool::collectGarbageWhole();
+#endif
     // Before anything can hash; see OpenSslProviderPin.h.
     if (!Spool::pinOpenSslDefaultProvider())
         std::fprintf(stderr, "OpenSSL refused to load its default provider\n");
@@ -1391,9 +1398,14 @@ int main(int argc, char **argv)
     auto player = std::make_unique<Spool::PlayerController>(
         &window, hub.playback(), &tlsTrust, Spool::bundledFontsPath(appRootPath));
     player->setTrickplayService(&trickplay);
-    QObject::connect(artworkService.get(), &Spool::ArtworkService::fetchingChanged, player.get(),
-        &Spool::PlayerController::setBackgroundNetwork);
-    player->setBackgroundNetwork(artworkService->fetching());
+    const auto updateBackgroundNetwork = [player = player.get(), art = artworkService.get(), &remoteTrickplay] {
+        player->setBackgroundNetwork(art->fetching() || remoteTrickplay.fetching());
+    };
+    QObject::connect(
+        artworkService.get(), &Spool::ArtworkService::fetchingChanged, player.get(), updateBackgroundNetwork);
+    QObject::connect(
+        &remoteTrickplay, &Spool::TrickplayService::fetchingChanged, player.get(), updateBackgroundNetwork);
+    updateBackgroundNetwork();
     player->setDemuxerBudget(memoryBudget.demuxerCache);
     Spool::ScreenSaverInhibitor screenSaverInhibitor;
     const auto updateScreenSaver = [&screenSaverInhibitor, player = player.get()] {
@@ -1528,6 +1540,30 @@ int main(int argc, char **argv)
             controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateMobileData);
         updateMobileData();
     }
+    bool meteredPreviews = monitorsDataCost;
+    bool previewNetworkOnline = true;
+    const auto updateWarming = [&remoteTrickplay, &meteredPreviews, &previewNetworkOnline, player = player.get(),
+                                   settings = controller->settings()] {
+        const bool playing = player->sessionActive() && !player->paused();
+        remoteTrickplay.setWarmingAllowed(previewNetworkOnline && !playing
+            && (!meteredPreviews || settings->value(QStringLiteral("downloads/onMobileData")).toBool()));
+    };
+    QObject::connect(player.get(), &Spool::PlayerController::playbackStateChanged, controller.get(), updateWarming);
+    QObject::connect(player.get(), &Spool::PlayerController::sessionActiveChanged, controller.get(), updateWarming);
+    const auto updateTrickplayDecoding
+        = [&hub, &trickplay, &remoteTrickplay, updateWarming, settings = controller->settings()] {
+              const bool accurate = settings->value(QStringLiteral("playback/accurateTrickplay")).toBool();
+              const bool enabled = settings->value(QStringLiteral("playback/seekPreviews")).toBool();
+              hub.setVideoPreviewsEnabled(enabled);
+              trickplay.setEnabled(enabled);
+              updateWarming();
+              remoteTrickplay.setEnabled(enabled);
+              trickplay.setAccurateDecoding(accurate);
+              remoteTrickplay.setAccurateDecoding(accurate);
+          };
+    QObject::connect(
+        controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateTrickplayDecoding);
+    updateTrickplayDecoding();
     // Apple delivers its first path asynchronously. Give it a short head
     // start alongside local initialization, then assume connected.
     QTimer firstPath;
@@ -1545,6 +1581,11 @@ int main(int argc, char **argv)
     });
     Spool::watchNetworkInUse(&firstPath, [&](bool metered, bool connected) {
         firstPath.stop();
+        meteredPreviews = monitorsDataCost && metered;
+        if (connected && !previewNetworkOnline)
+            remoteTrickplay.networkRestored();
+        previewNetworkOnline = connected;
+        updateWarming();
         emit caches.reset();
         providers.networkChanged(connected);
         if (connected)
@@ -1562,18 +1603,6 @@ int main(int argc, char **argv)
     if (auto *network = QNetworkInformation::instance())
         QObject::connect(
             network, &QNetworkInformation::transportMediumChanged, &hub, &Spool::SourceHub::refreshSpeedTests);
-    const auto updateTrickplayDecoding = [&hub, &trickplay, &remoteTrickplay, settings = controller->settings()] {
-        const bool accurate = settings->value(QStringLiteral("playback/accurateTrickplay")).toBool();
-        const bool enabled = settings->value(QStringLiteral("playback/seekPreviews")).toBool();
-        hub.setVideoPreviewsEnabled(enabled);
-        trickplay.setEnabled(enabled);
-        remoteTrickplay.setEnabled(enabled);
-        trickplay.setAccurateDecoding(accurate);
-        remoteTrickplay.setAccurateDecoding(accurate);
-    };
-    QObject::connect(
-        controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateTrickplayDecoding);
-    updateTrickplayDecoding();
     controller->settings()->attachInputLatency(&inputLatencyMonitor);
     const auto updateSync
         = [&] { settingsSync.setForeground(!providers.offline() && app.applicationState() == Qt::ApplicationActive); };

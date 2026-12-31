@@ -147,7 +147,7 @@ FocusScope {
     MpvVideoItem {
         readonly property rect picture: root.miniPicture.width > 0 ? root.miniPicture : root.videoArea
         x: picture.x
-        y: picture.y
+        y: picture.y + (root.active && root.overlay ? root.overlay.pullOffset : 0)
         width: picture.width
         height: picture.height
         hdrOutput: NativeWindow.hdrOutput

@@ -398,6 +398,12 @@ AppController::AppController(
     connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);
     connect(m_player, &PlayerController::sessionActiveChanged, m_outbox,
         [this] { m_outbox->setHeld(m_shuttingDown || m_player->sessionActive()); });
+    // A film can end while another title is opening. Checking the old stop
+    // must not put a second notice over the new title's answer.
+    m_outbox->setAsking([this](const QString& account) {
+        const bool starting = playbackStarting() && m_provider->accountOf(m_attempt->itemId) == account;
+        return starting || m_provider->accountOf(m_playProblemItem) == account ? asking(account) : nullptr;
+    });
     connect(m_itemState, &UserItemStateController::playbackStopped, m_home, &HomeModelController::notePlaybackStopped);
     connect(m_itemState, &UserItemStateController::itemsRead, m_content, &ContentModelController::refreshItems);
     connect(m_content, &ContentModelController::loadedDuringChange, m_itemState,
@@ -539,6 +545,8 @@ AppController::AppController(
     connect(m_player, &PlayerController::segmentsChanged, this, &AppController::scheduleUpNextUpdate);
     connect(m_player, &PlayerController::effectivePlaybackSpeedChanged, this, &AppController::scheduleUpNextUpdate);
     connect(m_playQueue, &PlayQueueController::queueChanged, this, &AppController::scheduleUpNextUpdate);
+    connect(m_playQueue, &PlayQueueController::queueChanged, this, &AppController::updateSteps);
+    connect(this, &AppController::playbackStartingChanged, this, &AppController::updateSteps);
     connect(m_group, &GroupPlaybackController::groupChanged, this, &AppController::playbackSourcesChanged);
     connect(provider, &SourceHub::sourceRanksChanged, this, &AppController::playbackSourcesChanged);
     connect(provider, &SourceHub::serversUnavailableChanged, this, &AppController::playbackSourcesChanged);
@@ -591,7 +599,6 @@ AppController::AppController(
             m_browse->cancelPendingRetries();
         } else {
             setPlaybackRetrying(false);
-            m_playingAccountId.clear();
             if (std::exchange(m_retryQueueWhenStopped, false))
                 retryQueue({});
         }
@@ -624,13 +631,25 @@ AppController::AppController(
         m_player->setQueueState(
             m_playQueue->nowPlayingQueue(), inGroup() ? QString() : m_playQueue->repeatMode(), m_playQueue->shuffled());
     });
-    connect(m_group, &GroupPlaybackController::groupChanged, this, [this]() {
-        if (m_shuttingDown)
+    connect(m_group, &GroupPlaybackController::groupChanged, this, [this, grouped = false]() mutable {
+        if (m_shuttingDown || grouped == inGroup())
             return;
-        if (m_listInGroup && *m_listInGroup != inGroup()) {
-            cancelListPages();
-            if (m_attempt && m_attempt->lookingUp())
-                endAttempt();
+        grouped = inGroup();
+        if (m_listInGroup && *m_listInGroup != grouped) {
+            // Until the group has been given the list, the viewer's Play
+            // goes on locally when they leave, just like a single title.
+            if (!inGroup() && m_listStarts && replacing() && !m_attempt->grouped)
+                m_listInGroup = false;
+            else {
+                cancelListPages();
+                if (replacing())
+                    endAttempt();
+            }
+        }
+        // Settle local picks before the group takes over the visible queue.
+        if (inGroup()) {
+            for (auto& addition : std::exchange(m_pending.additions, {}))
+                addTitles(std::move(addition));
         }
         m_playQueue->setPersistenceEnabled(!inGroup() && !m_player->localPlaylist());
         m_player->setGroupPlaybackActive(inGroup());
@@ -790,9 +809,8 @@ AppController::AppController(
     connect(&m_watchHistory, &WatchHistoryModel::savedHistoryLocked, this, &AppController::showErrorToast);
     connect(m_player, &PlayerController::playbackCheckpoint, this,
         [this](const QString& itemId, qint64 positionTicks, qint64 durationTicks, bool watched) {
-            if (m_historyPlaybackItem.id == itemId)
-                m_watchHistory.record(
-                    m_historyPlaybackAccount, m_historyPlaybackItem, positionTicks, durationTicks, watched);
+            if (m_playing.item.id == itemId)
+                m_watchHistory.record(m_playing.account, m_playing.item, positionTicks, durationTicks, watched);
         });
     connect(m_player, &PlayerController::playbackStopped, this, &AppController::handlePlaybackStopped);
     connect(m_player, &PlayerController::playbackSeekInsideStream, this, [this] {
@@ -946,7 +964,7 @@ AppController::AppController(
                 m_player->forgetAwaitedTracks();
                 Async::runScoped(
                     this,
-                    startPlayback(item, paused, false, PlayStart::Fresh, retryMute, {}, false, false, {},
+                    startPlayback(item, paused, false, PlayStart::Version, retryMute, {}, false, false, {},
                         std::exchange(m_remainingVersions, {})),
                     []() {}, [this](const std::exception_ptr& error) { startFailed(error); }, "missing playback file");
                 return;
@@ -1185,19 +1203,28 @@ void AppController::followAccount(const AccountTransition& change)
     // A removal that is not saved yet can fail, so playback, its timer and the
     // group carry on until it is.
     const bool leaves = change.data >= AccountData::Suspend;
+    const auto removed = [&](const MovieItem& item) { return owned(item.id); };
+    for (auto& addition : m_pending.additions)
+        std::erase_if(addition.rows, removed);
+    std::erase_if(m_pending.additions, [](const Addition& add) { return add.rows.empty(); });
+    std::erase_if(m_shuffledPages, removed);
+    if (m_refusedPlay && owned(m_refusedPlay->itemId))
+        clearPlaybackRetry();
+    if ((m_pending.changesQueue() && owned(startingQueueItem().id)) || (playbackStarting() && owned(m_attempt->itemId))
+        || (leaves && owned(m_activePlaybackItem.id)))
+        cancelPendingPlaybackRequests();
+    else
+        m_pending.list.prune(owned);
     if (leaves) {
         // Its source is still there to take the last report, also when the
         // account is gone. That tells nobody anything new: the report goes to
         // the server the account belongs to, and ends the play it knows of.
-        const bool ownsPending = owned(m_activePlaybackItem.id);
-        if (ownsPending)
-            cancelPendingPlaybackRequests();
-        if (m_playingAccountId == id || owned(m_player->playbackItemId())) {
+        if ((m_player->sessionActive() && m_playing.account == id) || owned(m_player->playbackItemId())) {
             cancelSleepTimer();
             m_player->stopWithReason(QStringLiteral("account-identity-changed"));
         }
         m_player->reporter()->hurryStops(owned);
-        if (ownsPending) {
+        if (owned(m_activePlaybackItem.id)) {
             m_activePlaybackItem = {};
             // Nothing is left to retry once its account is gone.
             clearPlaybackRetry();
@@ -1469,25 +1496,23 @@ void AppController::playFromModel(QObject *model, int index, bool fromStart, boo
             return;
         }
         // The page the player returns to is opened from the queue.
-        startAttempt(
-            { .itemId = id, .fromStart = fromStart, .explicitSource = explicitSource, .run = [this, index, id] {
-                 if (m_playQueue->itemAt(index).id != id) {
-                     fetchPlayItem();
-                     return;
-                 }
-                 if (const auto& target = m_attempt->destination; target && !target->targetId.isEmpty()) {
-                     std::vector<MovieItem> items;
-                     items.reserve(size_t(m_playQueue->count()));
-                     for (int row = 0; row < m_playQueue->count(); ++row)
-                         items.push_back(m_playQueue->itemAt(row));
-                     playQueuedItems(items, index);
-                 } else if (m_playQueue->playAt(index)) {
-                     startQueuedPlayback();
-                 } else {
-                     endAttempt();
-                     showErrorToast(tr("This item is no longer in the play queue."));
-                 }
-             } });
+        startAttempt({ .itemId = id,
+            .fromStart = fromStart,
+            .explicitSource = explicitSource,
+            .queueEntry = queue->entryId(index),
+            .run = [this, id] {
+                const int row = m_playQueue->rowOf(m_attempt->queueEntry);
+                const auto& target = m_attempt->destination;
+                if (m_playQueue->itemAt(row).id == id && target && !target->targetId.isEmpty()) {
+                    std::vector<MovieItem> items;
+                    items.reserve(size_t(m_playQueue->count()));
+                    for (int i = 0; i < m_playQueue->count(); ++i)
+                        items.push_back(m_playQueue->itemAt(i));
+                    playQueuedItems(items, row);
+                } else {
+                    playQueueRow(id);
+                }
+            } });
         return;
     }
 
@@ -1589,26 +1614,19 @@ void AppController::cancelListPages()
     if (!m_listInGroup)
         return;
     m_listInGroup.reset();
-    m_listStep.reset();
+    if (m_pending.steps && !m_pending.steps->from.isEmpty())
+        m_pending.steps.reset();
+    m_listStarts = m_songsBefore = false;
     m_shuffledPages.clear();
     m_listGeneration.invalidate();
     m_catalog->cancelRequests(QueueScope);
+    updateSteps();
 }
 
 void AppController::appendShuffledPages()
 {
     if (!m_shuffledPages.empty())
         m_playQueue->extendList(std::exchange(m_shuffledPages, {}));
-}
-
-void AppController::takeListStep()
-{
-    if (!m_listStep || !m_playQueue->canGoNext())
-        return;
-    const auto step = *m_listStep;
-    m_listStep.reset();
-    if (step.afterEnd ? m_playQueue->advanceAfterCompletion() : m_playQueue->next())
-        playQueueStep(false, true, step.afterEnd, step.asker);
 }
 
 void AppController::playList(
@@ -1632,30 +1650,28 @@ void AppController::playList(
     if (group || (m_attempt->destination && !m_attempt->destination->targetId.isEmpty())) {
         batch = items;
         lookUp(group ? tr("Updating the group’s queue…") : tr("Loading item for playback…"));
-    } else if (!playQueuedItems(items, start, shuffled, true)) {
-        return;
+        loadRestOfList(std::move(pages), std::move(batch), start, shuffled);
     } else {
-        shuffled = m_playQueue->shuffled();
+        playQueuedItems(items, start, shuffled, std::move(pages));
     }
-    m_listInGroup = group;
+}
+
+void AppController::loadRestOfList(
+    ListPages pages, std::vector<MovieItem> batch, int start, std::optional<bool> shuffled)
+{
+    m_listInGroup = inGroup();
+    m_listStarts = !batch.empty();
+    m_songsBefore = !pages.track.isEmpty();
+    updateSteps();
     const auto generation = m_listGeneration.next();
     Async::runLatest(
         this, loadListPages(std::move(pages), generation, std::move(batch), start, shuffled), m_listGeneration,
         generation,
         [this] {
             m_listInGroup.reset();
-            const auto step = std::exchange(m_listStep, {});
-            if (!step)
-                return;
-            if (step->afterEnd) {
-                advanceBeyondQueue();
-                return;
-            }
-            const auto current = m_playQueue->currentItem();
-            if (current.itemType == QStringLiteral("Episode") && !current.seriesId.isEmpty())
-                playAdjacentEpisode(1, step->local, step->asker);
-            else
-                showToast(tr("End of queue."));
+            m_listStarts = m_songsBefore = false;
+            updateSteps();
+            takeSteps(true);
         },
         [this](const std::exception_ptr&) { cancelListPages(); }, "queue pages");
 }
@@ -1664,6 +1680,7 @@ QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneratio
     std::vector<MovieItem> batch, int start, std::optional<bool> shuffled)
 {
     const bool publish = !batch.empty();
+    const auto account = m_provider->accountOf(pages.descriptor);
     const int limit = inGroup() ? kGroupRows : kQueueRows;
     const QPointer<AppController> guard(this);
     QSet<QString> seen;
@@ -1689,6 +1706,8 @@ QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneratio
                     co_return;
             }
             try {
+                // A failed page gets a retry and one answer from the queue.
+                const auto quiet = asking(account);
                 page = co_await m_catalog->fetchBrowsePage(pages.descriptor, pages.offset,
                     pages.track.isEmpty() ? std::min(kLibraryPageSize, limit - pages.offset + dropped)
                                           : kLibraryPageSize,
@@ -1736,7 +1755,12 @@ QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneratio
                     start = int(earlier.size());
                     batch.insert(batch.begin(), earlier.begin(), earlier.end());
                 } else {
+                    m_songsBefore = false;
                     m_playQueue->extendList(earlier, true);
+                    if (guard && m_listGeneration.isCurrent(generation)) {
+                        updateSteps();
+                        takeSteps(true);
+                    }
                 }
                 pages.track.clear();
                 page.items.erase(page.items.begin(), track + 1);
@@ -1753,7 +1777,7 @@ QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneratio
             } else {
                 m_playQueue->extendList(page.items);
                 if (guard && m_listGeneration.isCurrent(generation))
-                    takeListStep();
+                    takeSteps(true);
             }
         }
         if (!guard || !m_listGeneration.isCurrent(generation) || page.exhausted || !page.nextCursor)
@@ -1762,16 +1786,22 @@ QCoro::Task<void> AppController::loadListPages(ListPages pages, RequestGeneratio
     }
     if (!guard || !m_listGeneration.isCurrent(generation))
         co_return;
-    if (failed)
-        showToast(tr("Could not load the rest of the queue."), true);
+    if (failed) {
+        if (m_pending.steps && !m_pending.steps->from.isEmpty())
+            m_pending.steps->told = true;
+        showErrorToast(m_provider->signInExpired(account)
+                ? tr("Sign in to %1 again").arg(m_provider->searchSourceName(account))
+                : tr("Could not load the rest of the queue."));
+    }
     if (!guard || !m_listGeneration.isCurrent(generation))
         co_return;
     if (!publish && shuffled.value_or(false)) {
         appendShuffledPages();
         if (guard && m_listGeneration.isCurrent(generation))
-            takeListStep();
+            takeSteps(true);
     } else if (publish && attemptGoesOn()) {
         m_listInGroup.reset();
+        m_listStarts = false;
         playQueuedItems(batch, start, shuffled);
     }
 }
@@ -1788,7 +1818,9 @@ RequestGeneration::Token AppController::cancelPendingPlaybackRequests(bool cance
     m_playQueue->cancelEpisodeSuccessors();
     m_player->forgetAwaitedTracks();
     if (cancelGroup) {
-        cancelListPages();
+        // The list that plays goes on arriving.
+        if (m_listStarts)
+            cancelListPages();
         m_group->cancelPendingPlayback();
     }
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
@@ -1887,6 +1919,8 @@ void AppController::retryPlayback()
     const bool renderError = m_player->sessionActive() && !m_player->errorText().isEmpty();
     if (inGroup() || m_playbackRetrying || (!renderError && m_playbackRetryMessage.isEmpty()))
         return;
+    if (!renderError && m_refusedPlay)
+        return startAttempt(*m_refusedPlay);
     m_liveTv->dropPending();
     const qint64 positionTicks
         = renderError ? playbackPositionTicks(m_player->positionSeconds()) : m_retryPositionTicks;
@@ -1903,11 +1937,11 @@ void AppController::retryPlayback()
         return;
     const bool live = renderError ? m_player->live() : m_activePlaybackItem.itemType == QStringLiteral("TvChannel");
     m_liveReconnects = 0;
-    const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, live ? 0 : positionTicks);
     const StreamChoice awaited = m_player->awaitedTracks();
     if (m_remoteTargets)
         m_remoteTargets->cancelReconnect();
     cancelPendingPlaybackRequests();
+    const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, live ? 0 : positionTicks);
     m_player->awaitTracks(awaited);
     setPlaybackRetrying(true);
     continueAttempt(QStringLiteral("Starting…"));
@@ -1960,7 +1994,7 @@ bool AppController::playExternalFiles(
     m_retryPositionTicks = std::max<qint64>(0, startTicks);
     setLastLocalFiles(urls);
     m_lastLocalMuted = muted;
-    m_playingAccountId.clear();
+    m_playing = {};
     m_playQueue->setPersistenceEnabled(false);
     m_playQueue->clear();
     m_settings->preparePlayback({});
@@ -2005,23 +2039,139 @@ void AppController::stepPlaybackQueue(int direction, bool local, PlayAttempt::As
         cancelPendingPlaybackRequests();
         m_remoteTargets->send(
             { { QStringLiteral("action"), next ? QStringLiteral("next") : QStringLiteral("previous") } });
-    } else if (!(next ? m_playQueue->canGoNext() : m_playQueue->canGoPrevious())) {
-        if (next && m_listInGroup == false)
-            m_listStep = PendingListStep { asker, local, false };
-        else
-            playAdjacentEpisode(next ? 1 : -1, local, asker);
-    } else if (inGroup()) {
-        playGroupRow(next ? m_playQueue->nextIndex() : m_playQueue->currentIndex() - 1, next, asker);
-    } else if (next ? m_playQueue->next() : m_playQueue->previous()) {
-        playQueueStep(!next, next, false, asker);
+    } else {
+        auto& steps = m_pending.steps;
+        if (!steps)
+            steps = Steps { asker, local, direction };
+        else if (!steps->count) {
+            // A press takes precedence, but going back to zero restores automatic advance.
+            steps->asker = asker;
+            steps->local = local;
+            steps->count = direction;
+        } else if (!(steps->count += direction) && !steps->advanceAtEnd)
+            return steps.reset();
+        takeSteps();
     }
 }
 
-void AppController::playAdjacentEpisode(int direction, bool local, PlayAttempt::Asker asker)
+// A press waits with the play it belongs to. A page of the previous list
+// cannot answer one still waiting for a lookup or a handoff.
+bool AppController::takeSteps(bool page)
 {
-    const MovieItem current = m_playQueue->currentItem();
-    if (current.itemType != QStringLiteral("Episode") || current.seriesId.isEmpty())
-        return;
+    auto& waiting = m_pending.steps;
+    if (!waiting || m_listStarts || (page && waiting->from.isEmpty()))
+        return false;
+    const bool next = waiting->count >= 0;
+    if (queueUndecided() && (!m_pending.changesQueue() || (next && !m_pending.additions.empty())))
+        return false;
+
+    const bool list = m_pending.list.at >= 0;
+    const int from = list ? m_pending.list.at : rowAskedFor();
+    if (!waiting->from.isEmpty() && (list || m_playQueue->rowOf(waiting->from) != from)) {
+        waiting.reset();
+        return false;
+    }
+    const int direction = next ? 1 : -1;
+    const int count = std::max(1, std::abs(waiting->count));
+    int row = from;
+    int left = count;
+    for (int beside; left && (beside = rowBeside(direction, row)) >= 0; --left)
+        row = beside;
+    if (left && moreToCome(direction)) {
+        if (!list)
+            waiting->from = m_playQueue->entryId(from);
+        return false;
+    }
+
+    const auto step = *std::exchange(waiting, {});
+    if (!step.count) {
+        if (m_playQueue->advanceAfterCompletion()) {
+            playNextAfterEnd(false);
+            return true;
+        }
+        // The viewer waited for this page to say whether anything follows.
+    } else if (left < count) {
+        if (list)
+            playListStep(row, !next, next, step.asker);
+        else if (inGroup())
+            playGroupRow(row, next, step.asker);
+        else if (playbackStarting() && m_player->sessionActive() && row == m_playQueue->currentIndex())
+            cancelPendingPlayback(); // back at what plays, which goes on
+        else
+            playQueueStep(row, !next, next, step.asker);
+        if (left) {
+            m_pending.steps = Steps { step.asker, step.local, direction * left, {}, step.told };
+            takeSteps();
+        }
+        return true;
+    }
+
+    const auto item = list ? startingQueueItem() : m_playQueue->itemAt(from);
+    if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty()) {
+        if (!step.count) {
+            advanceBeyondQueue();
+            return true;
+        }
+        // Asking the series before the title opens would cancel that title.
+        if (playbackStarting()) {
+            waiting = step;
+            return false;
+        }
+        playAdjacentEpisode(item, direction, step.local, step.asker);
+        if (left > 1 && playbackStarting())
+            m_pending.steps = Steps { step.asker, step.local, direction * (left - 1) };
+        return true;
+    }
+    if (!m_player->sessionActive() && !playbackStarting())
+        clearPlaybackWait();
+    if (!step.told && !item.id.isEmpty())
+        showToast(next ? tr("End of queue.") : tr("Start of queue."));
+    return false;
+}
+
+int AppController::rowBeside(int direction, int from) const
+{
+    if (m_pending.list.at >= 0)
+        return m_pending.list.neighbour(from, direction);
+    const int row = m_playQueue->neighbour(from, direction);
+    return row >= 0 && row == m_playQueue->rowOf(m_pending.remove) ? m_playQueue->neighbour(row, direction) : row;
+}
+
+// Whether the list goes on that way beyond the rows that are here.
+bool AppController::moreToCome(int direction) const
+{
+    const auto& more = m_pending.more;
+    if (m_pending.list.at >= 0)
+        return more.descriptor.isValid() && (direction > 0 || !more.track.isEmpty());
+    return m_listInGroup == false && !m_listStarts && (direction > 0 || m_songsBefore);
+}
+
+void AppController::updateSteps()
+{
+    std::optional<PlayQueueController::Steps> steps;
+    if (!inGroup() && !m_player->localPlaylist()
+        && ((playbackStarting() && m_pending.changesQueue()) || (m_playQueue->count() > 0 && moreToCome(1)))) {
+        const int from = m_pending.list.at >= 0 ? m_pending.list.at : rowAskedFor();
+        steps = { rowBeside(-1, from) >= 0 || moreToCome(-1),
+            rowBeside(1, from) >= 0 || moreToCome(1) || !m_pending.additions.empty() };
+    }
+    m_playQueue->setSteps(steps);
+}
+
+// Where a step through the queue begins: at the row still on its way, or the
+// one the open dialog is about, before the row that plays.
+int AppController::rowAskedFor() const
+{
+    const PlayAttempt *asked = playbackStarting() ? &*m_attempt : nullptr;
+    if (const auto shown = m_playProblems.constFind(m_playProblemItem);
+        !asked && !m_playProblemItem.isEmpty() && shown != m_playProblems.cend())
+        asked = &shown->attempt;
+    const int row = asked ? m_playQueue->rowOf(asked->queueEntry) : -1;
+    return row >= 0 && m_playQueue->itemAt(row).id == asked->itemId ? row : m_playQueue->currentIndex();
+}
+
+void AppController::playAdjacentEpisode(const MovieItem& current, int direction, bool local, PlayAttempt::Asker asker)
+{
     startAttempt({ .asker = asker,
         .itemId = current.id,
         .fromStart = true,
@@ -2030,29 +2180,131 @@ void AppController::playAdjacentEpisode(int direction, bool local, PlayAttempt::
         .run = [this, current, direction] { playEpisodeWithContext(current, direction); } });
 }
 
-void AppController::playQueueStep(bool fromStart, bool autoAdvance, bool transition, PlayAttempt::Asker asker)
+void AppController::playQueueStep(
+    int row, bool fromStart, bool autoAdvance, PlayAttempt::Asker asker, const QString& remove)
 {
-    m_listStep.reset();
-    const QString id = m_playQueue->currentItem().id;
+    const QString id = m_playQueue->itemAt(row).id;
     startAttempt({ .asker = asker,
         .itemId = id,
         .fromStart = fromStart,
         .local = true,
         .queueStep = true,
+        .queueEntry = m_playQueue->entryId(row),
         .autoAdvance = autoAdvance,
-        .afterEnd = transition,
-        .run = [this, id, transition] { playQueueRow(id, transition); } });
+        .run = [this, id, remove = remove.isEmpty() ? m_pending.remove : remove] { playQueueRow(id, remove); } });
 }
 
-void AppController::playQueueRow(const QString& id, bool transition)
+// The list stays with the start, so that Try again still has all of it.
+void AppController::playListStep(int at, bool fromStart, bool autoAdvance, PlayAttempt::Asker asker)
 {
+    auto list = std::make_shared<PlayQueueController::List>(m_pending.list);
+    list->at = at;
+    startAttempt({ .asker = asker,
+        .itemId = list->rows[size_t(list->row())].id,
+        .fromStart = fromStart,
+        .local = true,
+        .queueStep = true,
+        .autoAdvance = autoAdvance,
+        .run = [this, list = std::shared_ptr<const PlayQueueController::List>(std::move(list)), more = m_pending.more] {
+            m_pending.list = *list;
+            m_pending.more = more;
+            startQueuedPlayback();
+        } });
+}
+
+// The title before it is over, and the queue has gone on already.
+void AppController::playNextAfterEnd(bool repeated)
+{
+    const QString id = m_playQueue->currentItem().id;
+    startAttempt({ .asker = PlayAttempt::Asker::Queue,
+        .itemId = id,
+        .fromStart = repeated,
+        .local = true,
+        .queueStep = true,
+        .queueEntry = m_playQueue->entryId(m_playQueue->currentIndex()),
+        .autoAdvance = !repeated,
+        .afterEnd = true,
+        .run = [this, id] {
+            if (m_playQueue->currentItem().id != id)
+                return playQueueRow(id);
+            // Hold the surface across the gap while the item is negotiated and decoded.
+            setPlaybackTransition(true);
+            startQueuedPlayback();
+        } });
+}
+
+void AppController::playQueueRow(const QString& id, const QString& remove)
+{
+    const QString entry = m_attempt->queueEntry;
+    int row = m_playQueue->rowOf(entry);
+    if (row < 0)
+        row = m_playQueue->currentIndex();
     // Asked again once the queue has gone elsewhere.
-    if (m_playQueue->currentItem().id != id)
+    if (m_playQueue->itemAt(row).id != id)
         return fetchPlayItem();
-    // Hold the surface across the gap while the item is negotiated and decoded.
-    if (transition || (m_playerMinimized && !m_player->visible()))
+    if (m_playerMinimized && !m_player->visible())
         setPlaybackTransition(true);
+    m_pending.entry = m_playQueue->entryId(row);
+    m_pending.remove = remove;
     startQueuedPlayback();
+}
+
+// The only handoff. Move the request out before the queue emits any signals.
+bool AppController::decideQueue(bool accept)
+{
+    auto pending = std::exchange(m_pending, {});
+    const QPointer<AppController> guard(this);
+    const bool change = pending.changesQueue();
+    const bool replace = accept && pending.list.at >= 0;
+    const auto generation = m_playbackLoadGeneration.current();
+    bool taken = true;
+    if (!accept) {
+        if (change)
+            returnToPlaying();
+    } else if (replace) {
+        const bool paged = pending.more.descriptor.isValid();
+        const int start = pending.list.row();
+        m_playQueue->setPersistenceEnabled(!inGroup());
+        taken = m_playQueue->playList(std::move(pending.list), paged);
+        if (guard && paged && m_playbackLoadGeneration.isCurrent(generation))
+            loadRestOfList(std::move(pending.more), {}, start, m_playQueue->shuffled());
+    } else if (!pending.entry.isEmpty()) {
+        taken = m_playQueue->playEntry(pending.entry, pending.remove);
+    }
+    // Only the queue that took this play can carry its presses on.
+    if (guard && accept && taken && m_playbackLoadGeneration.isCurrent(generation))
+        m_pending.steps = std::move(pending.steps);
+    if (guard && accept && taken && change) {
+        m_upNextPolicy = {};
+        m_offeredEpisodeId.clear();
+        m_checkedEpisodes.clear();
+    }
+    for (auto& addition : pending.additions) {
+        if (!guard)
+            return false;
+        addTitles(std::move(addition), replace);
+    }
+    if (guard)
+        updateSteps();
+    return guard && taken;
+}
+
+// The start that had replaced it is over, and the title here plays on.
+void AppController::returnToPlaying()
+{
+    if (!m_player->sessionActive())
+        return;
+    if (m_player->localPlaylist()) {
+        if (m_activePlaybackItem.id.isEmpty())
+            return;
+        m_activePlaybackItem = {};
+        syncLocalQueue();
+    } else if (m_playing.item.id == m_player->playbackItemId()) {
+        m_activePlaybackItem = m_playing.item;
+        m_retryStart = PlayStart::Rejoin;
+        m_retryPositionTicks = m_activePlaybackLive ? 0 : playbackPositionTicks(m_player->positionSeconds());
+        emit playbackSourcesChanged();
+    }
 }
 
 void AppController::playGroupRow(int index, bool autoAdvance, PlayAttempt::Asker asker)
@@ -2060,8 +2312,7 @@ void AppController::playGroupRow(int index, bool autoAdvance, PlayAttempt::Asker
     const QString entry = queueEntryId(index);
     if (!m_group->hasEntry(entry)) {
         // The group never took this queue, so it is sent again from here.
-        if (m_playQueue->playAt(index))
-            playQueueStep(false, autoAdvance, false, asker);
+        playQueueStep(index, false, autoAdvance, asker);
         return;
     }
     // Jumping the group, not just this client.
@@ -2098,8 +2349,8 @@ void AppController::playQueueItem(int index)
         playGroupRow(index);
         return;
     }
-    if (m_playQueue->playAt(index))
-        playQueueStep();
+    if (index >= 0 && index < m_playQueue->count())
+        playQueueStep(index);
 }
 
 void AppController::setRepeatMode(const QString& mode)
@@ -2192,7 +2443,7 @@ bool AppController::upNextEligible() const
         && m_activePlaybackItem.itemType == QStringLiteral("Episode")
         && m_player->playbackItemId() == m_activePlaybackItem.id
         && (m_playQueue->currentItem().id == m_activePlaybackItem.id
-            || (m_attempt && m_attempt->downloadedFrom == m_playQueue->currentItem().id))
+            || (!m_playing.origin.isEmpty() && m_playing.origin == m_playQueue->currentItem().id))
         && m_playQueue->repeatMode() != QStringLiteral("RepeatOne") && autoAdvanceEpisodes();
 }
 
@@ -2279,7 +2530,8 @@ void AppController::updateUpNext()
         .positionSeconds = m_player->positionSeconds(),
         .durationSeconds = m_player->durationSeconds(),
         .speed = m_player->effectivePlaybackSpeed(),
-        .creditsStartSeconds = next.id.isEmpty() ? std::nullopt : m_player->creditsStartSeconds(),
+        // Beside the pages nobody sees the offer that would cut the credits short.
+        .creditsStartSeconds = next.id.isEmpty() || m_playerMinimized ? std::nullopt : m_player->creditsStartSeconds(),
     });
 
     if (countdown.remainingSeconds == 0)
@@ -2368,20 +2620,22 @@ void AppController::removeQueueItem(int index)
         return;
     }
 
-    const bool removingCurrent = index == m_playQueue->currentIndex();
-    if (!m_playQueue->removeItem(index))
-        return;
-    if (!removingCurrent)
-        return;
-
-    // The model hands the cursor to whatever followed the removed row, but it
-    // has no player to act on it — the row that was playing is gone, so
-    // something has to take its place or stop.
-    if (m_playQueue->currentIndex() < 0) {
-        stopPlayback();
+    if (index != m_playQueue->currentIndex() || m_playQueue->count() <= 1) {
+        if (m_playQueue->removeItem(index) && m_playQueue->currentIndex() < 0)
+            stopPlayback();
         return;
     }
-    playQueueStep();
+    if (const auto entry = m_playQueue->entryId(index);
+        queueUndecided() && m_player->sessionActive() && m_attempt->queueEntry != entry) {
+        // Something takes its place already.
+        m_pending.remove = entry;
+        updateSteps();
+        return;
+    }
+    // Leave the playing row in place until its successor can take over.
+    const int direction = m_playQueue->nowPlayingIndex() + 1 < m_playQueue->count() ? 1 : -1;
+    playQueueStep(
+        m_playQueue->neighbour(index, direction), false, false, PlayAttempt::Asker::Queue, m_playQueue->entryId(index));
 }
 
 void AppController::playNextFromItem(const MovieItem& item)
@@ -2390,10 +2644,7 @@ void AppController::playNextFromItem(const MovieItem& item)
         return queueContainer(item, true);
     if (dispatchRemotePlay(userPlayDestination(), std::span(&item, 1), 0, true, QStringLiteral("next")))
         return;
-    if (enqueueForGroup(item, true))
-        return;
-    if (!m_playQueue->playNext(item))
-        setErrorText(tr("This item cannot be queued."));
+    queueTitles({ { item }, true, item.title, inGroup() });
 }
 
 void AppController::addToQueueFromItem(const MovieItem& item)
@@ -2402,10 +2653,65 @@ void AppController::addToQueueFromItem(const MovieItem& item)
         return queueContainer(item, false);
     if (dispatchRemotePlay(userPlayDestination(), std::span(&item, 1), 0, true, QStringLiteral("last")))
         return;
-    if (enqueueForGroup(item, false))
-        return;
-    if (!m_playQueue->addToQueue(item))
-        setErrorText(tr("This item cannot be queued."));
+    queueTitles({ { item }, false, item.title, inGroup() });
+}
+
+// Until a start has its answer nobody knows which queue goes on.
+bool AppController::queueUndecided() const
+{
+    return playbackStarting() && !inGroup() && (!m_attempt->destination || m_attempt->destination->targetId.isEmpty())
+        && (m_pending.changesQueue() || m_attempt->lookingUp());
+}
+
+void AppController::queueTitles(Addition addition)
+{
+    if (addition.group != inGroup())
+        return showErrorToast(tr("This item cannot be queued."));
+    if (queueUndecided()) {
+        m_pending.additions.push_back(std::move(addition));
+        updateSteps();
+    } else {
+        addTitles(std::move(addition));
+    }
+}
+
+void AppController::addTitles(Addition addition, bool replacingFiles)
+{
+    // At handoff the new library queue already owns additions even though
+    // the player is still closing the loose files.
+    if (!replacingFiles && m_player->localPlaylist())
+        return showErrorToast(tr("Titles can’t be queued while opened files play."));
+    const int count = int(addition.rows.size());
+    const int room = queueRoom(addition.group);
+    const bool named = addition.title.has_value();
+    if (count > room) {
+        addition.rows.resize(size_t(room));
+        addition.title.reset();
+    }
+    const int added = enqueueItems(std::move(addition));
+    if (!added) {
+        const auto problem = room ? tr("This item cannot be queued.") : tr("The queue is full.");
+        if (named)
+            setErrorText(problem);
+        else
+            showErrorToast(problem);
+    } else if (added < count && named)
+        showToast(tr("The queue is full. Only the first %1 were added.").arg(added));
+}
+
+void AppController::confirmQueued(int row, const QString& title)
+{
+    const int current = m_playQueue->currentIndex();
+    if (!m_player->sessionActive() || m_activePlaybackLive)
+        showToast(tr("Added to the queue."));
+    else if (row == current)
+        showToast(tr("“%1” is playing now.").arg(title));
+    else if (m_playQueue->repeatMode() == QStringLiteral("RepeatOne"))
+        showToast(tr("“%1” waits while “%2” repeats.").arg(title, m_playQueue->currentItem().title));
+    else if (row == m_playQueue->nextIndex())
+        showToast(tr("“%1” plays next.").arg(title));
+    else
+        showToast(tr("“%1” plays after “%2”.").arg(title, m_playQueue->itemBefore(row).title));
 }
 
 void AppController::loadMoreCurrentItems()
@@ -2478,31 +2784,27 @@ void AppController::loadBrowseIndex()
         });
 }
 
-bool AppController::playQueuedItems(
-    const std::vector<MovieItem>& items, int startIndex, std::optional<bool> shuffled, bool more)
+void AppController::playQueuedItems(
+    const std::vector<MovieItem>& items, int startIndex, std::optional<bool> shuffled, ListPages more)
 {
     if (dispatchRemotePlay(m_attempt->destination, items, startIndex, m_attempt->fromStart,
             shuffled.value_or(false) ? QStringLiteral("shuffle") : QStringLiteral("now"), m_attempt->startTicks))
-        return false;
+        return;
     if (m_attempt->fromHistory() && inGroup()) {
         endAttempt();
         showErrorToast(tr("Leave Watch together before playing from local history."));
-        return false;
+        return;
     }
-    // playNow records who owns the new queue, even when it replaces loose files.
-    m_playQueue->setPersistenceEnabled(!inGroup());
-    const auto list = m_playQueue->listId();
-    if (!m_playQueue->playNow(items, startIndex, false, more)) {
+    m_pending.list = m_playQueue->prepare(items, startIndex, shuffled, more.descriptor.isValid());
+    if (m_pending.list.at < 0) {
         endAttempt();
         showErrorToast(tr("Spool couldn’t add this to the queue. Refresh the list and try again."));
-        return false;
+        return;
     }
-    // Shuffled once this list is the queue, so a play that goes no further
-    // leaves the old queue's order alone, and before playback starts, so the
-    // session and a group's queue are shuffled from the first request.
-    m_playQueue->setShuffled(shuffled.value_or(m_playQueue->shuffled() && m_playQueue->listId() == list));
-    startQueuedPlayback();
-    return true;
+    m_pending.more = std::move(more);
+    m_attempt->queueEntry.clear();
+    if (!takeSteps())
+        startQueuedPlayback();
 }
 
 int AppController::randomPlayableIndex(const std::vector<MovieItem>& items)
@@ -2548,7 +2850,7 @@ void AppController::playModel(MovieGridModel *model, bool shuffled)
 void AppController::queueEpisodicContainer(const QString& seriesId, const QString& seasonId, bool next)
 {
     if (seriesId.isEmpty())
-        return;
+        return setErrorText(tr("There is nothing here to queue."));
     queueList(seasonId.isEmpty() ? seriesId : seasonId, {}, next,
         [&](int) { return m_catalog->fetchEpisodes(seriesId, seasonId); });
 }
@@ -2560,9 +2862,9 @@ void AppController::queueContainer(const MovieItem& item, bool next)
     });
 }
 
-int AppController::queueRoom() const
+int AppController::queueRoom(bool group) const
 {
-    return std::max(0, (inGroup() ? kGroupRows : kQueueRows) - m_playQueue->count());
+    return std::max(0, (group ? kGroupRows : kQueueRows) - m_playQueue->count());
 }
 
 void AppController::queueList(const QString& id, const QString& title, bool next,
@@ -2573,7 +2875,8 @@ void AppController::queueList(const QString& id, const QString& title, bool next
         return;
     const auto destination = userPlayDestination();
     const bool remote = destination && !destination->targetId.isEmpty();
-    const int limit = remote ? kQueueRows : queueRoom();
+    const bool group = inGroup();
+    const int limit = remote ? kQueueRows : queueRoom(group);
     if (limit == 0) {
         setErrorText(tr("The queue is full."));
         return;
@@ -2584,7 +2887,7 @@ void AppController::queueList(const QString& id, const QString& title, bool next
     Async::runScoped(
         // One more tells whether there is more than fits.
         this, load(limit + 1),
-        [this, next, destination, key, remote, cut](std::vector<MovieItem> rows) {
+        [this, next, destination, key, remote, group, cut, title](std::vector<MovieItem> rows) {
             m_queueingLists.remove(key);
             if (!destinationIsCurrent(destination))
                 return;
@@ -2601,13 +2904,7 @@ void AppController::queueList(const QString& id, const QString& title, bool next
                     cut(kQueueRows);
                 return;
             }
-            const int added = enqueueItems(std::move(rows), next);
-            if (!added)
-                setErrorText(queueRoom() ? tr("This item cannot be queued.") : tr("The queue is full."));
-            else if (added < found)
-                cut(added);
-            else
-                showToast(tr("Added to the queue."));
+            queueTitles({ std::move(rows), next, title, group });
         },
         [this, destination, key](const std::exception_ptr&) {
             m_queueingLists.remove(key);
@@ -2740,9 +3037,19 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
         "episode queue context");
 }
 
+// The row the start on its way is for, which a title still playing keeps from
+// being the current one.
+MovieItem AppController::startingQueueItem() const
+{
+    if (m_pending.list.at >= 0)
+        return m_pending.list.rows[size_t(m_pending.list.row())];
+    return m_pending.entry.isEmpty() ? m_playQueue->currentItem()
+                                     : m_playQueue->itemAt(m_playQueue->rowOf(m_pending.entry));
+}
+
 MovieItem AppController::queueItemToPlay()
 {
-    MovieItem item = m_playQueue->currentItem();
+    MovieItem item = startingQueueItem();
     if (m_attempt->startTicks)
         item.resumeTicks = std::max<qint64>(0, *m_attempt->startTicks);
     else
@@ -2756,6 +3063,9 @@ MovieItem AppController::queueItemToPlay()
 
 void AppController::startQueuedPlayback()
 {
+    if ((!m_player->sessionActive() || inGroup()) && !decideQueue(true))
+        return;
+    updateSteps();
     if (!m_attempt)
         return;
     if (!inGroup()) {
@@ -2795,6 +3105,7 @@ void AppController::startQueuedPlayback()
                 return;
             startFailed(error);
             m_group->endPress();
+            m_group->showQueue();
         },
         "syncplay queue update");
 }
@@ -2803,7 +3114,7 @@ void AppController::playQueueCurrent()
 {
     if (!m_attempt)
         return;
-    if (m_playQueue->currentItem().id.isEmpty()) {
+    if (startingQueueItem().id.isEmpty()) {
         endAttempt();
         return;
     }
@@ -2818,9 +3129,11 @@ void AppController::playQueueCurrent()
     setStage(PlayAttempt::Stage::Starting);
     if (!m_attempt)
         return;
-    m_upNextPolicy = {};
-    m_offeredEpisodeId.clear();
-    m_checkedEpisodes.clear();
+    if (!m_pending.changesQueue()) {
+        m_upNextPolicy = {};
+        m_offeredEpisodeId.clear();
+        m_checkedEpisodes.clear();
+    }
     m_activePlaybackItem = item;
     if (m_attempt->downloadedFrom.isEmpty() && item.itemType == QStringLiteral("Movie") && item.people.isEmpty()
         && !m_provider->needsVersionDetails(item)) {
@@ -2828,7 +3141,7 @@ void AppController::playQueueCurrent()
         const MovieItem details = m_content->detailItem();
         if (details.id == itemId) {
             // The page already asked for credits. An empty cast is an answer too.
-            m_playQueue->updatePeople(itemId, details.people);
+            updatePeople(itemId, details.people);
         } else {
             Async::runScoped(
                 this, m_catalog->fetchItemDetails(itemId),
@@ -2902,9 +3215,18 @@ void AppController::reconnectPlayback(
 }
 
 // The credits, and the files a row left out. What plays goes on; the player can offer the others.
+void AppController::updatePeople(const QString& itemId, const QList<PersonItem>& people)
+{
+    for (auto& row : m_pending.list.rows) {
+        if (row.id == itemId)
+            row.people = people;
+    }
+    m_playQueue->updatePeople(itemId, people);
+}
+
 void AppController::noteDetails(const QString& itemId, const MovieItem& details)
 {
-    m_playQueue->updatePeople(itemId, details.people);
+    updatePeople(itemId, details.people);
     if (m_activePlaybackItem.id != itemId || !m_activePlaybackItem.mediaSources.isEmpty()
         || details.mediaSources.size() < 2)
         return;
@@ -3045,6 +3367,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
             { QStringLiteral("type"), playItem.itemType } });
     const QPointer<AppController> guard(this);
     const RequestGeneration::Token generation = m_playbackLoadGeneration.next();
+    // Negotiate another file from scratch, but keep the play and its pause.
+    const bool continuing = start != PlayStart::Fresh;
+    if (start == PlayStart::Version)
+        start = PlayStart::Fresh;
     const bool restartActive = start != PlayStart::Fresh && start != PlayStart::Rejoin;
     if (start == PlayStart::Seek)
         m_seekGeneration = generation;
@@ -3112,7 +3438,9 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 co_await m_itemState->readNow(itemCoveredIds(playItem));
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     co_return;
-                playItem.resumeTicks = m_playQueue->currentItem().resumeTicks;
+                MovieItem row = startingQueueItem();
+                m_ledger->overlay(row);
+                playItem.resumeTicks = row.resumeTicks;
                 playItem.resumeTicks = placeOf(playItem);
                 m_activePlaybackItem.resumeTicks = playItem.resumeTicks;
                 m_retryPositionTicks = playItem.resumeTicks;
@@ -3154,7 +3482,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                     playItem.mediaSources = details.mediaSources;
                     m_activePlaybackItem.mediaSources = details.mediaSources;
                     if (playItem.people.isEmpty())
-                        m_playQueue->updatePeople(playItem.id, details.people);
+                        updatePeople(playItem.id, details.people);
                 }
             }
             const SeriesTrackScope scope = m_provider->seriesTrackScope(playItem);
@@ -3314,6 +3642,24 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         m_retryPositionTicks = session.startTimeTicks;
     }
     const StreamChoice streams = start == PlayStart::Fresh ? StreamChoice {} : m_player->wantedStreams();
+    if (!restartActive && !forceTranscode && !switchingFromRuntime) {
+        co_await m_settings->applyDeferredTrackDefaults();
+        if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+            co_return;
+    }
+    // Nothing is left that could refuse it, so its queue comes with the title.
+    // Network replies may run before the timer event after a blocked loop.
+    if (stopIfSleepTimerExpired())
+        co_return;
+    const bool taken = decideQueue(true);
+    if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+        co_return;
+    if (!taken) {
+        returnToPlaying();
+        endAttempt();
+        showErrorToast(tr("This item is no longer in the play queue."));
+        co_return;
+    }
     const std::vector<PlaybackQueueItem> queue = m_playQueue->nowPlayingQueue();
     if (forceTranscode) {
         PlaybackFailurePolicy::prepareFallbackSession(session, queue, streams);
@@ -3322,11 +3668,6 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         // A restart that is not a codec fallback - a quality change - still has
         // to land on the tracks the viewer had chosen.
         session.restore(streams);
-    }
-    if (!restartActive && !forceTranscode && !switchingFromRuntime) {
-        co_await m_settings->applyDeferredTrackDefaults();
-        if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
-            co_return;
     }
     session.repeatMode = inGroup() ? QString() : m_playQueue->repeatMode();
     session.shuffled = m_playQueue->shuffled();
@@ -3342,13 +3683,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     // series until playback stops. At EOF the player closes before the next start.
     const bool keepDelays = restartActive || (start == PlayStart::Rejoin && m_player->playbackItemId() == playItem.id)
         || ((m_player->sessionActive() || (m_attempt && m_attempt->afterEnd))
-            && m_player->playbackItemId() == m_historyPlaybackItem.id && playItem.itemType == QStringLiteral("Episode")
-            && !playItem.seriesId.isEmpty() && playItem.seriesId == m_historyPlaybackItem.seriesId);
+            && m_player->playbackItemId() == m_playing.item.id && playItem.itemType == QStringLiteral("Episode")
+            && !playItem.seriesId.isEmpty() && playItem.seriesId == m_playing.item.seriesId);
     const int fileAudioDelayMs = keepDelays ? m_player->fileAudioDelayMs() : 0;
     const int subtitleDelayMs = keepDelays ? m_player->subtitleDelayMs() : 0;
-    // Network replies may run before the timer event after a blocked loop.
-    if (!guard || !m_playbackLoadGeneration.isCurrent(generation) || stopIfSleepTimerExpired())
-        co_return;
     if (m_playbackStopPolicy.playbackStarting(playItem.id.toStdString()))
         emit sleepTimerChanged();
     setBusy(false);
@@ -3378,7 +3716,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         startPaused = m_player->sessionActive() ? m_player->pauseRequested() : m_attempt->switchingFrom->paused;
         m_attempt->switchingFrom.reset();
     }
-    m_player->play(session, startPaused, start != PlayStart::Fresh, parkedSeek);
+    m_player->play(session, startPaused, continuing, parkedSeek);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
     // A new Play can replace audio without changing the player's visibility.
@@ -3394,11 +3732,14 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     }
     if (attemptPlays(playItem.id))
         setStage(PlayAttempt::Stage::Opening);
-    m_playingAccountId = m_provider->accountOf(session.itemId);
+    const QString origin = !continuing && m_attempt ? m_attempt->downloadedFrom
+        : playItem.id == m_playing.item.id          ? m_playing.origin
+                                                    : QString();
+    m_playing = { playItem, m_provider->accountOf(session.itemId), origin };
     emit playbackSourcesChanged();
-    m_historyPlaybackAccount = m_playingAccountId;
-    m_historyPlaybackItem = playItem;
-    m_outbox->begin(m_downloads ? m_downloads->originItemIds(playItem.id) : QStringList {});
+    // Compare the copy with what its origin held when this play began.
+    if (!continuing)
+        m_outbox->begin(m_downloads ? m_downloads->originItemIds(playItem.id) : QStringList {});
     if (keepDelays) {
         m_player->setFileAudioDelayMs(fileAudioDelayMs);
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
@@ -4163,7 +4504,7 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
 {
     qInfo() << "app: playback stopped" << itemId << positionTicks << watched << reachedEnd;
     // The new lookup can own m_activePlaybackItem while the old title is still playing.
-    const MovieItem& stopped = m_historyPlaybackItem.id == itemId ? m_historyPlaybackItem : m_activePlaybackItem;
+    const MovieItem& stopped = m_playing.item.id == itemId ? m_playing.item : m_activePlaybackItem;
     const MovieItem successor
         = watched && itemId == stopped.id ? m_playQueue->nextUnplayedEpisode(stopped) : MovieItem {};
     m_itemState->recordPlaybackStopped(stopped, itemId, positionTicks, watched, successor, reportId);
@@ -4194,11 +4535,21 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
         setPlaybackTransition(false);
         return;
     }
+    if (m_pending.steps) {
+        m_pending.steps->advanceAtEnd = true;
+        setPlaybackTransition(true);
+        takeSteps();
+        return;
+    }
     const bool continueQueue = m_playQueue->advanceAfterCompletion();
     if (continueQueue) {
-        playQueueStep(repeatCurrent, !repeatCurrent, true);
+        playNextAfterEnd(repeatCurrent);
     } else if (m_listInGroup == false) {
-        m_listStep = PendingListStep { PlayAttempt::Asker::Queue, true, true };
+        m_pending.steps = Steps { .asker = PlayAttempt::Asker::Queue,
+            .local = true,
+            .count = 0,
+            .from = m_playQueue->entryId(m_playQueue->currentIndex()),
+            .advanceAtEnd = true };
         setPlaybackTransition(true);
     } else {
         advanceBeyondQueue();
@@ -4221,13 +4572,22 @@ void AppController::advanceBeyondQueue()
 
 bool AppController::mayAdvanceAtEnd(bool autoAdvanceAllowed) const
 {
-    if (m_playQueue->repeatMode() == QStringLiteral("RepeatOne")
-        || m_activePlaybackItem.itemType != QStringLiteral("Episode"))
+    if (m_playQueue->repeatMode() == QStringLiteral("RepeatOne"))
         return true;
-    if (!autoAdvanceAllowed || !m_upNextPolicy.allowsEpisodeAdvanceAtEnd())
+    const int row = m_playQueue->advanceIndex();
+    const MovieItem next = m_playQueue->itemAt(row);
+    const bool picked = m_playQueue->isUserQueued(row);
+    const bool nextEpisode = next.itemType == QStringLiteral("Episode");
+    // After a queued title the series goes on by itself, as after an episode.
+    const bool backToSeries = nextEpisode && !picked && next.playlistItemId.isEmpty()
+        && m_playQueue->isUserQueued(m_playQueue->currentIndex());
+    if (m_activePlaybackItem.itemType != QStringLiteral("Episode") && !backToSeries)
+        return true;
+    // Dismissing one episode says nothing about what was queued since.
+    if (!autoAdvanceAllowed
+        || (!m_upNextPolicy.allowsEpisodeAdvanceAtEnd() && (!picked || next.id == m_offeredEpisodeId)))
         return false;
-    const MovieItem next = m_playQueue->itemAt(m_playQueue->advanceIndex());
-    return autoAdvanceEpisodes() || (!next.id.isEmpty() && next.itemType != QStringLiteral("Episode"));
+    return autoAdvanceEpisodes() || (!next.id.isEmpty() && (picked || !nextEpisode));
 }
 
 bool AppController::advancesAfterEnd(const QString& itemId, bool autoAdvanceAllowed) const
@@ -4254,7 +4614,7 @@ void AppController::setPlaybackTransition(bool transition)
     emit playbackTransitionChanged();
 }
 
-void AppController::offerPlaybackRetry(const QString& message)
+void AppController::offerPlaybackRetry(const QString& message, std::optional<PlayAttempt> refused)
 {
     clearPlaybackWait();
     endAttempt();
@@ -4262,6 +4622,7 @@ void AppController::offerPlaybackRetry(const QString& message)
         showErrorToast(message);
         return;
     }
+    m_refusedPlay = std::move(refused);
     if (m_playbackRetryMessage == message)
         return;
     m_playbackRetryMessage = message;
@@ -4272,6 +4633,7 @@ void AppController::clearPlaybackRetry()
 {
     if (m_playbackRetryMessage.isEmpty())
         return;
+    m_refusedPlay.reset();
     m_playbackRetryMessage.clear();
     emit playbackRetryMessageChanged();
 }
