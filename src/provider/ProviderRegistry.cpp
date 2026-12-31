@@ -4113,8 +4113,12 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         transition(id, AccountData::Hide);
     }
     emit accountsChanged();
-    const auto removal = std::make_shared<AccountRemoval>(ids);
-    m_removalSave = persist(true, removal);
+    auto staged = std::make_shared<AccountRemoval>(ids);
+    // The database thread can still copy these lists after it has answered.
+    // Only read them here: a detach would move them while it does, or leave a
+    // loop with its begin in one buffer and its end in another.
+    const std::shared_ptr<const AccountRemoval> removal = staged;
+    m_removalSave = persist(true, std::move(staged));
     auto saved = *m_removalSave;
     // The worker can answer a rejected write before this resumes, and QCoro
     // then never suspends: the whole commit or rollback would land inside the
