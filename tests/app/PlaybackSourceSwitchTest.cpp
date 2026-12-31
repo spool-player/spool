@@ -30,6 +30,7 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <sstream>
 
 using namespace Spool;
 
@@ -66,6 +67,13 @@ struct PlaybackSourceSwitchTestAccess {
     static void forgetOffers(AppController& app)
     {
         app.m_offeredSourcePrompts.clear();
+    }
+    static void describeStart(std::ostream& out, const AppController& app, const PlayerController& player)
+    {
+        out << " busy=" << app.m_busy << " active=" << player.sessionActive() << " loaded=" << player.m_fileLoaded
+            << " selecting=" << player.m_initialTrackSelectionPending << " adding=" << player.m_initialSubtitleAdds
+            << " awaiting=" << player.awaitedTracks().any() << " audio=" << player.selectedAudioIndex()
+            << " paused=" << player.paused() << " position=" << player.positionSeconds();
     }
     // Nothing is under way: every request has its answer, the stream that plays
     // brought what was chosen, and the player shows what mpv has selected.
@@ -1528,7 +1536,10 @@ public:
         QObject::connect(&origin, &QTcpServer::newConnection, &m_context, [this, &origin] {
             auto *socket = origin.nextPendingConnection();
             QObject::connect(socket, &QTcpSocket::readyRead, &m_context, [this, socket] {
+                if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n"))
+                    return;
                 const QByteArray path = socket->readAll().split(' ').value(1);
+                ++requests;
                 // What the player learns from three missing pieces must do.
                 if (!gone && refused == 3 && conversionOf(path) <= m_ended)
                     return;
@@ -1545,6 +1556,7 @@ public:
         m_ended = m_latest;
         refused = 0;
     }
+    int requests = 0;
     bool gone = false;
     int refused = 0;
 
@@ -1627,8 +1639,17 @@ void conversionsThatEnded(Fixture& f)
             const double target = action == "play" ? 30 : 80;
             Converted c(f);
             c.answer(streams);
+            const int requests = server.requests;
+            const int refused = server.refused;
             f.app->playItemIdFrom(c.episode, 300'000'000, 1'000'000'000);
-            c.settles("the converted film plays");
+            if (!SpoolTests::waitForCondition([&] { return Access::settled(*f.app, *f.player); })) {
+                std::ostringstream message;
+                message << "the converted film plays, givesWay=" << givesWay << " action=" << action.toStdString()
+                        << " requests=" << server.requests - requests << " refused=" << server.refused - refused;
+                Access::describeStart(message, *f.app, *f.player);
+                message << " said=" << c.said.join(QStringLiteral(" | ")).toStdString();
+                SpoolTests::failRequirement(message.str().c_str());
+            }
             qsizetype before = reports().size();
             f.player->setPaused(true);
             waitUntil([&] { return f.player->paused() && count("progress", before) > 0; }, "and is paused");
