@@ -1020,6 +1020,9 @@ export function createSource(config, sourceHost) {
             manager.remove(id);
             require(manager.statusFor("film").value("state") == "removing", "the row shows the pending deletion");
         }
+        // Quitting stops the threads, as main() does. A deletion that came late
+        // would find the next download under the same name.
+        waitUntil([] { return Async::stopDriveThreads(); }, "the deletion ends with the app");
         const auto saved = QJsonDocument::fromJson(readFile(films.root.filePath("downloads.json"))).object();
         require(saved.value("jobs").toArray().first().toObject().value("removing").toBool(),
             "quit before the answer keeps the deletion");
