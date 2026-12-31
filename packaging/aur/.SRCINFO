@@ -16,6 +16,6 @@ pkgbase = spool-bin
 	options = !debug
 	options = !lto
 	source = https://github.com/spool-player/spool/releases/download/v0.14.0/Spool-0.14.0-linux-x86_64.tar.zst
-	sha256sums = SKIP
+	sha256sums = 5b9ddfd28aa1f9798941d5ae3f201f872afdbb7436d0d327522f80608b2279e0
 
 pkgname = spool-bin
