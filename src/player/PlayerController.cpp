@@ -3160,7 +3160,8 @@ void PlayerController::noteConversionEnded()
     if (!m_sessionActive || m_session.live || !m_session.converted() || std::exchange(m_conversionEnded, true))
         return;
     qInfo() << "player: the server ended the conversion";
-    if (pauseRequested() && !m_seeking)
+    // mpv can clear seeking before the viewer's jump has landed.
+    if (pauseRequested() && !m_seeking && !m_positionTracker.seekInFlight())
         return;
     m_replacingConversion = true;
     const qint64 positionTicks = resumeTicks();
