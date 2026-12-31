@@ -790,6 +790,7 @@ QCoro::Task<void> SettingsController::applyValues(
 
     const quint64 generation = ++m_commitGeneration;
     QVariantMap changed;
+    QVariantMap previous;
     QVariantMap external;
     QVariantMap serialized = std::move(additionalSerializedSettings);
     SettingChanges lists;
@@ -805,6 +806,8 @@ QCoro::Task<void> SettingsController::applyValues(
         if (!replacing && value(it.key()) == it.value() && !hadPending)
             continue;
         m_commitGenerations.insert(it.key(), generation);
+        if (origin == ChangeOrigin::User && m_sync)
+            previous.insert(it.key(), value(it.key()));
         changed.insert(it.key(), it.value());
         const bool deferred
             = origin == ChangeOrigin::RemoteSync && trackDefault(spec) && m_player && m_player->sessionActive();
@@ -878,7 +881,7 @@ QCoro::Task<void> SettingsController::applyValues(
 
     const bool userCommit = origin == ChangeOrigin::User && !changed.isEmpty();
     if (userCommit && m_sync) {
-        const QVariantMap ledger = m_sync->prepareLocalCommit(changed);
+        const QVariantMap ledger = m_sync->prepareLocalCommit(changed, previous);
         for (auto it = ledger.cbegin(); it != ledger.cend(); ++it)
             serialized.insert(it.key(), it.value());
     }

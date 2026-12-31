@@ -468,6 +468,22 @@ struct PlayerControllerTestAccess {
         player.stop();
     }
 
+    static void runEndedConversionSeekContract(NativeAppWindow& window)
+    {
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_sessionActive = player.m_fileLoaded = player.m_paused = true;
+        player.m_session.itemId = QStringLiteral("film");
+        player.m_session.playMethod = QStringLiteral("Transcode");
+        qint64 replacement = -1;
+        QObject::connect(&player, &PlayerController::playbackSeekOutsideStream, &player,
+            [&](const QString&, qint64 ticks) { replacement = ticks; });
+        player.seek(80);
+        // mpv can clear seeking for the initial load while the jump still waits for its first restart.
+        player.m_seeking = false;
+        player.noteConversionEnded();
+        SpoolTests::require(replacement == 800'000'000, "a paused jump still needs its new conversion before restart");
+    }
+
     static void runInterruptedSeekContract(NativeAppWindow& window, PlaybackSource& source)
     {
         using SpoolTests::require;
@@ -1907,7 +1923,10 @@ void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindo
     require(std::abs(source.stopped - landed) < 0.1, "stop keeps a landed seek");
     player.teardownMpv();
 
-    player.play(media, true);
+    // Only a session on the server hears the ticks of a pause.
+    PlaybackSession followed = media;
+    followed.playSessionId = QStringLiteral("session");
+    player.play(followed, true);
     waitUntil([&] { return player.sampledPositionSeconds().has_value(); }, "second start settles");
     begin();
     const double confirmed = *player.sampledPositionSeconds();
@@ -5943,6 +5962,7 @@ SPOOL_TEST_MAIN("player-controller")
 #endif
     PlayerControllerTestAccess::interruptedAudio(window);
     PlayerControllerTestAccess::androidVideoFocus(window);
+    PlayerControllerTestAccess::runEndedConversionSeekContract(window);
     RecordingSource interrupted;
     PlayerControllerTestAccess::runInterruptedSeekContract(window, interrupted);
     require(interrupted.startedAt == 6.0 && !interrupted.progress.empty()

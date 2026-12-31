@@ -134,7 +134,7 @@ public:
     }
 
     // No I/O: SettingsController includes these serialized rows in its commit.
-    QVariantMap prepareLocalCommit(const QVariantMap& normalizedValues);
+    QVariantMap prepareLocalCommit(const QVariantMap& normalizedValues, const QVariantMap& previous);
     QCoro::Task<void> saveWithLedger(QVariantMap values, SettingChanges changes = {});
     bool remoteApplicationAllowed(const QString& key, const QString& account) const;
     bool remoteApplicationReady() const
@@ -177,7 +177,7 @@ private:
     void persistenceFailed();
     void setIntent(const QString& key, const QVariant& value, bool provisional);
     bool needsChoice(const QString& key, QVariantMap& row, const SettingsSyncDocument::Entry& observed);
-    void observeDocument(const Entries& observed, const QMap<QString, quint64>& readGenerations);
+    void observeDocument(const Entries& observed);
     Entries documentToWrite(const Entries& observed) const;
     QVariantMap applications(const QVariantMap& candidates);
     QCoro::Task<void> persistReplica(QVariantMap candidates, Token token);

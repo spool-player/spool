@@ -258,6 +258,14 @@ class AppleRunnerShare(unittest.TestCase):
                 self.assertEqual(evaluate(expression, names, true=True, release=True, reftype="tag", arch=arch), warns)
         self.assertFalse(evaluate(expression, names, true=True, release=False, reftype="branch", arch="arm64"))
 
+    def test_only_the_mac_matrix_retries_and_keeps_both_attempts(self):
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        step = text.split("- name: Run macOS traditional and real GUI e2e tests", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn('--workers "$workers" --retry-once', step)
+        self.assertEqual(text.count("--retry-once"), 1)
+        self.assertIn("build/macos/app/*-results.json.*.log", text)
+        self.assertIn("build/macos/app/Testing/Temporary/LastTest*.log", text)
+
     def test_daily_build_caches_are_available_to_tags_and_weekly_warmups(self):
         self.assertIn("cache_only: true", (WORKFLOWS / "warm-caches.yml").read_text())
         self.assertIn("release: true", (WORKFLOWS / "release.yml").read_text())

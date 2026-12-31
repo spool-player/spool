@@ -160,6 +160,7 @@ public:
     QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;
+    QStringList accountsToPoll() const;
     // Calls an operation on the account behind a scoped or account ID.
     QCoro::Task<QVariantMap> call(QString accountId, QString operation, QVariantMap arguments = {});
     void loadVersionChoices(const QString& saved);
@@ -323,7 +324,7 @@ public:
     QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) override;
     QCoro::Task<std::vector<MovieItem>> fetchSourceItems(QStringList itemIds) override;
     // The same with a single request, for a server that may well be away.
-    QCoro::Task<std::vector<MovieItem>> glanceAtItems(QStringList itemIds);
+    QCoro::Task<std::vector<MovieItem>> glanceAtItems(QStringList itemIds, bool playback = false);
 
     // Every copy of a title search merged into one result, best-ranked first,
     // or empty when the item has no other copy. Keyed by any member's ID.

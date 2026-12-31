@@ -1047,7 +1047,7 @@ TestCase {
         wait(0)
         content.personItemRows = credits()
         tryVerify(() => String(personPage.currentMediaItem().movieId || "") === "g")
-        wait(50)
+        verify(waitForPolish(personPage.Window.window))
         compare(personPage.currentMediaItem().movieId, "g", "and stays there")
 
         shellFixture.show("personDetails", {
@@ -1056,8 +1056,8 @@ TestCase {
         content.personItemRows = []
         wait(0)
         content.personItemRows = credits()
-        wait(50)
-        compare(personPage.currentMediaItem().movieId, "a", "another person's page starts at its first title")
+        tryVerify(() => personPage.currentMediaItem().movieId === "a", 5000,
+        "another person's page starts at its first title")
     }
 
     // An earlier row goes, and the title with it: its own row is still there.

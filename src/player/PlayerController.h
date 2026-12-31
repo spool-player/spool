@@ -416,6 +416,10 @@ public:
     // channel. Returns the stop report's ID (see playbackStopSettled), 0 when
     // nothing live is playing.
     quint64 releaseLiveStream();
+    bool conversionEnded() const
+    {
+        return m_conversionEnded;
+    }
     bool liveStreamReleased() const
     {
         return m_liveStreamReleased;
@@ -628,6 +632,10 @@ private:
     void setMediaKind(const QString& kind);
     bool m_localPlaylist = false;
     bool m_liveStreamReleased = false;
+    // The server ended the conversion this stream came from.
+    bool m_conversionEnded = false;
+    bool m_replacingConversion = false;
+    bool m_pausedSinceOpen = false;
     quint64 m_liveStopReport = 0;
     bool m_localEntryStarted = false;
     qint64 m_localEntryId = -1;
@@ -730,6 +738,7 @@ private:
     void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle, const QByteArray& headers);
     bool mpvPauseRequestPending() const;
     void sendMpvPauseRequest();
+    void noteConversionEnded();
     void applyMpvPauseState(bool paused);
     template <typename Callback> void postMpvEvent(quint64 generation, Callback callback)
     {

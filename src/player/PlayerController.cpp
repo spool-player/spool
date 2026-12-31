@@ -831,6 +831,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     });
     connect(&m_reporter, &PlaybackReporter::stopAccepted, this, &PlayerController::playbackStopAccepted,
         Qt::QueuedConnection);
+    connect(&m_reporter, &PlaybackReporter::sessionClosed, this, &PlayerController::noteConversionEnded);
     connect(&m_reporter, &PlaybackReporter::endedBySource, this, [this](const QVariantMap& issue) {
         const QPointer<PlayerController> guard(this);
         stopWithReason(QStringLiteral("ended-by-source"));
@@ -2152,7 +2153,7 @@ void PlayerController::playSession(
     const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, bool restart, bool parkedSeek)
 {
     const quint64 generation = ++m_playGeneration;
-    m_liveStreamReleased = false;
+    m_liveStreamReleased = m_conversionEnded = m_replacingConversion = false;
     m_usingSystemProxy = false;
     // Run any PAC script alongside core and surface preparation.
     if (isHttpUrl(session.url) && !usesUserMpvConfig())
@@ -2356,7 +2357,7 @@ void PlayerController::playSession(
         m_positionTracker.reset(startSeconds);
     if (session.runtimeTicks > 0)
         m_positionTracker.setDuration(static_cast<double>(session.runtimeTicks) / 10000000.0);
-    m_paused = startPaused;
+    m_paused = m_pausedSinceOpen = startPaused;
     m_fileLoaded = false;
     m_seekable = false;
     m_seekDispatchReady = false;
@@ -3080,8 +3081,8 @@ void PlayerController::setGroupPlaybackActive(bool active)
 void PlayerController::togglePause()
 {
     qInfo() << "player: toggle pause requested";
-    if (!m_mpvLifecycle.handle() && m_sessionActive) {
-        setPaused(!m_paused);
+    if ((!m_mpvLifecycle.handle() || m_conversionEnded) && m_sessionActive) {
+        setPaused(!pauseRequested());
         return;
     }
     m_pauseCommandSerial = (m_pauseCommandSerial + 1) & kMpvReplySerialMask;
@@ -3118,10 +3119,20 @@ void PlayerController::setPaused(bool paused)
         return;
     m_pauseRequestClock.restart();
     qInfo() << "player: pause requested" << paused;
+    const bool wasPaused = pauseRequested();
     m_pauseCommandSerial = (m_pauseCommandSerial + 1) & kMpvReplySerialMask;
     m_pauseCommandTarget = paused;
     m_pauseCommandRetried = false;
     m_pauseCommandState.clear();
+    if (m_conversionEnded) {
+        // The old stream stays still. The new one takes this over.
+        m_pauseCommandState = QStringLiteral("queued");
+        if (wasPaused && !paused && !m_replacingConversion) {
+            m_replacingConversion = true;
+            emit playbackSeekOutsideStream(m_session.itemId, resumeTicks());
+        }
+        return;
+    }
     if (m_mpvLifecycle.handle()) {
         sendMpvPauseRequest();
         QTimer::singleShot(2000, this, [this, serial = m_pauseCommandSerial, generation = m_mpvEventGeneration] {
@@ -3140,6 +3151,22 @@ void PlayerController::setPaused(bool paused)
         m_paused = paused;
         notifyPlaybackStateChanged();
     }
+}
+
+// None of the pieces still to come exist any more, and mpv would skip them all
+// to the end. While paused, the picture can stay until the viewer goes on.
+void PlayerController::noteConversionEnded()
+{
+    if (!m_sessionActive || m_session.live || !m_session.converted() || std::exchange(m_conversionEnded, true))
+        return;
+    qInfo() << "player: the server ended the conversion";
+    // mpv can clear seeking before the viewer's jump has landed.
+    if (pauseRequested() && !m_seeking && !m_positionTracker.seekInFlight())
+        return;
+    m_replacingConversion = true;
+    const qint64 positionTicks = resumeTicks();
+    mpvCommand({ QByteArrayLiteral("stop") });
+    emit playbackSeekOutsideStream(m_session.itemId, positionTicks);
 }
 
 bool PlayerController::mpvPauseRequestPending() const
@@ -3168,6 +3195,7 @@ void PlayerController::applyMpvPauseState(bool paused)
         return;
     qInfo() << "player: pause state changed" << paused;
     m_paused = paused;
+    m_pausedSinceOpen = true;
     if (!paused)
         m_checkpointSeconds.reset();
     if (m_progressTimer.isActive())
@@ -4882,7 +4910,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     m_networkTimer.stop();
     m_streamingMemoryTimer.stop();
     m_streamStall.reset();
-    m_liveStreamReleased = false;
+    m_liveStreamReleased = m_conversionEnded = m_replacingConversion = false;
 
     const auto session = m_session;
     const auto generation = m_playGeneration;
@@ -5056,9 +5084,10 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
         m_segmentSeekFrom.reset();
         return false;
     }
-    if (!m_timeline.containsPosition(clampedTarget)) {
+    if (m_conversionEnded || !m_timeline.containsPosition(clampedTarget)) {
         m_segmentTracker.noteSeek(seekFrom, clampedTarget);
         m_segmentSeekFrom.reset();
+        m_replacingConversion = m_conversionEnded;
         emit playbackSeekOutsideStream(m_session.itemId, playbackPositionTicks(clampedTarget));
         return true;
     }
@@ -6043,6 +6072,11 @@ void PlayerController::handleMpvEvent(
                 emit playbackStateChanged();
                 return;
             }
+            // Its session goes on in the stream that was asked for.
+            if (m_conversionEnded) {
+                m_fileLoaded = m_seekDispatchReady = false;
+                return;
+            }
             if (badCert && !m_fileLoaded)
                 return failLoad(tr("The media server’s certificate could not be verified."));
             m_mpvLifecycle.cancelFileLoad();
@@ -6114,6 +6148,12 @@ void PlayerController::handleMpvEvent(
             m_certificateFailureLogged = true;
         if (qstrcmp(message->prefix, "curl") == 0 && text.startsWith("HTTP error "))
             m_httpErrorLogged = text.mid(qstrlen("HTTP error ")).toInt();
+        // A server ends a conversion that was paused for long.
+        if ((m_httpErrorLogged == 404 || m_httpErrorLogged == 410) && text.startsWith("hls: Failed to open segment"))
+            postMpvEvent(generation, [this] {
+                if (m_fileLoaded && m_pausedSinceOpen)
+                    noteConversionEnded();
+            });
         text = withoutHeaders(std::move(text), headers);
         if (static_cast<int>(message->log_level) <= m_mpvLogLevelRank.load(std::memory_order_relaxed))
             qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();

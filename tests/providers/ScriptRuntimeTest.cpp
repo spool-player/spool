@@ -1060,6 +1060,7 @@ SPOOL_TEST_MAIN("script-runtime")
             runaway.call(
                 "a", "socketSpin", { { "url", QStringLiteral("ws://127.0.0.1:%1").arg(server.serverPort()) } }));
         require(opened.value("opened").toBool(), "socket setup completes");
+        SpoolTests::waitUntil([&] { return runaway.listening("a"); }, "a connected socket needs no periodic reading");
 
         // The handshake can finish before the setup Promise settles. Hold the
         // message until setup returns so the watchdog only interrupts the callback.

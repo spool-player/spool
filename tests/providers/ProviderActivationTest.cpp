@@ -147,6 +147,8 @@ SPOOL_TEST_MAIN("provider-activation")
         require(
             !registry.sourceRunning(a) && !registry.sourceRunning(a2) && revoked.contains(a) && revoked.contains(a2),
             "successful identity switch revokes all old identity servers");
+        require(registry.anotherViewerSelected(a2) && !registry.anotherViewerSelected(b),
+            "a different Home identity replaces the viewer even on another server");
         const auto previous = saved(registry, b);
         const auto credential = saved(registry, a).configuration;
         const int revocations = revoked.size();

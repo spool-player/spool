@@ -1810,11 +1810,12 @@ void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseco
     const QPointer<DownloadManager> guard(this);
     const QString account = accountKey(job->itemId);
     Hold& hold = m_holds[account];
+    // Two titles can fail together. Both go to the back, but only one starts the pause.
+    hold.tries(job->id);
     if (!hold.resting) {
         ++hold.misses;
         hold.resting = true;
         hold.answered = answered;
-        hold.tries(job->id);
         hold.round = ++m_holdRound;
         QTimer::singleShot(milliseconds, this, [this, account, round = hold.round] {
             const auto held = m_holds.find(account);
@@ -3994,8 +3995,10 @@ QString DownloadManager::finishedCopy(const QString& itemId) const
 
 QStringList DownloadManager::originItemIds(const QString& offlineItemId) const
 {
+    if (!SourceHub::belongsTo(offlineItemId, QStringLiteral("spool-downloads")))
+        return {};
     for (const auto& id : m_order) {
-        if (!offlineItemId.isEmpty() && this->offlineItemId(id) == offlineItemId) {
+        if (this->offlineItemId(id) == offlineItemId) {
             const auto job = m_jobs.value(id);
             return withItem(job->itemId, job->metadata.value(QStringLiteral("coveredItemIds")).toStringList());
         }

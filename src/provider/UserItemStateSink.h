@@ -20,6 +20,8 @@ struct PastPlay {
         bool stopped = false;
         // An acknowledged stop may have reached the server later than deviceAtMs.
         qint64 stopAcceptedAtMs = 0;
+        // The server's clock when it acknowledged the stop, at HTTP Date precision.
+        qint64 stopServerSecond = 0;
         bool operator==(const Known&) const = default;
     };
     QString itemId;
