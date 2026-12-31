@@ -431,12 +431,19 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
         return item;
     };
     const auto id = [&](const QString& item) { return downloads->statusFor(item).value("id").toString(); };
-    const auto completes = [&](const QString& item) {
-        waitUntil([&] { return downloads->statusFor(item).value("state") == "complete"; }, "the film downloads");
+    const auto completes = [&](const QString& item, const char *step) {
+        if (SpoolTests::waitForCondition([&] { return downloads->statusFor(item).value("state") == "complete"; }))
+            return;
+        const auto row = downloads->statusFor(item);
+        const auto message = QString("%1 did not finish (state=%2, waiting=%3, missing=%4, bytes=%5/%6, error=%7)")
+                                 .arg(step, row.value("state").toString(), row.value("waiting").toString(),
+                                     row.value("missing").toString(), row.value("received").toString(),
+                                     row.value("total").toString(), row.value("error").toString());
+        require(false, qPrintable(message));
     };
 
     const QString film = fetch("resume-titled");
-    completes(film);
+    completes(film, "first download");
     LocalProvider local("spool-downloads", {}, nullptr, downloads->libraryFiles(), root.filePath("titled-state"));
     local.scan();
     require(QCoro::waitFor(local.fetchItemDetails(SourceHub::rawId(downloads->offlineItemId(id(film))))).played,
@@ -448,20 +455,23 @@ static void titledDownloads(Spool::SourceHub& hub, const QString& account, const
     require(position() == 1000, "the download keeps its own position");
     removeAndWait(*downloads, id(film));
     fetch("resume-titled");
-    completes(film);
+    completes(film, "replacement download");
     local.setDownloadedFiles(downloads->libraryFiles());
     local.scan();
     require(position() == 0, "a new download of the same name does not take over the old position");
 
     const QString other = fetch("resume-beside");
-    completes(other);
+    completes(other, "neighbouring film");
     require(QDir(movies + "/Offline resume-titled").removeRecursively(), "the viewer deletes the film's folder");
     downloads.reset();
-    downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::localStorage());
+    // A private folder has no separate mount lookup that could also wake the queue.
+    downloads = std::make_unique<DownloadManager>(&hub, ledger, nullptr, nullptr, DownloadManager::Storage::Private);
     waitUntil([&] { return downloads->statusFor(film).value("missing") == "file"; },
         "a deleted folder is no unplugged drive");
+    // Retry while Downloads is still checking the old file.
+    downloads->refreshFiles();
     downloads->retry(id(film));
-    completes(film);
+    completes(film, "retry after folder deletion");
     removeAndWait(*downloads, id(film));
     downloads->remove(id(other));
     {
