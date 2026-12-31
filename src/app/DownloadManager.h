@@ -448,6 +448,7 @@ private:
     DocumentFolders m_pendingFolders;
     DocumentFolders m_pendingRemovals;
     QHash<QString, QStringList> m_emptyFolders;
+    QMultiHash<QString, QFuture<bool>> m_cleaningFolders;
     bool m_listing = false;
     DocumentLookup m_findDocuments;
     VolumeLookup m_volume;

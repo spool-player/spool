@@ -1075,8 +1075,12 @@ void DownloadManager::checkFiles(const DocumentFolders& folders)
                 const bool restoring = std::exchange(job->restoring, false);
                 if (job->removing || (job->publishing() && !restoring) || file.path != job->path
                     || file.part != job->temporary || m_away.contains(job->destination)
-                    || file.complete != (job->state == QStringLiteral("complete")))
+                    || file.complete != (job->state == QStringLiteral("complete"))) {
+                    // Retry can queue the job while the old file check still blocks it.
+                    if (job->state == QStringLiteral("queued"))
+                        startSoon();
                     return;
+                }
                 const bool document = (file.complete ? file.path : file.part).startsWith(QStringLiteral("content://"));
                 if (file.published >= 0 && m_owner) {
                     job->state = QStringLiteral("complete");
@@ -2640,6 +2644,14 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         co_return;
     }
     const QString stem = names.takeLast();
+    // The previous removal can still be deleting the very folders we are about to reuse.
+    while (m_cleaningFolders.contains(destination)) {
+        co_await Async::deferred(m_cleaningFolders.value(destination));
+        if (!guard || job->stopped || job->generation != generation) {
+            co_await release(sources, std::move(plan));
+            co_return;
+        }
+    }
     if (!driveConnected(destination)) {
         job->plan = std::move(plan);
         waitForDrive(destination);
@@ -4683,17 +4695,24 @@ bool DownloadManager::persist(int waitMs, QJsonArray *savedRows)
         return keep();
     m_saved = now;
     // Until the list forgets a removal, the parent folder proves the drive is still there.
-    for (const auto& folders : std::exchange(m_emptyFolders, {})) {
-        Async::startDriveThread(QThread::create([folders] {
+    const auto empty = std::exchange(m_emptyFolders, {});
+    for (auto [destination, folders] : empty.asKeyValueRange()) {
+        auto cleanup = Async::driveTask([folders] {
             for (const auto& dir : folders) {
                 if (Async::driveStopping())
-                    return;
+                    return false;
                 if (dir.startsWith(QStringLiteral("content://")))
                     AndroidDownloadStorage::removeEmptyFolder(QUrl(dir));
                 else
                     QDir().rmdir(dir);
             }
-        }));
+            return true;
+        });
+        m_cleaningFolders.insert(destination, cleanup);
+        Async::deferred(cleanup).then([guard = QPointer(this)](bool) {
+            if (guard)
+                guard->m_cleaningFolders.removeIf([](auto it) { return it.value().isFinished(); });
+        });
     }
     for (const auto& job : std::as_const(m_jobs))
         job->versioned = !job->etag.isEmpty() || !job->lastModified.isEmpty();
