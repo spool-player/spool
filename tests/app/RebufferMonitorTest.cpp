@@ -137,5 +137,67 @@ SPOOL_TEST_MAIN("rebuffer-monitor")
     require(!rebuffer(monitor, 99'500, 10'000), "a seek's refill gets grace on top of the stall allowance");
     monitor.update(120'000, true, false, true);
     require(rebuffer(monitor, 121'000, 12'000), "but a very long one after a seek still fires");
+
+    // A film that has measured the line as too slow for it need not stop
+    // three times: on a line of a twelfth of the film each stop lasts close
+    // to a minute, and three do not even fit into two minutes.
+    // The film needs 20 Mbit/s. What films are held to because of the line
+    // is 3: the film measured it while it waited.
+    constexpr qint64 kFilm = 20'000'000;
+    constexpr qint64 kSlowLine = 3'000'000;
+    monitor.reset();
+    monitor.update(0, true, true, false);
+    require(!monitor.lowers(20'000, kSlowLine, kFilm), "the first fill lowers nothing, however slow the line");
+    monitor.update(28'000, true, false, false);
+    monitor.update(30'000, true, true, false);
+    require(!monitor.lowers(37'000, kSlowLine, kFilm), "a stop is given eight seconds first");
+    // A server that was silent for a while leaves no number: one
+    // interruption is no reason to show a film at a poor quality to its end.
+    require(!monitor.lowers(38'000, 0, kFilm), "a long stop on a line nothing is known of lowers nothing");
+    require(!monitor.lowers(38'000, 30'000'000, kFilm) && !monitor.lowers(38'000, kFilm, kFilm),
+        "nor does one on a line that carries the film");
+    require(
+        monitor.lowers(38'000, kSlowLine, kFilm), "one long stop on a line too slow for the film lowers the quality");
+    require(!monitor.lowers(39'000, kSlowLine, kFilm), "and only once for a film");
+
+    monitor.reset();
+    monitor.update(0, true, false, false);
+    monitor.update(10'000, true, false, true);
+    monitor.update(10'500, true, true, false);
+    require(!monitor.lowers(30'000, kSlowLine, kFilm), "a refill after a seek lowers nothing");
+
+    monitor.reset();
+    monitor.update(0, true, false, false);
+    rebuffer(monitor, 10'000, 1'000);
+    rebuffer(monitor, 40'000, 1'000);
+    require(!monitor.lowers(41'000, 0, kFilm), "two short stops lower nothing");
+    rebuffer(monitor, 100'000, 1'000);
+    require(monitor.lowers(101'000, 0, kFilm), "three stops lower the quality without a word about the line");
+
+    // The rung a film goes to is chosen by what arrived. In a film's first
+    // seconds, over connections still coming up, that is less than the line
+    // carries, and a film is lowered once only.
+    monitor.reset();
+    monitor.update(0, true, false, false);
+    rebuffer(monitor, 3'000, 1'000);
+    rebuffer(monitor, 7'000, 1'000);
+    monitor.update(11'000, true, true, false);
+    require(monitor.repeated() && !monitor.lowers(11'000, 0, kFilm) && !monitor.lowers(19'000, 0, kFilm),
+        "three stops in a film's first twenty seconds lower nothing yet");
+    require(monitor.lowers(20'000, 0, kFilm), "they do when the film has had time to show what the line carries");
+
+    using Rung = Spool::StreamQualityControl::Rung;
+    const std::vector<Rung> ladder { { "40", 40'000'000, 2160 }, { "20", 20'000'000, 1080 }, { "8", 8'000'000, 1080 },
+        { "4", 4'000'000, 720 }, { "1.5", 1'500'000, 480 } };
+    const auto lower = [&](qint64 film, int limit, qint64 line) {
+        const auto rung = Spool::lowerRung(ladder, film, limit, line);
+        return rung ? rung->bitrate : 0;
+    };
+    require(lower(60'000'000, 0, 0) == 20'000'000, "without a word about the line: the best under half the film");
+    require(lower(60'000'000, 0, 3'400'000) == 1'500'000, "with a measured line: the best the line carries");
+    require(lower(60'000'000, 0, 9'000'000) == 8'000'000, "and no lower than the line asks for");
+    require(lower(60'000'000, 0, 500'000) == 1'500'000, "under every quality: the lowest there is");
+    require(lower(60'000'000, 720, 0) == 4'000'000, "the viewer's limit on the picture's height holds");
+    require(lower(2'000'000, 0, 0) == 0, "a film with nothing under half of it stays as it is");
     return 0;
 }

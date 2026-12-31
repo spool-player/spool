@@ -103,12 +103,14 @@ category. These switches apply at different points during playback.
 | `playback/threadedStreaming` | Next playback. Toggles **Optimized streaming** and applies the selected account's streaming override if it has one. Stop and replay to change the transport during a measurement. |
 
 Speed tests are asynchronous and defer while playback is active. Poll
-`speed-test status` until each account has neither `pending` nor `running`.
-The response exposes only provider module IDs, opaque account IDs, flags, a
-numeric measured quality limit (`measuredMbps`, including the normal safety
-margin), selected logical request counts, and the per-request throughput curve
-(`laneMbps`, raw Mbps). It never returns account names, endpoint URLs, tokens,
-headers, or provider configuration. Actual playback remains separate evidence:
+`speed-test status` until each account has neither `pending` (a test is owed)
+nor `running`. The response exposes only provider module IDs, opaque account
+IDs, flags, what is known of the line (`aboutMbps`, measured while the line was
+the limit, or zero; `atLeastMbps`, the best rate anything brought), the limit
+films are held to because of it (`measuredMbps`, three quarters of `aboutMbps`),
+and what the transport learned of its own requests while films played
+(`selectedRequests`, `laneMbps`). It never returns account names, endpoint URLs,
+tokens, headers, or provider configuration. Actual playback remains separate evidence:
 poll `status` for playback progress and numeric network metrics.
 
 `tools/profile-streaming.py --spoolet PATH --instance ID --item QUALIFIED_ID

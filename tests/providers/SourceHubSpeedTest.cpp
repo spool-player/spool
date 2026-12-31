@@ -40,6 +40,16 @@ QVariantMap feedback(quint64 stream, double rate, int requests = 1)
         { "observed-at-ms", QDateTime::currentMSecsSinceEpoch() }, { "primary-origin-match", true },
         { "transport-samples", QVariantList { transportSample(rate, requests) } } };
 }
+// What a film tells of the line while it plays: bits per second that arrived,
+// and bits per second while it waited for data.
+QVariantMap film(qint64 delivered, qint64 starved = 0)
+{
+    QVariantMap reading { { "observed-at-ms", QDateTime::currentMSecsSinceEpoch() }, { "primary-origin-match", true },
+        { "delivered-bits-per-second", delivered } };
+    if (starved > 0)
+        reading.insert("starved-bits-per-second", starved);
+    return reading;
+}
 QVariantMap sampleFor(const QVariantMap& profile, int requests, int http, qint64 receive, qint64 range)
 {
     for (const QVariant& value : profile.value("transport-samples").toList()) {
@@ -63,32 +73,36 @@ SPOOL_TEST_MAIN("source-hub-speed-test")
     auto package = ProviderFixture::package();
     auto manifest = QJsonDocument::fromJson(package.files.value("manifest.json")).object();
     manifest.insert("capabilities", QJsonArray { "speedTest", "streamQuality" });
-    manifest.insert("origins", QJsonArray { "https://melbourne.invalid", "https://nj.invalid" });
+    manifest.insert("origins",
+        QJsonArray { "https://melbourne.invalid", "https://nj.invalid", "https://perth.invalid",
+            "https://adelaide.invalid", "https://darwin.invalid", "https://hobart.invalid" });
     package.files["manifest.json"] = QJsonDocument(manifest).toJson();
     package.manifest = *ProviderManifest::parse(package.files.value("manifest.json"));
+    // Melbourne's line is seen at its limit, 126 Mbit/s. New Jersey's test
+    // ends before its rate settles. The third account has no server to measure.
     package.files["logic/provider.mjs"] = R"JS(
 export function createSource(configuration) {
     return {
         describe() { return {capabilities: {speedTest:true, streamQuality:true}}; },
         speedTest(args, host) {
             host.emit('probeStarted', {});
-            return host.delay(40).then(function() {
+            const far = configuration.origin.indexOf('nj') >= 0;
+            return host.delay(far || configuration.slow ? 1500 : 40).then(function() {
                 host.emit('probeFinished', {});
-                return {bitrate:126000000, parallelRequests:1, origin:configuration.origin,
-                    'concurrency-samples':[1,2,4].map(function(requests, index) {
-                        return {requests:requests, 'capacity-bytes-per-second':[10000000,20000000,21000000][index],
-                            'ttfb-ms':120, 'elapsed-seconds':0.4, 'received-bytes':4194304};
-                    })};
+                // One account's server has moved: it is measured at an address no film came from yet.
+                return {'about-bitrate': far ? 0 : 126000000, 'at-least-bitrate': far ? 80000000 : 130000000,
+                    bitrate: far ? 0 : 94500000, parallelRequests:1, origin:configuration.tested || configuration.origin};
             });
         },
         resolve(args, host) {
             host.emit('resolvedPreferences', {
                 bitrate: args.preferredMaxBitrate, height: args.preferredMaxHeight,
-                local: args.unlimitedLocalNetwork, remux: args.preferRemux
+                local: args.unlimitedLocalNetwork, remux: args.preferRemux, measured: args.measuredBitrate
             });
             // One file is served from a host the account was never approved for.
             return {url:(args.itemId === 'elsewhere' ? 'https://elsewhere.invalid' : configuration.origin)
-                + '/movie?token=private-token', variantId:'v'};
+                + '/movie?token=private-token', variantId:'v',
+                source: args.itemId === 'big' ? {bitrate: 60000000} : {}};
         }
     };
 }
@@ -101,6 +115,13 @@ export function createSource(configuration) {
     QString local;
     QVariantMap learnedMelbourne;
     QString melbourneEndpoint;
+    const auto status = [](const SourceHub& hub, const QString& account) {
+        for (const QVariant& value : hub.speedTestStatus().value("accounts").toList()) {
+            if (value.toMap().value("accountId").toString() == account)
+                return value.toMap();
+        }
+        return QVariantMap();
+    };
     {
         DatabaseManager database;
         require(database.initialize(databasePath), "database opens");
@@ -129,7 +150,7 @@ export function createSource(configuration) {
             [&](const QString& account, const QString& type, const QVariantMap& payload) {
                 if (type == "probeStarted") {
                     ++started;
-                    require(++active == 1, "probes never benchmark against another account");
+                    require(++active == 1, "no server is measured while another is");
                 } else if (type == "probeFinished") {
                     ++finished;
                     --active;
@@ -142,48 +163,79 @@ export function createSource(configuration) {
             const auto accounts = hub.speedTestStatus().value("accounts").toList();
             return finished == 3 && accounts.size() == 3
                 && std::none_of(accounts.cbegin(), accounts.cend(),
-                    [](const QVariant& value) {
-                        const auto account = value.toMap();
-                        return account.value("pending").toBool() || account.value("running").toBool();
-                    })
-                && registry.playbackNetworkProfile(melbourne).value("measured-bitrate").toLongLong() > 0
-                && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() > 0;
+                    [](const QVariant& value) { return value.toMap().value("running").toBool(); })
+                && registry.linkEstimate(melbourne).about > 0 && registry.linkEstimate(nj).atLeast > 0;
         };
-        hub.setMetered(true);
+        const auto resolve = [&](const QString& account, const char *id = "movie") {
+            MovieItem item;
+            item.id = hub.scoped(account, QString::fromLatin1(id));
+            return QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
+        };
+        const auto heldTo = [&](const QString& account, const char *id = "movie") {
+            resolvedPreferences.remove(account);
+            resolve(account, id);
+            waitUntil([&] { return resolvedPreferences.contains(account); }, "the source is asked for the film");
+            return resolvedPreferences.value(account).value("measured").toLongLong();
+        };
+
+        // Right after the start a Home loads its lists and pictures. A test
+        // beside them would measure what they leave over, as the television
+        // did on 30 Dec: 1.6 Mbit/s on a line that carries fifty times that.
+        hub.setPicturesLoading(true);
         hub.setPlaybackActive(false);
-        require(!SpoolTests::waitForEvent([&] { return started > 0; }, 5600),
-            "a metered connection spends no data on automatic tests, even without a prior measurement");
+        require(!SpoolTests::waitForEvent([&] { return started > 0; }, 13000),
+            "no test starts while pictures load, however long they do");
+        require(
+            hub.speedTestDescription().contains("Not measured yet"), "Settings says plainly that nothing is measured");
+        require(heldTo(melbourne) == 0, "a line nobody measured holds no film back");
+        hub.setPlaybackActive(false);
+
+        // The viewer's own Measure again does not wait for a quiet moment.
+        hub.setMetered(true);
+        hub.refreshSpeedTests();
+        require(
+            !SpoolTests::waitForEvent([&] { return started > 0; }, 500), "not even Measure again spends metered data");
         require(hub.speedTestDescription().contains("save data"), "Settings explains the skipped measurement");
         hub.setMetered(false);
         hub.setMetered(false);
-        waitUntil(settled, "a free connection makes up the pending tests");
-        require(started == 3, "network notifications do not duplicate probes");
-        hub.setMetered(true);
+        waitUntil(settled, "Measure again tests every server, one after the other, beside loading pictures");
+        require(started == 3, "each server is measured once");
+        require(status(hub, melbourne).value("aboutMbps").toDouble() == 126
+                && hub.speedTestDescription().contains("Connection speed: 126 Mbps"),
+            "a line seen at its limit is shown as its speed");
+        require(status(hub, nj).value("aboutMbps").toDouble() == 0
+                && status(hub, nj).value("atLeastMbps").toDouble() == 80
+                && hub.speedTestDescription().contains("At least 80 Mbps"),
+            "a test that ended before the rate settled says at least");
+        require(status(hub, local).value("failed").toBool(), "a test without a usable answer failed");
+        hub.setPicturesLoading(false);
+
         started = finished = 0;
         hub.setPlaybackActive(true);
         hub.refreshSpeedTests();
         QCoreApplication::processEvents();
-        require(started == 0, "explicit refresh cannot compete with active playback");
+        require(started == 0, "Measure again does not compete with a film");
         hub.setPlaybackActive(false);
-        hub.refreshSpeedTests();
-        require(!SpoolTests::waitForEvent([&] { return started > 0; }, 500),
-            "even an explicit refresh waits for unmetered data");
-        hub.setMetered(false);
         auto *transfer = new QObject(&hub);
         hub.holdSpeedTests(transfer);
         hub.refreshSpeedTests();
         require(!SpoolTests::waitForEvent([&] { return started > 0; }, 500), "no test runs beside a download");
         delete transfer;
-        waitUntil(settled, "idle explicit probes complete serially and commit their results");
-        require(active == 0, "all probes settle");
-        require(started == 3, "Measure again tests every account when unmetered");
-        require(hub.speedTestDescription().contains("Connection speed"), "a measured limit is still shown");
+        waitUntil(settled, "the tests run when the download is gone");
+        require(active == 0 && started == 3, "Measure again tests every server once");
+
+        // The Wi-Fi drops and comes back, or the cable goes in. That alone
+        // measures nothing again: what was measured a moment ago still counts
+        // on its own kind of network, and another kind asks by itself.
+        hub.networkKindChanged();
+        require(!status(hub, melbourne).value("pending").toBool() && !status(hub, nj).value("pending").toBool()
+                && !status(hub, local).value("pending").toBool()
+                && !SpoolTests::waitForEvent([&] { return started > 3; }, 500),
+            "a change of network is not Measure again");
+        require(!status(hub, local).value("failed").toBool(),
+            "a test that failed on the other network may be tried on this one when its hour is over");
+
         hub.setPlaybackActive(true);
-        const auto resolve = [&](const QString& account) {
-            MovieItem item;
-            item.id = hub.scoped(account, "movie");
-            return QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
-        };
         hub.setPlaybackPreferences(90'000'000, false, true, 2160);
         bool custom = true;
         hub.setPlaybackPreferenceResolver([&](const QString& account) {
@@ -205,6 +257,9 @@ export function createSource(configuration) {
                 && !resolvedPreferences.value(nj).value("local").toBool()
                 && resolvedPreferences.value(nj).value("remux").toBool(),
             "actual script resolve calls receive only their account's quality preferences");
+        require(resolvedPreferences.value(melbourne).value("measured").toLongLong() == 94'500'000
+                && resolvedPreferences.value(nj).value("measured").toLongLong() == 0,
+            "only a line seen at its limit holds a film back, to three quarters of it");
         custom = false;
         hub.refreshPlaybackPreferences();
         resolvedPreferences.remove(melbourne);
@@ -216,22 +271,44 @@ export function createSource(configuration) {
             "clearing a server override restores the global quality preferences at resolve");
         hub.setPlaybackPreferenceResolver({});
         const auto initial = hub.playback()->playbackNetworkProfile();
-        require(initial.value("format").toInt() == 2 && initial.value("transport-samples").toList().size() == 3,
-            "the complete probe curve reaches native playback as format-2 priors");
-        require(initial.value("last-selected-requests").toInt() == 1,
-            "the last observed probe count is information, not an app startup decision");
-        const auto probePrior = sampleFor(initial, 2, 0, 0, 0);
-        require(probePrior.value("source").toInt() == 1 && probePrior.value("samples").toInt() == 1
-                && probePrior.value("ordered-bytes-per-second").toDouble() == 20'000'000,
-            "probe priors carry unknown protocol/range identity and explicit provenance");
+        require(initial.value("format").toInt() == 2 && initial.value("transport-samples").toList().isEmpty()
+                && initial.value("last-selected-requests").toInt() == 1,
+            "a speed test teaches the transport nothing about its own requests");
         const QUrl melbourneOrigin = hub.playback()->mediaOrigin();
         const QString movie = hub.scoped(melbourne, "movie");
         hub.noteDownloadSpeed(movie, QUrl(QStringLiteral("https://unrelated.invalid/film")), 300'000'000);
-        require(!hub.speedTestDescription().contains("At least"), "unrelated downloads teach nothing about a server");
+        require(
+            !hub.speedTestDescription().contains("At least 300"), "unrelated downloads teach nothing about a server");
+
+        // The film is a measurement too. One that waits for data although it
+        // takes all the line gives has seen the line at its limit: the test
+        // used four connections on a server that limits each, the film got less.
+        hub.playback()->updatePlaybackNetworkProfile(melbourneOrigin, film(30'000'000));
+        require(heldTo(melbourne) == 94'500'000, "a film that needs less than the line says nothing against the test");
+        hub.playback()->updatePlaybackNetworkProfile(melbourneOrigin, film(8'000'000, 8'000'000));
+        require(hub.linkCeiling(melbourne) == 6'000'000 && heldTo(melbourne, "big") == 6'000'000
+                && hub.speedTestDescription().contains("Connection speed: 8.0 Mbps"),
+            "a film that starved corrects a test that promised more than the film got");
+        require(
+            registry.linkEstimate(melbourne).wanted == 60'000'000 && !status(hub, melbourne).value("pending").toBool(),
+            "a line measured within the hour is not measured again, even if a film wants more");
+        // A faster transfer shows the line was not the limit after all, or got better.
+        hub.playback()->updatePlaybackNetworkProfile(melbourneOrigin, film(40'000'000));
+        require(heldTo(melbourne, "big") == 0 && hub.speedTestDescription().contains("At least 40 Mbps"),
+            "what arrived faster than the limit refutes it at once");
         hub.noteDownloadSpeed(movie, melbourneOrigin, 300'000'000);
         require(hub.speedTestDescription().contains("At least 300 Mbps")
                 && hub.playback()->playbackNetworkProfile() == initial,
-            "a download establishes a lower bound without inventing transport measurements");
+            "a download proves what the line carries without inventing transport measurements");
+        hub.playback()->updatePlaybackNetworkProfile(melbourneOrigin, film(4'500'000, 4'500'000));
+        require(hub.linkCeiling(melbourne) == 3'375'000, "a line that got worse is believed when a film starves on it");
+        // Downloads do not stop for a film. One that runs takes its share of the line.
+        auto *download = new QObject(&hub);
+        hub.holdSpeedTests(download);
+        hub.playback()->updatePlaybackNetworkProfile(melbourneOrigin, film(2'000'000, 2'000'000));
+        require(hub.linkCeiling(melbourne) == 3'375'000,
+            "a film that waits beside Spool's own download has not seen the line at its limit");
+        delete download;
         auto measured = feedback(1, 20'000'000, 2);
         auto privatePoint = transportSample(20'000'000, 2);
         privatePoint["unexpected-private-field"] = "must-not-persist";
@@ -252,7 +329,7 @@ export function createSource(configuration) {
         repeated["transport-samples"] = QVariantList { transportSample(30'000'000, 2, 11, 0, 512 * 1024, 2) };
         hub.playback()->updatePlaybackNetworkProfile(melbourneOrigin, repeated);
         learnedMelbourne = hub.playback()->playbackNetworkProfile();
-        require(learnedMelbourne.value("transport-samples").toList().size() == 10
+        require(learnedMelbourne.value("transport-samples").toList().size() == 7
                 && learnedMelbourne.value("last-selected-requests").toInt() == 2,
             "equal sample counters on distinct profiles remain independent");
         const auto tcp = sampleFor(learnedMelbourne, 2, 11, 0, 512 * 1024);
@@ -275,9 +352,8 @@ export function createSource(configuration) {
                 && sampleFor(learnedMelbourne, 2, 11, 0, 1024 * 1024).value("ordered-bytes-per-second").toDouble()
                     == 25'000'000
                 && sampleFor(learnedMelbourne, 16, 11, 0, 512 * 1024).value("ordered-bytes-per-second").toDouble()
-                    == 26'000'000
-                && sampleFor(learnedMelbourne, 2, 0, 0, 0) == probePrior,
-            "protocol, receive mode/size, range size, request count and probe evidence never contaminate each other");
+                    == 26'000'000,
+            "protocol, receive mode/size, range size and request count never contaminate each other");
         for (int invalid = 0; invalid < 12; ++invalid) {
             auto rejected = feedback(2, 90'000'000, 4);
             if (invalid == 0)
@@ -317,46 +393,30 @@ export function createSource(configuration) {
         }
         resolve(nj);
         const QUrl njOrigin = hub.playback()->mediaOrigin();
-        const auto probe = [&](double singleRate, bool partial = false) {
-            return registry.recordSpeedTest(nj,
-                { { "origin", njOrigin.toString() }, { "lower-bound", partial },
-                    { "concurrency-samples",
-                        QVariantList { QVariantMap { { "requests", 1 }, { "capacity-bytes-per-second", singleRate },
-                                           { "ttfb-ms", 5.0 } },
-                            QVariantMap {
-                                { "requests", 2 }, { "capacity-bytes-per-second", 12'000'000.0 }, { "ttfb-ms", 5.0 } },
-                            QVariantMap { { "requests", 4 }, { "capacity-bytes-per-second", 10'000'000.0 },
-                                { "ttfb-ms", 5.0 } } } } });
-        };
-        require(probe(40'000'000), "negative-scaling probe records");
-        require(probe(1'000'000, true), "a timed-out probe is a lower bound");
-        require(registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 320'000'000,
-            "a partial result cannot lower a known sustained speed or apply a quality discount to its display");
-        require(probe(1'000'000)
-                && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 320'000'000,
-            "one completed slow probe cannot lower a known speed");
-        require(probe(1'000'000)
-                && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 96'000'000,
-            "a second completed slow probe confirms a drop");
-        require(probe(40'000'000)
-                && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() == 320'000'000,
-            "an improved measurement applies immediately");
         hub.playback()->updatePlaybackNetworkProfile(njOrigin, feedback(3, 8'000'000, 4));
         require(hub.playback()->playbackNetworkProfile().value("last-selected-requests").toInt() == 4,
-            "profile reports the actual count even when a probe demonstrated a faster count");
+            "the profile reports the count the transport last used");
         auto actualSingle = feedback(4, 6'000'000);
         actualSingle["transport-samples"] = QVariantList { transportSample(6'000'000, 1) };
         hub.playback()->updatePlaybackNetworkProfile(njOrigin, actualSingle);
         const auto actual = sampleFor(hub.playback()->playbackNetworkProfile(), 1, 11, 0, 512 * 1024);
         require(actual.value("source").toInt() == 2 && actual.value("ordered-bytes-per-second").toDouble() == 6'000'000,
-            "actual playback retains its known effective profile separately from probe priors");
-        require(probe(90'000'000), "later probe refresh records");
-        require(sampleFor(hub.playback()->playbackNetworkProfile(), 1, 11, 0, 512 * 1024) == actual
+            "the transport's samples are kept as it gave them");
+        require(registry.recordSpeedTest(nj,
+                    { { "origin", njOrigin.toString() }, { "about-bitrate", 0 }, { "at-least-bitrate", 90'000'000 } })
+                && sampleFor(hub.playback()->playbackNetworkProfile(), 1, 11, 0, 512 * 1024) == actual
                 && sampleFor(hub.playback()->playbackNetworkProfile(), 4, 11, 0, 512 * 1024)
                         .value("ordered-bytes-per-second")
                         .toDouble()
                     == 8'000'000,
-            "a later probe cannot replace actual evidence or merge a different profile");
+            "a later test leaves the transport's samples alone");
+        require(!registry.recordSpeedTest(nj, { { "origin", njOrigin.toString() }, { "about-bitrate", 5'000'000 } })
+                && !registry.recordSpeedTest(
+                    nj, { { "origin", njOrigin.toString() }, { "about-bitrate", 9e6 }, { "at-least-bitrate", 5e6 } })
+                && !registry.recordSpeedTest(nj,
+                    { { "origin", "https://elsewhere.invalid" }, { "about-bitrate", 0 }, { "at-least-bitrate", 5e6 } })
+                && registry.linkEstimate(nj).atLeast == 90'000'000,
+            "a result without its numbers, or for a host the account may not reach, changes nothing");
         hub.playback()->updatePlaybackNetworkProfile(njOrigin, feedback(5, 30'000'000, 16));
         require(hub.playback()->playbackNetworkProfile().value("last-selected-requests").toInt() == 16
                 && sampleFor(hub.playback()->playbackNetworkProfile(), 16, 11, 0, 512 * 1024)
@@ -364,9 +424,6 @@ export function createSource(configuration) {
                         .toDouble()
                     == 30'000'000,
             "sixteen-request playback supplies learning and the last observed count");
-        const auto beforePlayback = QDateTime::currentMSecsSinceEpoch();
-        waitUntil([&] { return QDateTime::currentMSecsSinceEpoch() > beforePlayback; },
-            "playback samples must be newer than the completed probe");
         QVariantList full;
         for (int index = 0; index < 64; ++index)
             full.append(transportSample(10'000'000 + index * 1000, 1, 30, 0, 256 * 1024 + index * 64 * 1024));
@@ -376,8 +433,8 @@ export function createSource(configuration) {
         const auto learnedNj = hub.playback()->playbackNetworkProfile();
         require(learnedNj.value("transport-samples").toList().size() == 64,
             "an origin retains at most 64 effective profiles after merging new evidence");
-        require(registry.speedTestRecent(nj) && learnedNj.value("measured-bitrate").toLongLong() == 720'000'000,
-            "64 newer playback samples must retain the completed speed test and its peak");
+        require(registry.linkEstimate(nj).atLeast == 90'000'000,
+            "the transport's samples never push out what is known of the line");
         full.append(transportSample(11'000'000, 2, 30));
         bounded["stream-id"] = 7;
         bounded["transport-samples"] = full;
@@ -388,8 +445,9 @@ export function createSource(configuration) {
         require(hub.playback()->playbackNetworkProfile() == learnedNj,
             "delayed feedback from another media origin is not attributed to the current server");
         resolve(local);
-        require(hub.playback()->playbackNetworkProfile().value("measured-bitrate").toLongLong() == 0,
-            "local media never inherits a remote network capacity");
+        require(hub.playback()->playbackNetworkProfile().value("transport-samples").toList().isEmpty()
+                && hub.linkCeiling(local) == 0,
+            "local media never inherits a remote line");
         resolve(melbourne);
         require(hub.playback()->playbackNetworkProfile() == learnedMelbourne,
             "switching back restores the owning endpoint profile");
@@ -404,22 +462,23 @@ export function createSource(configuration) {
         QCoro::waitFor(registry.restore());
         hub.setPlaybackActive(true);
         waitUntil([&] { return hub.sources().size() == 3; }, "accounts restore after process lifetime");
-        require(registry.speedTestRecent(nj), "the completed speed test survives a restart after playback");
+        // What the starved film found lasts for the next film, and the next start.
+        require(hub.linkCeiling(melbourne) == 3'375'000 && registry.linkEstimate(nj).atLeast == 90'000'000,
+            "what is known of a line survives a restart");
         hub.setMetered(true);
-        require(hub.speedTestDescription().contains("Connection speed"), "metered startup keeps saved limits");
+        require(
+            hub.speedTestDescription().contains("Connection speed: 4.5 Mbps"), "metered startup keeps what is known");
         int automatic = 0;
         QObject::connect(&hub, &SourceHub::accountEvent, &hub, [&](const QString& account, const QString& type) {
             if (type == "probeStarted") {
-                require(account == local, "restored servers need no new measurement");
+                require(account == local, "a server whose line is known is not measured at every start");
                 ++automatic;
             }
         });
         hub.setPlaybackActive(false);
         hub.setMetered(false);
-        waitUntil([&] { return automatic == 1; }, "only the account without a saved limit gets a test");
+        waitUntil([&] { return automatic == 1; }, "only the account without a number gets a test");
         hub.setMetered(true);
-        require(hub.speedTestDescription().contains("save data"),
-            "switching to metered data stops an automatic test already in progress");
         hub.setPlaybackActive(true);
         MovieItem item;
         item.id = hub.scoped(melbourne, "movie");
@@ -471,149 +530,30 @@ export function createSource(configuration) {
             "learning storage contains only endpoint hashes and numeric data, not addresses or credentials");
         auto profiles = root.value("networkProfiles").toObject();
         melbourneEndpoint = root.value("networkEndpoints").toObject().value(melbourne).toString();
-        require(profiles.value(melbourneEndpoint).toObject().value("format").toInt() == 4,
+        require(profiles.value(melbourneEndpoint).toObject().value("format").toInt() == 5,
             "the learned payload format is stored on each origin, independent of the account envelope");
         const QString njEndpoint = root.value("networkEndpoints").toObject().value(nj).toString();
         require(profiles.value(njEndpoint).toObject().value("transport-samples").toArray().size() == 64,
             "the persistent origin history itself is bounded, not only the playback view");
-        for (auto it = profiles.begin(); it != profiles.end(); ++it) {
-            auto profile = it.value().toObject();
-            auto samples = profile.value("transport-samples").toArray();
-            for (qsizetype index = 0; index < samples.size(); ++index) {
-                auto sample = samples[index].toObject();
-                sample.insert("updated-at-ms", QDateTime::currentMSecsSinceEpoch() - 2LL * 24 * 60 * 60 * 1000);
-                samples[index] = sample;
-            }
-            profile.insert("transport-samples", samples);
-            it.value() = profile;
-        }
-        root.insert("networkProfiles", profiles);
-        QVariantMap settings { { "providers/accounts/2",
-            QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)) } };
-        QCoro::waitFor(database.saveSettings(std::move(settings)));
-    }
-    {
-        DatabaseManager database;
-        require(database.initialize(databasePath), "database opens aged history");
-        ProviderRegistry registry(&database);
-        registry.setInstallDirectory(installs);
-        registry.loadModules();
-        SourceHub hub(&registry);
-        QCoro::waitFor(registry.restore());
-        hub.setPlaybackActive(true);
-        waitUntil([&] { return hub.source(melbourne) && hub.source(nj); }, "aged accounts restore");
-        MovieItem item;
-        item.id = hub.scoped(melbourne, "movie");
-        QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
-        const auto profile = hub.playback()->playbackNetworkProfile();
-        require(profile.value("transport-samples").toList().isEmpty()
-                && profile.value("measured-bitrate").toLongLong() == 0
-                && profile.value("last-selected-requests").toInt() == 1,
-            "expired measurements cannot seed capacity or retain an unsupported observed count");
-        QVariantList partial;
-        for (int requests : { 1, 2, 4 })
-            partial.append(QVariantMap {
-                { "requests", requests }, { "capacity-bytes-per-second", requests * 10e6 }, { "ttfb-ms", 50 } });
-        require(registry.recordSpeedTest(nj,
-                    { { "origin", "https://nj.invalid" }, { "lower-bound", true }, { "parallelRequests", 4 },
-                        { "concurrency-samples", partial } }),
-            "partial measurement accepted");
-        const auto prior = registry.playbackNetworkProfile(nj);
-        require(prior.value("last-selected-requests").toInt() == 4
-                && prior.value("transport-samples").toList().size() == 3 && registry.speedTestRecent(nj)
-                && prior.value("measured-bitrate").toLongLong() == 0,
-            "an at-least measurement seeds playback without limiting quality or requiring another test");
-        auto root = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync("providers/accounts/2")).toUtf8())
-                        .object();
-        auto profiles = root.value("networkProfiles").toObject();
-        profiles.insert(melbourneEndpoint,
-            QJsonObject { { "format", 1 }, { "initial-requests", 16 },
-                { "concurrency-samples",
-                    QJsonArray { QJsonObject { { "requests", 16 }, { "capacity-bytes-per-second", 99'000'000 },
-                        { "updated-at-ms", QDateTime::currentMSecsSinceEpoch() } } } } });
-        root.insert("networkProfiles", profiles);
-        QVariantMap settings { { "providers/accounts/2",
-            QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)) } };
-        QCoro::waitFor(database.saveSettings(std::move(settings)));
-    }
-    {
-        DatabaseManager database;
-        require(database.initialize(databasePath), "database opens old learned payload");
-        ProviderRegistry registry(&database);
-        registry.setInstallDirectory(installs);
-        registry.loadModules();
-        SourceHub hub(&registry);
-        QCoro::waitFor(registry.restore());
-        hub.setPlaybackActive(true);
-        waitUntil([&] { return hub.sources().size() == 3; }, "all accounts survive a learned-format reset");
-        const auto restored = registry.playbackNetworkProfile(nj);
-        require(restored.value("last-selected-requests").toInt() == 4
-                && restored.value("transport-samples").toList().size() == 3 && registry.speedTestRecent(nj)
-                && restored.value("measured-bitrate").toLongLong() == 0
-                && hub.speedTestDescription().contains("At least 320 Mbps"),
-            "the lower bound survives restart as a connection hint and a minimum speed");
-        MovieItem item;
-        item.id = hub.scoped(melbourne, "movie");
-        QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
-        const auto profile = hub.playback()->playbackNetworkProfile();
-        require(profile.value("format").toInt() == 2 && profile.value("transport-samples").toList().isEmpty()
-                && profile.value("last-selected-requests").toInt() == 1
-                && hub.playback()->mediaOrigin() == QUrl("https://melbourne.invalid"),
-            "old learned formats reset without dropping accounts or their restored configuration");
-
-        // Extended high-RTT WAN probe with 8 lanes and HTTPS HTTP/2 vs HTTP/1.1 protocol tags.
-        require(registry.recordSpeedTest(melbourne,
-                    { { "origin", QStringLiteral("https://melbourne.invalid") }, { "parallelRequests", 8 },
-                        { "concurrency-samples",
-                            QVariantList {
-                                QVariantMap { { "requests", 1 }, { "http-version", 20 },
-                                    { "capacity-bytes-per-second", 1'700'000.0 }, { "ttfb-ms", 150.0 } },
-                                QVariantMap { { "requests", 2 }, { "http-version", 20 },
-                                    { "capacity-bytes-per-second", 1'750'000.0 }, { "ttfb-ms", 155.0 } },
-                                QVariantMap { { "requests", 4 }, { "http-version", 20 },
-                                    { "capacity-bytes-per-second", 1'800'000.0 }, { "ttfb-ms", 160.0 } },
-                                QVariantMap { { "requests", 4 }, { "http-version", 11 },
-                                    { "capacity-bytes-per-second", 6'800'000.0 }, { "ttfb-ms", 152.0 } },
-                                QVariantMap { { "requests", 8 }, { "http-version", 11 },
-                                    { "capacity-bytes-per-second", 12'400'000.0 }, { "ttfb-ms", 154.0 } },
-                            } } }),
-            "extended WAN probe with HTTP/1.1 comparison and 8-lane point must record cleanly");
-        const auto wanProfile = hub.playback()->playbackNetworkProfile();
-        require(wanProfile.value("last-selected-requests").toInt() == 8,
-            "extended WAN probe preserves 8-lane recommendation");
-        require(sampleFor(wanProfile, 4, 20, 0, 0).value("ordered-bytes-per-second").toDouble() == 1'800'000.0
-                && sampleFor(wanProfile, 4, 11, 0, 0).value("ordered-bytes-per-second").toDouble() == 6'800'000.0
-                && sampleFor(wanProfile, 8, 11, 0, 0).value("ordered-bytes-per-second").toDouble() == 12'400'000.0,
-            "protocol-tagged HTTP/2 vs HTTP/1.1 and 8-lane probe priors remain distinct and reach playback");
-        require(!registry.recordSpeedTest(melbourne,
-                    { { "origin", QStringLiteral("https://melbourne.invalid") },
-                        { "concurrency-samples",
-                            QVariantList {
-                                QVariantMap { { "requests", 1 }, { "http-version", 99 },
-                                    { "capacity-bytes-per-second", 1'000'000.0 }, { "ttfb-ms", 10.0 } },
-                                QVariantMap { { "requests", 2 }, { "capacity-bytes-per-second", 2'000'000.0 },
-                                    { "ttfb-ms", 10.0 } },
-                                QVariantMap { { "requests", 4 }, { "capacity-bytes-per-second", 3'000'000.0 },
-                                    { "ttfb-ms", 10.0 } },
-                            } } }),
-            "invalid http-version in probe sample must be rejected");
-    }
-    {
-        DatabaseManager database;
-        require(database.initialize(databasePath), "database opens for an earlier evening's speed");
-        auto root = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync("providers/accounts/2")).toUtf8())
-                        .object();
-        auto profiles = root.value("networkProfiles").toObject();
-        const qint64 measured = QDateTime::currentMSecsSinceEpoch() - 2LL * 60 * 60 * 1000;
-        QVariantMap sample = transportSample(330'000);
-        sample["source"] = 1;
-        sample["updated-at-ms"] = measured;
+        // An earlier build's profile for one server, and for the other a line
+        // measured slow two hours ago that a film has since wanted more of.
         const int medium
             = QNetworkInformation::instance() ? int(QNetworkInformation::instance()->transportMedium()) : 0;
+        const qint64 earlier = QDateTime::currentMSecsSinceEpoch() - 2LL * 60 * 60 * 1000;
+        profiles.insert(njEndpoint,
+            QJsonObject { { "format", 4 }, { "medium", medium }, { "last-selected-requests", 8 },
+                { "updated-at-ms", earlier },
+                { "transport-samples",
+                    QJsonArray { QJsonObject { { "requests", 1 }, { "http-version", 20 }, { "receive-profile", 0 },
+                        { "receive-bytes", 0 }, { "range-bytes", 0 }, { "ordered-bytes-per-second", 200'000.0 },
+                        { "ttfb-ms", 544.0 }, { "updated-at-ms", earlier }, { "source", 1 }, { "samples", 1 } } } } });
         profiles.insert(melbourneEndpoint,
-            QJsonObject { { "format", 4 }, { "medium", medium }, { "last-selected-requests", 1 },
-                { "updated-at-ms", measured },
-                { "transport-samples", QJsonArray { QJsonObject::fromVariantMap(sample) } } });
+            QJsonObject { { "format", 5 }, { "medium", medium }, { "last-selected-requests", 1 },
+                { "updated-at-ms", earlier }, { "transport-samples", QJsonArray {} },
+                { "link",
+                    QJsonObject { { "about", 2'600'000 }, { "about-at-ms", earlier }, { "at-least", 2'600'000 },
+                        { "at-least-at-ms", earlier }, { "tested-at-ms", earlier }, { "wanted", 60'000'000 },
+                        { "wanted-at-ms", earlier } } } });
         root.insert("networkProfiles", profiles);
         QVariantMap settings { { "providers/accounts/2",
             QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)) } };
@@ -628,17 +568,119 @@ export function createSource(configuration) {
         SourceHub hub(&registry);
         QCoro::waitFor(registry.restore());
         hub.setPlaybackActive(true);
-        waitUntil([&] { return hub.sources().size() == 3; }, "accounts restore with an earlier evening's speed");
-        require(hub.speedTestDescription().contains("Connection speed: 2.6 Mbps"), "it still counts until then");
-        require(registry.speedTestRecent(melbourne), "a completed speed test still counts after two hours");
-        bool again = false;
+        waitUntil([&] { return hub.sources().size() == 3; }, "all accounts survive what an earlier build stored");
+        require(registry.linkEstimate(nj).atLeast == 0 && registry.linkEstimate(nj).about == 0
+                && registry.playbackNetworkProfile(nj).value("transport-samples").toList().isEmpty()
+                && registry.playbackNetworkProfile(nj).value("last-selected-requests").toInt() == 1,
+            "an earlier build's curve counts for nothing: not as a speed, not as a number of connections");
+        require(hub.speedTestDescription().contains("Connection speed: 2.6 Mbps")
+                && hub.linkCeiling(melbourne) == 1'950'000,
+            "a slow line of two hours ago still counts until it is measured again");
+        QStringList again;
         QObject::connect(&hub, &SourceHub::accountEvent, &hub, [&](const QString& account, const QString& type) {
-            again |= account == melbourne && type == "probeFinished";
+            if (type == "probeFinished")
+                again.append(account);
         });
+        // Nothing asked for it: the line corrects itself.
         hub.setPlaybackActive(false);
+        waitUntil(
+            [&] {
+                return again.contains(melbourne) && hub.speedTestDescription().contains("Connection speed: 126 Mbps");
+            },
+            "a low number that held a film back is measured again by itself after an hour");
+        waitUntil([&] { return again.contains(nj) && registry.linkEstimate(nj).atLeast == 80'000'000; },
+            "a server left without a number is measured by itself");
+    }
+    {
+        // However things fall out, Spool starts a test of one server by
+        // itself once an hour at most.
+        DatabaseManager database;
+        require(database.initialize(databasePath), "database reopens for a third evening");
+        ProviderRegistry registry(&database);
+        registry.setInstallDirectory(installs);
+        registry.loadModules();
+        SourceHub hub(&registry);
+        QCoro::waitFor(registry.restore());
+        hub.setPlaybackActive(true);
+        waitUntil([&] { return hub.sources().size() == 3; }, "the accounts are back");
+        QHash<QString, int> started;
+        QVariant heldTo;
+        QObject::connect(&hub, &SourceHub::accountEvent, &hub,
+            [&](const QString& account, const QString& type, const QVariantMap& payload) {
+                if (type == "probeStarted")
+                    ++started[account];
+                else if (type == "resolvedPreferences")
+                    heldTo = payload.value("measured");
+            });
+        const auto add = [&](const QString& key, const QVariantMap& configuration) {
+            const QString id = registry.finishSetup({},
+                { { "module", "fixture.test" }, { "account", key }, { "label", key },
+                    { "configuration", configuration } });
+            registry.useAccount(id);
+            return id;
+        };
+
+        // A server moves to another address and keeps its account. Its last
+        // film came from the old one, its test measures the new one.
+        const QString moved
+            = add("Moved", { { "origin", "https://perth.invalid" }, { "tested", "https://darwin.invalid" } });
+        waitUntil([&] { return hub.sources().size() == 4; }, "the moved server's account starts");
+        MovieItem big;
+        big.id = hub.scoped(moved, "big");
+        QCoro::waitFor(hub.playback()->resolvePlayback(big, false));
+        hub.playback()->updatePlaybackNetworkProfile(hub.playback()->mediaOrigin(), film(20'000'000));
+        require(registry.linkEstimate(moved).atLeast == 20'000'000 && status(hub, moved).value("pending").toBool(),
+            "a film that got less than films here want asks for a test");
+        hub.setPlaybackActive(false);
+        waitUntil([&] { return registry.linkEstimate(moved).about == 126'000'000; },
+            "what was measured at the new address is the account's number, though its last film came from the old");
+        require(!SpoolTests::waitForEvent([&] { return started.value(moved) > 1; }, 3000)
+                && hub.linkCeiling(moved) == 94'500'000 && !status(hub, moved).value("pending").toBool(),
+            "and its test is made once, not again and again");
+
+        // Pictures start loading beside a test that Spool started by itself.
+        hub.setPlaybackActive(true);
+        const QString fresh = add("Fresh", { { "origin", "https://adelaide.invalid" }, { "slow", true } });
+        waitUntil([&] { return hub.sources().size() == 5; }, "a new server's account starts");
+        hub.setPlaybackActive(false);
+        waitUntil([&] { return started.value(fresh) == 1; },
+            "a server without a number is measured by itself when it is quiet");
+        hub.setPicturesLoading(true);
+        require(!status(hub, fresh).value("running").toBool(), "a test that pictures load beside is given up");
+        hub.setPicturesLoading(false);
+        require(!SpoolTests::waitForEvent([&] { return started.value(fresh) > 1; }, 14000)
+                && registry.linkEstimate(fresh).atLeast == 0,
+            "what it saw is not kept, and Spool does not start it again when it is quiet: that hour has had its test");
+        require(hub.speedTestDescription().contains("Fresh: Not measured yet"),
+            "Settings says that this server is not measured yet");
         hub.refreshSpeedTests();
-        waitUntil([&] { return again && hub.speedTestDescription().contains("Connection speed: 168 Mbps"); },
-            "an explicit refresh replaces the earlier speed with the better one");
+        waitUntil([&] { return registry.linkEstimate(fresh).about == 126'000'000; },
+            "Measure again measures it at once all the same");
+
+        // The moved server's account is set up again at a third address.
+        // What was measured to the old one says nothing of the new.
+        hub.setPlaybackActive(true);
+        int setUp = 0;
+        QObject::connect(&registry, &ProviderRegistry::accountSelectionFinished, &hub, [&] { ++setUp; });
+        const QVariantMap hobart { { "origin", "https://hobart.invalid" }, { "server", "https://hobart.invalid" } };
+        require(hub.linkCeiling(moved) == 94'500'000 && add("Moved", hobart) == moved,
+            "signing in again finds the account, which has a number from its old address");
+        waitUntil([&] { return hub.linkCeiling(moved) == 0; },
+            "an account set up again at another address has no number from the old one");
+        heldTo = -1;
+        QCoro::waitFor(hub.playback()->resolvePlayback(big, false));
+        waitUntil([&] { return heldTo.toLongLong() == 0; }, "and its first film from there is not held to it");
+        // The same address with a new sign-in is the same line.
+        require(registry.updateLinkEstimate(
+                    moved, {}, [](LinkEstimate& link, qint64 now) { return link.limited(8'000'000, now); })
+                && hub.linkCeiling(moved) == 6'000'000,
+            "the new address is measured");
+        setUp = 0;
+        QVariantMap renewed = hobart;
+        renewed.insert("token", "renewed");
+        require(add("Moved", renewed) == moved, "signing in again at the same address");
+        waitUntil([&] { return setUp > 0; }, "the account starts again");
+        require(hub.linkCeiling(moved) == 6'000'000, "keeps what was measured there");
     }
     return 0;
 }

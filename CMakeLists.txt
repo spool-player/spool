@@ -245,6 +245,7 @@ set(SPOOL_PLAYER_SOURCES
     src/player/AndroidZeroCopyPolicy.cpp
     src/player/AndroidZeroCopyPolicy.h
     src/player/MpvCore.cpp
+    src/player/LinkMeter.h
     src/player/MpvCore.h
     src/player/MpvLifecycle.cpp
     src/player/MpvLifecycle.h
@@ -485,6 +486,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/LanProbe.h
     src/provider/ScriptRuntime.cpp
     src/provider/ScriptRuntime.h
+    src/provider/LinkEstimate.cpp
+    src/provider/LinkEstimate.h
     src/provider/SpeedTest.cpp
     src/provider/SpeedTest.h
     src/provider/SearchSource.h
@@ -553,6 +556,20 @@ if(APPLE)
     target_sources(spool-core PRIVATE src/platform/apple/AppleNetworkInUse.mm)
     set_source_files_properties(src/platform/apple/AppleNetworkInUse.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(spool-core PRIVATE "-framework Network")
+endif()
+
+# The speed test alone, without a window or a profile: on a simulated line for
+# tests/transport/speedlines.py, or from a shell on a device, beside the
+# libraries of the installed app.
+if(NOT ANDROID AND NOT SPOOL_APPLE_MOBILE)
+    # Qt's helper, so that a static Qt brings its TLS plugin as it does for the app.
+    qt_add_executable(spool-speed-probe tests/transport/speed_probe.cpp)
+    set_target_properties(spool-speed-probe PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    target_include_directories(spool-speed-probe PRIVATE src)
+    target_link_libraries(spool-speed-probe PRIVATE spool-core)
+    if(SPOOL_WEBOS)
+        set_target_properties(spool-speed-probe PROPERTIES BUILD_RPATH "\$ORIGIN/../lib")
+    endif()
 endif()
 
 qt_add_executable(spool
@@ -1138,6 +1155,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TESTS_app
         movie-grid-model tests/models/MovieGridModelTest.cpp
         rebuffer-monitor tests/app/RebufferMonitorTest.cpp
+        link-meter tests/player/LinkMeterTest.cpp
         browse-session-controller tests/app/BrowseSessionControllerTest.cpp
         browse-sparse-listing tests/app/BrowseSparseListingTest.cpp
         artwork-concurrency tests/app/ArtworkConcurrencyTest.cpp
@@ -1273,6 +1291,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         artwork-authentication tests/providers/ArtworkAuthenticationTest.cpp
         provider-extension-data tests/providers/ProviderExtensionDataTest.cpp
         source-hub tests/providers/SourceHubTest.cpp
+        link-estimate tests/providers/LinkEstimateTest.cpp
         source-hub-speed-test tests/providers/SourceHubSpeedTest.cpp
         source-ranking tests/providers/SourceRankingTest.cpp
         provider-store tests/providers/ProviderStoreTest.cpp

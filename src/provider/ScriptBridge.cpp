@@ -978,6 +978,8 @@ void ScriptOperation::speedTest(const QVariantMap& options, QJSValue resolve, QJ
         reject.call({ QStringLiteral("account_locked") });
         return;
     }
+    // The test ends by itself, later than other operations may.
+    m_deadline.start(std::max(m_deadline.remainingTime(), SpeedTest::kLongestMs + 2000));
     m_requests.speedTest(options, std::move(resolve), std::move(reject));
 }
 

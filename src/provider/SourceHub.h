@@ -29,6 +29,7 @@ class DatabaseManager;
 class ItemStateLedger;
 class ItemStateRead;
 class ProviderRegistry;
+struct LinkEstimate;
 
 // The one Provider the app sees: every enabled account behind it at once.
 //
@@ -243,11 +244,20 @@ public:
         friend bool operator==(const ReportingQueueEntry&, const ReportingQueueEntry&) = default;
     };
     void setPlaybackQueue(std::vector<ReportingQueueEntry> items, int index);
-    // Idle-only probes are serialized so accounts do not benchmark each other.
+    // A speed test runs alone: one server at a time, and not beside a film,
+    // a download or, unless the viewer asked for it, loading lists and pictures.
     void setPlaybackActive(bool active);
+    void setPicturesLoading(bool loading);
+    // What films of this account are held to because of the line, or zero.
+    qint64 linkCeiling(const QString& accountId) const;
+    // What a film of this account that keeps stopping goes under, or zero.
+    qint64 linkCarried(const QString& accountId) const;
     void setMetered(bool metered);
     void prepareMoviePlayback(const QString& itemId);
     void refreshSpeedTests();
+    // Another kind of network is another line: its numbers are read from now
+    // on, and a server without one there is measured when it is quiet.
+    void networkKindChanged();
     // No speed test runs until this transfer is gone: both would come out slow.
     void holdSpeedTests(QObject *transfer);
     void noteDownloadSpeed(const QString& itemId, const QUrl& url, qint64 bitsPerSecond);
@@ -431,10 +441,14 @@ private:
         QString accountId;
         QPointer<Provider> provider;
         bool browse = true;
-        enum class SpeedState { Pending, Running, Complete, Failed };
-        SpeedState speedState = SpeedState::Pending;
-        qint64 minimumBitrate = 0;
-        qint64 measuredBitrate = 0;
+        enum class SpeedState { Idle, Running, Failed };
+        SpeedState speedState = SpeedState::Idle;
+        // The viewer asked for a test: it does not wait for a quiet moment.
+        bool speedRequested = false;
+        // When a test of this server last started, by kind of network. By
+        // itself Spool starts one an hour at most, whatever became of the
+        // last: finished, cancelled, or stored where nothing reads it.
+        QHash<int, qint64> speedTestStartedMs;
         struct RemotePreview {
             QString urlTemplate;
             QByteArray headers;
@@ -455,6 +469,11 @@ private:
     void pushPlaybackContext();
     void startNextSpeedTest();
     void cancelSpeedTest();
+    bool wantsSpeedTest(const Entry& entry) const;
+    // Whether lists or pictures load now: beside them a test would measure
+    // what they left over.
+    bool loadingBeside() const;
+    void linkChanged(const QString& accountId, const LinkEstimate& before);
     QString speedDescription(const Entry& entry) const;
     void syncBrowse();
     void rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates);
@@ -530,8 +549,16 @@ private:
     QString m_speedTestAccount;
     QString m_playbackAccount;
     quint64 m_speedTestGeneration = 0;
+    // After a film or a download, and between checks for a quiet moment.
+    static constexpr int kSpeedTestPauseMs = 5000;
+    static constexpr int kQuietChecks = 5;
     bool m_playbackActive = false;
     bool m_metered = false;
+    bool m_picturesLoading = false;
+    bool m_waitingForQuiet = false;
+    // The running test was asked for by the viewer.
+    bool m_speedTestByViewer = false;
+    int m_quietChecks = 0;
     int m_transfers = 0;
     QHash<QString, QStringList> m_alternates; // by every member's scoped ID
     QHash<QString, SourceCandidate> m_sourceDetails; // file facts by scoped ID

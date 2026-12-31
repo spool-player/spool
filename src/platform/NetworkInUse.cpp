@@ -64,6 +64,10 @@ namespace {
 
 void watchNetworkInUse(QObject *context, NetworkChanged changed)
 {
+    // What the network costs comes from the system's own watcher below. Qt
+    // says what kind it is, so that a speed from mobile data is not taken
+    // for the Wi-Fi's.
+    QNetworkInformation::loadDefaultBackend();
     watcher = context;
     networkChanged = confirmLoss(context, std::move(changed));
     const auto watch = [] {
@@ -82,6 +86,8 @@ void watchApplePath(QObject *context, NetworkChanged changed);
 
 void watchNetworkInUse(QObject *context, NetworkChanged changed)
 {
+    // Qt says what kind of network it is, the path watcher what it costs.
+    QNetworkInformation::loadDefaultBackend();
     watchApplePath(context, confirmLoss(context, std::move(changed)));
 }
 #elif defined(SPOOL_WEBOS)

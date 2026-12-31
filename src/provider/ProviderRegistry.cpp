@@ -68,7 +68,7 @@ namespace {
             "ProviderRegistry", "Spool couldn’t save this sign-in to the system credential store.");
     }
 
-    constexpr int kNetworkProfileFormat = 4;
+    constexpr int kNetworkProfileFormat = 5;
     constexpr qint64 kNetworkMaxAge = 24LL * 60 * 60 * 1000;
 
     // Provider-supplied text shown on one line (account label or detail):
@@ -163,14 +163,12 @@ namespace {
             || !integer("receive-bytes", 0, 16 * 1024 * 1024) || !integer("range-bytes", 0, 16 * 1024 * 1024)
             || !integer("updated-at-ms", 1, now + 5000)
             || !freshNetworkSample(point.value(QStringLiteral("updated-at-ms")).toLongLong(), now)
-            || !integer("source", 1, 2) || !integer("samples", 1, std::numeric_limits<qint64>::max())
+            || !integer("source", 2, 2) || !integer("samples", 1, std::numeric_limits<qint64>::max())
             || !networkNumber(point.value(QStringLiteral("ordered-bytes-per-second"))) || !networkRate(rate)
             || !networkNumber(point.value(QStringLiteral("ttfb-ms"))) || ttfb < 0 || ttfb > 60000)
             return {};
-        // Native playback knows its negotiated protocol and request shape;
-        // unknown dimensions are reserved for the independent Qt probe prior.
-        if (point.value(QStringLiteral("source")).toInt() == 2
-            && (http == 0 || point.value(QStringLiteral("range-bytes")).toLongLong() == 0))
+        // Native playback knows its negotiated protocol and request shape.
+        if (http == 0 || point.value(QStringLiteral("range-bytes")).toLongLong() == 0)
             return {};
         const bool manual = point.value(QStringLiteral("receive-profile")).toInt() == 1;
         const qint64 receive = point.value(QStringLiteral("receive-bytes")).toLongLong();
@@ -182,40 +180,26 @@ namespace {
         for (const char *field : { "requests", "http-version", "receive-profile", "receive-bytes", "range-bytes",
                  "updated-at-ms", "source", "samples" })
             sample.insert(QLatin1String(field), point.value(QLatin1String(field)).toLongLong());
-        if (point.value(QStringLiteral("source")).toInt() == 1 && point.value(QStringLiteral("lower-bound")).toBool())
-            sample.insert(QStringLiteral("lower-bound"), true);
         sample.insert(QStringLiteral("ordered-bytes-per-second"), rate);
         sample.insert(QStringLiteral("ttfb-ms"), ttfb);
         return sample;
     }
 
+    // What the transport learned of its own requests. It is kept for the
+    // transport and given back to it unread.
     using NetworkPoints = QMap<QString, QVariantMap>;
-
-    void mergeNetworkPoint(NetworkPoints& points, const QVariantMap& sample)
-    {
-        const QString key = networkProfileKey(sample);
-        // A probe can replace only another probe of this exact profile.
-        if (points.value(key).value(QStringLiteral("source")).toInt() <= sample.value(QStringLiteral("source")).toInt())
-            points.insert(key, sample);
-    }
 
     void boundNetworkPoints(NetworkPoints& points)
     {
-        // Keep the completed curve (at most eight points) for its full lifetime.
-        // Otherwise a busy stream can evict it and trigger another idle test.
-        const auto priority = [](const QVariantMap& point) {
-            const bool completed = point.value(QStringLiteral("source")).toInt() == 1
-                && !point.value(QStringLiteral("lower-bound")).toBool();
-            return std::pair { completed, point.value(QStringLiteral("updated-at-ms")).toLongLong() };
-        };
+        const auto age
+            = [](const QVariantMap& point) { return point.value(QStringLiteral("updated-at-ms")).toLongLong(); };
         while (points.size() > 64)
-            points.erase(std::ranges::min_element(points, {}, priority));
+            points.erase(std::ranges::min_element(points, {}, age));
     }
 
     int networkMedium()
     {
-        const auto *network = QNetworkInformation::instance();
-        return network ? int(network->transportMedium()) : 0;
+        return ProviderRegistry::networkKind();
     }
 
     NetworkPoints networkPoints(const QVariantMap& saved, qint64 now)
@@ -227,7 +211,7 @@ namespace {
         for (const QVariant& value : saved.value(QStringLiteral("transport-samples")).toList()) {
             const QVariantMap point = networkSample(value, now);
             if (!point.isEmpty())
-                mergeNetworkPoint(points, point);
+                points.insert(networkProfileKey(point), point);
         }
         boundNetworkPoints(points);
         return points;
@@ -422,6 +406,14 @@ namespace {
         for (const auto& connection : connections)
             add(connection.toMap().value(QStringLiteral("uri")));
         return result;
+    }
+
+    // Whether an account set up again may be at another address than before.
+    // One that names no server may be anywhere once anything changed.
+    bool mayHaveMoved(const QVariantMap& before, const QVariantMap& now)
+    {
+        const auto was = serverOrigins(before);
+        return was.isEmpty() ? before != now : was != serverOrigins(now);
     }
 
     // Every server a configuration names, whatever for: an add-on, a media host.
@@ -1859,10 +1851,15 @@ QCoro::Task<void> ProviderRegistry::start(
     stopPublished(accountId);
     if (!current())
         co_return;
-    if (auto *entry = account(accountId))
+    if (auto *entry = account(accountId)) {
+        // The line was measured to the address the account had. At another
+        // it has no number until a film or a test comes from there.
+        if (replacesRecord && mayHaveMoved(entry->configuration, candidate.configuration))
+            m_networkEndpoints.remove(accountId);
         *entry = candidate;
-    else
+    } else {
         m_accounts.push_back(candidate);
+    }
     Running active = m_running.take(preparedId);
     active.pastPlays = created.value(QStringLiteral("pastPlays")).toBool();
     m_preparing.remove(accountId);
@@ -2221,19 +2218,54 @@ QVariantMap ProviderRegistry::playbackNetworkProfile(const QString& accountId, c
     const QVariantMap saved = m_networkProfiles.value(key).toMap();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const NetworkPoints points = networkPoints(saved, now);
-    double best = 0, minimum = 0;
-    for (const auto& point : points) {
-        auto& rate = point.value(QStringLiteral("lower-bound")).toBool() ? minimum : best;
-        rate = std::max(rate, point.value(QStringLiteral("ordered-bytes-per-second")).toDouble());
-    }
     const QVariant selected = saved.value(QStringLiteral("last-selected-requests"));
     const bool recent
         = !points.isEmpty() && freshNetworkSample(saved.value(QStringLiteral("updated-at-ms")).toLongLong(), now);
     return { { QStringLiteral("format"), 2 },
         { QStringLiteral("last-selected-requests"), recent && networkInteger(selected, 1, 16) ? selected.toInt() : 1 },
-        { QStringLiteral("measured-bitrate"), qint64(best * 8) },
-        { QStringLiteral("minimum-bitrate"), qint64(minimum * 8) },
         { QStringLiteral("transport-samples"), networkSamples(points) } };
+}
+
+int ProviderRegistry::networkKind()
+{
+    const auto *network = QNetworkInformation::instance();
+    return network ? int(network->transportMedium()) : 0;
+}
+
+LinkEstimate ProviderRegistry::linkEstimate(const QString& accountId, const QUrl& origin) const
+{
+    const QString key = origin.isEmpty() ? m_networkEndpoints.value(accountId).toString() : endpointKey(origin);
+    const QVariantMap saved = m_networkProfiles.value(key).toMap();
+    // Another network is another line.
+    if (!networkInteger(saved.value(QStringLiteral("format")), kNetworkProfileFormat, kNetworkProfileFormat)
+        || saved.value(QStringLiteral("medium")).toInt() != networkMedium())
+        return {};
+    return LinkEstimate::restored(saved.value(QStringLiteral("link")).toMap(), QDateTime::currentMSecsSinceEpoch());
+}
+
+bool ProviderRegistry::updateLinkEstimate(
+    const QString& accountId, const QUrl& origin, const std::function<bool(LinkEstimate&, qint64)>& change)
+{
+    const QUrl where = origin.isEmpty() ? lastPlaybackOrigin(accountId) : origin;
+    const QString key = endpointKey(where);
+    if (key.isEmpty() || !sourceRunning(accountId) || !accountOriginAllowed(accountId, where))
+        return false;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    LinkEstimate link = linkEstimate(accountId, where);
+    if (!change(link, now))
+        return false;
+    QVariantMap saved = m_networkProfiles.value(key).toMap();
+    saved = { { QStringLiteral("format"), kNetworkProfileFormat },
+        { QStringLiteral("last-selected-requests"), saved.value(QStringLiteral("last-selected-requests"), 1) },
+        { QStringLiteral("updated-at-ms"), now },
+        { QStringLiteral("transport-samples"), networkSamples(networkPoints(saved, now)) },
+        { QStringLiteral("link"), link.saved() } };
+    storeNetworkProfile(key, saved);
+    if (!m_networkEndpoints.contains(accountId))
+        rememberPlaybackOrigin(accountId, where);
+    if (!m_networkSaveTimer.isActive())
+        m_networkSaveTimer.start();
+    return true;
 }
 
 qint64 ProviderRegistry::serverClockOffset(const QString& accountId) const
@@ -2309,8 +2341,20 @@ bool ProviderRegistry::updatePlaybackNetworkProfile(
     if (key.isEmpty() || !sourceRunning(accountId) || !accountOriginAllowed(accountId, origin)
         || metrics.value(QStringLiteral("primary-origin-match")).metaType().id() != QMetaType::Bool
         || !metrics.value(QStringLiteral("primary-origin-match")).toBool()
-        || !networkInteger(metrics.value(QStringLiteral("observed-at-ms")), now - 5 * 60 * 1000, now + 5000)
-        || !networkInteger(metrics.value(QStringLiteral("stream-id")), 1, std::numeric_limits<qint64>::max())
+        || !networkInteger(metrics.value(QStringLiteral("observed-at-ms")), now - 5 * 60 * 1000, now + 5000))
+        return false;
+    // The film is a measurement of the line too: what arrived, and what
+    // arrived while it waited for data.
+    updateLinkEstimate(accountId, origin, [&](LinkEstimate& link, qint64) {
+        const auto rate = [&](const char *name) {
+            const QVariant value = metrics.value(QLatin1String(name));
+            return networkInteger(value, 1, 100'000'000'000) ? value.toLongLong() : 0;
+        };
+        if (const qint64 starved = rate("starved-bits-per-second"))
+            return link.limited(starved, now);
+        return link.delivered(rate("delivered-bits-per-second"), now);
+    });
+    if (!networkInteger(metrics.value(QStringLiteral("stream-id")), 1, std::numeric_limits<qint64>::max())
         || !networkInteger(metrics.value(QStringLiteral("capacity-samples")), 1, std::numeric_limits<qint64>::max())
         || stream < previous.first || (stream == previous.first && count <= previous.second)
         || !networkInteger(metrics.value(QStringLiteral("selected-requests")), 1, 16))
@@ -2328,8 +2372,7 @@ bool ProviderRegistry::updatePlaybackNetworkProfile(
     bool changed = false;
     for (const QVariant& value : incoming) {
         QVariantMap point = networkSample(value, now);
-        if (point.isEmpty() || point.value(QStringLiteral("source")).toInt() != 2
-            || point.value(QStringLiteral("updated-at-ms")).toLongLong() > observed + 5000)
+        if (point.isEmpty() || point.value(QStringLiteral("updated-at-ms")).toLongLong() > observed + 5000)
             return false;
         const QString identity = networkProfileKey(point);
         if (incomingKeys.contains(identity))
@@ -2338,13 +2381,12 @@ bool ProviderRegistry::updatePlaybackNetworkProfile(
         const quint64 samples = point.value(QStringLiteral("samples")).toULongLong();
         if (samples <= seen.value(identity))
             continue;
-        const auto old = points.value(identity);
-        if (old.value(QStringLiteral("source")).toInt() == 2) {
+        if (const auto old = points.constFind(identity); old != points.cend()) {
             const double rate = point.value(QStringLiteral("ordered-bytes-per-second")).toDouble();
             point.insert(QStringLiteral("ordered-bytes-per-second"),
-                old.value(QStringLiteral("ordered-bytes-per-second")).toDouble() * 0.5 + rate * 0.5);
+                old->value(QStringLiteral("ordered-bytes-per-second")).toDouble() * 0.5 + rate * 0.5);
         }
-        mergeNetworkPoint(points, point);
+        points.insert(identity, point);
         seen.insert(identity, samples);
         changed = true;
     }
@@ -2357,12 +2399,10 @@ bool ProviderRegistry::updatePlaybackNetworkProfile(
         else
             ++it;
     }
-    const qint64 slowProbe = saved.value(QStringLiteral("slow-probe-at-ms")).toLongLong();
-    saved = { { QStringLiteral("format"), kNetworkProfileFormat },
-        { QStringLiteral("last-selected-requests"), requests }, { QStringLiteral("updated-at-ms"), now },
-        { QStringLiteral("transport-samples"), networkSamples(points) } };
-    if (freshNetworkSample(slowProbe, now))
-        saved.insert(QStringLiteral("slow-probe-at-ms"), slowProbe);
+    saved
+        = { { QStringLiteral("format"), kNetworkProfileFormat }, { QStringLiteral("last-selected-requests"), requests },
+              { QStringLiteral("updated-at-ms"), now }, { QStringLiteral("transport-samples"), networkSamples(points) },
+              { QStringLiteral("link"), linkEstimate(accountId, origin).saved() } };
     storeNetworkProfile(key, saved);
     m_networkFeedback.insert(key, { stream, count });
     m_networkPointSamples.insert(key, seen);
@@ -2372,99 +2412,23 @@ bool ProviderRegistry::updatePlaybackNetworkProfile(
     return true;
 }
 
-bool ProviderRegistry::speedTestRecent(const QString& accountId) const
-{
-    const qint64 since = QDateTime::currentMSecsSinceEpoch() - 60 * 60 * 1000;
-    return std::ranges::any_of(playbackNetworkProfile(accountId).value(QStringLiteral("transport-samples")).toList(),
-        [&](const QVariant& point) {
-            const auto sample = point.toMap();
-            return sample.value(QStringLiteral("source")).toInt() == 1
-                && (!sample.value(QStringLiteral("lower-bound")).toBool()
-                    || sample.value(QStringLiteral("updated-at-ms")).toLongLong() > since);
-        });
-}
-
 bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantMap& result)
 {
+    const QVariant about = result.value(QStringLiteral("about-bitrate"));
+    const QVariant atLeast = result.value(QStringLiteral("at-least-bitrate"));
+    if (!networkInteger(about, 0, 100'000'000'000) || !networkInteger(atLeast, 1, 100'000'000'000)
+        || about.toLongLong() > atLeast.toLongLong())
+        return false;
     const QUrl origin(result.value(QStringLiteral("origin")).toString());
-    const QString key = endpointKey(origin);
-    if (key.isEmpty() || !sourceRunning(accountId) || !accountOriginAllowed(accountId, origin))
+    if (!updateLinkEstimate(accountId, origin, [&](LinkEstimate& link, qint64 now) {
+            link.tested(about.toLongLong(), atLeast.toLongLong(), now);
+            return true;
+        }))
         return false;
-    const QVariantList input = result.value(QStringLiteral("concurrency-samples")).toList();
-    if (input.size() < 3 || input.size() > 8)
-        return false;
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    double best = 0;
-    const bool partial = result.value(QStringLiteral("lower-bound")).toBool();
-    QVariantList samples;
-    for (qsizetype index = 0; index < input.size(); ++index) {
-        const auto sample = input[index].toMap();
-        const double rate = sample.value(QStringLiteral("capacity-bytes-per-second")).toDouble();
-        const double ttfb = sample.value(QStringLiteral("ttfb-ms")).toDouble();
-        const int requests = sample.value(QStringLiteral("requests")).toInt();
-        const bool baselinePoint = index < 3;
-        const int expected = baselinePoint ? (1 << index) : requests;
-        const bool validRequests = baselinePoint
-            ? networkInteger(sample.value(QStringLiteral("requests")), expected, expected)
-            : (networkInteger(sample.value(QStringLiteral("requests")), 1, 16) && (requests & (requests - 1)) == 0);
-        int httpVersion = 0;
-        if (sample.contains(QStringLiteral("http-version"))) {
-            const QVariant rawHttp = sample.value(QStringLiteral("http-version"));
-            if (!networkInteger(rawHttp, 0, 30))
-                return false;
-            httpVersion = rawHttp.toInt();
-            if (httpVersion != 0 && httpVersion != 11 && httpVersion != 20 && httpVersion != 30)
-                return false;
-        }
-        if (!validRequests || !networkNumber(sample.value(QStringLiteral("capacity-bytes-per-second")))
-            || !networkRate(rate) || !networkNumber(sample.value(QStringLiteral("ttfb-ms"))) || ttfb < 0
-            || ttfb > 60000)
-            return false;
-        best = std::max(best, rate);
-        samples.append(QVariantMap { { QStringLiteral("requests"), expected },
-            { QStringLiteral("http-version"), httpVersion }, { QStringLiteral("receive-profile"), 0 },
-            { QStringLiteral("receive-bytes"), 0 }, { QStringLiteral("range-bytes"), 0 },
-            { QStringLiteral("ordered-bytes-per-second"), rate }, { QStringLiteral("ttfb-ms"), ttfb },
-            { QStringLiteral("updated-at-ms"), now }, { QStringLiteral("source"), 1 }, { QStringLiteral("samples"), 1 },
-            { QStringLiteral("lower-bound"), partial } });
-    }
-    QVariantMap saved = m_networkProfiles.value(key).toMap();
-    NetworkPoints points = networkPoints(saved, now);
-    bool playback = false;
-    double previousBest = 0;
-    for (const auto& point : points) {
-        if (point.value(QStringLiteral("source")).toInt() == 2)
-            playback = true;
-        else if (!point.value(QStringLiteral("lower-bound")).toBool())
-            previousBest = std::max(previousBest, point.value(QStringLiteral("ordered-bytes-per-second")).toDouble());
-    }
-    // Partial curves can seed the connection count but never displace a complete one.
-    if (partial && previousBest > 0)
-        return true;
-    // Keep the entire previous curve until a second completed test confirms
-    // the drop. Do not refresh its age on the first slow result.
-    if (best < previousBest && !freshNetworkSample(saved.value(QStringLiteral("slow-probe-at-ms")).toLongLong(), now)) {
-        saved.insert(QStringLiteral("slow-probe-at-ms"), now);
-        storeNetworkProfile(key, saved);
-        persist(false);
-        return true;
-    }
-    // Replace all probe points together, including any optional WAN round
-    // missing from this test. Playback observations have their own lifetime.
-    points.removeIf([](NetworkPoints::iterator it) { return it.value().value(QStringLiteral("source")).toInt() == 1; });
-    for (const auto& sample : samples)
-        mergeNetworkPoint(points, sample.toMap());
-    boundNetworkPoints(points);
-    const QVariant selected = result.value(QStringLiteral("parallelRequests"));
-    const int last = playback             ? saved.value(QStringLiteral("last-selected-requests"), 1).toInt()
-        : networkInteger(selected, 1, 16) ? selected.toInt()
-                                          : 1;
-    saved = { { QStringLiteral("format"), kNetworkProfileFormat }, { QStringLiteral("last-selected-requests"), last },
-        { QStringLiteral("updated-at-ms"), now }, { QStringLiteral("transport-samples"), networkSamples(points) } };
-    storeNetworkProfile(key, saved);
-    if (!m_networkEndpoints.contains(accountId))
-        rememberPlaybackOrigin(accountId, origin);
-    persist(false);
+    // The address that was measured is the account's from now on, also when
+    // its last film came from another: what is read for the account is then
+    // what was measured, and says that it was.
+    rememberPlaybackOrigin(accountId, origin);
     return true;
 }
 

@@ -148,14 +148,16 @@ void AppController::observeBuffering()
         m_rebufferTick.stop();
         return;
     }
-    if (m_player->buffering() && !m_rebuffer.fired())
+    if (m_player->buffering() && !(m_rebuffer.fired() && m_rebuffer.lowered()))
         m_rebufferTick.start();
     else
         m_rebufferTick.stop();
-    const bool repeated = m_rebuffer.repeated();
     const bool offer = m_rebuffer.update(
         m_rebufferClock.elapsed(), m_player->fileLoaded(), m_player->buffering(), m_player->seeking());
-    if (!repeated && m_rebuffer.repeated() && lowerQualityAfterBuffering())
+    // A film that waits for data measures the line while it waits.
+    if (m_rebuffer.lowers(m_rebufferClock.elapsed(), m_provider->linkCeiling(m_provider->accountOf(itemId)),
+            typedSourceAnalysis().bitrate)
+        && lowerQualityAfterBuffering())
         return;
     if (offer)
         offerBetterSource(itemId);
@@ -176,15 +178,18 @@ bool AppController::lowerQualityAfterBuffering()
 
     const auto source = typedSourceAnalysis();
     const int limit = m_settings->effectiveValue(QStringLiteral("playback/maxStreamingHeight"), account).toInt();
-    for (const auto& rung : m_quality->ladder(source.bitrate, source.qualityHeight)) {
-        if (rung.bitrate <= 0 || rung.bitrate > source.bitrate / 2 || (limit > 0 && rung.height > limit))
-            continue;
-        setBufferingPrompt({});
-        selectStreamingQuality(rung.bitrate, rung.height);
-        m_loweredForBuffering = true;
-        return true;
-    }
-    return false;
+    // The film that stalled has measured the line by now: go below that,
+    // not merely below the film. If it stopped three times without ever
+    // waiting at a steady rate, go below the best that arrived: half the film
+    // can still be more than the line carries.
+    const auto lower = lowerRung(m_quality->ladder(source.bitrate, source.qualityHeight), source.bitrate, limit,
+        m_provider->linkCarried(account));
+    if (!lower)
+        return false;
+    setBufferingPrompt({});
+    selectStreamingQuality(lower->bitrate, lower->height);
+    m_loweredForBuffering = true;
+    return true;
 }
 
 void AppController::offerBetterSource(const QString& itemId)

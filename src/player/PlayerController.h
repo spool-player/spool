@@ -5,6 +5,7 @@
 #include "../platform/MpvConfigPolicy.h"
 #include "../platform/PlatformSystemProbes.h"
 #include "AudioFilters.h"
+#include "LinkMeter.h"
 #include "MediaSegmentTracker.h"
 #include "MpvLifecycle.h"
 #include "MpvOptionProfile.h"
@@ -947,6 +948,7 @@ private:
     QElapsedTimer m_mpvEventClock;
     QElapsedTimer m_pauseRequestClock;
     bool m_buffering = false;
+    LinkMeter m_linkMeter;
     QTimer m_bufferingNoticeTimer;
     QElapsedTimer m_lastStall;
     QueueStall m_queueStall;

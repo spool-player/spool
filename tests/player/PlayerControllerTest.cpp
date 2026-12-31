@@ -70,10 +70,12 @@
 #include <future>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <utility>
+#include <vector>
 
 extern "C" {
 #include <mpv/client.h>
@@ -143,6 +145,13 @@ namespace {
         {
             co_return {};
         }
+        void updatePlaybackNetworkProfile(const QUrl&, const QVariantMap& sample) override
+        {
+            lineSamples.push_back(sample);
+        }
+
+        // What the player told of the line while it played.
+        std::vector<QVariantMap> lineSamples;
 
     private:
         QUrl m_origin;
@@ -466,6 +475,94 @@ struct PlayerControllerTestAccess {
         player.setPositionSeconds(12.02);
         player.setPositionSeconds(12.04);
         player.stop();
+    }
+
+    // A film that waits for data takes all the line gives, so what arrives
+    // then is about what the line carries. That holds only for a file read as
+    // it stands. Every player here waits and gets the same steady 4 Mbit/s.
+    static void lineSeenOnlyByAFileThatWaits(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        struct Playing {
+            const char *what;
+            const char *method;
+            bool live;
+            bool paused;
+            bool seeking;
+            qint64 filmBitrate;
+            bool seesTheLine;
+            std::unique_ptr<MediaOriginSource> source = {};
+            std::unique_ptr<PlayerController> player = {};
+        };
+        Playing playing[] = {
+            { "a file that waits for data sees the line at its limit", "DirectPlay", false, false, false, 20'000'000,
+                true },
+            { "live television comes as it is broadcast: its waiting says nothing of the line", "DirectPlay", true,
+                false, false, 20'000'000, false },
+            { "a film the server repacks waits for the server as well", "DirectStream", false, false, false, 20'000'000,
+                false },
+            { "so does a film the server converts", "Transcode", false, false, false, 20'000'000, false },
+            { "a paused film does not wait for data", "DirectPlay", false, true, false, 20'000'000, false },
+            { "a jump waits for a new connection", "DirectPlay", false, false, true, 20'000'000, false },
+            { "a film that waits although more arrives than it needs is not held up by the line", "DirectPlay", false,
+                false, false, 2'000'000, false },
+        };
+        const QUrl origin(QStringLiteral("https://films.invalid"));
+        for (Playing& one : playing) {
+            one.source = std::make_unique<MediaOriginSource>(origin);
+            one.player = std::make_unique<PlayerController>(&window, one.source.get(), nullptr, QString());
+            PlayerController& player = *one.player;
+            player.m_idleStreamingMemoryTimer.stop();
+            player.m_idleMpvPreparationEnabled = false;
+            player.m_sessionActive = player.m_fileLoaded = player.m_buffering = true;
+            player.m_paused = one.paused;
+            player.m_seeking = one.seeking;
+            player.m_session.playMethod = QString::fromLatin1(one.method);
+            player.m_session.live = one.live;
+            player.m_session.sourceBitrate = one.filmBitrate;
+            player.m_networkOrigin = origin;
+        }
+        const auto starved = [](const Playing& one) {
+            qint64 rate = 0;
+            for (const QVariantMap& sample : one.source->lineSamples)
+                rate = std::max(rate, sample.value(QStringLiteral("starved-bits-per-second")).toLongLong());
+            return rate;
+        };
+        // mpv's count of received bytes, as the player reads it: 500 bytes for
+        // each millisecond that has passed, whenever the reading happens.
+        QElapsedTimer clock;
+        clock.start();
+        // A film's first twenty seconds say nothing of the line, so this takes half a minute.
+        while (starved(playing[0]) == 0 && clock.elapsed() < 45'000) {
+            for (Playing& one : playing) {
+                char name[] = "copy-in-bytes";
+                char *names[] = { name };
+                mpv_node count {};
+                count.format = MPV_FORMAT_INT64;
+                count.u.int64 = clock.elapsed() * 500;
+                mpv_node_list fields {};
+                fields.num = 1;
+                fields.values = &count;
+                fields.keys = names;
+                mpv_node metrics {};
+                metrics.format = MPV_FORMAT_NODE_MAP;
+                metrics.u.list = &fields;
+                mpv_event_property property { "curl-transport-metrics", MPV_FORMAT_NODE, &metrics };
+                mpv_event reply { MPV_EVENT_GET_PROPERTY_REPLY, 0, 0x6375726c73746174ULL, &property };
+                one.player->handleMpvEvent(&reply, one.player->m_mpvEventGeneration, nullptr, {});
+                QCoreApplication::processEvents();
+            }
+            SpoolTests::turn(250);
+        }
+        for (Playing& one : playing) {
+            const qint64 rate = starved(one);
+            require(!one.source->lineSamples.empty()
+                    && one.source->lineSamples.back().value(QStringLiteral("delivered-bits-per-second")).toLongLong()
+                        > 3'000'000,
+                "whatever plays, what arrived is told as what the line carries at least");
+            require(one.seesTheLine ? rate > 3'000'000 && rate < 5'000'000 : rate == 0, one.what);
+            one.player->m_sessionActive = false;
+        }
     }
 
     static void runEndedConversionSeekContract(NativeAppWindow& window)
@@ -6057,6 +6154,7 @@ SPOOL_TEST_MAIN("player-controller")
     untrustedFilm(directory.path(), window);
 #endif
     PlayerControllerTestAccess::interruptedAudio(window);
+    PlayerControllerTestAccess::lineSeenOnlyByAFileThatWaits(window);
     PlayerControllerTestAccess::androidVideoFocus(window);
     PlayerControllerTestAccess::runEndedConversionSeekContract(window);
     RecordingSource interrupted;
