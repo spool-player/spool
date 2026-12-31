@@ -3,6 +3,7 @@
 #include "../cache/DatabaseManager.h"
 #include "../common/SavedChanges.h"
 #include "AccountState.h"
+#include "LinkEstimate.h"
 #include "ProviderExtensionData.h"
 #include "ProviderMediaPage.h"
 #include "ProviderPackage.h"
@@ -267,10 +268,16 @@ public:
     void rememberPlaybackOrigin(const QString& accountId, const QUrl& origin);
     QUrl lastPlaybackOrigin(const QString& accountId) const;
     bool updatePlaybackNetworkProfile(const QString& accountId, const QUrl& origin, const QVariantMap& metrics);
+    // The kind of network in use (Wi-Fi, cable, mobile), as a number, or zero
+    // where the system does not say. Another kind is another line.
+    static int networkKind();
+    // What is known of the line to the account's media host on this network.
+    LinkEstimate linkEstimate(const QString& accountId, const QUrl& origin = {}) const;
+    // Changes it and keeps it when `change` says it did. Without an origin the
+    // one the account last played from is meant.
+    bool updateLinkEstimate(
+        const QString& accountId, const QUrl& origin, const std::function<bool(LinkEstimate&, qint64 nowMs)>& change);
     bool recordSpeedTest(const QString& accountId, const QVariantMap& result);
-    // An hour old, a speed still guides playback but is measured again: a busy
-    // evening must not hold films back until the next one.
-    bool speedTestRecent(const QString& accountId) const;
 
     QVariantList modules() const;
     QVariantList accounts() const;

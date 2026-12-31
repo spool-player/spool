@@ -11,8 +11,14 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QSet>
 #include <QSslConfiguration>
+#include <QSslKey>
+#include <QSslServer>
+#include <QSslSocket>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThread>
@@ -28,6 +34,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -368,6 +375,27 @@ SPOOL_TEST_MAIN("script-runtime")
     QTcpServer server;
     require(server.listen(QHostAddress::LocalHost), "fixture server listens");
     const QString origin = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+    // The same server over https. Its handshake takes half a second, as on
+    // a slow device or with a long chain of certificates.
+    struct SlowHandshake : QSslServer {
+        void incomingConnection(qintptr socket) override
+        {
+            ++opened;
+            QTimer::singleShot(500, this, [this, socket] { QSslServer::incomingConnection(socket); });
+        }
+        int opened = 0;
+    } secure;
+    const auto pem = [](const char *name) {
+        QFile file(SpoolTests::fixturePath(name));
+        require(file.open(QIODevice::ReadOnly), "the fixture certificate is readable");
+        return file.readAll();
+    };
+    auto tls = QSslConfiguration::defaultConfiguration();
+    tls.setLocalCertificate(QSslCertificate(pem("tests/fixtures/tls-test-cert.pem")));
+    tls.setPrivateKey(QSslKey(pem("tests/fixtures/tls-test-key.pem"), QSsl::Rsa));
+    secure.setSslConfiguration(tls);
+    require(secure.listen(QHostAddress::LocalHost), "fixture server listens for https");
+    const QString secureOrigin = QStringLiteral("https://127.0.0.1:%1").arg(secure.serverPort());
     QList<QByteArray> received;
     int retryGets = 0;
     int retryPosts = 0;
@@ -375,7 +403,6 @@ SPOOL_TEST_MAIN("script-runtime")
     int closedSlow = 0;
     int thinkGets = 0;
     std::function<void()> cancelSlow;
-    int largestRange = 0;
     bool stuck = false;
     QList<int> speedSizes;
     constexpr int responseDelayMs = 125;
@@ -387,12 +414,14 @@ SPOOL_TEST_MAIN("script-runtime")
     QList<QTcpSocket *> failingRound;
     int speedActive = 0;
     int speedMaximum = 0;
+    QSet<int> rangesWithData;
+    bool withheldBody = false;
     int burstActive = 0;
     int burstPeak = 0;
     int burstServed = 0;
     int heldRequests = 0;
-    QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
-        while (QTcpSocket *socket = server.nextPendingConnection()) {
+    const auto accept = [&](QTcpServer& from) {
+        while (QTcpSocket *socket = from.nextPendingConnection()) {
             QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
             QObject::connect(socket, &QTcpSocket::disconnected, &app, [socket, &speedActive] {
                 if (socket->property("speedActive").toBool())
@@ -406,6 +435,8 @@ SPOOL_TEST_MAIN("script-runtime")
                 if (request.startsWith("POST /closed-after-body ") && !request.endsWith("applied"))
                     return;
                 socket->setProperty("answered", true);
+                const bool firstOnConnection = !socket->property("asked").toBool();
+                socket->setProperty("asked", true);
                 received.append(request);
                 const QUrl target(QString::fromLatin1(request.split(' ').value(1)));
                 if (target.path() == QStringLiteral("/closed-after-headers")
@@ -428,6 +459,16 @@ SPOOL_TEST_MAIN("script-runtime")
                     ++heldRequests;
                     return;
                 }
+                if (target.path() == QStringLiteral("/kept-open")) {
+                    // Answered a little later, so that four asked together each open a
+                    // connection, and every one stays open for the next request.
+                    QTimer::singleShot(100, socket, [socket] {
+                        socket->setProperty("request", QByteArray());
+                        socket->setProperty("answered", false);
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                    });
+                    return;
+                }
                 if (target.path().startsWith(QStringLiteral("/range"))) {
                     QByteArray range;
                     for (const QByteArray& header : request.split('\n')) {
@@ -436,16 +477,45 @@ SPOOL_TEST_MAIN("script-runtime")
                     }
                     const QList<QByteArray> bounds = range.split('-');
                     require(bounds.size() == 2, "media probe supplies a single byte range");
+                    // A file of 4 MiB, or of 32 MiB on the paced line: a range that
+                    // reaches past its end is answered up to the end, as servers do.
                     const int start = bounds[0].toInt();
-                    const int end = bounds[1].toInt();
                     const int size = target.path().startsWith("/range-link") ? 32 * 1024 * 1024 : 4 * 1024 * 1024;
-                    require(
-                        start >= 0 && end >= start && end < size, "media samples stay inside the advertised resource");
-                    largestRange = std::max(largestRange, end - start + 1);
+                    const int end = int(std::min<qint64>(bounds[1].toLongLong(), size - 1));
+                    require(start >= 0 && end >= start && bounds[1].toLongLong() - start < 256 * 1024 * 1024,
+                        "a speed test asks for a bounded range inside the file");
                     require(request.contains("Authorization: a-token"), "media ranges use account authentication");
+                    // What a request waits for its answer is all the test knows of the
+                    // path's length: 50 ms is a short one, 200 ms a long one. Over https
+                    // the first request on a connection waits 250 ms more, as one does
+                    // that is held back until the handshake's end is acknowledged.
+                    const bool distant = target.path().endsWith("distant");
+                    const int answerMs
+                        = (target.path().endsWith("far") || distant || target.path().endsWith("slow") ? 200 : 50)
+                        + (firstOnConnection && qobject_cast<QSslSocket *>(socket) ? 250 : 0);
+                    if (start == end && target.path().startsWith("/range-link")) {
+                        // One byte, asked for to open the connection, which stays open.
+                        QTimer::singleShot(answerMs, socket, [socket, start, size] {
+                            socket->setProperty("request", QByteArray());
+                            socket->setProperty("answered", false);
+                            socket->write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes "
+                                + QByteArray::number(start) + '-' + QByteArray::number(start) + '/'
+                                + QByteArray::number(size) + "\r\nContent-Length: 1\r\n\r\nm");
+                        });
+                        return;
+                    }
                     socket->setProperty("speedActive", true);
-                    ++speedActive;
+                    speedMaximum = std::max(speedMaximum, ++speedActive);
+                    if (target.path() == QStringLiteral("/range-oversized")) {
+                        // Ten bytes promised and eleven sent: too many at any speed.
+                        socket->write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes "
+                            + QByteArray::number(start) + '-' + QByteArray::number(start + 9) + '/'
+                            + QByteArray::number(start + 10) + "\r\nConnection: close\r\n\r\n" + QByteArray(11, 'm'));
+                        socket->disconnectFromHost();
+                        return;
+                    }
                     const int bytes = end - start + 1;
+                    range = QByteArray::number(start) + '-' + QByteArray::number(end);
                     QByteArray responseRange = "bytes " + range + "/" + QByteArray::number(size);
                     if (target.path() == QStringLiteral("/range-wrong"))
                         responseRange = "bytes 1-" + QByteArray::number(bytes) + "/8388608";
@@ -459,44 +529,78 @@ SPOOL_TEST_MAIN("script-runtime")
                         headers += "Alt-Svc: h3=\":443\"; ma=86400\r\n";
                     if (target.path().startsWith(QStringLiteral("/range-link"))) {
                         // One shared link with a 200 ms round trip and an optional per-connection cap.
-                        if (target.path().endsWith("refuse") && speedActive > 4) {
-                            socket->write("HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        // A sender that is still getting faster when the test runs out of time.
+                        const bool rising = target.path().endsWith("rising");
+                        const bool broken = target.path().endsWith("broken");
+                        // One connection gets a little and then nothing, or is cut off.
+                        if ((target.path().endsWith("stuck") || rising || broken) && !std::exchange(stuck, true)) {
+                            socket->write(headers + "\r\n" + QByteArray(rising ? 0 : 100'000, 'm'));
+                            if (broken)
+                                QTimer::singleShot(1500, socket, [socket] { socket->disconnectFromHost(); });
+                            return;
+                        }
+                        // A server that serves one client over four connections and no more.
+                        const bool four = target.path().endsWith("four");
+                        if (four && speedActive > 4) {
+                            socket->write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                                          "Connection: close\r\n\r\n");
                             socket->disconnectFromHost();
                             return;
                         }
-                        if (target.path().endsWith("hang") && speedActive > 4)
-                            return;
-                        if (target.path().endsWith("stuck") && !std::exchange(stuck, true)) {
-                            socket->write(headers + "\r\n" + QByteArray(100'000, 'm'));
+                        // The sixth request gets headers but no body. Five still fill the line.
+                        const bool silent = target.path().endsWith("silent");
+                        if (silent && speedActive == 6) {
+                            withheldBody = true;
+                            socket->write(headers + "Connection: close\r\n\r\n");
                             return;
                         }
-                        const int link = target.path().endsWith("slow") ? 2 : 80;
-                        const int lane = target.path().endsWith("shared") ? link : std::min(link, 10);
-                        QTimer::singleShot(200, socket, [socket, headers, bytes, link, lane, &speedActive] {
-                            socket->write(headers + "Connection: close\r\n\r\n");
-                            auto *tick = new QTimer(socket);
-                            tick->setTimerType(Qt::PreciseTimer);
-                            QElapsedTimer sent;
-                            sent.start();
-                            QObject::connect(tick, &QTimer::timeout, socket,
-                                [socket, tick, link, lane, &speedActive, sent, previousMs = 0LL,
-                                    left = bytes]() mutable {
-                                    // By the time that passed: a late tick on a busy machine is no slower link.
-                                    // Keep fractional milliseconds across ticks.
-                                    const auto now = sent.elapsed();
-                                    const int time = 125 * int(now - previousMs);
-                                    previousMs = now;
-                                    const int share = std::min(lane * time, link * time / std::max(1, speedActive));
-                                    const int chunk = std::min(left, share);
-                                    socket->write(QByteArray(chunk, 'm'));
-                                    left -= chunk;
-                                    if (!left) {
-                                        tick->stop();
-                                        socket->disconnectFromHost();
-                                    }
-                                });
-                            tick->start(20);
-                        });
+                        const bool shared = silent || target.path().endsWith("shared");
+                        // Or a line of 16 Mbit/s whose answers take 200 ms.
+                        const int link = target.path().endsWith("slow") ? 2 : shared ? 8 : distant ? 16 : 80;
+                        // A long path with room on it: the first four connections each
+                        // hold what they were left with after an early loss, 17 Mbit/s,
+                        // and one that joins has hardly begun after many seconds.
+                        const bool longPath = target.path().endsWith("far");
+                        const int lane = longPath                                          ? (speedActive > 4 ? 1 : 17)
+                            : four || shared || distant || target.path().endsWith("jumpy") ? link
+                                                                                           : std::min(link, 10);
+                        const bool jumpy = target.path().endsWith("jumpy");
+                        QTimer::singleShot(answerMs, socket,
+                            [socket, headers, bytes, link, lane, rising, jumpy, longPath, silent, start,
+                                &rangesWithData, &speedActive] {
+                                socket->write(headers + "Connection: close\r\n\r\n");
+                                auto *tick = new QTimer(socket);
+                                tick->setTimerType(Qt::PreciseTimer);
+                                QElapsedTimer sent;
+                                sent.start();
+                                QObject::connect(tick, &QTimer::timeout, socket,
+                                    [socket, tick, link, lane, rising, jumpy, longPath, silent, start, &rangesWithData,
+                                        &speedActive, sent, previousMs = 0LL, left = bytes]() mutable {
+                                        // By the time that passed: a late tick on a busy machine is no slower link.
+                                        // Keep fractional milliseconds across ticks.
+                                        const auto now = sent.elapsed();
+                                        const int time = 125 * int(now - previousMs);
+                                        previousMs = now;
+                                        // From 1 Mbit/s it doubles every four seconds. Or it jumps
+                                        // between all and a quarter, as a line that loses packets does.
+                                        const double part = rising    ? std::min(1.0, std::exp2(now / 4000.0) / link)
+                                            : jumpy && now / 1500 % 2 ? 0.25
+                                                                      : 1.0;
+                                        const int senders = silent ? std::min(speedActive, 5) : speedActive;
+                                        const int share = int(part
+                                            * (longPath ? lane * time
+                                                        : std::min(lane * time, link * time / std::max(1, senders))));
+                                        const int chunk = std::min(left, share);
+                                        if (socket->write(QByteArray(chunk, 'm')) > 0)
+                                            rangesWithData.insert(start);
+                                        left -= chunk;
+                                        if (!left) {
+                                            tick->stop();
+                                            socket->disconnectFromHost();
+                                        }
+                                    });
+                                tick->start(20);
+                            });
                         return;
                     }
                     socket->write(headers + "Connection: close\r\n\r\n");
@@ -518,7 +622,6 @@ SPOOL_TEST_MAIN("script-runtime")
                             : path == QStringLiteral("/speed-error")             ? 2
                             : path == QStringLiteral("/speed-redirect")          ? 3
                             : path == QStringLiteral("/speed-truncated")         ? 4
-                            : path == QStringLiteral("/speed-oversized")         ? 5
                             : path == QStringLiteral("/speed-peer-error")        ? 6
                             : path == QStringLiteral("/speed-slow")              ? 7
                                                                                  : 0;
@@ -530,10 +633,8 @@ SPOOL_TEST_MAIN("script-runtime")
                     };
                     requireNonce(!nonce.isEmpty(), "benchmark cache-busting nonce is empty");
                     // Qt may resend an idempotent GET whose reply this fixture cut
-                    // short or closed abruptly without Content-Length; that is the
-                    // same request again, not a reused cache-busting nonce.
-                    const bool mayAutoRetry = target.path() == QStringLiteral("/speed-truncated")
-                        || target.path() == QStringLiteral("/speed-oversized");
+                    // short; that is the same request again, not a reused nonce.
+                    const bool mayAutoRetry = target.path() == QStringLiteral("/speed-truncated");
                     requireNonce(
                         mayAutoRetry || !speedNonces.contains(nonce), "benchmark cache-busting nonce is duplicated");
                     speedNonces.insert(nonce);
@@ -547,7 +648,7 @@ SPOOL_TEST_MAIN("script-runtime")
                     }
                     if (target.path() == QStringLiteral("/speed-stall"))
                         return; // Leave the request open with no headers or body.
-                    if (target.path() == QStringLiteral("/speed-peer-error") && bytes == 2 * 1024 * 1024) {
+                    if (target.path() == QStringLiteral("/speed-peer-error")) {
                         failingRound.append(socket);
                         if (failingRound.size() == 2) {
                             failingRound.front()->write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
@@ -568,12 +669,6 @@ SPOOL_TEST_MAIN("script-runtime")
                     if (target.path() == QStringLiteral("/speed-truncated")) {
                         socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(bytes)
                             + "\r\nConnection: close\r\n\r\nshort");
-                        socket->disconnectFromHost();
-                        return;
-                    }
-                    if (target.path() == QStringLiteral("/speed-oversized")) {
-                        socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
-                        socket->write(QByteArray(bytes + 1, 'x'));
                         socket->disconnectFromHost();
                         return;
                     }
@@ -659,12 +754,20 @@ SPOOL_TEST_MAIN("script-runtime")
                 socket->disconnectFromHost();
             });
         }
-    });
+    };
+    QObject::connect(&server, &QTcpServer::newConnection, &app, [&] { accept(server); });
+    QObject::connect(&secure, &QTcpServer::pendingConnectionAvailable, &app, [&] { accept(secure); });
     const QString entry = SpoolTests::fixturePath("tests/providers/fixtures/provider.mjs");
-    auto runtime = std::make_unique<ScriptRuntime>(entry, QVariantMap {});
+    // Nobody signed the fixture's certificate.
+    ScriptRuntime::NetworkHooks hooks;
+    hooks.network = [](QNetworkAccessManager *network) {
+        QObject::connect(network, &QNetworkAccessManager::sslErrors, network,
+            [](QNetworkReply *reply, const QList<QSslError>&) { reply->ignoreSslErrors(); });
+    };
+    auto runtime = std::make_unique<ScriptRuntime>(entry, QVariantMap {}, hooks);
     const auto add = [&](const QString& id) {
         return runtime->addSource(id, { { "origin", origin }, { "label", id }, { "token", id + "-token" } },
-            { QUrl(origin) }, { { "speedTest", true } });
+            { QUrl(origin), QUrl(secureOrigin) }, { { "speedTest", true } });
     };
     QCoro::waitFor(add("a"));
     QCoro::waitFor(add("b"));
@@ -777,110 +880,150 @@ SPOOL_TEST_MAIN("script-runtime")
     QTimer speedResponsiveness;
     QObject::connect(&speedResponsiveness, &QTimer::timeout, &app, [&] { ++speedGuiTurns; });
     speedResponsiveness.start(10);
-    const auto measurement = awaitCall("generated speed probe", runtime->call("a", "speedTest"));
+    const auto measurement = awaitCall("generated speed test", runtime->call("a", "speedTest"));
     speedResponsiveness.stop();
     waitForSpeedAbort();
-    require(measurement.value("bitrate").toLongLong() > 0, "successful benchmark returns a usable streaming ceiling");
-    const int selectedRequests = measurement.value("parallelRequests").toInt();
-    qint64 measuredBytes = 0;
-    double bestCapacity = 0;
-    double selectedCapacity = 0;
-    const QVariantList curve = measurement.value("concurrency-samples").toList();
-    require(curve.size() >= 3 && curve.size() <= 4, "native result preserves every concurrency operating point");
-    require(measurement.value("http-version").toInt() == 11 && !measurement.value("h3-advertised").toBool(),
-        "speed probe reports negotiated HTTP protocol and Alt-Svc HTTP/3 advertisement");
-    for (int index = 0; index < curve.size(); ++index) {
-        const auto sample = curve[index].toMap();
-        const double seconds = sample.value("elapsed-seconds").toDouble();
-        const double rate = sample.value("capacity-bytes-per-second").toDouble();
-        const double latencyMs = sample.value("ttfb-ms").toDouble();
-        const int requests = sample.value("requests").toInt();
-        const int http = sample.value("http-version").toInt();
-        const qint64 bytes = sample.value("received-bytes").toLongLong();
-        const auto check = [&](bool condition, const char *message) {
-            if (!condition)
-                std::fprintf(stderr,
-                    "sample=%d requests=%d bytes=%lld seconds=%.9f ttfbMs=%.6f http=%d rate=%.9f expectedBytes=%.3f "
-                    "delayMs=%d\n",
-                    index, requests, static_cast<long long>(bytes), seconds, latencyMs, http, rate, rate * seconds,
-                    responseDelayMs);
-            require(condition, message);
-        };
-        check(requests == (1 << index), "probe doubles concurrency at each point");
-        check(bytes > 0 && bytes <= 64 * 1024 * 1024, "sample payload stays within the byte budget");
-        check(seconds > 0, "sample has positive wall time");
-        check(latencyMs >= responseDelayMs - 25, "first byte includes the server delay");
-        check(latencyMs <= seconds * 1000, "sample wall time includes the first byte");
-        check(http == 11, "sample uses HTTP/1.1");
-        check(std::abs(rate * seconds - bytes) < 1, "raw capacity accounts for payload over full wall time");
-        check(seconds >= 0.4 || bytes == 64 * 1024 * 1024,
-            "fast transfers accumulate a useful measurement duration rather than one noisy tiny sample");
-        measuredBytes += bytes;
-        bestCapacity = std::max(bestCapacity, rate);
-        if (requests == selectedRequests)
-            selectedCapacity = rate;
-    }
-    require(measuredBytes + 512 * 1024 == servedBytes, "samples account for every byte served after warmup");
-    require(selectedCapacity >= bestCapacity * 0.85,
-        "without demand startup uses measured capacity, not an unconditional single lane");
-    for (const QVariant& value : curve) {
-        const auto sample = value.toMap();
-        require(sample.value("requests").toInt() >= selectedRequests
-                || sample.value("capacity-bytes-per-second").toDouble() < bestCapacity * 0.85,
-            "additional lanes must improve capacity beyond the measurement noise band");
-    }
-    qint64 probeBytes = 0;
-    for (int bytes : std::as_const(speedSizes))
-        probeBytes += bytes;
-    require(speedSizes.front() == 512 * 1024 && probeBytes <= 512 * 1024 + curve.size() * 64 * 1024 * 1024,
-        "warmup and adaptive complete-curve measurements have a bounded total byte budget");
-    require(speedMaximum >= 4 && speedGuiTurns >= 5, "lane requests overlap without blocking GUI events");
-    const auto simulate = [&](const QString& path) {
-        const auto result = awaitCall("paced range probe",
-            runtime->call("a", "speedTest", { { "url", origin + "/range-link" + path }, { "range", true } }));
+    // This machine answers faster than any film needs, so the test stops
+    // early and cannot say where the line's limit is.
+    require(measurement.value("at-least-bitrate").toLongLong() >= 200'000'000
+            && measurement.value("about-bitrate").toLongLong() == 0 && measurement.value("bitrate").toLongLong() == 0,
+        "a test that ends before the rate settled says at least, and holds no film back");
+    require(measurement.value("http-version").toInt() == 11 && measurement.value("connections").toInt() == 4
+            && measurement.value("first-byte-seconds").toDouble() >= (responseDelayMs - 25) / 1000.0,
+        "the result says how it was measured");
+    require(measurement.value("received-bytes").toLongLong() > 0
+            && measurement.value("received-bytes").toLongLong() <= servedBytes
+            && servedBytes <= 2LL * 256 * 1024 * 1024,
+        "a test fetches no more than its budget, and counts what it fetched");
+    require(speedMaximum >= 4 && speedGuiTurns >= 5, "four connections download together without blocking GUI events");
+    int sentRanges = 0;
+    const auto simulate = [&](const QString& path, const QString& from = {}) {
+        speedMaximum = 0;
+        rangesWithData.clear();
+        withheldBody = false;
+        stuck = false;
+        const auto result = awaitCall("paced speed test",
+            runtime->call("a", "speedTest",
+                { { "url", (from.isEmpty() ? origin : from) + "/range-link" + path }, { "range", true } }));
+        sentRanges = int(rangesWithData.size());
         waitForSpeedAbort();
-        double best = 0;
-        const auto samples = result.value("concurrency-samples").toList();
-        for (const auto& point : samples)
-            best = std::max(best, point.toMap().value("capacity-bytes-per-second").toDouble() * 8e-6);
-        return best;
+        std::fprintf(stderr,
+            "Paced link %s peak=%d rangesWithData=%d connections=%d about=%.2f at least=%.2f Mbit/s in %.1f s\n",
+            qPrintable(path), speedMaximum, sentRanges, result.value("connections").toInt(),
+            result.value("about-bitrate").toDouble() / 1e6, result.value("at-least-bitrate").toDouble() / 1e6,
+            result.value("elapsed-seconds").toDouble());
+        require(result.value("bitrate").toLongLong() == result.value("about-bitrate").toLongLong() * 3 / 4,
+            "a film is held to three quarters of a settled rate");
+        return result;
     };
-    const double shared = simulate("shared");
-    require(largestRange > 4 * 1024 * 1024, "a fast link gets larger ranges when the media part permits");
-    const double limited = simulate("limited");
-    const double slow = simulate("slow");
-    std::fprintf(stderr, "Paced links Mbps shared=%.2f limited=%.2f slow=%.2f\n", shared, limited, slow);
-    require(shared > 65 && shared < 100, "a long round trip does not lower sustained capacity");
-    require(limited > 30 && limited < 90, "additional connections escape a per-connection cap");
-    require(slow > 1.6 && slow < 2.5, "a genuinely slow connection is still measured");
-
-    // A cut-off warm-up, and an extra round that is refused or never ends,
-    // leave the finished 1/2/4 curve as it is.
-    for (const QString& path : { "stuck", "refuse", "hang" }) {
-        const auto result = awaitCall("interrupted range probe",
-            runtime->call("a", "speedTest", { { "url", origin + "/range-link" + path }, { "range", true } }));
+    const auto about = [](const QVariantMap& result) { return result.value("about-bitrate").toDouble() / 1e6; };
+    const auto atLeast = [](const QVariantMap& result) { return result.value("at-least-bitrate").toDouble() / 1e6; };
+    // The answers come 50 ms after the requests, and the rate is counted
+    // from the first byte: waiting for the server is no part of the line.
+    const QVariantMap shared = simulate("shared");
+    require(
+        about(shared) > 6.5 && about(shared) < 10, "a line of 8 Mbit/s is found whatever the wait for the first byte");
+    // A request from the generated test may still reach the server as this
+    // one starts. Count distinct ranges that sent data, not overlapping sockets.
+    require(sentRanges == 6 && shared.value("connections").toInt() == 6,
+        "a settled rate counts once it stayed the same with two more connections");
+    const QVariantMap silent = simulate("silent");
+    require(withheldBody && sentRanges == 5 && about(silent) == 0 && atLeast(silent) > 6.5,
+        "one extra connection delivering bytes cannot confirm the limit");
+    // Over https each connection takes half a second to open, and its first
+    // request waits 300 ms for an answer. The path is no longer for either:
+    // a request over a connection that is open is answered after 50 ms.
+    const QVariantMap encrypted = simulate("shared", secureOrigin);
+    require(about(encrypted) > 6.5 && about(encrypted) < 10,
+        "a line at its limit is found over https: opening a connection is no part of the path");
+    // Four connections that are open already answer after 200 ms, which is
+    // all the path is known by. Two more with room bring a tenth of
+    // 16 Mbit/s in the time only on a path of 147 ms or less.
+    {
+        QNetworkAccessManager network;
+        hooks.network(&network);
+        const int openedBefore = secure.opened;
+        // HTTP/1.1 only, as the test's own requests: Qt keeps such connections
+        // apart from those that may speak HTTP/2.
+        int answered = 0;
+        for (int request = 0; request < 4; ++request) {
+            QNetworkRequest opening(QUrl(secureOrigin + "/kept-open"));
+            opening.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+            QNetworkReply *reply = network.get(opening);
+            QObject::connect(reply, &QNetworkReply::finished, &app, [&answered, reply] {
+                ++answered;
+                reply->deleteLater();
+            });
+        }
+        SpoolTests::waitForEvent([&] { return answered == 4; }, 5000);
+        require(
+            answered == 4 && secure.opened == openedBefore + 4, "four requests asked together open four connections");
+        Spool::ScriptAccess access;
+        access.network = &network;
+        access.origins = { QUrl(secureOrigin) };
+        QVariantMap distant;
+        bool done = false;
+        Spool::SpeedTest test(
+            &access,
+            [&](const QString& error, QVariantMap result) {
+                require(error.isEmpty(), "a test over connections that were open measures as any other");
+                distant = std::move(result);
+                done = true;
+            },
+            &app);
+        test.start({ { "url", secureOrigin + "/range-linkdistant" }, { "range", true },
+            { "headers", QVariantMap { { "Authorization", "a-token" } } } });
+        SpoolTests::waitForEvent([&] { return done; }, Spool::SpeedTest::kLongestMs + 5000);
+        require(done && secure.opened == openedBefore + 6 && distant.value("connections").toInt() == 6,
+            "the test's first four requests go over the connections that were open");
+        std::fprintf(stderr, "Paced link distant about=%.2f at least=%.2f Mbit/s\n", about(distant), atLeast(distant));
+        require(about(distant) == 0 && atLeast(distant) > 12,
+            "a long path is no short one because the connections were open already");
         waitForSpeedAbort();
-        require(!result.value("lower-bound").toBool() && result.value("bitrate").toLongLong() > 15'000'000,
-            "only the points of the curve decide whether it is complete");
     }
-    require(Spool::SpeedTest::sharesConnection(20, 270, 80e6) && Spool::SpeedTest::sharesConnection(20, 5, 10e6),
-        "requests over one HTTP/2 connection are compared with separate connections, whatever their curve");
-    require(!Spool::SpeedTest::sharesConnection(11, 270, 10e6) && !Spool::SpeedTest::sharesConnection(20, 5, 900e6),
-        "separate connections and fast home networks need no comparison");
-
-    // Check Alt-Svc on the existing immediate range fixture. The artificial
-    // pacing used to measure parallelism only adds deadline risk to this check.
-    const auto ranged = awaitCall("ranged speed probe with Alt-Svc",
-        runtime->call("a", "speedTest", { { "url", origin + "/range-h3" }, { "range", true } }));
+    const QVariantMap jumpy = simulate("jumpy");
+    require(about(jumpy) == 0 && atLeast(jumpy) > 40,
+        "a rate that jumps about is no line at its limit, even when its mean stays the same");
+    const QVariantMap limited = simulate("limited");
+    require(about(limited) == 0 && atLeast(limited) > 30,
+        "a server that limits each connection is no line at its limit: more connections bring more");
+    // The four hold 68 Mbit/s between them and the two bring 2 more: within
+    // a tenth of what it was. With answers that take 200 ms the path may be
+    // one on which two connections with room bring a tenth of 8 Mbit/s in
+    // the time, and not of 68.
+    const QVariantMap longPath = simulate("far");
+    require(about(longPath) == 0 && atLeast(longPath) > 55 && longPath.value("connections").toInt() == 6,
+        "a rate that lies flat on a long path proves no limit: two more connections had no time to bring more");
+    const QVariantMap slow = simulate("slow");
+    require(about(slow) > 1.6 && about(slow) < 2.5, "a slow line is measured as slow");
+    require(atLeast(simulate("stuck")) > 15, "one connection that stops does not stop the test");
+    const QVariantMap broken = simulate("broken");
+    require(about(broken) == 0 && atLeast(broken) > 15,
+        "a connection cut off while the others deliver ends the test with what arrived, not with an error");
+    const QVariantMap four = simulate("four");
+    require(about(four) == 0 && atLeast(four) > 65,
+        "a server that refuses a fifth connection leaves the rate unconfirmed, and the test still says what arrived");
+    // What the television's test did on 30 Dec: it ran out of time while the
+    // sender was still starting, and gave what it had seen as the line's speed.
+    // One of the connections stands still all the while, as one of four does
+    // on a long line: that is no failure either.
+    stuck = false;
+    const auto rising = awaitCall("speed test on a sender still starting",
+        runtime->call("a", "speedTest", { { "url", origin + "/range-linkrising" }, { "range", true } }));
     waitForSpeedAbort();
-    require(ranged.value("h3-advertised").toBool() && ranged.value("http-version").toInt() == 11,
-        "speed probe detects Alt-Svc h3 advertisement while reporting negotiated protocol");
-    require(received.back().contains("Authorization: a-token"), "benchmark passes source authentication headers");
-    require(ranged.value("bitrate").toLongLong() >= 1000000,
-        "an authenticated media resource yields a native throughput ceiling without URL placeholders");
-    const auto overlapping = awaitCall("overlapping speed probes", runtime->call("a", "overlappingSpeedTests"));
-    require(overlapping.value("error") == "request_denied" && overlapping.value("bitrate").toLongLong() >= 1000000,
-        "overlapping benchmark cannot multiply the operation's request budget");
+    require(rising.value("about-bitrate").toLongLong() == 0 && rising.value("bitrate").toLongLong() == 0
+            && rising.value("at-least-bitrate").toLongLong() > 5'000'000,
+        "a rate that still rises when the test ends is no limit: it says at least");
+
+    const auto ranged = awaitCall("ranged speed test on a short file",
+        runtime->call("a", "speedTest", { { "url", origin + "/range" }, { "range", true } }));
+    waitForSpeedAbort();
+    require(received.back().contains("Authorization: a-token"), "the test passes the source's sign-in headers");
+    require(ranged.value("at-least-bitrate").toLongLong() >= 1000000,
+        "a file shorter than the test is fetched again until the test can say something");
+    const auto overlapping = awaitCall("overlapping speed tests", runtime->call("a", "overlappingSpeedTests"));
+    require(overlapping.value("error") == "request_denied" && overlapping.value("atLeast").toLongLong() >= 1000000,
+        "a second test beside the first is refused");
     waitForSpeedAbort();
     require(speedCode({ { "url", origin + "/range-ignored" }, { "range", true } }) == "http_200",
         "a server ignoring Range cannot benchmark a full media download");
@@ -903,12 +1046,16 @@ SPOOL_TEST_MAIN("script-runtime")
         "benchmark rejects header injection");
     require(speedCode({ { "headers", QVariantMap { { "Range", "bytes=0-" } } } }) == "header_denied",
         "providers cannot replace bounded probe ranges with an unbounded download");
-    require(received.size() == beforeDenied, "invalid benchmarks send no network requests");
+    // The last requests of the refused range tests above may still arrive.
+    require(std::none_of(received.cbegin() + beforeDenied, received.cend(),
+                [](const QByteArray& request) { return request.startsWith("GET /speed"); }),
+        "invalid benchmarks send no network requests");
     require(speedCode({ { "path", "speed-error" } }) == "http_401", "benchmark preserves authentication failures");
     require(speedCode({ { "path", "speed-redirect" } }) == "http_302", "benchmark never follows a redirect");
     require(!speedCode({ { "path", "speed-truncated" } }).isEmpty(), "incomplete samples cannot yield a bitrate");
-    require(speedCode({ { "path", "speed-oversized" } }) == "response_limit", "benchmark bounds streamed bytes");
-    require(speedCode({ { "path", "speed-peer-error" } }) == "http_401", "one failed lane rejects its whole round");
+    require(speedCode({ { "url", origin + "/range-oversized" }, { "range", true } }) == "response_limit",
+        "benchmark bounds streamed bytes");
+    require(speedCode({ { "path", "speed-peer-error" } }) == "http_401", "one refused connection fails the test");
     waitForSpeedAbort();
     require(speedCode({ { "path", "speed-stall" } }) == "network_error",
         "a benchmark that receives no bytes rejects with a network error");

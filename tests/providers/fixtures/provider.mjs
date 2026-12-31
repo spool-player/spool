@@ -240,7 +240,7 @@ export function createSource(config, sourceHost) {
             return host.speedTest(options).then(function() {
                 throw new Error('overlap_accepted');
             }, function(error) {
-                return first.then(function(result) { return {error: String(error), bitrate: result.bitrate}; });
+                return first.then(function(result) { return {error: String(error), atLeast: result['at-least-bitrate']}; });
             });
         },
         delay: function(args, host) {

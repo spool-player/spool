@@ -1398,8 +1398,9 @@ int main(int argc, char **argv)
     auto player = std::make_unique<Spool::PlayerController>(
         &window, hub.playback(), &tlsTrust, Spool::bundledFontsPath(appRootPath));
     player->setTrickplayService(&trickplay);
-    const auto updateBackgroundNetwork = [player = player.get(), art = artworkService.get(), &remoteTrickplay] {
+    const auto updateBackgroundNetwork = [player = player.get(), art = artworkService.get(), &remoteTrickplay, &hub] {
         player->setBackgroundNetwork(art->fetching() || remoteTrickplay.fetching());
+        hub.setPicturesLoading(art->fetching() || remoteTrickplay.fetching());
     };
     QObject::connect(
         artworkService.get(), &Spool::ArtworkService::fetchingChanged, player.get(), updateBackgroundNetwork);
@@ -1602,7 +1603,7 @@ int main(int argc, char **argv)
     });
     if (auto *network = QNetworkInformation::instance())
         QObject::connect(
-            network, &QNetworkInformation::transportMediumChanged, &hub, &Spool::SourceHub::refreshSpeedTests);
+            network, &QNetworkInformation::transportMediumChanged, &hub, &Spool::SourceHub::networkKindChanged);
     controller->settings()->attachInputLatency(&inputLatencyMonitor);
     const auto updateSync
         = [&] { settingsSync.setForeground(!providers.offline() && app.applicationState() == Qt::ApplicationActive); };

@@ -62,7 +62,9 @@ export interface SpeedTestEndpoint {
     range?: boolean;
     headers?: Record<string, string>;
 }
-/** Conservative playback ceiling (bits/s), not raw link capacity. */
+/** `bitrate` is what a film may be held to (bits/s), three quarters of what the line carried, or zero when
+ *  the test ended before the line was its limit. The host's result carries more
+ *  (`about-bitrate`, `at-least-bitrate`); return it as the host gave it. */
 export interface SpeedTestResult { bitrate: number; parallelRequests: 1 | 2 | 4 }
 
 export interface Socket {
@@ -142,8 +144,9 @@ export interface OperationHost extends ProviderHost {
      * Same origin/TLS policy as http; no redirects or cookies. Cancelled with
      * this operation. Generated endpoints return exactly the requested bytes;
      * range endpoints must honor the native Range header and Content-Range.
-     * Warms 512 KiB, then measures one, two and four connections with bounded
-     * repeated batches. Result reserves 25% headroom from peak capacity.
+     * Downloads over four connections until the rate stops rising, then over two more to see
+     * whether that was the line's limit, for at most 256 MiB or 20 seconds;
+     * the operation may take that long.
      */
     speedTest(endpoint: SpeedTestEndpoint): Promise<SpeedTestResult>;
 }
@@ -311,7 +314,7 @@ export interface PlaybackContext {
     preferredMaxBitrate: number; preferredMaxHeight: number; preferRemux: boolean; unlimitedLocalNetwork: boolean;
     /** What this device decodes when `restrictVideoCodecs`; otherwise anything. */
     videoCodecs: string[]; restrictVideoCodecs: boolean;
-    /** This account's measured conservative ceiling; zero until a successful idle probe. */
+    /** What films of this account are held to because of the line; zero while nothing says the line is too slow. */
     measuredBitrate: number;
     /** Learned starting range-request count, integer 1–16; one before measurement. The native player applies its own cap. */
     parallelRequests: number;

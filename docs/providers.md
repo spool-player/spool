@@ -689,14 +689,39 @@ Range mode also supports future fixed-origin file services without requiring
 an artificial download endpoint. It never falls back to downloading a whole
 file when a server ignores Range.
 
-`SourceHub` probes enabled accounts one at a time after five idle seconds.
-Starting playback, a download or other foreground loading cancels an in-flight probe;
-pending probes resume when idle. Account removal/restart discards its result.
-Probe and playback evidence expires after 24 hours. A start of the app measures
-again when the last test is over an hour old, unless the server was faster than
-any film needs. Spool reuses it for the
-same origin and network medium when the platform reports one.
-Failure leaves playback usable and keeps earlier valid evidence.
+What is known of the line to a server is kept in one place, `LinkEstimate`, per
+media origin and network medium, as two facts. *At least*: the best rate anything
+brought, whether a test, a film or a download. It is never a reason to convert a
+film, because a transfer is slowed by many things that are not the line. *About*:
+a rate measured while the line was the limit, by a test whose rate stopped rising
+or by a film that waited for data. Only this holds a film back, to three quarters
+of it. Anything that arrives more than a quarter faster refutes it at once (a
+film's rate is what four seconds brought); both facts are gone after a day or on
+another medium. A waiting film counts only if it is the file itself (not
+converted or repacked by the server, not live), if nothing of Spool's downloads
+beside it, and if what arrived was steady for four seconds (a server that was
+silent and then sends again is no slow line). Nothing counts that arrived in
+the twenty seconds after the film or a jump started to load: it begins to play
+with little in its buffer, over connections that are still coming up.
+A film that keeps stopping goes under the ceiling, or with none under three
+quarters of *at least* (the best of the last day there, so it only helps when
+that is small); with neither, under half the film. Three stops lower a film only
+when its first twenty seconds are over, for the same reason.
+
+`SourceHub` tests enabled accounts one at a time, when no film plays, nothing
+downloads and no lists or pictures have loaded for five seconds. Any of these
+cancels a running test, and nothing of it is kept. Until there is a quiet moment
+Settings says that the line is not measured yet, and films play as they are.
+**Measure again** does not wait for a quiet moment. Spool measures by itself only
+when the answer could change what a film gets: no number at all, or a number
+below what a film from that server asked for. By itself it starts a test of one
+server on one kind of network once an hour at most, whatever became of the last
+one: finished, cancelled or failed. A change of network starts none; the other
+kind of network has numbers of its own and asks when it has none. A test's
+result belongs to the address it measured, which is the account's from then on.
+An account set up again at another address has no number until a film or a
+test comes from there.
+Failure leaves playback usable and keeps what was known.
 
 Native optimized playback installs its per-playback transport facts before loading
 the media. Only a successful asynchronous configuration acknowledgement for the
@@ -706,25 +731,31 @@ with another session's facts. Trickplay and artwork HTTP activity jointly mark
 capacity windows as contaminated; either source remaining active keeps that flag
 set. Memory-cache artwork hits and local-file decoding do not set it.
 
-The benchmark warms 512 KiB and always measures one, two and four requests.
-Generated endpoints use adaptive 4/8/16/32 MiB batches, preserving common server
-buffer size classes. Range batches start between 256 KiB and 4 MiB and grow with
-the link, up to the size of the file or 64 MiB. HTTP/2 carries all of these over
-one connection, so a slow or distant HTTP/2 server gets one more round of four
-requests over separate HTTP/1.1 connections.
-Each operating point aims for 400 ms locally and 800 ms on higher-latency
-links with sustained delivery, up to 64 MiB or 2.5 seconds per point inside
-the 15-second operation deadline. Spool measures payload delivered after
-the first burst when there is a sustained transfer, otherwise the whole
-transfer. An interrupted curve can show a lower bound but cannot become
-a quality ceiling. The quality ceiling reserves 25% of measured bandwidth.
-
-Selection prefers the fewest requests within 15% of peak capacity, or providing
-1.75× media demand when that requires less capacity. If no count meets demand,
-it still chooses the near-fastest measured configuration, not a previously
-slower high count. Fresh actual curl evidence overrides probe evidence at the
-same concurrency. The complete curve and conservative ceiling reach native
-playback; providers receive `measuredBitrate` and `parallelRequests`.
+The test is one download over four HTTP/1.1 connections, one request each where
+the server serves ranges, watched in half-second steps from the first byte, so
+that connecting and the server's thinking are no part of the rate. When the
+rate has not risen for three seconds and held steady in them, two more
+connections join. If the rate then stays as it was, and the path is short
+enough for the two to have brought a tenth more in the time had there been
+room, the rate is the line's. How short is reckoned from the shortest time
+a request waited for its answer to begin (one round trip and the server's
+thinking, whether the connection was new, open already or encrypted) and from
+the slowest a connection grows, a packet every other round trip: an answer
+within 30 ms covers any line a film needs, within 60 ms lines up to
+100 Mbit/s, within 150 ms up to about 15, within 280 ms up to about 4. A
+request that follows the handshake of an encrypted connection waits up to a
+round trip longer than that, so over https the first connection asks for one
+byte before its share, and its second request goes over a connection that is
+open. If the rate rises, if the path is longer, or if the test ends sooner
+(200 Mbit/s reached, 256 MiB fetched, 20 seconds over), it says only what
+arrived. A flat rate proves nothing on a long path: connections that lost
+packets early lie flat for many seconds far below what the line carries, and
+one that joins takes as long to come up. So a test over a long path to a fast
+line says "at least", as does one of a server that takes long to answer, and a
+film that really waits for data there says so itself.
+Providers receive the ceiling as `measuredBitrate`. The test teaches the player
+nothing about its number of connections: it keeps what it learned of its own
+requests while films played, and gets that back before the next film.
 The player reselects within **Maximum concurrent requests** (default 8), using
 the current file's bitrate. Forced counts bypass adaptation; disabling
 **Optimized streaming** uses stock mpv networking. Explicit quality choices

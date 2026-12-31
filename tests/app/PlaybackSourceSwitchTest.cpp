@@ -52,6 +52,16 @@ struct PlaybackSourceSwitchTestAccess {
     {
         app.offerBetterSource(app.m_activePlaybackItem.id);
     }
+    // Nor can a stop for data: the player is made to say that its picture waits.
+    static void waitsForData(PlayerController& player)
+    {
+        player.setMediaKind(QStringLiteral("video"));
+        player.setBuffering(true);
+    }
+    static void playsAgain(PlayerController& player)
+    {
+        player.setBuffering(false);
+    }
     static void remote(AppController& app, const QString& account, const QVariantMap& command)
     {
         app.handleRemoteCommand(account, command);
@@ -157,7 +167,7 @@ public:
         require(QDir::setCurrent(directory.path()), "the fixture directory is the working directory");
         require(origin.listen(QHostAddress::LocalHost), "local missing file fixture");
         auto package = ProviderFixture::withManifest(ProviderFixture::package(QStringLiteral("fixture.source-switch")),
-            { { "capabilities", QJsonArray { "search", "reporting", "remoteTargets" } },
+            { { "capabilities", QJsonArray { "search", "reporting", "remoteTargets", "streamQuality" } },
                 { "origins", QJsonArray { QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort()) } } });
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
 // No video stream: this test has no surface to show one on.
@@ -185,7 +195,8 @@ export function createSource(configuration, host) {
     // the streams out (`unnamed`), whether the original with every track inside
     // can be played (`original`), and how the film marks its picture subtitle
     // (`marks`: default or forced). `stream` is where its conversions are, one
-    // for each request, and `elsewhere` what another device left behind.
+    // for each request, `elsewhere` what another device left behind, and
+    // `source` what it says of the file: its bitrate and height.
     let mode = {};
     const reports = [];
     let holding = false;
@@ -215,14 +226,14 @@ export function createSource(configuration, host) {
             playSessionId: mode.stream ? String(log.length) : undefined,
             url: mode.stream ? mode.stream + log.length + '.m3u8' : mode.gone && args.variantId.startsWith('large-') ? mode.gone : mode.brokenQuality === args.maxBitrate ? 'missing.wav'
                 : mode.original ? 'film-tracks.mka' : configuration.media,
-            playMethod: mode.answer, headers: headers,
+            playMethod: mode.answer, headers: headers, source: mode.source,
             variantId: args.variantId || (mode.versions ? 'large-' + args.itemId : 'file'),
             timelineOriginTicks: mode.fromPosition ? String(args.positionTicks) : '0',
             streams: mode.unnamed ? [] : listedStreams()},
             mode.silent || mode.answer === 'DirectPlay' ? {} : {audioStreamIndex: audio, subtitleStreamIndex: drawn});
     };
     return {
-        describe() { return {capabilities: {search: true, reporting: true, remoteTargets: true}}; },
+        describe() { return {capabilities: {search: true, reporting: true, remoteTargets: true, streamQuality: true}}; },
         remoteTargets() {
             return {targets: [{id: 'tv', name: 'TV', commands: ['play'], origins: [], queueEditing: 'none',
                 customControls: false}]};
@@ -1784,6 +1795,85 @@ void refusedWhilePaused(Fixture& f)
     }
 }
 
+// A film that stops for long goes to a lower quality by itself only when it
+// has measured the line, while it waited, as too slow for it.
+void longStopOnASlowLine(Fixture& f)
+{
+    Converted c(f);
+    f.app->selectStreamingQuality(0, 0);
+    const QVariantMap file { { QStringLiteral("bitrate"), 20'000'000 }, { QStringLiteral("height"), 1080 } };
+    c.answer({ { QStringLiteral("answer"), QStringLiteral("DirectPlay") }, { QStringLiteral("source"), file } });
+    c.play(c.episode);
+    c.resolvedWith(c.none, c.none, "the film plays as it is");
+    c.answer({ { QStringLiteral("source"), file } });
+    // A stop right after a start or a jump is a refill. This one comes later.
+    turn(3'500);
+    Access::waitsForData(*f.player);
+    turn(9'500);
+    require(f.player->buffering(), "the film still waits");
+    c.noMoreRequests("a long stop on a line nothing is known of leaves the film as it is");
+    // What the film measured while it waited: 3 Mbit/s arrived, all the line
+    // gave. The player says so of a film that comes over the network; this
+    // one is a file on the disk.
+    const QUrl server(QStringLiteral("http://127.0.0.1:%1").arg(f.origin.serverPort()));
+    require(f.registry->updateLinkEstimate(
+                f.first, server, [](LinkEstimate& link, qint64 now) { return link.limited(3'000'000, now); }),
+        "the line to the film's server is measured as slow");
+    require(c.resolvedWith(1, -1, "a film that waits on a line too slow for it is asked for again")
+                .value(QStringLiteral("bitrate"))
+                .toLongLong()
+            == 2'000'000,
+        "at the highest quality that three quarters of the measured line carry");
+    // Nothing is known of the line again for what plays after this.
+    f.registry->updateLinkEstimate(f.first, server, [](LinkEstimate& link, qint64) {
+        link = {};
+        return true;
+    });
+    c.stop();
+    f.app->selectStreamingQuality(0, 0);
+}
+
+// A film that stops three times goes to a lower quality although nothing says
+// where the line's limit is. It then goes under what did arrive.
+void threeStopsOnALineWithoutALimit(Fixture& f)
+{
+    Converted c(f);
+    f.app->selectStreamingQuality(0, 0);
+    const QVariantMap file { { QStringLiteral("bitrate"), 20'000'000 }, { QStringLiteral("height"), 1080 } };
+    c.answer({ { QStringLiteral("answer"), QStringLiteral("DirectPlay") }, { QStringLiteral("source"), file } });
+    c.play(c.episode);
+    c.resolvedWith(c.none, c.none, "the film plays as it is");
+    c.answer({ { QStringLiteral("source"), file } });
+    // The best four seconds brought 8 Mbit/s from the film's server. That is
+    // no limit: the film was never seen to wait at a steady rate.
+    const QUrl server(QStringLiteral("http://127.0.0.1:%1").arg(f.origin.serverPort()));
+    require(f.registry->updateLinkEstimate(
+                f.first, server, [](LinkEstimate& link, qint64 now) { return link.delivered(8'000'000, now); })
+            && f.hub->linkCeiling(f.first) == 0,
+        "something arrived from the film's server, and nothing says that the line carries no more");
+    // What arrives in a film's first twenty seconds says nothing of the line.
+    turn(20'500);
+    for (int stop = 0; stop < 2; ++stop) {
+        Access::waitsForData(*f.player);
+        turn(300);
+        Access::playsAgain(*f.player);
+        turn(300);
+    }
+    c.noMoreRequests("two stops leave the film as it is");
+    Access::waitsForData(*f.player);
+    require(c.resolvedWith(1, -1, "a film that stops for the third time is asked for again")
+                .value(QStringLiteral("bitrate"))
+                .toLongLong()
+            == 6'000'000,
+        "at the highest quality under three quarters of what arrived, not merely under half the film");
+    f.registry->updateLinkEstimate(f.first, server, [](LinkEstimate& link, qint64) {
+        link = {};
+        return true;
+    });
+    c.stop();
+    f.app->selectStreamingQuality(0, 0);
+}
+
 // A server ends a conversion when the film goes on elsewhere, and by itself
 // after a long pause. The film goes on in a new one, as the same play.
 void conversionsThatEnded(Fixture& f)
@@ -2224,6 +2314,8 @@ SPOOL_TEST_MAIN("playback-source-switch")
     conversionsThatEnded(f);
     changedWhilePaused(f);
     refusedWhilePaused(f);
+    longStopOnASlowLine(f);
+    threeStopsOnALineWithoutALimit(f);
     Access::remote(*f.app, f.first, { { "command", "volume" }, { "value", 42 } });
     require(f.player->volume() == 42, "the remote sets the player volume");
     const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync(QStringLiteral("playback/volume"))); };

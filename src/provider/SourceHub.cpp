@@ -405,14 +405,13 @@ public:
     void updatePlaybackNetworkProfile(const QUrl& origin, const QVariantMap& metrics) override
     {
         if (PlaybackSource *playback = active()) {
-            playback->updatePlaybackNetworkProfile(origin, metrics);
-            auto entry = m_hub->m_entries.find(prefixOf(m_account));
-            if (entry != m_hub->m_entries.end()) {
-                const qint64 speed
-                    = playback->playbackNetworkProfile().value(QStringLiteral("measured-bitrate")).toLongLong();
-                if (speed > 0 && std::exchange(entry->measuredBitrate, speed) != speed)
-                    emit m_hub->streamingQualityChanged();
-            }
+            const LinkEstimate before = m_hub->m_registry->linkEstimate(m_account);
+            QVariantMap sample = metrics;
+            // Beside Spool's own download a film that waits has only part of the line.
+            if (m_hub->m_transfers > 0)
+                sample.remove(QStringLiteral("starved-bits-per-second"));
+            playback->updatePlaybackNetworkProfile(origin, sample);
+            m_hub->linkChanged(m_account, before);
         }
     }
     bool signedIn() const override
@@ -500,6 +499,10 @@ public:
         emit mediaOriginWanted(wanted, item.itemType);
         PlaybackSession session
             = co_await playback->resolvePlayback(std::move(item), forceTranscode, autoAdvance, std::move(streams));
+        // What a film here needs decides whether a low estimate is worth measuring again.
+        if (hub && session.sourceBitrate > 0)
+            hub->m_registry->updateLinkEstimate(
+                account, {}, [&](LinkEstimate& link, qint64 now) { return link.want(session.sourceBitrate, now); });
         if (!current() || hub->m_playbackAccount != account) {
             // A newer play, perhaps on another account, superseded this one.
             // A live stream it opened on the server holds a tuner until its
@@ -618,7 +621,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent, std::function<
 {
     m_ledger->setOwnerLookup([this](const QString& itemId) { return ownerOf(itemId); });
     m_speedTestTimer.setSingleShot(true);
-    m_speedTestTimer.setInterval(5000);
+    m_speedTestTimer.setInterval(kSpeedTestPauseMs);
     connect(&m_speedTestTimer, &QTimer::timeout, this, &SourceHub::startNextSpeedTest);
     // Accounts start in parallel at launch; the first home load waits for
     // the burst to settle rather than rebuilding once per account.
@@ -983,24 +986,11 @@ void SourceHub::addSource(Provider *provider)
     const bool browse = accountEnabled(accountId);
     setTransientlyUnavailable(accountId, false);
     m_entries.insert(prefixOf(accountId), { accountId, provider, browse });
-    const auto profile = m_registry->playbackNetworkProfile(accountId);
-    auto& restored = m_entries[prefixOf(accountId)];
-    restored.minimumBitrate = profile.value(QStringLiteral("minimum-bitrate")).toLongLong();
-    restored.measuredBitrate = profile.value(QStringLiteral("measured-bitrate")).toLongLong();
-    // Above any film's rate there is nothing to gain from asking again.
-    if (restored.measuredBitrate > 200'000'000 || m_registry->speedTestRecent(accountId))
-        restored.speedState = Entry::SpeedState::Complete;
     connect(provider, &Provider::capabilitiesChanged, this, [this, accountId, provider] {
         emit capabilitySupportChanged(accountId);
         if (!provider->capabilities().testFlag(Provider::SpeedTest)) {
             if (m_speedTestAccount == accountId)
                 cancelSpeedTest();
-            auto entry = m_entries.find(prefixOf(accountId));
-            if (entry != m_entries.end()) {
-                entry->speedState = Entry::SpeedState::Pending;
-                entry->minimumBitrate = 0;
-                entry->measuredBitrate = 0;
-            }
             pushPlaybackContext();
         }
         refresh();
@@ -1634,13 +1624,12 @@ QList<int> SourceHub::versions(
     if (item.mediaSources.size() < 2 || onDevice(account))
         return item.mediaSources.isEmpty() ? QList<int>() : QList<int> { 0 };
     const auto preferences = m_playbackPreferenceResolver ? m_playbackPreferenceResolver(account) : m_preferences;
-    const auto& entry = m_entries.value(prefixOf(account));
     qint64 bitrate = m_bitrate;
     // With no limit at home, only the source knows whether one holds here.
     if (bitrate <= 0 && !preferences.value(QStringLiteral("unlimitedLocalNetwork")).toBool()) {
         bitrate = preferences.value(QStringLiteral("preferredMaxBitrate")).toLongLong();
-        if (bitrate <= 0 && entry.minimumBitrate <= entry.measuredBitrate)
-            bitrate = entry.measuredBitrate * 3 / 4;
+        if (bitrate <= 0)
+            bitrate = linkCeiling(account);
     }
     const int height = m_height > 0 ? m_height : preferences.value(QStringLiteral("preferredMaxHeight")).toInt();
     return SourceRanking::versions(item,
@@ -2009,9 +1998,7 @@ void SourceHub::pushPlaybackContext()
                 = m_playbackPreferenceResolver ? m_playbackPreferenceResolver(entry.accountId) : m_preferences;
             for (auto it = preferences.cbegin(); it != preferences.cend(); ++it)
                 context.insert(it.key(), it.value());
-            const auto learned = m_registry->playbackNetworkProfile(entry.accountId);
-            const qint64 measured = learned.value(QStringLiteral("measured-bitrate")).toLongLong();
-            context.insert(QStringLiteral("measuredBitrate"), entry.minimumBitrate > measured ? 0 : measured * 3 / 4);
+            context.insert(QStringLiteral("measuredBitrate"), linkCeiling(entry.accountId));
             portable->setPlaybackContext(context);
             portable->setPlaybackQueueContext(
                 m_queueSnapshots.value(entry.accountId), m_queueIndexes.value(entry.accountId, -1));
@@ -2019,16 +2006,38 @@ void SourceHub::pushPlaybackContext()
     }
 }
 
+qint64 SourceHub::linkCeiling(const QString& accountId) const
+{
+    return m_registry->linkEstimate(accountId).ceiling();
+}
+
+qint64 SourceHub::linkCarried(const QString& accountId) const
+{
+    return m_registry->linkEstimate(accountId).carried();
+}
+
+void SourceHub::linkChanged(const QString& accountId, const LinkEstimate& before)
+{
+    const LinkEstimate now = m_registry->linkEstimate(accountId);
+    if (now.ceiling() != before.ceiling())
+        pushPlaybackContext();
+    if (now.ceiling() != before.ceiling() || now.about != before.about || now.atLeast != before.atLeast)
+        emit streamingQualityChanged();
+}
+
 void SourceHub::cancelSpeedTest()
 {
     m_speedTestTimer.stop();
     if (m_speedTestAccount.isEmpty())
         return;
+    // What an interrupted test saw is not kept: it ran beside something else.
+    // Its start still counts as this hour's test.
     const QString account = std::exchange(m_speedTestAccount, {});
+    m_quietChecks = 0;
     ++m_speedTestGeneration;
     auto entry = m_entries.find(prefixOf(account));
     if (entry != m_entries.end())
-        entry->speedState = Entry::SpeedState::Pending;
+        entry->speedState = Entry::SpeedState::Idle;
     m_registry->cancelSourceScope(account, QStringLiteral("speed-test"));
 }
 
@@ -2037,11 +2046,11 @@ void SourceHub::setPlaybackActive(bool active)
     if (m_playbackActive == active)
         return;
     m_playbackActive = active;
-    // A probe competes with playback and cannot be learned as clean capacity.
+    // A test beside a film takes from the film and measures what the film left.
     if (active)
         cancelSpeedTest();
     else if (m_speedTestAccount.isEmpty())
-        m_speedTestTimer.start(5000);
+        m_speedTestTimer.start(kSpeedTestPauseMs);
     emit streamingQualityChanged();
 }
 
@@ -2051,21 +2060,33 @@ void SourceHub::holdSpeedTests(QObject *transfer)
     cancelSpeedTest();
     connect(transfer, &QObject::destroyed, this, [this] {
         if (--m_transfers == 0)
-            m_speedTestTimer.start(5000);
+            m_speedTestTimer.start(kSpeedTestPauseMs);
     });
+    emit streamingQualityChanged();
+}
+
+void SourceHub::setPicturesLoading(bool loading)
+{
+    if (std::exchange(m_picturesLoading, loading) == loading || !loading)
+        return;
+    if (m_speedTestAccount.isEmpty() || m_speedTestByViewer)
+        return;
+    cancelSpeedTest();
+    m_speedTestTimer.start(1000);
     emit streamingQualityChanged();
 }
 
 void SourceHub::noteDownloadSpeed(const QString& itemId, const QUrl& url, qint64 bitsPerSecond)
 {
+    // A download proves the line carries what it brought, never that it carries no more.
     const QString account = accountOf(itemId);
-    auto entry = m_entries.find(prefixOf(account));
-    if (entry == m_entries.end() || bitsPerSecond <= std::max(entry->measuredBitrate, entry->minimumBitrate)
-        || url.adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment)
-            != m_registry->lastPlaybackOrigin(account))
+    const QUrl origin = url.adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+    if (!m_entries.contains(prefixOf(account)) || origin != m_registry->lastPlaybackOrigin(account))
         return;
-    entry->minimumBitrate = bitsPerSecond;
-    emit streamingQualityChanged();
+    const LinkEstimate before = m_registry->linkEstimate(account);
+    m_registry->updateLinkEstimate(
+        account, origin, [&](LinkEstimate& link, qint64 now) { return link.delivered(bitsPerSecond, now); });
+    linkChanged(account, before);
 }
 
 void SourceHub::prepareMoviePlayback(const QString& itemId)
@@ -2097,27 +2118,89 @@ void SourceHub::refreshSpeedTests()
         if (!provider->capabilities().testFlag(Provider::SpeedTest))
             continue;
         Entry& entry = m_entries[prefixOf(provider->id())];
-        entry.speedState = Entry::SpeedState::Pending;
-        entry.minimumBitrate = 0;
-        entry.measuredBitrate
-            = m_registry->playbackNetworkProfile(provider->id()).value(QStringLiteral("measured-bitrate")).toLongLong();
+        entry.speedState = Entry::SpeedState::Idle;
+        entry.speedRequested = true;
     }
     m_speedTestTimer.start(0);
     emit streamingQualityChanged();
 }
 
+void SourceHub::networkKindChanged()
+{
+    // A test that ran across the change measured neither line. One that
+    // failed on the other network may work on this one.
+    cancelSpeedTest();
+    for (Entry& entry : m_entries) {
+        if (entry.speedState == Entry::SpeedState::Failed)
+            entry.speedState = Entry::SpeedState::Idle;
+    }
+    pushPlaybackContext();
+    if (!m_playbackActive && m_transfers == 0)
+        m_speedTestTimer.start(kSpeedTestPauseMs);
+    emit streamingQualityChanged();
+}
+
+bool SourceHub::wantsSpeedTest(const Entry& entry) const
+{
+    if (m_metered || !entry.provider || !entry.provider->capabilities().testFlag(Provider::SpeedTest))
+        return false;
+    if (entry.speedRequested)
+        return true;
+    if (entry.speedState != Entry::SpeedState::Idle)
+        return false;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 started = entry.speedTestStartedMs.value(ProviderRegistry::networkKind());
+    if (started > 0 && now >= started && now - started < LinkEstimate::kTestAgainMs)
+        return false;
+    return m_registry->linkEstimate(entry.accountId).asksForTest(now);
+}
+
+bool SourceHub::loadingBeside() const
+{
+    // A running test is one operation itself.
+    return m_picturesLoading || inFlightRequests() > (m_speedTestAccount.isEmpty() ? 0 : 1);
+}
+
 void SourceHub::startNextSpeedTest()
 {
-    if (m_playbackActive || m_transfers > 0 || !m_speedTestAccount.isEmpty())
+    if (m_playbackActive || m_transfers > 0)
         return;
+    if (!m_speedTestAccount.isEmpty()) {
+        // Lists that load beside a test take from what it measures.
+        if (!m_speedTestByViewer && loadingBeside()) {
+            cancelSpeedTest();
+            emit streamingQualityChanged();
+        }
+        m_speedTestTimer.start(1000);
+        return;
+    }
     for (Provider *provider : sources()) {
-        if (!provider->capabilities().testFlag(Provider::SpeedTest))
-            continue;
         const QString account = provider->id();
         Entry& entry = m_entries[prefixOf(account)];
-        if (entry.speedState != Entry::SpeedState::Pending || m_metered)
+        if (!wantsSpeedTest(entry))
             continue;
+        // A test the viewer asked for starts at once. Any other waits until
+        // nothing else has loaded for a while, however long that takes.
+        if (!entry.speedRequested) {
+            m_quietChecks = loadingBeside() ? 0 : m_quietChecks + 1;
+            if (m_quietChecks <= kQuietChecks) {
+                if (std::exchange(m_waitingForQuiet, m_quietChecks == 0) != (m_quietChecks == 0))
+                    emit streamingQualityChanged();
+                m_speedTestTimer.start(1000);
+                return;
+            }
+        }
+        m_waitingForQuiet = false;
+        m_speedTestByViewer = std::exchange(entry.speedRequested, false);
         entry.speedState = Entry::SpeedState::Running;
+        // The start is written down here and with the account's number, so
+        // that a test which is cancelled, or whose result lands under an
+        // address nothing reads, is not started again and again.
+        entry.speedTestStartedMs.insert(ProviderRegistry::networkKind(), QDateTime::currentMSecsSinceEpoch());
+        m_registry->updateLinkEstimate(account, {}, [](LinkEstimate& link, qint64 now) {
+            link.testedAtMs = now;
+            return true;
+        });
         m_speedTestAccount = account;
         const quint64 generation = ++m_speedTestGeneration;
         emit streamingQualityChanged();
@@ -2125,18 +2208,14 @@ void SourceHub::startNextSpeedTest()
             if (generation != m_speedTestGeneration)
                 return;
             m_speedTestAccount.clear();
+            // The next server follows at once: nothing else loaded meanwhile.
+            m_quietChecks = kQuietChecks;
             auto entry = m_entries.find(prefixOf(account));
             if (entry != m_entries.end()) {
-                entry->minimumBitrate = 0;
                 const bool valid = m_registry->recordSpeedTest(account, result);
-                const auto profile = m_registry->playbackNetworkProfile(account);
-                entry->speedState = valid ? Entry::SpeedState::Complete : Entry::SpeedState::Failed;
-                if (valid) {
-                    entry->measuredBitrate = profile.value(QStringLiteral("measured-bitrate")).toLongLong();
-                    if (result.value(QStringLiteral("lower-bound")).toBool())
-                        entry->minimumBitrate = result.value(QStringLiteral("minimum-bitrate")).toLongLong();
+                entry->speedState = valid ? Entry::SpeedState::Idle : Entry::SpeedState::Failed;
+                if (valid)
                     pushPlaybackContext();
-                }
             }
             emit streamingQualityChanged();
             m_speedTestTimer.start(0);
@@ -2144,29 +2223,38 @@ void SourceHub::startNextSpeedTest()
         Async::runScoped(
             this, m_registry->callSource(account, QStringLiteral("speedTest"), {}, QStringLiteral("speed-test")),
             finish, [finish](const std::exception_ptr&) { finish({}); }, "provider speed test");
+        m_speedTestTimer.start(1000);
         return;
     }
+    if (std::exchange(m_waitingForQuiet, false))
+        emit streamingQualityChanged();
 }
 
 QString SourceHub::speedDescription(const Entry& entry) const
 {
+    const LinkEstimate link = m_registry->linkEstimate(entry.accountId);
     QString detail;
-    if (entry.minimumBitrate > entry.measuredBitrate)
-        detail = tr("At least %1").arg(formatBitrate(entry.minimumBitrate));
-    else if (entry.measuredBitrate > 0)
-        detail = tr("Connection speed: %1").arg(formatBitrate(entry.measuredBitrate));
+    if (link.about > 0)
+        detail = tr("Connection speed: %1").arg(formatBitrate(link.about));
+    else if (link.atLeast > 0)
+        detail = tr("At least %1").arg(formatBitrate(link.atLeast));
     if (entry.speedState == Entry::SpeedState::Running)
         return detail.isEmpty() ? tr("Measuring connection speed…") : tr("%1 · Measuring…").arg(detail);
-    if (entry.speedState == Entry::SpeedState::Pending && m_metered)
-        return tr("Spool waits for an unmetered network to save data.");
-    if (entry.speedState == Entry::SpeedState::Pending && m_playbackActive)
-        return detail.isEmpty() ? tr("Speed test deferred until playback stops") : detail;
-    if (entry.speedState == Entry::SpeedState::Pending)
-        return detail.isEmpty() ? tr("Waiting to measure connection speed…") : detail;
     if (entry.speedState == Entry::SpeedState::Failed)
         return detail.isEmpty() ? tr("Spool couldn’t measure this connection. Try the test again.")
                                 : tr("%1 · Last test failed").arg(detail);
-    return detail;
+    if (!detail.isEmpty() || !entry.provider || !entry.provider->capabilities().testFlag(Provider::SpeedTest))
+        return detail;
+    if (m_metered)
+        return tr("Spool waits for an unmetered network to save data.");
+    // A test that was cut short left no number, and the next is an hour away.
+    if (!wantsSpeedTest(entry))
+        return tr("Not measured yet. Spool measures when nothing else is loading.");
+    if (m_playbackActive)
+        return tr("Speed test deferred until playback stops");
+    if (m_waitingForQuiet)
+        return tr("Not measured yet. Spool measures when nothing else is loading.");
+    return tr("Waiting to measure connection speed…");
 }
 
 QString SourceHub::speedTestDescription() const
@@ -2176,7 +2264,8 @@ QString SourceHub::speedTestDescription() const
         if (!provider->capabilities().testFlag(Provider::SpeedTest))
             continue;
         const auto& entry = m_entries.value(prefixOf(provider->id()));
-        if (entry.speedState == Entry::SpeedState::Failed && entry.measuredBitrate <= 0 && entry.minimumBitrate <= 0)
+        const LinkEstimate link = m_registry->linkEstimate(provider->id());
+        if (entry.speedState == Entry::SpeedState::Failed && link.about <= 0 && link.atLeast <= 0)
             descriptions.append(
                 tr("Spool couldn’t measure the connection for %1. Try the test again.").arg(provider->displayName()));
         else
@@ -2194,7 +2283,7 @@ QVariantMap SourceHub::speedTestStatus() const
         const auto entry = m_entries.constFind(prefixOf(provider->id()));
         if (entry == m_entries.cend())
             continue;
-        const QVariantMap profile = m_registry->playbackNetworkProfile(provider->id());
+        const LinkEstimate link = m_registry->linkEstimate(provider->id());
         QString moduleId;
         for (const ProviderAccount& account : m_registry->accountList()) {
             if (account.id == provider->id()) {
@@ -2202,6 +2291,8 @@ QVariantMap SourceHub::speedTestStatus() const
                 break;
             }
         }
+        // What the transport learned of its own requests while films played.
+        const QVariantMap profile = m_registry->playbackNetworkProfile(provider->id());
         QVariantList curve;
         for (const QVariant& value : profile.value(QStringLiteral("transport-samples")).toList()) {
             const QVariantMap sample = value.toMap();
@@ -2210,18 +2301,18 @@ QVariantMap SourceHub::speedTestStatus() const
                 { QStringLiteral("receiveProfile"), sample.value(QStringLiteral("receive-profile")).toInt() },
                 { QStringLiteral("receiveBytes"), sample.value(QStringLiteral("receive-bytes")).toLongLong() },
                 { QStringLiteral("rangeBytes"), sample.value(QStringLiteral("range-bytes")).toLongLong() },
-                { QStringLiteral("source"), sample.value(QStringLiteral("source")).toInt() },
                 { QStringLiteral("mbps"),
                     sample.value(QStringLiteral("ordered-bytes-per-second")).toDouble() * 8.0 / 1'000'000.0 } });
         }
         accounts.append(QVariantMap { { QStringLiteral("index"), int(accounts.size()) },
-            { QStringLiteral("measuredMbps"),
-                profile.value(QStringLiteral("measured-bitrate")).toDouble() / 1'000'000.0 },
+            { QStringLiteral("measuredMbps"), link.ceiling() / 1'000'000.0 },
+            { QStringLiteral("aboutMbps"), link.about / 1'000'000.0 },
+            { QStringLiteral("atLeastMbps"), link.atLeast / 1'000'000.0 },
             { QStringLiteral("accountId"), provider->id() }, { QStringLiteral("moduleId"), moduleId },
             { QStringLiteral("selectedRequests"), profile.value(QStringLiteral("last-selected-requests"), 1).toInt() },
             { QStringLiteral("laneMbps"), curve },
             { QStringLiteral("running"), entry->speedState == Entry::SpeedState::Running },
-            { QStringLiteral("pending"), entry->speedState == Entry::SpeedState::Pending },
+            { QStringLiteral("pending"), wantsSpeedTest(*entry) },
             { QStringLiteral("failed"), entry->speedState == Entry::SpeedState::Failed } });
     }
     return { { QStringLiteral("pausedForPlayback"), m_playbackActive }, { QStringLiteral("accounts"), accounts } };
@@ -2252,8 +2343,10 @@ QString SourceHub::autoDescription() const
     const qint64 preferred = preferences.value(QStringLiteral("preferredMaxBitrate")).toLongLong();
     if (preferred > 0)
         details.append(tr("Settings limit: %1").arg(formatBitrate(preferred)));
-    if (entry != m_entries.cend() && entry->provider && entry->provider->capabilities().testFlag(Provider::SpeedTest))
-        details.append(speedDescription(*entry));
+    if (entry != m_entries.cend() && entry->provider && entry->provider->capabilities().testFlag(Provider::SpeedTest)) {
+        if (const QString speed = speedDescription(*entry); !speed.isEmpty())
+            details.append(speed);
+    }
     if (details.isEmpty())
         return tr("Original quality");
     return details.join(QStringLiteral(" · "));
@@ -3621,7 +3714,7 @@ std::vector<RankedSource> SourceHub::rankChoices(const QStringList& ids) const
         candidate.order = order;
         candidate.reachable = !m_sourceDetailsFailed.contains(id) && accountReachable(accountId);
         candidate.onDevice = onDevice(accountId);
-        candidate.linkBitrate = m_entries.value(prefixOf(accountId)).measuredBitrate;
+        candidate.linkBitrate = linkCeiling(accountId);
         candidate.decodable = SourceRanking::decodable(candidate.videoCodec, m_videoCodecs, m_restrictVideoCodecs);
         candidate.buffering = m_bufferingItems.contains(id);
         candidates.push_back(std::move(candidate));

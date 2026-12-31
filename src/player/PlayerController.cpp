@@ -2328,6 +2328,7 @@ void PlayerController::playSession(
     m_networkMetrics.clear();
     m_streamingPerformanceMetrics.clear();
     m_networkQueryPending = false;
+    m_linkMeter.reset();
     m_cacheSpeedQueryPending = false;
     m_sessionThreadedStreaming = m_streamingOptions.enabled;
     m_sessionStreamingOptions = m_streamingOptions;
@@ -5700,16 +5701,34 @@ void PlayerController::handleMpvEvent(
                 if (metrics.isEmpty())
                     return;
                 m_networkMetrics = metrics;
-                if (m_api && !m_networkOrigin.isEmpty() && !m_seeking && !m_paused
-                    && m_session.playMethod != QLatin1String("Transcode")) {
-                    QVariantMap sample = metrics;
-                    const quint64 streamId = metrics.value(QStringLiteral("stream-id")).toULongLong();
-                    sample.insert(QStringLiteral("stream-id"),
-                        QVariant::fromValue<quint64>((m_mpvEventGeneration << 32) | (streamId & 0xffffffffULL)));
-                    sample.insert(QStringLiteral("observed-at-ms"), QDateTime::currentMSecsSinceEpoch());
-                    sample.insert(QStringLiteral("media-bitrate"), networkMediaBitrate());
-                    m_api->updatePlaybackNetworkProfile(m_networkOrigin, sample);
-                }
+                if (!m_api || m_networkOrigin.isEmpty())
+                    return;
+                const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                // Only a file read as fast as the line gives it measures the line while
+                // it waits. A film the server converts or repacks waits for the server as
+                // well, and live television comes as it is broadcast. A film that loads
+                // or jumps starts again, over new connections.
+                const bool original = m_session.playMethod != QLatin1String("Transcode");
+                const bool asFastAsItComes = m_session.playMethod == QLatin1String("DirectPlay") && !m_session.live;
+                const auto film = !m_fileLoaded || m_seeking      ? LinkMeter::Film::Starting
+                    : asFastAsItComes && m_buffering && !m_paused ? LinkMeter::Film::Waiting
+                                                                  : LinkMeter::Film::Playing;
+                const auto reading
+                    = m_linkMeter.update(now, metrics.value(QStringLiteral("copy-in-bytes")).toLongLong(), film);
+                QVariantMap sample = metrics;
+                // The transport's own samples describe an undisturbed film only.
+                if (m_seeking || m_paused || !original)
+                    sample.remove(QStringLiteral("transport-samples"));
+                const quint64 streamId = metrics.value(QStringLiteral("stream-id")).toULongLong();
+                sample.insert(QStringLiteral("stream-id"),
+                    QVariant::fromValue<quint64>((m_mpvEventGeneration << 32) | (streamId & 0xffffffffULL)));
+                sample.insert(QStringLiteral("observed-at-ms"), now);
+                sample.insert(QStringLiteral("media-bitrate"), networkMediaBitrate());
+                sample.insert(QStringLiteral("delivered-bits-per-second"), reading.delivered);
+                // A film that waits although more arrives than it needs is not held up by the line.
+                if (reading.starved > 0 && reading.starved < networkMediaBitrate())
+                    sample.insert(QStringLiteral("starved-bits-per-second"), reading.starved);
+                m_api->updatePlaybackNetworkProfile(m_networkOrigin, sample);
             });
             break;
         }
