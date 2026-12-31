@@ -16,6 +16,10 @@ Item {
     readonly property var overflowUtilityActions: actionRow.overflowActions
     readonly property var overflowTransportActions: actionRow.overflowTransportActions
     readonly property real hudReservedHeight: hud.visible ? hud.height + hud.anchors.bottomMargin + root.dp(16) : 0
+    readonly property real controlsRoom: y + backButtonBottom + (hud.shownHeight > 0 ? hud.shownHeight : hud.height) + dp(
+                                             16)
+
+    readonly property real controlsTop: y + hud.y
     readonly property real backButtonRight: backButton.x + backButton.width
     readonly property real backButtonTop: backButton.y
     readonly property real backButtonBottom: backButton.y + backButton.height
@@ -235,8 +239,11 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: Math.min(parent.height, Math.max(root.dp(420), hud.height + hud.anchors.bottomMargin + root.dp(140)))
-        visible: root.overlay.controlsVisible && !root.overlay.audioOnly && !root.overlay.videoPlace.clear
+        anchors.bottomMargin: hud.queueSheet ? hud.anchors.bottomMargin - root.dp(8) : 0
+        height: Math.min(parent.height - anchors.bottomMargin, Math.max(root.dp(420), hud.height + hud.anchors.bottomMargin
+                                                                        - anchors.bottomMargin + root.dp(140)))
+        visible: root.overlay.controlsVisible && !root.overlay.audioOnly && (hud.queueSheet ||
+                                                                             !root.overlay.videoPlace.clear)
         opacity: root.overlay.audioSyncVisible ? 0.35 : 1
         gradient: Gradient {
             GradientStop {
@@ -472,10 +479,12 @@ Item {
         readonly property real sideMargin: root.overlay.audioOnly ? Math.max(baseSideMargin, (parent.width - root.dp(
                                                                                                   860)) / 2) :
                                                                     baseSideMargin
-        readonly property bool sidePanelOpen: Boolean(root.overlay.sidePanelVisible || root.overlay.queuePanelVisible
-                                                      || root.overlay.browsePanelVisible
-                                                      || root.overlay.chaptersPanelVisible || (menuDialog.visible
-                                                                                               && menuDialog.docked))
+        readonly property bool queueSheet: Boolean(root.overlay.queueSheetVisible)
+        readonly property bool sidePanelOpen: !queueSheet && Boolean(root.overlay.sidePanelVisible
+                                                                     || root.overlay.queuePanelVisible
+                                                                     || root.overlay.browsePanelVisible
+                                                                     || root.overlay.chaptersPanelVisible || (
+                                                                         menuDialog.visible && menuDialog.docked))
         readonly property real sidePanelSpace: {
             if (!sidePanelOpen)
                 return 0
@@ -507,9 +516,16 @@ Item {
         // Make room for at least one scrollable row in a short window.
         readonly property bool tightDropdown: menuDialog.visible && menuDialog.dropdown && root.height
                                               < actionRow.implicitHeight + root.dp(210)
-        anchors.bottomMargin: tightDropdown ? root.dp(4) : compactHud ? Metrics.pageMarginPx : root.dp(52)
+        anchors.bottomMargin: queueSheet ? Math.max(0, root.y + root.height - root.overlay.queueSheetTop) + root.dp(8) :
+                                           tightDropdown ? root.dp(4) : compactHud ? Metrics.pageMarginPx : root.dp(52)
         height: Math.max(root.overlay.audioOnly ? root.dp(176) : root.dp(276), hudColumn.implicitHeight)
-        visible: root.overlay.controlsVisible && !sheetCoversHud
+        visible: root.overlay.controlsVisible && !sheetCoversHud && !root.overlay.queueCoversControls
+        // Hidden, its rows count for nothing and it is lower. The queue that
+        // hides it goes by the height it had; by the lower one the queue made
+        // room again, showed it, and hid it again without end (320 x 640).
+        property real shownHeight: 0
+        onHeightChanged: if (visible)
+                             shownHeight = height
 
         ColumnLayout {
             id: hudColumn
@@ -526,6 +542,12 @@ Item {
 
             RowLayout {
                 Layout.fillWidth: true
+                // In a low window the heading is level with Back and starts beside it.
+                Layout.leftMargin: backButton.visible && hud.y + hudColumn.y < root.backButtonBottom ? Math.max(0,
+                                                                                                                root.backButtonRight
+                                                                                                                + root.dp(
+                                                                                                                    16) - hud.x) :
+                                                                                                       0
                 spacing: root.dp(20)
                 // A short dropdown can share the heading's space, but Back
                 // and the clock still need to be legible beside it.
@@ -546,6 +568,7 @@ Item {
                         visible: !root.overlay.audioOnly && (!root.overlay.episodeQueue || root.overlay.showEpisodeTitle)
                                  && text.length > 0
 
+                        objectName: "playerTitle"
                         text: root.overlay.overlayTitle
                         color: Theme.textPrimary
                         font.pixelSize: root.dp(40)
@@ -706,6 +729,8 @@ Item {
 
         // Reading menuDialog.visible, menuKind and root size keeps the placement
         // bound to the moment the menu opens or the bar reflows.
+        // TODO(ui): a binding that names six properties only to run again is a hand-made layout; see whether the menu
+        // can anchor to its button and drop the mapToItem arithmetic.
         readonly property rect anchorButton: {
             void root.width
             void root.height

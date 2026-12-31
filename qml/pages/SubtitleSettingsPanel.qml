@@ -337,8 +337,10 @@ FocusScope {
             return
         const spec = entry.spec
         if (spec.type === "submenu") {
+            const folded = list.count
             advancedExpanded = !advancedExpanded
             rebuildRows(true)
+            list.revealUnfolded(index, list.count - folded)
         } else if (spec.type === "action") {
             beginReset()
         } else if (spec.type === "toggle") {
@@ -502,9 +504,13 @@ FocusScope {
             anchors.right: closeButton.visible ? closeButton.left : parent.right
             anchors.rightMargin: Metrics.scaled(12)
             anchors.verticalCenter: parent.verticalCenter
+            objectName: "subtitleAppearanceHeading"
             text: qsTr("Subtitle appearance")
             font.pixelSize: Metrics.titleSizePx
             font.weight: Font.DemiBold
+            // A narrow phone shows it whole in a smaller size.
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: Metrics.scaled(20)
             maximumLineCount: 1
             elide: Text.ElideRight
         }

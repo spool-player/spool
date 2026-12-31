@@ -157,8 +157,9 @@ KeyRouter {
     // handset reports a few hundred dp across because it is held at arm's
     // length, and a television reports about 960x540 because it is watched
     // from across a room. Scoring that television viewport at 1.0 is what
-    // lets both Android form factors start at 100% zoom, instead of a 150%
-    // default correcting a desktop-shaped yardstick.
+    // lets an Android television start at 100% zoom, instead of a 150%
+    // default correcting a desktop-shaped yardstick. A handset's text and
+    // controls are in dp as they come; only its cards are sized on this.
     //
     // sqrt(960 * 540) = 720.
     Binding {
@@ -1715,7 +1716,7 @@ KeyRouter {
                 // bar stretched across the viewport.
                 y: root.navBarAtBottom ? Math.max(0, parent.height - height) : 0
                 height: root.setupRoute || root.choosingViewer ? 0 : root.navBarAtSide ? parent.height :
-                                                                                         Metrics.topBarHeightPx
+                                                                                         navBar.implicitHeight
                 edge: root.navBarAtSide ? "left" : root.navBarAtBottom ? "bottom" : "top"
                 visible: !root.setupRoute && !root.choosingViewer
                 z: 1
@@ -1970,6 +1971,8 @@ KeyRouter {
             }
         }
 
+        // TODO(ui): focus, Back, routing, overlays and the start screen all live in this one file (2,400 lines); a
+        // shell/Overlays.qml holding the Loaders from here down would let each be read alone.
         Loader {
             id: busyOverlayLoader
             objectName: "shellBusyOverlay"
@@ -2134,6 +2137,8 @@ KeyRouter {
             }
         }
 
+        // TODO(ui): 13 of the 14 Loaders in this file build on the key press that opens them; measure the time from
+        // press to first frame for media info and the item menu on webOS, and load the slow ones asynchronously.
         Loader {
             id: mediaInfoOverlayLoader
             anchors.fill: parent

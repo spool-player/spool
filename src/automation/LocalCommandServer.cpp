@@ -1405,6 +1405,24 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             }
             m_app->handleLocalControl({ { QStringLiteral("command"), QStringLiteral("stop") } });
             m_router->push(route, { { QStringLiteral("rowKey"), rowKey } });
+        } else if (route == QStringLiteral("settings")
+            && (args.contains(QStringLiteral("rowKey")) || args.contains(QStringLiteral("categoryId")))) {
+            const QString rowKey = args.value(QStringLiteral("rowKey")).toString();
+            const QString categoryId = args.value(QStringLiteral("categoryId")).toString();
+            const bool known = rowKey.isEmpty()
+                ? std::ranges::any_of(settingSpecs(),
+                      [&](const SettingSpec& spec) { return categoryId == QLatin1String(spec.categoryId); })
+                : findSettingSpec(rowKey) != nullptr;
+            if (!known) {
+                invalid(QStringLiteral("Settings requires a stable setting key or group"));
+                return;
+            }
+            // A film playing small goes on beside the page.
+            if (!m_app->property("playerMinimized").toBool())
+                m_app->handleLocalControl({ { QStringLiteral("command"), QStringLiteral("stop") } });
+            m_router->push(route,
+                rowKey.isEmpty() ? QVariantMap { { QStringLiteral("categoryId"), categoryId } }
+                                 : QVariantMap { { QStringLiteral("rowKey"), rowKey } });
         } else if (route == QStringLiteral("settingsSync")) {
             m_app->handleLocalControl({ { QStringLiteral("command"), QStringLiteral("stop") } });
             m_router->push(route);

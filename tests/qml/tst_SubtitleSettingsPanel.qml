@@ -346,6 +346,40 @@ TestCase {
         tryVerify(() => !findChild(panel, "subtitleAppearancePreview"))
     }
 
+    function test_headingIsWholeOnANarrowPhone_data() {
+        return [
+                    {
+                        "tag": "320",
+                        "width": 320
+                    },
+                    {
+                        "tag": "360",
+                        "width": 360
+                    }
+                ]
+    }
+    function test_headingIsWholeOnANarrowPhone(data) {
+        const metrics = ThemeModule.Metrics
+        const before = [metrics.baselinePx, metrics.mobileLayout, metrics.coarsePointer, metrics.pixelsPerMm, metrics.viewportWidth,
+                        metrics.viewportHeight]
+        metrics.baselinePx = 720
+        metrics.mobileLayout = true
+        metrics.coarsePointer = true
+        metrics.pixelsPerMm = 6.3
+        metrics.viewportWidth = data.width
+        metrics.viewportHeight = 640
+        const panel = createPanel("subtitles/scalePercent", {
+                                      "width": data.width,
+                                      "height": 640
+                                  })
+        const heading = findChild(panel, "subtitleAppearanceHeading")
+        const whole = heading.width > 0 && !heading.truncated
+        const size = heading.fontInfo.pixelSize[metrics.baselinePx, metrics.mobileLayout, metrics.coarsePointer,
+                                                metrics.pixelsPerMm, metrics.viewportWidth, metrics.viewportHeight]
+              = before
+        verify(whole, "the whole heading at " + size + " px")
+    }
+
     function test_reachabilityIncludesCollapsedAdvancedButNotHiddenValues() {
         const panel = createPanel()
         verify(panel.reachableSettingKeys.indexOf("subtitles/recolorImageSubtitles") >= 0)

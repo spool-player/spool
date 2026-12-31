@@ -19,8 +19,14 @@ Surface {
     // picture needs the rest, until it is pulled up. Without it, a sheet takes
     // all it may.
     property real contentHeight: Infinity
-    readonly property real fullHeight: Math.min(panel.height * 0.85, contentHeight + handleHeight + padding * 2
-                                                + panel.SafeArea.margins.bottom)
+    // Leave room above the queue even when pulled all the way up. In a window
+    // too short for both, as on a split screen, the queue keeps its rows.
+    property real controlsRoom: 0
+    readonly property bool coversControls: sheet && controlsRoom > panel.height / 2
+    property real controlsTop: panel.height
+    readonly property real fullHeight: Math.min(panel.height * 0.85, coversControls ? Infinity : panel.height
+                                                                                      - controlsRoom, contentHeight
+                                                + handleHeight + padding * 2 + panel.SafeArea.margins.bottom)
     readonly property real lift: contentHeight < Infinity ? Math.max(0, fullHeight - panel.height * 0.6) : 0
     readonly property real sheetTop: sheet ? Math.round(panel.height - fullHeight + Math.max(0, lift + Math.min(0,
                                                                                                                 pulled))) :
@@ -90,6 +96,8 @@ Surface {
 
         MouseArea {
             anchors.fill: parent
+            anchors.bottomMargin: root.coversControls ? 0 : Math.max(0, root.panel.height - root.controlsTop
+                                                                     + root.slide)
             onClicked: root.dismissed()
         }
     }

@@ -353,6 +353,7 @@ FocusScope {
                 shell: root.shell
                 cardBadge: root.sourceBadge
                 cardWidth: Metrics.cardWidth(root.width)
+                smallCaptions: Metrics.captionsSmall(cardWidth)
                 cardGap: Metrics.gapPx
                 enabledRow: !root.queryReady
                 onActivated: index => root.activateSuggestion(index)
@@ -500,8 +501,13 @@ FocusScope {
                     visible: Search.resultCount === 0 && !Search.busy && !root.partial
 
                     AppText {
-                        anchors.horizontalCenter: parent.horizontalCenter
+                        objectName: "searchNoMatches"
+                        anchors.left: parent.left
+                        anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
+                        anchors.margins: Metrics.pageMarginPx
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
                         text: qsTr("No matches. Try fewer words or another spelling.")
                         font.pixelSize: Metrics.bodySizePx + Metrics.scaled(10)
                         font.weight: Font.DemiBold

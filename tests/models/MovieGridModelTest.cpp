@@ -199,7 +199,7 @@ void denseAndMutationSignals()
     model.setRows(7, { episode });
     const QModelIndex row = model.index(7, 0);
     require(model.data(row, MovieGridModel::DisplayTitleRole).toString() == "Series"
-            && model.data(row, MovieGridModel::DisplaySubtitleRole).toString() == "S01:E02 · Pilot"
+            && model.data(row, MovieGridModel::DisplaySubtitleRole).toString() == "S01E02 · Pilot"
             && model.data(row, MovieGridModel::ProgressRole).toDouble() == 0.25
             && model.data(row, MovieGridModel::PlayActionLabelRole).toString() == "Resume"
             && model.data(row, MovieGridModel::ItemRole).value<MovieItem>() == episode

@@ -34,6 +34,12 @@ Item {
     required property string title
     required property string subtitle
     property string episodeCode: ""
+    readonly property string secondaryText: {
+        if (entryType !== "Episode" || !episodeCode)
+            return subtitle
+        // The queue already falls back to the series for an untitled episode.
+        return entry?.title ? entry.seriesName || "" : ""
+    }
     property bool genericEpisodeTitle: false
     required property bool playable
     property real progress: 0
@@ -103,7 +109,7 @@ Item {
         if (hasBand)
             parts.push(groupLabel, groupDetail)
         if (showsEntry)
-            parts.push(primaryText(), subtitle, durationText())
+            parts.push(primaryText(), secondaryText, durationText())
         if (current)
             parts.push(qsTr("Playing"))
         return parts.filter(Boolean).join(" · ")
@@ -400,8 +406,8 @@ Item {
 
                 SecondaryText {
                     Layout.fillWidth: true
-                    visible: row.subtitle.length > 0
-                    text: row.subtitle
+                    visible: row.secondaryText.length > 0
+                    text: row.secondaryText
                     color: Theme.textSecondary
                     font.pixelSize: Metrics.metaSizePx
                     maximumLineCount: 1

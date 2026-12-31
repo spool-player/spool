@@ -70,6 +70,34 @@ SPOOL_TEST_MAIN("source-hub")
         require(!fallback(), "one server answering restores the usual Home");
     }
     {
+        // Pages name the server on a card only when there are several to
+        // tell apart. Downloads holds copies of what the accounts have.
+        SpoolTests::SearchFixture fixture;
+        require(!fixture.hub.multipleSources(), "Downloads alone is not several sources");
+        fixture.add("Viewer", "Study");
+        require(fixture.hub.sources().size() == 2 && !fixture.hub.multipleSources(),
+            "one account beside Downloads is still one source to name");
+        // An open Home knows only what it is told.
+        bool told = false;
+        QObject::connect(&fixture.hub, &SourceHub::browseSourcesChanged, &fixture.hub,
+            [&] { told = fixture.hub.multipleSources(); });
+        const auto other = fixture.add("Other", "Kitchen");
+        require(told && fixture.hub.multipleSources(), "two accounts beside Downloads are told apart");
+        fixture.registry.setAccountEnabled(other, false);
+        require(!told && !fixture.hub.multipleSources(), "an account that is switched off is not told apart");
+        fixture.registry.setAccountEnabled(other, true);
+        waitUntil([&] { return fixture.hub.source(other); }, "the account is switched on again");
+        require(told && fixture.hub.multipleSources(), "switched on again it is told apart again");
+        try {
+            QCoro::waitFor(fixture.registry.callSource(other, "expired"));
+        } catch (const std::exception&) {
+        }
+        require(fixture.registry.signInExpired(other) && fixture.hub.multipleSources(),
+            "what an account showed keeps its server's name while its sign-in has expired");
+        fixture.hub.removeSource("spool-downloads");
+        require(fixture.hub.multipleSources(), "two accounts are told apart without Downloads too");
+    }
+    {
         // A person's page has what every server knows of them, each title once.
         SpoolTests::SearchFixture fixture;
         const auto film = [](const char *id, const char *title, const char *imdb) {

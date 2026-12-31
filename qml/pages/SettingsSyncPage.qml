@@ -121,8 +121,10 @@ FocusScope {
         else if (key === "audioFilterRecovery")
             syncController.setAudioFilterRecoveryEnabled(!syncController.audioFilterRecoveryEnabled)
         else if (key === "preset") {
+            const folded = list.count
             advancedExpanded = !advancedExpanded
             list.currentIndex = index
+            list.revealUnfolded(index, list.count - folded)
         } else if (key === "syncNow" && syncController.enabled && status !== "syncing" && account
                    && account.connectionState === "active")
             syncController.retry()

@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../qml/primitives" as Primitives
+import "../../qml/theme"
 import "../../qml/pages/SettingsNavigation.js" as SettingsNavigation
 
 TestCase {
@@ -134,6 +135,72 @@ TestCase {
         compare(rowsModel.get(settingsList.currentIndex).rowKey, disclosureKey)
         verify(settingsList.activeFocus)
         compare(containmentCount, 1)
+    }
+
+    // Twenty rows of 50 in a view of 240, row 8 standing at its lower edge.
+    function rowAtTheLowerEdge() {
+        rowsModel.clear()
+        for (let index = 0; index < 20; ++index)
+            rowsModel.append({
+                                 "rowKey": "row/" + index,
+                                 "showHeader": false,
+                                 "sourceIndex": index
+                             })
+        settingsList.forceLayout()
+        settingsList.currentIndex = 8
+        settingsList.positionViewAtIndex(8, ListView.End)
+        compare(settingsList.contentY, 9 * 50 - 240)
+    }
+
+    function unfoldUnderRowEight(rows) {
+        for (let index = 0; index < rows; ++index)
+            rowsModel.insert(9 + index, {
+                                 "rowKey": "unfolded/" + index,
+                                 "showHeader": false,
+                                 "sourceIndex": 8 + (index + 1) / 100
+                             })
+        settingsList.revealUnfolded(8, rows)
+    }
+
+    // Rows unfolded under the row at the lower edge come into view, and no
+    // further: a view that shows them already stays where it is.
+    function test_unfoldedRowsComeIntoView() {
+        rowAtTheLowerEdge()
+        unfoldUnderRowEight(2)
+        tryCompare(settingsList, "contentY", 11 * 50 - 240)
+        compare(settingsList.currentIndex, 8)
+        settingsList.revealUnfolded(8, 2)
+        wait(50)
+        compare(settingsList.contentY, 11 * 50 - 240)
+    }
+
+    // More rows than the view holds: the row that unfolded them goes to the
+    // top and stays on screen.
+    function test_unfoldingKeepsTheRowThatUnfolded() {
+        rowAtTheLowerEdge()
+        unfoldUnderRowEight(9)
+        tryCompare(settingsList, "contentY", 8 * 50)
+        wait(50)
+        compare(settingsList.contentY, 8 * 50)
+    }
+
+    function test_unfoldingDoesNotAnimateWithReducedMotion() {
+        rowAtTheLowerEdge()
+        Theme.reducedMotion = true
+        try {
+            unfoldUnderRowEight(2)
+            compare(settingsList.contentY, 11 * 50 - 240)
+        } finally {
+            Theme.reducedMotion = false
+        }
+    }
+
+    // The selection moving on ends the scroll where it was going.
+    function test_unfoldingYieldsToTheNextKey() {
+        rowAtTheLowerEdge()
+        unfoldUnderRowEight(2)
+        settingsList.currentIndex = 9
+        compare(settingsList.contentY, 11 * 50 - 240)
     }
 
     function test_offscreenAnchorRecoveryGesture_data() {

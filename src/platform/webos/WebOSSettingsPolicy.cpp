@@ -29,7 +29,9 @@ QStringList platformSystemSubtitleFonts()
 
 int platformDefaultUiScalePercent()
 {
-    return 100;
+    // A television counts in panel pixels and is read from the sofa: at 100%
+    // body text is 16 px on a 1080p panel. A zoom the viewer chose is kept.
+    return 130;
 }
 
 const char *platformDefaultArtworkFormat()

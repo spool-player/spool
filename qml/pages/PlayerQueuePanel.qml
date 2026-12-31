@@ -79,6 +79,11 @@ FocusScope {
         return Math.min(Math.round(available * 0.42), Metrics.scaled(430))
     }
     readonly property alias room: panelSurface.room
+    property alias controlsRoom: panelSurface.controlsRoom
+    property alias controlsTop: panelSurface.controlsTop
+    readonly property alias sheet: panelSurface.sheet
+    readonly property alias coversControls: panelSurface.coversControls
+    readonly property real sheetTop: panelSurface.sheetTop + panelSurface.slide
     readonly property real occupiedWidth: visible ? Math.min(width, Math.max(0, width - panelSurface.x)) : 0
 
     function focusSourceRow(sourceRow) {
@@ -250,11 +255,13 @@ FocusScope {
         if (list.currentIndex < 0)
             return false
         const sourceRow = root.outline.sourceRowAt(list.currentIndex)
+        const folded = list.count
         if (!root.outline.toggleGroup(list.currentIndex))
             return false
         // The row that drew the band is still the row it was; keep the cursor
         // on it so opening a run does not throw focus somewhere else.
         focusSourceRow(sourceRow)
+        list.revealUnfolded(list.currentIndex, list.count - folded)
         return true
     }
 
@@ -386,7 +393,7 @@ FocusScope {
         id: panelSurface
         objectName: "queuePanelSurface"
         panel: root
-        dimmed: !root.overlay.fitsVideo
+        dimmed: (!sheet || coversControls) && !root.overlay.fitsVideo
         content: list
         contentHeight: heading.height + list.anchors.topMargin + list.contentHeight + list.anchors.bottomMargin
                        + addButton.height

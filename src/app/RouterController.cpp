@@ -40,9 +40,10 @@ namespace {
             QStringLiteral("libraryId"), QStringLiteral("personId"), QStringLiteral("personName"),
             QStringLiteral("personRole"), QStringLiteral("personType"), QStringLiteral("title"),
             QStringLiteral("seriesId"), QStringLiteral("seasonId"), QStringLiteral("moduleId"),
-            QStringLiteral("rowKey"), QStringLiteral("advanced"), QStringLiteral("set"), QStringLiteral("browseKind"),
-            QStringLiteral("browseId"), QStringLiteral("browseName"), QStringLiteral("browseCollection"),
-            QStringLiteral("browseAccount"), QStringLiteral("browseSeed"), QStringLiteral("browseVisit") };
+            QStringLiteral("rowKey"), QStringLiteral("categoryId"), QStringLiteral("advanced"), QStringLiteral("set"),
+            QStringLiteral("browseKind"), QStringLiteral("browseId"), QStringLiteral("browseName"),
+            QStringLiteral("browseCollection"), QStringLiteral("browseAccount"), QStringLiteral("browseSeed"),
+            QStringLiteral("browseVisit") };
         QVariantMap safe;
         for (auto it = args.cbegin(); it != args.cend(); ++it) {
             if (!keys.contains(it.key()))

@@ -286,7 +286,11 @@ FocusScope {
                     text: root.firstAccount && !root.keptNotice ? qsTr("Welcome to Spool") : qsTr("Add an account")
                     font.pixelSize: Metrics.scaled(44)
                     font.weight: Font.DemiBold
-                    elide: Text.ElideRight
+                    // A narrow phone shows it whole: smaller first, then on two lines.
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Metrics.scaled(30)
+                    wrapMode: Text.WordWrap
+                    Layout.preferredHeight: contentHeight
                 }
 
                 BusySpinner {
@@ -386,7 +390,9 @@ FocusScope {
                         opacity: slot.serviceState === "unavailable" ? 0.55 : 1
 
                         // A card stacks its icon over the name; a row on a
-                        // narrow page puts them side by side.
+                        // narrow page puts them side by side, with every line
+                        // in the one column between icon and mark: a column that
+                        // only one of them used took room from the name.
                         GridLayout {
                             id: content
                             anchors.fill: parent
@@ -397,7 +403,7 @@ FocusScope {
                             ProviderIcon {
                                 Layout.row: 0
                                 Layout.column: 0
-                                Layout.rowSpan: tiles.rows ? 2 : 1
+                                Layout.rowSpan: tiles.rows ? 3 : 1
                                 Layout.preferredWidth: Metrics.scaled(tiles.rows ? 44 : 64)
                                 Layout.preferredHeight: Layout.preferredWidth
                                 source: Artwork.source(String(slot.modelData.iconUrl || ""))
@@ -407,8 +413,8 @@ FocusScope {
 
                             Item {
                                 Layout.row: 0
-                                Layout.column: 3
-                                Layout.rowSpan: tiles.rows ? 2 : 1
+                                Layout.column: tiles.rows ? 2 : 3
+                                Layout.rowSpan: tiles.rows ? 3 : 1
                                 Layout.alignment: Qt.AlignRight | (tiles.rows ? Qt.AlignVCenter : Qt.AlignTop)
                                 Layout.preferredWidth: Metrics.scaled(26)
                                 Layout.preferredHeight: Metrics.scaled(26)
@@ -434,6 +440,7 @@ FocusScope {
                                 Layout.fillWidth: true
                                 Layout.alignment: Qt.AlignLeft | (tiles.rows ? Qt.AlignBottom : Qt.AlignVCenter)
                                 Layout.topMargin: tiles.rows ? 0 : Metrics.scaled(4)
+                                objectName: "providerName"
                                 text: slot.modelData.name || ""
                                 font.pixelSize: Metrics.scaled(tiles.rows ? 20 : 24)
                                 font.weight: Font.DemiBold
@@ -445,7 +452,7 @@ FocusScope {
                                 objectName: "providerDetail"
                                 Layout.row: tiles.rows ? 1 : 2
                                 Layout.column: tiles.rows ? 1 : 0
-                                Layout.columnSpan: tiles.rows ? 2 : 4
+                                Layout.columnSpan: tiles.rows ? 1 : 4
                                 Layout.fillWidth: true
                                 Layout.fillHeight: !tiles.rows
                                 Layout.alignment: Qt.AlignLeft | Qt.AlignTop
@@ -458,13 +465,14 @@ FocusScope {
                                 verticalAlignment: Text.AlignTop
                             }
 
-                            RowLayout {
-                                Layout.row: tiles.rows ? 0 : 3
-                                Layout.column: tiles.rows ? 2 : 0
+                            Flow {
+                                Layout.row: tiles.rows ? 2 : 3
+                                Layout.column: tiles.rows ? 1 : 0
                                 Layout.columnSpan: tiles.rows ? 1 : 4
-                                Layout.fillWidth: !tiles.rows
+                                Layout.fillWidth: true
                                 spacing: Metrics.scaled(12)
                                 visible: slot.modelData.community === true || slot.updateVersion.length > 0
+                                // Where both do not fit on a line, the update goes under "Community".
 
                                 // Not made by Spool: said once, plainly, without
                                 // turning the choice into a lecture.
@@ -478,7 +486,8 @@ FocusScope {
                                 }
                                 // Choosing the tile installs it before sign-in.
                                 AppText {
-                                    Layout.fillWidth: true
+                                    objectName: "providerUpdate"
+                                    width: Math.min(implicitWidth, parent.width)
                                     visible: slot.updateVersion.length > 0
                                     text: qsTr("Update to %1").arg(slot.updateVersion)
                                     color: Theme.accent

@@ -105,9 +105,9 @@ void testEpisodeFormatting()
         { 1, -1, "Episode", "" },
         { -1, 2, "Episode 2", "" },
         { 0, 2, "Episode 2", "" },
-        { 1, 9, "S01:E09", "S01E09" },
-        { 10, 100, "S10:E100", "S10E100" },
-        { std::numeric_limits<int>::max(), 1, "S2147483647:E01", "S2147483647E01" },
+        { 1, 9, "S01E09", "S01E09" },
+        { 10, 100, "S10E100", "S10E100" },
+        { std::numeric_limits<int>::max(), 1, "S2147483647E01", "S2147483647E01" },
     };
     for (const auto& test : cases) {
         item.seasonNumber = test.season;
@@ -141,10 +141,10 @@ void testEpisodeFormatting()
     multi.title = QStringLiteral("Part One / Part Two");
     require(isMultiEpisode(multi) && effectiveEpisodeEnd(multi) == 2,
         "multi-episode helpers report inclusive ending episode number");
-    require(multi.subtitle() == QStringLiteral("S01:E01\u2013E02")
+    require(multi.subtitle() == QStringLiteral("S01E01\u2013E02")
             && itemEpisodeCode(multi) == QStringLiteral("S01E01\u2013E02")
             && multi.episodeCode() == QStringLiteral("S01E01\u2013E02")
-            && itemDisplaySubtitle(multi) == QStringLiteral("S01:E01\u2013E02 · Part One / Part Two"),
+            && itemDisplaySubtitle(multi) == QStringLiteral("S01E01\u2013E02 · Part One / Part Two"),
         "multi-episode formatting shows the episode range across subtitle and code");
     multi.seasonNumber = 0;
     require(multi.subtitle() == QStringLiteral("Episodes 1\u20132") && itemEpisodeCode(multi).isEmpty(),

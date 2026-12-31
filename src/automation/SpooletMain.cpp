@@ -35,7 +35,8 @@ QJsonObject help()
                     QJsonArray { QStringLiteral("help | instances | status | state"),
                         QStringLiteral("navigate home|search|settings|settingsSync | home | back | key "
                                        "up|down|left|right|ok|back|space"),
-                        QStringLiteral("navigate providerDetails MODULE_ID | navigate subtitleSettings [SETTING_KEY]"),
+                        QStringLiteral("navigate providerDetails MODULE_ID | navigate settings [GROUP|SETTING_KEY] | "
+                                       "navigate subtitleSettings [SETTING_KEY]"),
                         QStringLiteral("items [browse|libraries|resume|next-up] [OFFSET] [LIMIT] | library "
                                        "QUALIFIED_ID | load-more"),
                         QStringLiteral("browse sort SORT_KEY [Ascending|Descending] (server-side library ordering)"),
@@ -130,7 +131,7 @@ int main(int argc, char **argv)
         args.insert(QStringLiteral("refresh"), arguments.isEmpty());
     } else if (command == QStringLiteral("navigate")) {
         if (!count(1, 2))
-            return error(QStringLiteral("Usage: navigate ROUTE [MODULE_ID|SETTING_KEY]"));
+            return error(QStringLiteral("Usage: navigate ROUTE [MODULE_ID|GROUP|SETTING_KEY]"));
         const QString route = arguments.first();
         args.insert(QStringLiteral("route"), route);
         if (route == QStringLiteral("providerDetails")) {
@@ -140,6 +141,12 @@ int main(int argc, char **argv)
         } else if (route == QStringLiteral("subtitleSettings")) {
             if (count(2, 2))
                 args.insert(QStringLiteral("rowKey"), arguments.at(1));
+        } else if (route == QStringLiteral("settings")) {
+            // A setting's key has a group before a slash, a group's has not.
+            if (count(2, 2))
+                args.insert(arguments.at(1).contains(QLatin1Char('/')) ? QStringLiteral("rowKey")
+                                                                       : QStringLiteral("categoryId"),
+                    arguments.at(1));
         } else if (!count(1, 1)) {
             return error(QStringLiteral("This route does not accept a route argument"));
         }

@@ -236,6 +236,14 @@ TestCase {
         compare(list.currentIndex, 3)
     }
 
+    function test_episodeSecondLineShowsSeries() {
+        SurfaceFixture.resetQueue(true, 1)
+        tryCompare(list, "count", 1)
+        panel.focusRow(0)
+        tryVerify(() => list.currentItem && Utils.text(list.currentItem, "S01E01 · Queue item 1") !== null)
+        verify(Utils.text(list.currentItem, "Fixture series"))
+    }
+
     function test_foldedGroupUsesSourceIndices() {
         SurfaceFixture.resetQueue(true)
         tryVerify(() => list.count < PlayQueue.count)

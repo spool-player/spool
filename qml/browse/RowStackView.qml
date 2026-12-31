@@ -517,6 +517,7 @@ FocusScope {
                 cardWidth: cardKind === "poster" || cardKind === "square" ? Metrics.rowCardWidth(root.width) : Metrics.rowLandscapeCardWidth(
                                                                                 root.width)
 
+                smallCaptions: (cardKind === "poster" || cardKind === "square") && Metrics.captionsSmall(cardWidth)
                 cardGap: Metrics.gapPx
                 wheelFlickable: sectionList
                 atomicPopulate: root.measureFirstRow && slot.index === 0

@@ -931,17 +931,8 @@ QString itemSubtitle(const MovieItem& item)
     if (item.itemType == QStringLiteral("Episode")) {
         if (!item.episodeLabel.isEmpty())
             return item.episodeLabel;
-        if (item.seasonNumber > 0 && item.episodeNumber > 0) {
-            if (isMultiEpisode(item)) {
-                return QStringLiteral("S%1:E%2\u2013E%3")
-                    .arg(item.seasonNumber, 2, 10, QLatin1Char('0'))
-                    .arg(item.episodeNumber, 2, 10, QLatin1Char('0'))
-                    .arg(item.episodeNumberEnd, 2, 10, QLatin1Char('0'));
-            }
-            return QStringLiteral("S%1:E%2")
-                .arg(item.seasonNumber, 2, 10, QLatin1Char('0'))
-                .arg(item.episodeNumber, 2, 10, QLatin1Char('0'));
-        }
+        if (const QString code = itemEpisodeCode(item); !code.isEmpty())
+            return code;
         if (isMultiEpisode(item))
             return QCoreApplication::translate("MediaTypes", "Episodes %1\u2013%2")
                 .arg(item.episodeNumber)

@@ -2489,7 +2489,7 @@ TestCase {
         const previous = Platform.touchscreen
         try {
             Platform.touchscreen = data.touch
-            timeProfile(data.touch ? 412 : 1280, data.touch ? 915 : 800, data.touch ? 150 : 100)
+            timeProfile(data.touch ? 412 : 1280, data.touch ? 915 : 800, data.touch ? 130 : 100)
             const overlay = createTemporaryObject(overlayComponent, testCase)
             Utils.fitToWindow(overlay)
             player.durationSeconds = 7200
@@ -3536,8 +3536,8 @@ TestCase {
                     },
                     {
                         tag: "unfolded, upright",
-                        width: 760,
-                        height: 850
+                        width: 791,
+                        height: 1047
                     }
                 ]
     }

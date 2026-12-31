@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtTest
+import Spool as Spool
 import "../../qml/pages" as Pages
 import "../../qml/pages/SettingsNavigation.js" as SettingsNavigation
 import "../../qml/primitives" as Primitives
@@ -468,6 +469,28 @@ TestCase {
     }
 
     Component {
+        id: plainTexts
+        Column {
+            Primitives.AppText {
+                text: "An error nobody gave a size"
+            }
+            Primitives.SecondaryText {
+                text: "This library is empty."
+            }
+        }
+    }
+
+    // At 130 % on a television no text may be left at the system's size.
+    function test_textWithoutASizeGrowsWithTheZoom() {
+        const texts = createTemporaryObject(plainTexts, testCase)
+        verify(texts)
+        const heights = () => Array.from(texts.children).map(text => text.implicitHeight)
+        const before = heights()
+        Audit.applyViewport(ThemeModule.Metrics, 1280, 900, 130, false)
+        tryVerify(() => heights().every((height, index) => height > before[index] * 1.2))
+    }
+
+    Component {
         id: overlayComponent
         Pages.PlayerOverlayPage {
             width: 412
@@ -673,6 +696,153 @@ TestCase {
                                             })
                 compare(err, "", kind + " HUD failed at " + entry.w + "x" + entry.h + " @" + entry.s + "%: " + err)
             }
+        }
+    }
+
+    function test_phoneTransportAboveQueueSheet() {
+        const previousTouch = Spool.Platform.touchscreen
+        try {
+            Spool.Platform.touchscreen = true
+            Audit.applyViewport(ThemeModule.Metrics, 412, 915, 100, true)
+            ThemeModule.Metrics.mobileLayout = true
+            ThemeModule.Metrics.baselinePx = 720
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            overlay.openQueuePanel()
+            const bar = Utils.find(overlay, item => item.objectName === "playerTransportBar")
+            const sheet = Utils.find(overlay, item => item.objectName === "queuePanelSurface")
+            verify(bar && sheet && sheet.sheet)
+            const aboveQueue = () => {
+                const controls = Audit.itemRect(bar, overlay)
+                return bar.visible && controls.height > 0 && controls.y >= 0 && controls.bottom <= overlay.height
+                        && controls.bottom <= Audit.itemRect(sheet, overlay).y
+            }
+            tryVerify(aboveQueue)
+            // Simulate a queue long enough to pull up beyond its resting height.
+            sheet.contentHeight = overlay.height
+            tryVerify(() => sheet.lift > 0)
+            sheet.pulled = -sheet.lift
+            tryVerify(aboveQueue)
+        } finally {
+            Spool.Platform.touchscreen = previousTouch
+        }
+    }
+
+    // A split screen has no room for both: the queue keeps rows to read.
+    function test_queueSheetInAShortWindow_data() {
+        return [
+                    {
+                        tag: "phone",
+                        height: 915,
+                        controls: true
+                    },
+                    {
+                        tag: "half",
+                        height: 440,
+                        controls: false
+                    },
+                    {
+                        tag: "third",
+                        height: 330,
+                        controls: false
+                    }
+                ]
+    }
+
+    function test_queueSheetInAShortWindow(data) {
+        const previousTouch = Spool.Platform.touchscreen
+        try {
+            Spool.Platform.touchscreen = true
+            Audit.applyViewport(ThemeModule.Metrics, 412, data.height, 100, true)
+            ThemeModule.Metrics.mobileLayout = true
+            ThemeModule.Metrics.baselinePx = 720
+            const overlay = createTemporaryObject(overlayComponent, testCase, {
+                                                      width: 412,
+                                                      height: data.height
+                                                  })
+            overlay.openQueuePanel()
+            const hud = Utils.find(overlay, item => item.objectName === "playerHud")
+            const sheet = Utils.find(overlay, item => item.objectName === "queuePanelSurface")
+            sheet.contentHeight = 900
+            tryVerify(() => sheet.visible && sheet.slide === 0)
+            verify(sheet.height >= data.height / 2)
+            compare(hud.visible, data.controls)
+        } finally {
+            Spool.Platform.touchscreen = previousTouch
+        }
+    }
+
+    // At 320 x 640 the controls with their two rows need just over half the
+    // picture and, hidden, just under it: the queue must not hide and show
+    // them in turn.
+    function test_queueSheetOnANarrowPhoneSettles() {
+        const previousTouch = Spool.Platform.touchscreen
+        try {
+            Spool.Platform.touchscreen = true
+            Audit.applyViewport(ThemeModule.Metrics, 320, 640, 100, true)
+            ThemeModule.Metrics.mobileLayout = true
+            ThemeModule.Metrics.baselinePx = 720
+            const overlay = createTemporaryObject(overlayComponent, testCase, {
+                                                      "width": 320,
+                                                      "height": 640
+                                                  })
+            const hud = Utils.find(overlay, item => item.objectName === "playerHud")
+            const sheet = Utils.find(overlay, item => item.objectName === "queuePanelSurface")
+            tryVerify(() => hud.visible && hud.height > 0)
+            let changes = 0
+            hud.visibleChanged.connect(() => ++changes)
+            overlay.openQueuePanel()
+            sheet.contentHeight = 900
+            tryVerify(() => sheet.visible && sheet.slide === 0)
+            wait(300)
+            verify(changes <= 1, "the controls came and went " + changes + " times")
+            verify(!hud.visible)
+            verify(sheet.height >= 320)
+        } finally {
+            Spool.Platform.touchscreen = previousTouch
+        }
+    }
+
+    // A phone on its side, 360 or 320 dp high: with two rows of controls the
+    // title is level with Back.
+    function test_titleClearsBackOnALowPhone_data() {
+        return [
+                    {
+                        "tag": "800x360",
+                        "width": 800,
+                        "height": 360
+                    },
+                    {
+                        "tag": "640x320",
+                        "width": 640,
+                        "height": 320
+                    }
+                ]
+    }
+    function test_titleClearsBackOnALowPhone(data) {
+        const previousTouch = Spool.Platform.touchscreen
+        try {
+            Spool.Platform.touchscreen = true
+            Audit.applyViewport(ThemeModule.Metrics, data.width, data.height, 100, true)
+            ThemeModule.Metrics.mobileLayout = true
+            ThemeModule.Metrics.baselinePx = 720
+            const overlay = createTemporaryObject(overlayComponent, testCase, {
+                                                      "width": data.width,
+                                                      "height": data.height
+                                                  })
+            const back = Utils.find(overlay, item => item.objectName === "playerBackButton")
+            const title = Utils.find(overlay, item => item.objectName === "playerTitle")
+            tryVerify(() => back.visible && title.visible && title.width > 0)
+            const apart = () => {
+                const button = Audit.itemRect(back, overlay)
+                const text = Audit.itemRect(title, overlay)
+                return text.y >= button.bottom || text.x >= button.x + button.width
+            }
+            tryVerify(apart, 2000, "the title lies over Back")
+            // The long title of this test is cut either way; it keeps most of the line.
+            verify(title.width >= data.width / 2, String(title.width))
+        } finally {
+            Spool.Platform.touchscreen = previousTouch
         }
     }
 

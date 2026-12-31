@@ -1253,7 +1253,11 @@ QVariantMap SourceHub::originOf(const QString& scopedId) const
 
 bool SourceHub::multipleSources() const
 {
-    return sources().size() > 1;
+    // Downloads holds copies of what the accounts have: with one account
+    // there is still only one place a title can be from.
+    return std::count_if(m_entries.cbegin(), m_entries.cend(), [](const Entry& entry) {
+        return entry.provider && entry.browse && entry.accountId != kDownloadsAccount;
+    }) > 1;
 }
 
 QString SourceHub::rawId(const QString& scopedId)

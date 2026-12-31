@@ -154,6 +154,9 @@ FocusScope {
     readonly property rect panelRoom: browsePanelVisible && browsePanel ? browsePanel.room : queuePanelVisible
                                                                           ? queuePanel.room : chaptersPanelVisible
                                                                             ? chaptersPanel.room : chrome.menuRoom
+    readonly property bool queueSheetVisible: queuePanel.visible && queuePanel.sheet
+    readonly property bool queueCoversControls: queueSheetVisible && queuePanel.coversControls
+    readonly property real queueSheetTop: queuePanel.sheetTop
     // Where the picture stays under a panel, its text alone moves clear.
     readonly property bool fitsText: !fitsVideo && panelRoom.width > 0
     // Where the picture belongs, in shares of this page, and whether nothing of
@@ -220,7 +223,11 @@ FocusScope {
                                           !browsePanelVisible && !chaptersPanelVisible
     // The same yardstick the pages behind size their cards with, so controls
     // stay in proportion to them however the window is shaped.
-    readonly property real uiScale: Math.max(0.65, Math.min(1.25, Metrics.chromeScale * Metrics.uiScale))
+    // TODO(ui): the player keeps its own scale and dp() beside Metrics.scaled(), capped at 125 %, so it does not grow
+    // with the rest above that; decide whether one yardstick serves and drop the other.
+    // A picture 400 units high holds the controls and a line above them, so the
+    // controls stop growing there: a phone on its side at a large zoom.
+    readonly property real uiScale: Math.max(0.65, Math.min(1.25, Metrics.chromeScale * Metrics.uiScale, height / 400))
     // Floored to a fingertip: the overlay's own scale follows the user's zoom,
     // which says nothing about how big these end up on a dense panel.
     readonly property int actionTargetSize: Math.max(Metrics.touchTargetPx, dp(audioOnly ? 54 : 68))
@@ -1140,6 +1147,8 @@ FocusScope {
         chrome.resetMenu(Math.max(0, debugOptions.findIndex(option => option.action === origin.action)))
     }
 
+    // TODO(ui): one 130-line function acts for every kind of player menu; a table from menu kind to handler would
+    // make each menu readable and testable alone.
     function activateMenuItem(index) {
         const kind = menuKind
         if (kind === "goTo") {
@@ -2102,6 +2111,8 @@ FocusScope {
         }
     }
 
+    // TODO(ui): the chapters and queue panels are built with every player though most films never open them; measure
+    // time-to-first-frame and memory on webOS with both in a Loader, as the browse panel is.
     PlayerChaptersPanel {
         id: chaptersPanel
         anchors.fill: parent
@@ -2119,6 +2130,8 @@ FocusScope {
         enabled: visible
         z: 59
         overlay: overlay
+        controlsRoom: sheet ? chrome.controlsRoom : 0
+        controlsTop: sheet ? chrome.controlsTop : height
         onDismissed: overlay.closeQueuePanel()
         onAddRequested: overlay.openBrowsePanel()
     }

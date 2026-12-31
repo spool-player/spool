@@ -256,6 +256,8 @@ Item {
 
         // Trailing actions. They only appear on the row being looked at, so a
         // resting list stays a list rather than a wall of buttons.
+        // TODO(ui): moving the highlight destroys the action buttons on one row and builds them on the next; measure
+        // held Down on a 40-track album against buttons that are kept and hidden.
         Repeater {
             model: row.actionsVisible ? row.actions : []
 

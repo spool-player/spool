@@ -512,6 +512,36 @@ TestCase {
         verify(bar.back())
     }
 
+    // A thumb's bar names its entries; the rail and the top bar stay icons.
+    function test_namesOnlyOnBottomBar() {
+        remote.available = true
+        capabilities.groupPlayback = true
+        bar.downloadsAvailable = true
+        bar.openFilesAvailable = true
+        const primary = ["Home", "Search", "Accounts", "Settings"]
+        const names = primary.concat(["Playback devices", "Watch together", "Downloads", "Open…"])
+        for (const edge of ["bottom", "top", "left"]) {
+            bar.edge = edge
+            bar.width = bar.sideways ? bar.implicitHeight : 800
+            bar.height = bar.sideways ? 600 : bar.implicitHeight
+            for (const name of names) {
+                const entry = button(name)
+                tryVerify(() => entry.visible)
+                const caption = name === "Playback devices" ? "Cast" : name
+                tryCompareLabel(entry, caption, edge === "bottom")
+            }
+        }
+        bar.edge = "bottom"
+        bar.height = bar.implicitHeight
+        bar.width = 5 * bar.minCellWidth + 2 * bar.sideMargin
+        for (const name of primary.concat(["More"]))
+            tryCompareLabel(button(name), name, true)
+    }
+
+    function tryCompareLabel(entry, caption, shown) {
+        tryVerify(() => Boolean(Utils.text(entry, caption)) === shown, 5000, caption)
+    }
+
     // To a finger an outline is the keyboard's; the open page is a filled pill.
     function test_openPageIsAPillUnderAFinger() {
         const home = button("Home")

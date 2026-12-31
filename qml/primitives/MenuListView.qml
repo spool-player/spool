@@ -116,6 +116,32 @@ ListView {
             accepted(currentIndex)
     }
 
+    // A row has unfolded `rows` rows under it. As many of them as fit come
+    // into view and the row that unfolded them stays in it; a view that shows
+    // them already does not move.
+    function revealUnfolded(row, rows) {
+        if (row < 0 || rows <= 0 || height <= 0)
+            return
+        unfoldScroll.stop()
+        forceLayout()
+        let opener = itemAtIndex(row)
+        const stood = opener ? opener.y - contentY : NaN
+        positionViewAtIndex(Math.min(count - 1, row + rows), ListView.Contain)
+        opener = itemAtIndex(row)
+        if (!opener || opener.y < contentY) {
+            positionViewAtIndex(row, ListView.Beginning)
+            opener = itemAtIndex(row)
+        }
+        // A jump lays the rows out afresh, so the way here is measured from
+        // the row itself. One that was out of sight has no way to show.
+        const from = opener ? opener.y - stood : NaN
+        if (Theme.reducedMotion || !(Math.abs(from - contentY) >= 1))
+            return
+        unfoldScroll.from = from
+        unfoldScroll.to = contentY
+        unfoldScroll.start()
+    }
+
     function back() {
         if (!dismissOnBack)
             return false
@@ -135,10 +161,25 @@ ListView {
         clampEnabled()
     }
     onCountChanged: clampEnabled()
-    onCurrentIndexChanged: if (autoPositionCurrentItem && currentIndex >= 0 && height > 0)
-                               positionViewAtIndex(currentIndex, ListView.Contain)
+    onCurrentIndexChanged: {
+        // The selection moves on from where the unfolded rows are shown.
+        unfoldScroll.complete()
+        if (autoPositionCurrentItem && currentIndex >= 0 && height > 0)
+            positionViewAtIndex(currentIndex, ListView.Contain)
+    }
+    onDraggingChanged: if (dragging)
+                           unfoldScroll.stop()
+
+    NumberAnimation {
+        id: unfoldScroll
+        target: root
+        property: "contentY"
+        duration: 160
+        easing.type: Easing.OutCubic
+    }
 
     FastWheelHandler {
         flickable: root
+        onScrolled: unfoldScroll.stop()
     }
 }

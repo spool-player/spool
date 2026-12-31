@@ -213,6 +213,59 @@ TestCase {
         verify(metrics.columns(534) < 3, "zoom must still control density")
     }
 
+    function handset(width, height, zoom) {
+        metrics.baselinePx = 720
+        metrics.pixelsPerMm = 160 / 25.4
+        metrics.coarsePointer = true
+        metrics.mobileLayout = true
+        viewport(width, height, zoom)
+    }
+
+    // A handset's logical pixel is the system's own unit, with the size its
+    // owner chose in the system's settings in it. 100% is that unit on every
+    // phone and tablet, and Spool's zoom multiplies it.
+    function test_handsetHundredPercentIsTheSystemUnit() {
+        for (const [width, height] of [[360, 800], [412, 915], [480, 1067], [534, 844], [1047, 791], [1280, 800]]) {
+            handset(width, height)
+            compare(metrics.scale, 1, width + " wide")
+            compare(metrics.bodySizePx, 16)
+            compare(metrics.metaSizePx, 14)
+            compare(metrics.topBarHeightPx, 62)
+            compare(metrics.gapPx, 22)
+            compare(metrics.chromeScale, 0.78)
+        }
+        handset(412, 915, 150)
+        compare(metrics.scale, 1.5)
+        compare(metrics.bodySizePx, 24)
+        handset(412, 915, 80)
+        compare(metrics.scale, 0.8)
+    }
+
+    // Two posters on a small phone, three on a larger one or on one set to
+    // show more, by the width the system reports and nothing else.
+    function test_handsetColumnsFollowTheWidth() {
+        for (const [width, columns] of [[345, 2], [360, 2], [375, 2], [384, 2], [393, 2], [402, 3], [412, 3], [430, 3],
+                                        [448, 3], [480, 3], [534, 3]]) {
+            handset(width, Math.round(width * 20 / 9))
+            compare(metrics.columns(width), columns, width + " dp")
+            // The same phone lying in a split screen: the height says nothing.
+            handset(width, 400)
+            compare(metrics.columns(width), columns, width + " dp, half the height")
+        }
+        // Spool's zoom moves the limit with everything else.
+        handset(393, 852, 90)
+        compare(metrics.columns(393), 3)
+        handset(412, 915, 130)
+        compare(metrics.columns(412), 2)
+        handset(360, 800, 180)
+        compare(metrics.columns(360), 1, "one poster rather than two slivers")
+        // Unfolded, and a tablet, beside the rail.
+        handset(1047, 791)
+        compare(metrics.columns(1047 - 67), 5)
+        handset(1280, 800)
+        compare(metrics.columns(1280 - 67), 6)
+    }
+
     function test_foldRoundTripUpdatesWithoutRecreatingMetrics() {
         metrics.mobileLayout = true
         metrics.coarsePointer = true

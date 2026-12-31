@@ -91,6 +91,8 @@ OverlayDialog {
     }
 
     // Keep delegates and selection alive while byte counts change.
+    // TODO(ui): each progress announcement walks every row, with a search along the list for each; count calls per
+    // second during one download and touch only the row whose bytes changed.
     function syncRows() {
         const keepId = selectedJobId
         const previousIndex = list.currentIndex

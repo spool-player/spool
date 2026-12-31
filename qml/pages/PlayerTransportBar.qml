@@ -350,6 +350,8 @@ Item {
     }
 
     // Wide / single-row layout: identical to the desktop and TV baseline.
+    // TODO(ui): two layouts and four Repeaters draw the same actions, so turning a phone rebuilds every button; one
+    // GridLayout whose column count changes would keep them.
     RowLayout {
         id: singleRowLayout
         visible: root.singleRow
