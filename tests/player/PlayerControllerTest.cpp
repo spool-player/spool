@@ -958,13 +958,18 @@ struct PlayerControllerTestAccess {
         using SpoolTests::require;
         using SpoolTests::waitUntil;
         PlayerController player(&window, nullptr, nullptr, {});
-        // A Mac without a sound device never starts the clock of its real output.
-        player.m_audioOutputMode = QStringLiteral("null");
+        // The real output of a Mac without a sound device can leave the clock at the start. The film's
+        // folder names a silent one: the audio output setting takes only what the platform lists.
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, QFileInfo(film).path() });
         PlaybackSession session;
         session.itemId = QStringLiteral("landing");
         session.itemType = QStringLiteral("Audio");
         session.url = QUrl::fromLocalFile(film).toString();
         player.play(session);
+        waitUntil([&] { return player.fileLoaded(); }, "the film loads");
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+        require(mpvProperty(player, "ao") == "null", "the film plays without the real sound output");
+#endif
         waitUntil([&] { return player.sampledPositionSeconds().value_or(0) > 0.3; }, "the film plays");
         qint64 saved = -1;
         bool left = false;
@@ -4806,7 +4811,6 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
 {
     PlayerController player(&window, nullptr, nullptr, {});
     player.m_idleMpvPreparationEnabled = false;
-    player.m_audioOutputMode = QStringLiteral("null");
     QTemporaryDir sidecars;
     QFile config(sidecars.filePath(QStringLiteral("mpv.conf")));
     require(config.open(QIODevice::WriteOnly)
@@ -5067,7 +5071,6 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     PlayerController player(&window, nullptr, nullptr, {});
     player.m_idleStreamingMemoryTimer.stop();
     player.m_idleMpvPreparationEnabled = false;
-    player.m_audioOutputMode = QStringLiteral("null");
     const double resting = player.m_subtitlePreferences.verticalPosition;
     const auto standsAt = [&](double position, const char *what) {
         waitUntil([&] { return mpvProperty(player, "sub-pos").toDouble() == position; }, what);
@@ -5181,7 +5184,6 @@ void Spool::PlayerControllerTestAccess::runRestartDelaysContract(NativeAppWindow
     PlayerController player(&window, nullptr, nullptr, {});
     player.m_idleStreamingMemoryTimer.stop();
     player.m_idleMpvPreparationEnabled = false;
-    player.m_audioOutputMode = QStringLiteral("null");
     const PlaybackSession session = audioSession(directory, QStringLiteral("restart-delays"), 8);
     player.play(session);
     waitUntil([&] { return player.fileLoaded(); }, "the item plays before its restart");
@@ -5220,7 +5222,6 @@ void Spool::PlayerControllerTestAccess::runConvertedTrackContract(NativeAppWindo
     PlayerController player(&window, nullptr, nullptr, {});
     player.m_idleStreamingMemoryTimer.stop();
     player.m_idleMpvPreparationEnabled = false;
-    player.m_audioOutputMode = QStringLiteral("null");
     PlaybackSession session = audioSession(directory, QStringLiteral("converted-tracks"), 8);
     session.playMethod = QStringLiteral("Transcode");
     session.mediaStreams.clear();

@@ -2528,6 +2528,8 @@ export function createSource(config, sourceHost) {
         const QString busyId = field(hub.scoped(account, busy), "id").toString();
         downloads.cancel(busyId);
         removeAndWait(downloads, busyId);
+        // Its last refusal may have come at once and left the account waiting.
+        downloads.retryWaiting();
 
         // On mobile data only what the viewer asks for goes ahead.
         QStringList news;
