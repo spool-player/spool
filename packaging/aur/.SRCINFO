@@ -1,6 +1,6 @@
 pkgbase = spool-bin
 	pkgdesc = Fast media player for desktop and TV, built on Qt Quick and mpv
-	pkgver = 0.14.0
+	pkgver = 0.15.0
 	pkgrel = 1
 	url = https://github.com/spool-player/spool
 	arch = x86_64
@@ -10,12 +10,12 @@ pkgbase = spool-bin
 	depends = libglvnd
 	depends = mesa
 	optdepends = vulkan-driver: Vulkan rendering and HDR
-	provides = spool=0.14.0
+	provides = spool=0.15.0
 	conflicts = spool
 	options = !strip
 	options = !debug
 	options = !lto
-	source = https://github.com/spool-player/spool/releases/download/v0.14.0/Spool-0.14.0-linux-x86_64.tar.zst
+	source = https://github.com/spool-player/spool/releases/download/v0.15.0/Spool-0.15.0-linux-x86_64.tar.zst
 	sha256sums = SKIP
 
 pkgname = spool-bin

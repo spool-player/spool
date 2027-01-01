@@ -377,7 +377,12 @@ SPOOL_TEST_MAIN("settings-controller")
     settings.setValue(QStringLiteral("artwork/format"), QStringLiteral("webp"));
     require(
         posterUrl().contains(QStringLiteral("quality=75")), "switching back to webp did not restore the webp quality");
-    require(settings.uiScalePercent() == 100, "fresh profile UI scale default was not 100 percent");
+#if defined(Q_OS_TVOS) || defined(SPOOL_WEBOS)
+    constexpr int defaultUiScale = 130;
+#else
+    constexpr int defaultUiScale = 100;
+#endif
+    require(settings.uiScalePercent() == defaultUiScale, "fresh profile UI scale did not match the platform default");
     require(!settings.value(QStringLiteral("playback/manualStreamingBitrate")).toBool(),
         "fresh profile unexpectedly enabled the manual streaming limit");
     require(!settings.value(QStringLiteral("playback/unlimitedLocalBitrate")).toBool(),

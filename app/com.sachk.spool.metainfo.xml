@@ -21,6 +21,9 @@
     <name>Spool</name>
   </developer>
   <releases>
+    <release version="0.15.0" date="2027-01-01">
+      <description><p>Look for the next film while this one plays on in the bar at the bottom, and control another device right from Home. Posters, menus and settings fit the screen, from small phones to televisions, and text on LG televisions and Apple TV can be read from the sofa. Films from distant servers are no longer converted because the connection was measured too low, and on Android downloads go on in the background.</p></description>
+    </release>
     <release version="0.14.0" date="2026-12-31">
       <description><p>Live TV behaves like a television, whole albums can be queued and downloaded, and you can choose between several versions of a film. Home stays put when a server is slow, downloads wait and go on by themselves, and signing in asks before it goes over the internet without encryption. On Linux, Stremio can be set up again and Spool starts without a working Vulkan driver.</p></description>
     </release>
