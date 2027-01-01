@@ -15,6 +15,7 @@
 #include "app/GroupPlaybackController.h"
 #include "app/LiveTvController.h"
 #include "app/RemoteTargetsController.h"
+#include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "models/MovieGridModel.h"
 #include "platform/NativeAppWindow.h"
@@ -59,6 +60,10 @@ struct PlaySequenceTestAccess {
     static bool stepWaits(const AppController& app)
     {
         return app.m_pending.steps.has_value();
+    }
+    static bool stopSettled(const AppController& app, const QString& item)
+    {
+        return app.m_itemState->mayWritePlay(item);
     }
     static bool eligible(const AppController& app)
     {
@@ -220,6 +225,7 @@ export function createSource(configuration, host) {
                 mismatch = mismatch || open.get(key) !== args.itemId;
                 open.delete(key);
                 ++stops;
+                return gated('stop', () => ({}));
             }
             return {};
         },
@@ -1356,10 +1362,18 @@ void expiredStopFromAnotherAccount(bool dialog)
         waitUntil([&] { return !f.app->playProblem().isEmpty(); }, "the other account refuses its film");
     else
         waitUntil([&] { return other("stats").value("held").toInt() == 1; }, "the other account is opening its film");
-    f.rules({ { "items", "late401" } });
+    f.rules({ { "items", "late401" }, { "stop", "late" } });
     if (dialog)
         f.app->stopAfterCurrentItem(); // Looking for a successor would dismiss the dialog.
     finishTitle(f, {});
+    f.held(1);
+    // The outbox passes over a play whose stop is still unanswered, and takes
+    // it up at its next occasion, such as the network coming back. It reads the
+    // database first, so it has been there once a later read is answered.
+    QCoro::waitFor(f.database.loadValuesAsync({ QStringLiteral("unused") }));
+    require(f.call("release").value("held").toInt() == 0, "nothing is asked before the stop is answered");
+    waitUntil([&] { return PlaySequenceTestAccess::stopSettled(*f.app, f.id("f1")); }, "the stop is settled");
+    emit f.hub->networkRestored();
     f.held(1);
     require(dialog ? !f.app->playProblem().isEmpty() : f.app->playbackStarting(), "the stop overlaps the other film");
     const auto said = f.messages.size();
