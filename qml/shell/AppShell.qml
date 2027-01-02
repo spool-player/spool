@@ -1639,9 +1639,10 @@ KeyRouter {
             return root.openFiles()
         case Shortcuts.ZoomIn:
         case Shortcuts.ZoomOut:
+            setUiScale(Settings.uiScalePercent + (action === Shortcuts.ZoomIn ? 5 : -5))
+            return true
         case Shortcuts.ResetZoom:
-            setUiScale(action === Shortcuts.ResetZoom ? 100 : Settings.uiScalePercent + (action === Shortcuts.ZoomIn
-                                                                                         ? 5 : -5))
+            Settings.resetUiScale()
             return true
         case Shortcuts.ContextMenu:
             // Keep focus stable until the physical Menu key is released.

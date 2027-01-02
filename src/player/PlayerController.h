@@ -506,7 +506,7 @@ public:
     // What chooses tracks here. The viewer's own mpv configuration has rules of its own.
     SubtitlePreferences trackPreferences() const;
     void previewSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
-    Q_INVOKABLE void setSubtitleBottomClearance(int clearancePx, bool underMenu = false);
+    Q_INVOKABLE void setSubtitleBottomClearance(int clearancePx, const QRectF& menu = {});
     Q_INVOKABLE void setSubtitleSideClearance(int panelWidth, const QSize& backButton);
     // What the video leaves free of the window beside or above an open panel.
     Q_INVOKABLE void setVideoInsets(int top, int right, int bottom);
@@ -1108,7 +1108,7 @@ private:
     QSize m_subtitleBackButton;
     bool m_imageSubtitle = false;
     bool m_anyImageSubtitle = false;
-    bool m_subtitleUnderMenu = false;
+    QRectF m_subtitleMenu;
     SubtitleViewport m_appliedSubtitleViewport;
     bool m_hdrPlayback = false;
     bool m_hdrInput = false;

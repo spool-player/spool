@@ -304,17 +304,16 @@ FocusScope {
                 Layout.fillWidth: true
                 text: root.phase === "consent" ? (root.preview.isUpdate ? qsTr("Update provider?") : qsTr(
                                                                               "Install provider?")) : root.phase
-                                                 === "mixed" ? qsTr("Providers and media were dropped together") :
-                                                               root.phase === "media" ? qsTr("Open local media") :
-                                                                                        root.phase === "error" ? qsTr(
-                                                                                                                     "Could not install provider") :
-                                                                                                                 root.phase
-                                                                                                                 === "installing"
-                                                                                                                 ? qsTr("Installing provider…") :
-                                                                                                                   root.phase
-                                                                                                                   === "classifying"
-                                                                                                                   ? qsTr("Checking files…") :
-                                                                                                                     qsTr("Inspecting provider…")
+                                                 === "mixed" ? qsTr("What would you like to open?") : root.phase
+                                                               === "media" ? qsTr("Open local media") : root.phase
+                                                                             === "error" ? qsTr(
+                                                                                               "Could not install provider") :
+                                                                                           root.phase === "installing"
+                                                                                           ? qsTr("Installing provider…") :
+                                                                                             root.phase
+                                                                                             === "classifying" ? qsTr(
+                                                                                                                     "Checking files…") :
+                                                                                                                 qsTr("Inspecting provider…")
                 textFormat: Text.PlainText
                 font.pixelSize: Metrics.titleSizePx
                 wrapMode: Text.Wrap
@@ -326,30 +325,31 @@ FocusScope {
                 clip: true
                 contentWidth: availableWidth
                 AppText {
+                    objectName: "dropDescription"
                     width: details.availableWidth
                     textFormat: Text.PlainText
-                    wrapMode: Text.WrapAnywhere
+                    wrapMode: Text.Wrap
                     text: root.phase === "consent" ? root.packageDescription() : root.phase === "error"
                                                      ? root.errorMessage : root.phase === "mixed" ? qsTr(
-                                                                                                        "%1, %2. Choose one operation; nothing has been installed or played. Each provider is inspected and approved separately.").arg(
+                                                                                                        "%1 and %2. Review each provider before installing it, or play the media files.").arg(
                                                                                                         qsTr("%n provider packages",
                                                                                                              "", root.packages.length)).arg(
                                                                                                         qsTr("%n media files",
                                                                                                              "", root.media.length)) :
                                                                                                     root.phase
                                                                                                     === "media" ? qsTr(
-                                                                                                                      "Play %n files in their supplied order, or add them to the current local queue. Play now replaces the current playback. Playlist formats are handled by mpv. Mounted shares and UNC paths are preserved; availability and network protocol support depend on mpv.",
+                                                                                                                      "Play %n files in order. Play now replaces what’s playing.",
                                                                                                                       "", root.media.length)
                                                                                                                   + (Player.localPlaylist
                                                                                                                      ? "" : "\n\n"
-                                                                                                                       + qsTr("Add to queue is available for local file sessions, not provider or group sessions.")) :
+                                                                                                                       + qsTr("To add files to the queue, play a local file first.")) :
                                                                                                                   root.phase
                                                                                                                   === "inspecting"
-                                                                                                                  ? qsTr("Reading the package without executing its JavaScript or QML. Cancel is the default.") :
+                                                                                                                  ? qsTr("Checking the provider without running it…") :
                                                                                                                     root.phase
                                                                                                                     === "classifying"
-                                                                                                                    ? qsTr("Checking package contents away from the interface thread. Nothing is installed or played until classification finishes.") :
-                                                                                                                      qsTr("Installing the exact approved package. See installation progress.")
+                                                                                                                    ? qsTr("Checking the files…") :
+                                                                                                                      qsTr("Installing the provider you approved…")
                     font.pixelSize: Metrics.bodySizePx
                 }
             }
@@ -365,7 +365,7 @@ FocusScope {
                 }
                 ActionButton {
                     id: inspectButton
-                    text: qsTr("Inspect providers")
+                    text: qsTr("Review providers")
                     visible: root.phase === "mixed"
                     onClicked: root.inspectNext()
                 }

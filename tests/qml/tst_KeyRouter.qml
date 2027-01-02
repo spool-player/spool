@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import "../../qml/primitives" as Primitives
 import "../../qml/shell" as Shell
 import "../../qml/theme" as ThemeModule
 
@@ -133,6 +134,41 @@ TestCase {
         keyRouter.stopSustaining()
         keyRouter.sustainedHoldProbeDelay = 700
         keyRouter.sustainedHoldInterval = 50
+    }
+
+    Component {
+        id: menuComponent
+        Primitives.MenuListView {
+            width: 200
+            height: 100
+            model: 2
+            delegate: Item {
+                height: 40
+            }
+            onEdgeDown: visible = false
+        }
+    }
+
+    function test_webOSMenuTapsAndHold() {
+        keyRouter.platformMayPairHolds = false
+        keyRouter.webOsScanCodes = true
+        const menu = createTemporaryObject(menuComponent, testCase)
+        keyRouter.activeTarget = menu
+        tryVerify(() => menu.count === 2 && menu.currentItem)
+        const event = {
+            key: Qt.Key_Down,
+            modifiers: Qt.NoModifier,
+            isAutoRepeat: false
+        }
+        verify(keyRouter.dispatch(event, "press"))
+        verify(keyRouter.dispatch(event, "press"))
+        compare(menu.currentIndex, 1)
+        verify(menu.visible, "a hold stops at the last row")
+        verify(keyRouter.dispatch(event, "release"))
+        verify(keyRouter.dispatch(event, "press"))
+        verify(keyRouter.dispatch(event, "release"))
+        verify(!menu.visible, "the next tap leaves the menu")
+        verify(!keyRouter.platformPairsHolds)
     }
 
     function test_siriRemoteBackHandlesBothPhasesWithoutOpeningContextMenu() {

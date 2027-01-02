@@ -951,8 +951,7 @@ bool MpvOptionProfile::choosesMarkedSubtitles(const SubtitlePreferences& prefere
 }
 
 SubtitleViewport::SubtitleViewport(
-    int width, int height, int bottomClearance, double aspect, int panelWidth, QSize backButton, bool underMenu)
-    : menu(underMenu && 2 * bottomClearance > height)
+    int width, int height, int bottomClearance, double aspect, int panelWidth, QSize backButton, const QRectF& popup)
 {
     if (width <= 0 || height <= 0)
         return;
@@ -960,7 +959,10 @@ SubtitleViewport::SubtitleViewport(
     const double tallest = qMax(width * 9.0 / 16.0, 18.0 * 720.0 / SubtitleTextStyle::fontSize);
     textScale = qMin(100, qRound(100.0 * tallest / height));
     if (bottomClearance > 0)
-        lowestPosition = qMax(menu ? 5 : 25, 100 * (height - bottomClearance) / height);
+        lowestPosition = qMax(25, 100 * (height - bottomClearance) / height);
+    if (!popup.isEmpty())
+        menu = QRectF(100 * popup.x() / width, 100 * popup.y() / height, 100 * popup.width() / width,
+            100 * popup.height() / height);
     if (aspect > 0) {
         bar = qMax(0, qFloor(500 * (1 - width / aspect / height) + 0.1)) / 10.0;
         pillar = qMax(0, qFloor(500 * (1 - height * aspect / width) + 0.1)) / 10.0;
@@ -968,6 +970,7 @@ SubtitleViewport::SubtitleViewport(
     panel = qBound(0, qCeil(100.0 * panelWidth / width), 40);
     // The text stays in the middle of the picture, so it gives up as much on the
     // left. 42 letters, a full line of subtitles, fill 65% of a 16:9 picture.
+    lineWidth *= 16.0 * height / (9.0 * width);
     textScale = qMin(textScale, qRound((100 - 2 * panel) / 0.65));
     back = { qCeil(1000.0 * backButton.width() / width) / 10.0, 100.0 * backButton.height() / height };
 }
@@ -986,7 +989,7 @@ std::vector<MpvOption> MpvOptionProfile::subtitleLayout(
         assOverride = "scale";
     const auto style = subtitleTextStyle(prefs, hdrPlayback);
     const int chosen = dual ? qMax(75, style.verticalPosition) : style.verticalPosition;
-    const int lowest = dual && !viewport.menu ? qMax(31, viewport.lowestPosition) : viewport.lowestPosition;
+    const int lowest = dual && !viewport.aboveMenu ? qMax(31, viewport.lowestPosition) : viewport.lowestPosition;
     const int usual = SubtitlePreferences().verticalPosition;
     const double bar = viewport.bar;
     const double room = lowest - bar;
@@ -995,8 +998,8 @@ std::vector<MpvOption> MpvOptionProfile::subtitleLayout(
     double line = largest * viewport.textScale / 100;
     bool useBars = prefs.allowSubtitlesInBlackBars;
     // Each of two in its own bar, if that holds two lines.
-    const bool apart = dual && useBars && !viewport.menu && bar >= 2.08 * line;
-    if (viewport.menu) {
+    const bool apart = dual && useBars && !viewport.aboveMenu && bar >= 2.08 * line;
+    if (viewport.aboveMenu) {
         // Three lines of each above it, and the picture's edge between two lines.
         line = qMin(line, (useBars ? lowest : qMax(1.0, room)) / (dual ? 6.1 : 3.1));
         if (useBars && room > 0)
@@ -1017,12 +1020,12 @@ std::vector<MpvOption> MpvOptionProfile::subtitleLayout(
     // keep their picture-relative size while viewer scale still multiplies text.
     const auto scaled = [&](double value) { return QByteArray::number(value * size / 100); };
     const auto onPicture = [&](double at) { return 100 * (full * at / 100 - bar) / qMax(1.0, full - 2 * bar); };
-    const double end = viewport.menu && !useBars ? onPicture(lowest) : lowest;
+    const double end = viewport.aboveMenu && !useBars ? onPicture(lowest) : lowest;
     double verticalPosition = qMin(double(chosen), end);
     double secondaryPosition = apart ? 100 * (bar - 0.1 * line) / full : 15;
-    if (viewport.menu)
+    if (viewport.aboveMenu)
         secondaryPosition = end - 305 * line / qMax(1.0, full - (useBars ? 0 : 2 * bar));
-    if (bar > 0 && !viewport.menu) {
+    if (bar > 0 && !viewport.aboveMenu) {
         // Three lines stand whole in the bar, or else two, right at the picture,
         // or all whole on it. All in percent of the height, as sub-pos is.
         const auto below = [&](int count) { return 100 - bar + count * line; };
@@ -1040,8 +1043,44 @@ std::vector<MpvOption> MpvOptionProfile::subtitleLayout(
             useBars = apart;
         }
     }
-    // Where three lines of the second one would meet Back, they stay beside it.
     const double top = useBars ? 0 : bar;
+    double secondaryScale = style.scalePercent / 100.0;
+    const double halfWidth = qMin(50.0 - viewport.panel, viewport.lineWidth * size / 100 * style.scalePercent / 200);
+    if (!viewport.menu.isEmpty() && !viewport.aboveMenu && viewport.menu.right() > 50 - halfWidth
+        && viewport.menu.left() < 50 + halfWidth) {
+        // Start with the layout the viewer was reading, including the bars.
+        // sub-pos measures the bottom of the block, in picture or window units.
+        const double span = qMax(1.0, full - 2 * top);
+        const double bottom = top + verticalPosition * span / 100;
+        const double rows = 2 * line;
+        const double above = viewport.menu.top();
+        const double below = viewport.menu.bottom() + rows;
+        if (qMax(bottom, top + rows) > above && bottom < below) {
+            // Prefer a small step down over crossing the entire menu.
+            if (below <= qMin(double(lowest), top + span) && below - bottom < bottom - above) {
+                verticalPosition = qCeil(1000 * (below - top) / span) / 10.0;
+            } else {
+                auto lifted = viewport;
+                lifted.aboveMenu = true;
+                lifted.lowestPosition = qMax(5, qFloor(above));
+                return subtitleLayout(prefs, hdrPlayback, lifted);
+            }
+        }
+        // A short dropdown may cover only the upper language. Leave the
+        // lower one at its own size and fit the translation independently.
+        const double translation = top + secondaryPosition * span / 100;
+        if (dual && qMax(translation, top + rows) > above && translation < below) {
+            // Cross the menu only if even one full line cannot stay above it.
+            if (above < top + line && below + rows <= bottom) {
+                secondaryPosition = qCeil(1000 * (below - top) / span) / 10.0;
+            } else {
+                const double available = qMax(0.0, above - top);
+                secondaryPosition = 100 * available / span;
+                secondaryScale = qMax(0.1, qFloor(100 * secondaryScale * qMin(1.0, available / rows)) / 100.0);
+            }
+        }
+    }
+    // Where three lines of the second one would meet Back, they stay beside it.
     const double second = qMax(top, top + secondaryPosition * (full - 2 * top) / 100 - 3 * line);
     const double clear
         = qMax(double(viewport.panel), dual && viewport.back.height() > second ? viewport.back.width() : 0.0);
@@ -1070,7 +1109,7 @@ std::vector<MpvOption> MpvOptionProfile::subtitleLayout(
     if (dual) {
         options.push_back({ "secondary-sub-ass-override", "strip" });
         options.push_back({ "secondary-sub-pos", tenths(secondaryPosition) });
-        options.push_back({ "secondary-sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) });
+        options.push_back({ "secondary-sub-scale", QByteArray::number(secondaryScale, 'f', 2) });
     }
     return options;
 }

@@ -1840,18 +1840,20 @@ FocusScope {
         if (phase === "release")
             return true
         if (focusZone === "overflow") {
-            const options = overflowOptions()
-            if (key === Qt.Key_Up && overflowIndex > 0) {
-                focusOverflow(overflowIndex - 1)
-            } else if (key === Qt.Key_Down && overflowIndex + 1 < options.length) {
-                focusOverflow(overflowIndex + 1)
-            } else if (key === Qt.Key_Down) {
+            if (InputKeys.isHorizontal(key)) {
                 closeOverflow()
-                moveFocusZone(1, repeat)
-            } else if (key === Qt.Key_Up || InputKeys.isHorizontal(key)) {
-                closeOverflow()
-            } else {
+                return true
+            }
+            if (!InputKeys.isVertical(key))
                 return false
+            const next = overflowIndex + (key === Qt.Key_Up ? -1 : 1)
+            const index = InputKeys.menuIndex(overflowIndex, next < overflowOptions().length ? next : -1, repeat)
+            if (index >= 0) {
+                focusOverflow(index)
+            } else {
+                closeOverflow()
+                if (key === Qt.Key_Down)
+                    moveFocusZone(1, repeat)
             }
             return true
         }

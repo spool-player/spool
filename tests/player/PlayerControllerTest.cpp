@@ -5121,6 +5121,14 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     player.applyParsedTracks(two);
     const QByteArrayList both = layout();
     require(both.first() == "strip" && both[4] != alone[4] && both[6] != alone[6], "two subtitles share the room");
+    two.anyImageSubtitle = true;
+    player.applyParsedTracks(two);
+    player.setSubtitleBottomClearance(0, QRectF(320, 432, 640, 288));
+    const auto mixed = layout();
+    require(mixed[2].toDouble() == 60 && mpvProperty(player, "secondary-sub-pos").toDouble() < 60,
+        "a menu clears the primary text while the second image remains above it");
+    player.setSubtitleBottomClearance(window.height() * 3 / 4);
+    two.anyImageSubtitle = false;
     two.secondarySubtitleIndex = 0;
     player.applyParsedTracks(two);
     require(layout() == alone, "the first subtitle has its own layout back");

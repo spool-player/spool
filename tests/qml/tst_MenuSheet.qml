@@ -128,6 +128,24 @@ TestCase {
         touch.release(0, testCase, 200, toY).commit()
     }
 
+    function test_holdStaysOnLastEnabledRow() {
+        picker.open = true
+        tryVerify(() => picker.menuList && picker.menuList.count === 2)
+        const list = picker.menuList
+        let edges = 0
+        list.edgeDown.connect(() => ++edges)
+        list.edgeUp.connect(() => ++edges)
+        for (const key of [Qt.Key_Down, Qt.Key_Up]) {
+            const before = edges
+            list.routeKey(key, "press", true)
+            list.routeKey(key, "press", true)
+            compare(list.currentIndex, key === Qt.Key_Down ? 1 : 0)
+            compare(edges, before)
+            list.routeKey(key, "press", false)
+            compare(edges, before + 1)
+        }
+    }
+
     function test_lazyMenuFillsSheetHost() {
         verify(picker.width < app.width)
         picker.open = true

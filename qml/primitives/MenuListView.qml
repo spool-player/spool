@@ -76,10 +76,10 @@ ListView {
         return currentIndex >= 0
     }
 
-    function moveSelection(step) {
+    function moveSelection(step, repeat) {
         if (!clampEnabled())
             return true
-        const next = firstEnabled(currentIndex + step, step)
+        const next = InputKeys.menuIndex(currentIndex, firstEnabled(currentIndex + step, step), repeat)
         if (next >= 0)
             currentIndex = next
         else if (step < 0) {
@@ -105,9 +105,9 @@ ListView {
             return true
         }
         if (key === Qt.Key_Up)
-            return moveSelection(-1)
+            return moveSelection(-1, repeat)
         if (key === Qt.Key_Down)
-            return moveSelection(1)
+            return moveSelection(1, repeat)
         return false
     }
 

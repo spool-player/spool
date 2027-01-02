@@ -4509,7 +4509,8 @@ SubtitleViewport PlayerController::subtitleViewport() const
         // mpv misplaces them in a letter box, on the picture more than in its bars.
         viewport = { size.width(), size.height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance - insets.bottom(),
             m_anyImageSubtitle && insets.isNull() ? 0 : videoAspect(), m_subtitlePanelWidth,
-            m_subtitleBackButton - QSize(0, insets.top()), m_subtitleUnderMenu && !m_anyImageSubtitle };
+            m_subtitleBackButton - QSize(0, insets.top()),
+            m_imageSubtitle ? QRectF() : m_subtitleMenu.translated(-insets.left(), -insets.top()) };
     }
     viewport.dual = secondarySubtitleIndex() > 0;
     return viewport;
@@ -4521,10 +4522,10 @@ void PlayerController::setVideoInsets(int top, int right, int bottom)
     updateSubtitleViewport();
 }
 
-void PlayerController::setSubtitleBottomClearance(int clearancePx, bool underMenu)
+void PlayerController::setSubtitleBottomClearance(int clearancePx, const QRectF& menu)
 {
     m_subtitleBottomClearance = qMax(0, clearancePx);
-    m_subtitleUnderMenu = underMenu;
+    m_subtitleMenu = menu;
     updateSubtitleViewport();
 }
 

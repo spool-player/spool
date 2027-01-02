@@ -23,6 +23,15 @@ TestCase {
         }
     }
 
+    function test_narrowSearchHint() {
+        const page = createTemporaryObject(settingsComponent, testCase, {
+                                               width: Metrics.scaled(320)
+                                           })
+        const search = findChild(page, "settingsSearch")
+        verify(search)
+        compare(search.placeholderText, "Search settings")
+    }
+
     function test_twoPaneGroupNavigation() {
         const page = createTemporaryObject(settingsComponent, testCase, {
                                                width: Metrics.scaled(1000)

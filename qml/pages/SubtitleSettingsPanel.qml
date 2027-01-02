@@ -217,7 +217,7 @@ FocusScope {
             syncController.endEdit(key, changed)
     }
 
-    function routeAction(action) {
+    function routeAction(action, repeat) {
         const focused = root.Window.window ? root.Window.window.activeFocusItem : null
         if (pointerEditing && InputKeys.isTextInputItem(focused)) {
             if (action === "left" || action === "right")
@@ -251,12 +251,7 @@ FocusScope {
             return adjustRow(list.currentIndex, action === "right" ? 1 : -1)
         case "move-up":
         case "move-down":
-            if (action === "up" && list.currentIndex <= list.firstEnabled(0, 1)) {
-                if (!overVideo && shell)
-                    shell.focusNavBar()
-            } else {
-                list.moveSelection(action === "up" ? -1 : 1)
-            }
+            list.moveSelection(action === "up" ? -1 : 1, repeat)
             return true
         case "back":
             return false
@@ -445,7 +440,7 @@ FocusScope {
             return false
         if (phase === "release")
             return true
-        return action === "back" ? back() : routeAction(action)
+        return action === "back" ? back() : routeAction(action, repeat)
     }
 
     function activate() {

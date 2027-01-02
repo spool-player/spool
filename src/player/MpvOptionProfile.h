@@ -4,6 +4,7 @@
 #include "../platform/MpvConfigPolicy.h"
 
 #include <QByteArray>
+#include <QRectF>
 #include <QSizeF>
 #include <QString>
 #include <QStringList>
@@ -39,15 +40,17 @@ struct SubtitleTextStyle {
 struct SubtitleViewport {
     SubtitleViewport() = default;
     SubtitleViewport(int width, int height, int bottomClearance, double aspect = 0, int panelWidth = 0,
-        QSize backButton = {}, bool underMenu = false);
+        QSize backButton = {}, const QRectF& popup = {});
 
     int textScale = 100;
+    double lineWidth = 65; // percent of the window at the default font size
     int lowestPosition = 100; // the sub-pos just above the controls
     double bar = 0; // above and below the picture, exact enough to stand text against it
     double pillar = 0; // left and right of it
     int panel = 0;
     QSizeF back;
-    bool menu = false; // over more than half of the window, and never over the text
+    QRectF menu; // percent of the window
+    bool aboveMenu = false;
     bool dual = false;
 
     bool operator==(const SubtitleViewport&) const = default;
