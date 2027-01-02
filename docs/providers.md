@@ -756,7 +756,7 @@ film that really waits for data there says so itself.
 Providers receive the ceiling as `measuredBitrate`. The test teaches the player
 nothing about its number of connections: it keeps what it learned of its own
 requests while films played, and gets that back before the next film.
-The player reselects within **Maximum concurrent requests** (default 8), using
+The player reselects within **Maximum concurrent requests** (default 32), using
 the current file's bitrate. Forced counts bypass adaptation; disabling
 **Optimized streaming** uses stock mpv networking. Explicit quality choices
 still override the measurement.

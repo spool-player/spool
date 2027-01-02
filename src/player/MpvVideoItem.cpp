@@ -431,7 +431,7 @@ namespace {
             for (const char *backend : backends) {
                 mpv_render_param params[] = {
                     { MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_OPENGL) },
-                    { MPV_RENDER_PARAM_BACKEND, const_cast<char *>(backend) },
+                    { MPV_RENDER_PARAM_RENDERER, const_cast<char *>(backend) },
                     { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit },
                     { MPV_RENDER_PARAM_INVALID, nullptr },
                 };
@@ -798,7 +798,7 @@ namespace {
                 if (backend == backends[1] && rhi->backend() != QRhi::OpenGLES2 && rhi->backend() != QRhi::D3D11)
                     break;
                 std::vector<mpv_render_param> attempt = params;
-                attempt.push_back({ MPV_RENDER_PARAM_BACKEND, const_cast<char *>(backend) });
+                attempt.push_back({ MPV_RENDER_PARAM_RENDERER, const_cast<char *>(backend) });
                 attempt.push_back({ MPV_RENDER_PARAM_INVALID, nullptr });
 
                 newCtx = nullptr;

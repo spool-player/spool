@@ -92,7 +92,8 @@ PlatformStreamingMemoryState platformStreamingMemoryState()
 {
 #if defined(Q_OS_LINUX)
     qint64 total = 0;
-    for (const auto& line : read(QStringLiteral("/proc/meminfo")).split('\n')) {
+    const auto meminfo = read(QStringLiteral("/proc/meminfo")).split('\n');
+    for (const auto& line : meminfo) {
         const auto fields = line.simplified().split(' ');
         if (line.startsWith("MemTotal:"))
             total = fields.value(1).toLongLong() * 1024;
@@ -104,7 +105,30 @@ PlatformStreamingMemoryState platformStreamingMemoryState()
             return {};
         qint64 available = kib * 1024;
         applyCgroupLimit(available);
-        return { available, true, total };
+        PlatformStreamingMemoryState state { available, true, total };
+#if defined(SPOOL_WEBOS)
+        // The system's usable figure includes part of free compressed
+        // swap. Keep the cgroup ceiling independent of that estimate.
+        for (const auto& entry : meminfo) {
+            if (entry.startsWith("SwapFree:")) {
+                const auto swap = entry.simplified().split(' ').value(1).toLongLong(&ok);
+                if (ok && swap >= 0 && swap < (1LL << 40)) {
+                    state.tvUsableBytes = std::max<qint64>(0, kib * 1024 + swap * 512 - 54 * 1024 * 1024);
+                    applyCgroupLimit(state.tvUsableBytes);
+                }
+            }
+        }
+        for (const auto& entry : read(QStringLiteral("/proc/self/status")).split('\n')) {
+            if (entry.startsWith("VmSwap:"))
+                state.processSwapKiB = entry.simplified().split(' ').value(1).toLongLong();
+        }
+        for (const auto& entry : read(QStringLiteral("/proc/pressure/memory")).split('\n')) {
+            const auto offset = entry.indexOf("total=");
+            if (entry.startsWith("full ") && offset >= 0)
+                state.memoryFullUs = entry.mid(offset + 6).toLongLong();
+        }
+#endif
+        return state;
     }
 #elif defined(Q_OS_WIN)
     MEMORYSTATUSEX state {};

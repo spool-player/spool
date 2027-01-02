@@ -32,9 +32,9 @@ public:
     virtual QByteArray mediaRequestHeaders() const = 0;
     // The origin whose remembered TLS trust decision covers media URLs.
     virtual QUrl mediaOrigin() const = 0;
-    // Native-only transport priors: format=2, measured-bitrate (bits/s), and
-    // transport-samples with request/protocol/receive/range identity, ordered
-    // bytes/s, latency and observation time. The transport chooses its profile.
+    // Native-only transport priors: format=3 and transport-samples with
+    // request/protocol/range identity, ordered bytes/s, latency and observation
+    // time. The transport chooses its profile.
     // Feedback carries curl-transport-metrics plus observed-at-ms (UTC epoch ms).
     // Only fresh, valid observations with increasing stream/sample IDs persist.
     virtual QVariantMap playbackNetworkProfile() const

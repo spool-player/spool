@@ -576,6 +576,7 @@ struct PlaybackSession {
     qint64 sourceSizeBytes = 0;
     qint64 sourceRuntimeTicks = 0;
     qint64 deliveryBitrate = 0;
+    qint64 openingBitrate = 0; // Catalogue estimate until the file supplies its own rate.
     qint64 deliverySizeBytes = 0;
     qint64 deliveryRuntimeTicks = 0;
     qint64 runtimeTicks = 0;

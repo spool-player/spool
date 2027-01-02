@@ -95,10 +95,14 @@ SPOOL_TEST_MAIN("playback-failure-policy")
     require(PlaybackFailurePolicy::watchedOnStop(true, false, true, true, 10.0, 20.0, 50),
         "the lowest device threshold also includes its exact numerical boundary");
 
-    require(PlaybackFailurePolicy::shouldResumeInterrupted(0.0, 1200.0),
+    require(PlaybackFailurePolicy::shouldResumeInterrupted(0.0, 1200.0, 0.0),
         "an interruption after real progress resumes where it broke");
-    require(!PlaybackFailurePolicy::shouldResumeInterrupted(1200.0, 1200.0),
+    require(!PlaybackFailurePolicy::shouldResumeInterrupted(1200.0, 1200.0, 0.0),
         "a resume that ends where it started must not resume again");
+    require(PlaybackFailurePolicy::shouldResumeInterrupted(3000.0, 1200.0, 600.0),
+        "ten minutes played after a jump backwards are progress");
+    require(!PlaybackFailurePolicy::shouldResumeInterrupted(3000.0, 610.0, 10.0),
+        "a few seconds after a jump backwards are not");
 
     Spool::MovieItem original;
     original.id = QStringLiteral("item");

@@ -8,6 +8,7 @@
 #include <QFuture>
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 #include <QVariantMap>
@@ -63,6 +64,8 @@ public:
     QCoro::Task<void> rememberStop(QString itemId, qint64 ticks);
     // Tells every source that can be asked now.
     void send();
+    // A stop or write has settled: sends again if a play was passed over for it.
+    void lookAgain();
     // Nothing is sent while something plays, whose own play may still be here.
     void setHeld(bool held);
     using Asking = std::function<std::shared_ptr<void>(const QString&)>;
@@ -105,7 +108,8 @@ private:
     QCoro::Task<void> tell(const QString& account, const PastPlay& play);
     QString lockPath(const QString& itemId, bool mark = false) const;
     // It is still the latest of its item, and nothing here is in its way.
-    bool mayTell(const PastPlay& play, Mark mark = Mark::None) const;
+    // Notes one that only waits for its own stop or write.
+    bool mayTell(const PastPlay& play, Mark mark = Mark::None);
     // Its source holds what it held as the play began, or an older play.
     bool leadsOver(const Entry& entry, const MovieItem& held, qint64 offset) const;
     std::vector<Entry>::iterator entryOf(const QString& itemId, Mark mark = Mark::None);
@@ -138,6 +142,8 @@ private:
     };
     // By account, while it keeps failing.
     QHash<QString, Pause> m_pauses;
+    // By item, until its open stop or write settles.
+    QSet<QString> m_passedOver;
     Asking m_asking;
     bool m_sending = false;
     bool m_sendAgain = false;

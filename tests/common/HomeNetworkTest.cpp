@@ -3,6 +3,7 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "common/HttpRequest.h"
+#include "stream/curl_home.h"
 
 #include <QCoreApplication>
 #include <QHash>
@@ -13,9 +14,11 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
+#include <QtEndian>
 
 #include <initializer_list>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -65,6 +68,35 @@ bool mayFetch(const QString& url, const QString& from = {})
     return *result;
 }
 
+void compareHomeRanges()
+{
+    const auto check = [](const QHostAddress& address, bool ipv6, const unsigned char *bytes) {
+        QUrl url;
+        url.setHost(address.toString());
+        if (HomeNetwork::localHost(url) != mp_curl_home_address(ipv6, bytes))
+            throw std::runtime_error("Spool and mpv disagree on " + address.toString().toStdString());
+    };
+    // Every two-byte prefix, including IPv4 inside IPv6, plus the two
+    // endpoints that depend on the remaining bytes.
+    const auto compare = [&](quint32 ip) {
+        unsigned char bytes[4];
+        qToBigEndian(ip, bytes);
+        check(QHostAddress(ip), false, bytes);
+        Q_IPV6ADDR v6 {};
+        qToBigEndian(ip, v6.c);
+        check(QHostAddress(v6), true, v6.c);
+        for (const auto *prefix : { "::", "::ffff:0:0", "64:ff9b::", "2002::" }) {
+            auto nested = QHostAddress(QLatin1String(prefix)).toIPv6Address();
+            qToBigEndian(ip, nested.c + (nested.c[0] == 0x20 ? 2 : 12));
+            check(QHostAddress(nested), true, nested.c);
+        }
+    };
+    for (quint32 prefix = 0; prefix < 65536; ++prefix)
+        compare((prefix << 16) | 1);
+    compare(0);
+    compare(0xffffffff);
+}
+
 // A reply that stands before a redirect, as Qt leaves it until it is allowed.
 class RedirectReply final : public QNetworkReply {
 public:
@@ -98,6 +130,109 @@ bool follows(const QString& from, const QString& to)
     return allowed;
 }
 
+void playbackHomeDecisions()
+{
+    const QUrl own("https://192-168-1-20.ab.plex.direct:32400");
+    const QUrl other("https://192-168-1-21.ab.plex.direct:32400");
+    const QUrl mixed("https://both.evil.test");
+    const QUrl publicName("https://films.test");
+    const QUrl nas("http://nas.home.test");
+    const auto decision = [](const QUrl& url, bool proxied = false) {
+        std::optional<Place> result;
+        HomeNetwork::playbackHome(url, proxied, qApp, [&](Place place) { result = place; });
+        SpoolTests::waitUntil([&] { return result.has_value(); }, "the film gets a home network decision");
+        return *result;
+    };
+    const auto allowed = [&](const QUrl& url, bool proxied = false) { return decision(url, proxied) == Place::Home; };
+    qunsetenv("https_proxy");
+    qunsetenv("HTTPS_PROXY");
+    HomeNetwork::setApprovedServers({ own, publicName, nas, QUrl("https://203.0.113.7") });
+    asked.clear();
+    require(allowed(own) && allowed(own) && asked == QStringList { own.host() } && !allowed(other),
+        "a failed lookup and its cached retry respect only the exact approved name");
+    require(!allowed(publicName) && !allowed(publicName, true) && !allowed(QUrl("https://203.0.113.7"), true),
+        "a known public address stays public even for an approved server");
+    require(decision(mixed) == Place::Unknown && place(mixed.toString()) == Place::Home,
+        "one private answer protects pictures but cannot grant an unapproved film access");
+    require(allowed(QUrl("https://router.evil.test")) && allowed(QUrl("https://media.local"), true)
+            && allowed(QUrl("http://[fd00::1]"), true),
+        "home names and literals play");
+
+    // Curl follows no_proxy beside every kind of proxy. Only what it takes
+    // past the proxy is looked up here, and may go home.
+    asked.clear();
+    names.insert("box.lan", { "192.168.1.9" });
+    const QUrl box("http://box.lan");
+    require(decision(nas, true) == Place::Elsewhere && decision(own, true) == Place::Elsewhere && asked.isEmpty(),
+        "behind a proxy not even an approved server takes a film home, and nothing is looked up");
+    qputenv("http_proxy", "http://127.0.0.1:9");
+    require(decision(nas) == Place::Elsewhere && decision(box) == Place::Elsewhere && asked.isEmpty(),
+        "a proxy from the environment is no different");
+    for (const char *exceptions : { "other.test, .HOME.test,lan", "home.test. lan.", "*" }) {
+        qputenv("no_proxy", exceptions);
+        require(allowed(nas) && allowed(box), std::string("a home server the proxy is not for plays: ") + exceptions);
+        require(decision(publicName) == Place::Elsewhere, "a public one stays outside");
+    }
+    for (const char *exceptions : { "", "s.home.test", "*.home.test,an", "192.168.0.0/16" }) {
+        qputenv("no_proxy", exceptions);
+        require(decision(nas) == Place::Elsewhere && decision(box) == Place::Elsewhere,
+            std::string("curl takes these to the proxy: ") + exceptions);
+    }
+    qunsetenv("no_proxy");
+    qputenv("NO_PROXY", "nas.home.test");
+    require(allowed(nas, true) && decision(box, true) == Place::Elsewhere, "the other spelling counts too");
+    qunsetenv("NO_PROXY");
+    qunsetenv("http_proxy");
+
+    // A VPN comes and goes without a word from the system.
+    const auto moves = [&](const QUrl& url, const QString& address) { names.insert(url.host(), { address }); };
+    moves(publicName, "100.64.0.7");
+    require(allowed(publicName), "the viewer's own server is found at home at once");
+    moves(publicName, "203.0.113.7");
+    require(decision(publicName) == Place::Elsewhere, "and outside again");
+    require(allowed(box), "a server at home");
+    moves(box, "203.0.113.9");
+    require(decision(box) == Place::Elsewhere, "no longer is once its name leads outside");
+    moves(box, "192.168.1.9");
+    require(decision(box) == Place::Elsewhere, "a stranger seen outside does not lead home a moment later");
+    names.remove(publicName.host());
+    require(decision(publicName) == Place::Elsewhere, "no answer does not undo the last one");
+    names.insert(publicName.host(), { "203.0.113.7", "2001:db8::7" });
+    HomeNetwork::setApprovedServers({ mixed, own });
+    require(allowed(mixed), "an approved server can have both kinds of address in the same cached reply");
+    HomeNetwork::setLookup([](const QString&, QObject *, auto) { });
+    std::optional<bool> changed;
+    HomeNetwork::playbackHome(own, false, qApp, [&](Place place) { changed = place == Place::Home; });
+    HomeNetwork::networkChanged();
+    SpoolTests::waitUntil([&] { return changed.has_value(); }, "a network change releases the lookup");
+    require(*changed, "network changes preserve approval");
+
+    // Compare event order, not elapsed time. Only approved playback
+    // should have started by the time the slow name service answers.
+    const auto replied = std::make_shared<bool>(false);
+    HomeNetwork::setLookup([host = own.host(), replied](const QString& name, QObject *context, auto found) {
+        if (name == host) {
+            QTimer::singleShot(2500, Qt::PreciseTimer, context, [replied, found] {
+                QHostInfo answer;
+                answer.setAddresses({ QHostAddress("203.0.113.7") });
+                found(answer);
+                *replied = true;
+            });
+        }
+    });
+    std::optional<bool> unknown;
+    HomeNetwork::playbackHome(other, false, qApp, [&](Place place) { unknown = place == Place::Home; });
+    bool startedFirst = false;
+    HomeNetwork::playbackHome(own, false, qApp, [&](Place place) { startedFirst = place == Place::Home && !*replied; });
+    SpoolTests::waitUntil([&] { return *replied; }, "the slow name service answers");
+    require(startedFirst && !unknown, "approved playback leaves the longer DNS wait early");
+    require(!allowed(own), "once known, a public address stands in when the next answer is late");
+    SpoolTests::waitUntil([&] { return unknown.has_value(); }, "the unapproved name times out");
+    require(!*unknown, "an unapproved silent name stays restricted");
+    HomeNetwork::setApprovedServers({});
+    answerNames();
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("home-network")
@@ -113,6 +248,7 @@ try {
         { "tailnet.evil.test", { "100.101.102.103" } }, { "films.test", { "203.0.113.7", "2001:db8::7" } },
         { "nas.home.test", { "192.168.1.20" } } };
 
+    compareHomeRanges();
     qputenv("http_proxy", "http://127.0.0.1:9");
     qputenv("no_proxy", "nas.home.test");
     require(place("http://nas.home.test/a.png") == Place::Home && !mayFetch("http://nas.home.test/a.png"),
@@ -125,6 +261,28 @@ try {
             std::string("a name that leads home is found out: ") + host);
     require(place("http://films.test/x") == Place::Elsewhere, "a public name leads elsewhere");
     require(place("http://gone.test/x") == Place::Unknown, "a name nobody knows leads nowhere known");
+
+    playbackHomeDecisions();
+
+    // A VPN moves a name, and no system tells of it. Pictures live with an
+    // answer of a minute ago, a film and a password do not.
+    const auto placed = [](const QString& url, HomeNetwork::Purpose purpose) {
+        const auto result = HomeNetwork::locate(QUrl(url), purpose);
+        SpoolTests::waitUntil([&] { return result.isFinished(); }, "a name is placed for a purpose");
+        return result.result();
+    };
+    names["moving.test"] = names["nas"] = QStringList { "192.168.1.20" };
+    require(placed("http://moving.test/film", HomeNetwork::Purpose::Playback) == Place::Home
+            && placed("http://nas", HomeNetwork::Purpose::SignIn) == Place::Home,
+        "both names stand at home first");
+    names["moving.test"] = names["nas"] = QStringList { "203.0.113.20" };
+    require(placed("http://moving.test/film", HomeNetwork::Purpose::Playback) == Place::Elsewhere,
+        "a film does not go by an old answer that its host is at home");
+    require(placed("http://nas", HomeNetwork::Purpose::SignIn) == Place::Elsewhere,
+        "nor is a password sent without a question on the word of one");
+    names["nas"] = QStringList { "192.168.1.20" };
+    require(placed("http://nas", HomeNetwork::Purpose::SignIn) == Place::Home,
+        "a server that is home again needs no question");
 
     // Every spelling QUrl takes, as written and as a name service may answer.
     struct Spelling {
@@ -145,11 +303,14 @@ try {
             { "[::ffff:10.0.0.7]", true }, { "[::FFFF:C0A8:101]", true }, { "[0:0:0:0:0:ffff:7f00:1]", true }, // mapped
             { "[::ffff:0.0.0.0]", true }, { "[::127.0.0.1]", true }, { "[::c0a8:101]", true }, // compatible
             { "[64:ff9b::a00:7]", true }, { "[64:ff9b::192.168.1.1]", true }, // NAT64
+            { "[64:ff9b:1::192.168.1.1]", true }, { "[64:ff9b:1:7::a00:7]", true }, // a network's own NAT64
+            { "[::ffff:0:192.168.1.1]", true }, // translated
             { "[2002:c0a8:101::]", true }, { "[2002:7f00:1::1]", true }, // 6to4
             { "[fe80::1%25eth0]", true }, { "[fe80::1%251]", true }, { "[fd00::1%25lan]", true }, { "[ff02::1]", true },
             { "203.0.113.7", false }, { "3405803783", false }, { "0xcb.0.0x71.7", false }, { "0313.0.0161.7.", false },
             { "[2001:db8::7]", false }, { "[::ffff:203.0.113.7]", false }, { "[::203.0.113.7]", false },
-            { "[64:ff9b::203.0.113.7]", false }, { "[2002:cb00:7107::1]", false }, { "[2001:db8::7f00:1]", false } }) {
+            { "[64:ff9b::203.0.113.7]", false }, { "[64:ff9b:1::203.0.113.7]", false },
+            { "[::ffff:0:203.0.113.7]", false }, { "[2002:cb00:7107::1]", false }, { "[2001:db8::7f00:1]", false } }) {
         const QString written = QStringLiteral("http://%1:8096/a.png").arg(QString::fromUtf8(host));
         const QUrl url(written);
         asked.clear();
@@ -319,7 +480,20 @@ try {
     require(mayFetch("http://films.test/a.png") && mayFetch("http://router.evil.test/a.png")
             && place("http://films.test/a") == Place::Elsewhere && asked.isEmpty(),
         "no name is looked up beside a proxy");
+    for (const char *address : { "192.168.1.20", "100.101.102.103", "[fd00::20]" }) {
+        const auto url = QStringLiteral("http://%1:8096").arg(QLatin1String(address));
+        QNetworkProxy::setApplicationProxy({ QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), 9 });
+        HomeNetwork::networkChanged();
+        require(placed(url, HomeNetwork::Purpose::SignIn) == Place::Elsewhere,
+            std::string("a password for an address at home is not sent through a proxy unasked: ") + address);
+        QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+        HomeNetwork::networkChanged();
+        require(placed(url, HomeNetwork::Purpose::SignIn) == Place::Home && asked.isEmpty(),
+            std::string("without a proxy nothing is asked: ") + address);
+    }
     QNetworkProxy::setApplicationProxy({ QNetworkProxy::HttpProxy, "127.0.0.1", 9, "viewer" });
+    require(placed("http://127.0.0.1:8096", HomeNetwork::Purpose::SignIn) == Place::Home,
+        "this device is never reached through a proxy");
     require(mayFetch("http://films.test/other.png") && asked.isEmpty(),
         "Qt can fetch a picture through a proxy with a user name");
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);

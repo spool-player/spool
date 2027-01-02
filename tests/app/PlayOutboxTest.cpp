@@ -70,6 +70,7 @@ using SpoolTests::waitUntil;
 constexpr qint64 kSecond = 10'000'000;
 constexpr qint64 kMinuteMs = 60'000;
 constexpr qint64 kDayMs = 24 * 60 * kMinuteMs;
+const QStringList kStoppedAndMarked { "stop:film", "played:film" };
 
 qint64 now()
 {
@@ -2489,8 +2490,56 @@ void endedInBackground(QGuiApplication& application)
         "where the film was left");
 }
 
+enum class SlowStop { Marks, KeepsPlace, NewerElsewhere };
+
+// The outbox looks as the film closes, before the stop has its answer. Nothing
+// else gives it an occasion: the network is steady and no page is opened.
+void slowStopThenRefusal(SlowStop kind)
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    run.waitForStartup();
+    const bool place = kind == SlowStop::KeepsPlace;
+    server.refuses[place ? "stop" : "played"] = 500;
+    server.onRequest = [&](const QString& what) {
+        if (what != "played:film")
+            return;
+        server.refuses.clear(); // from the next call on
+        if (kind == SlowStop::NewerElsewhere)
+            server.items["film"] = { 45 * kSecond, false, now() + kMinuteMs };
+    };
+    server.items["film"] = { 10 * kSecond }; // The position watchSome starts from.
+    run.watchSome(run.id("film"));
+    server.writes.clear();
+    server.holds = "stop";
+    if (place)
+        run.player->stop();
+    else
+        run.player->seek(59.8);
+    waitUntil([&] { return !server.held.empty() && !PlayOutboxTestAccess::sending(run.outbox()); },
+        "the outbox has looked before the stop is answered");
+    require(server.writes.isEmpty() && run.waiting() == QStringList { "film" }, "and left the play alone");
+    server.release();
+    waitUntil([&] { return run.waiting().isEmpty(); }, "the play goes as soon as the stop and its write are settled");
+    const auto& film = server.items["film"];
+    if (place)
+        require(server.writes == QStringList { "stop:film", "stop:film", "stop:film", "position:film" }
+                && film.position >= 29 * kSecond && !film.played,
+            "the place arrives after the stop is given up");
+    else if (kind == SlowStop::Marks)
+        require(server.writes == QStringList { "stop:film", "played:film", "played:film" } && film.played,
+            "the mark arrives with one more write");
+    else
+        require(server.writes == kStoppedAndMarked && film.position == 45 * kSecond && !film.played,
+            "a newer play elsewhere stays");
+}
+
 void playOutboxReconnect(QGuiApplication&)
 {
+    slowStopThenRefusal(SlowStop::Marks);
+    slowStopThenRefusal(SlowStop::KeepsPlace);
+    slowStopThenRefusal(SlowStop::NewerElsewhere);
     refusedReads(true);
     clockBehind();
     interruptedOffline(false);
@@ -3080,8 +3129,6 @@ void stopWatched(Run& run, const Server& server)
     film.runtimeTicks = server.runtime;
     run.app->itemState()->recordPlaybackStopped(film, film.id, 52 * kSecond, true, {}, id);
 }
-
-const QStringList kStoppedAndMarked { "stop:film", "played:film" };
 
 // The viewer pauses in the credits and leaves. Nobody else plays.
 void pausedInTheCredits()

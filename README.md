@@ -79,17 +79,13 @@ their existing ownership.
 
 Advanced **Streaming** settings include **Optimized streaming** (on by default).
 Turning it off uses stock mpv networking (`curl-enabled=no`). While it is on,
-**Maximum concurrent requests** sets the network-request limit from 1–16
-(default 4 on every platform), not the number of decoding threads or sockets.
-Requests adapt up to that limit unless **Use fixed request count** is enabled
-(off by default). Forced counts still require server support for
-parallel range requests. All three settings apply to the next playback,
-persist on this device, and sync only with device-setting opt-in.
-
-The maximum is a ceiling, not a target. Automatic selection prefers the fewest
-requests within 15% of the best measured capacity, or enough for 1.75× playback
-demand. Actual playback measurements override probe estimates at the same
-concurrency; slower extra requests are not retained just because demand is high.
+**Maximum concurrent requests** limits how many network requests can be in
+flight at once (1–32, default 32). Spool automatically adjusts the count up
+to that limit as it learns about the connection. **Use fixed request count**
+(off by default) asks for the selected count on every playback. Parallel
+requests require server support, and live streams use one request. These
+settings apply to the next playback, persist on this device, and sync only
+with device-setting opt-in.
 
 **Log streaming performance** is an independent, device-local opt-in in advanced
 Streaming settings. It logs once per second while playing, including with stock
@@ -262,6 +258,12 @@ starts and restores the previous mute state when the session ends. `mute on|off`
 changes an active session. `play-url URL [--from SECONDS] [--muted]` accepts
 HTTP, HTTPS and file URLs. `play-file PATH [--muted]` opens a file on the machine
 running Spool. Pass an absolute path for `--host`.
+
+`seek SECONDS` requests the exact position. `click SECONDS` uses the timeline's
+seek policy, which can land on an earlier keyframe for costly uncached jumps
+to a distant server.
+Both commands accept seconds within the active timeline. Group playback sends
+the requested position to the group.
 
 `settings list` includes schema defaults, current values, allowed options or
 ranges, and platform and write availability. `settings set KEY JSON_VALUE`

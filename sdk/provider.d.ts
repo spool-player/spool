@@ -316,7 +316,7 @@ export interface PlaybackContext {
     videoCodecs: string[]; restrictVideoCodecs: boolean;
     /** What films of this account are held to because of the line; zero while nothing says the line is too slow. */
     measuredBitrate: number;
-    /** Learned starting range-request count, integer 1–16; one before measurement. The native player applies its own cap. */
+    /** Learned starting range-request count, integer 1–32; one before measurement. The native player applies its own cap. */
     parallelRequests: number;
     /** Global seek-preview preference, default true. When false, omit preview descriptors and skip preview-only metadata requests/prefetch. */
     videoPreviews: boolean;

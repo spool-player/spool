@@ -111,9 +111,6 @@ namespace {
     };
     constexpr SettingChoice kStreamingHttpChoices[] = { { "auto", "Automatic" },
         { "http3", "Prefer HTTP/3, with fallback" }, { "tcp", "TCP only (no HTTP/3)" }, { "http1", "HTTP/1.1 only" } };
-    constexpr SettingChoice kReceiveWindowChoices[]
-        = { { "measured", "Measured" }, { "os-auto", "Let the system decide" }, { "4m", "4 MB (expert)" },
-              { "8m", "8 MB (expert)" }, { "16m", "16 MB (expert)" } };
     // mpv's audio-spdif codec lists. DTS-HD covers plain DTS cores too.
     constexpr SettingChoice kAudioPassthroughChoices[] = { { "off", "Off" },
         { "dolby", "Dolby Digital and Dolby Digital Plus" }, { "all", "Dolby, DTS and Dolby TrueHD" } };
@@ -417,7 +414,6 @@ namespace {
             QStringLiteral("shell/latencyOverlay"), QStringLiteral("theme/antialiasedText"),
             QStringLiteral("theme/renderMode"), QStringLiteral("playback/streamingExplore"),
             QStringLiteral("playback/manualStreamingMemory"), QStringLiteral("playback/streamingHttpVersion"),
-            QStringLiteral("playback/streamingReceiveWindowMode"),
             QStringLiteral("playback/maxExtraStreamingMemoryMiB"), QStringLiteral("downloads/enabled"),
             QStringLiteral("subtitles/releaseBitmapMemory") };
         return keys;
@@ -666,7 +662,7 @@ const QVector<SettingSpec>& settingSpecs()
             sliderSpec("playback/maxStreamingThreads", "Streaming", "Maximum concurrent requests",
                 "Most network requests in flight at once; not decoding threads or sockets. Adapts up to this "
                 "limit. Applies to the next playback",
-                "8", 1, 16, 1, "", SettingTarget::MaxStreamingThreads)
+                "32", 1, 32, 1, "", SettingTarget::MaxStreamingThreads)
                 .perServer()
                 .advanced()
                 .whenSetTo("playback/threadedStreaming", "true"),
@@ -694,15 +690,8 @@ const QVector<SettingSpec>& settingSpecs()
                 .advanced()
                 .whenSetTo("playback/manualStreamingMemory", "true"),
             selectSpec("playback/streamingHttpVersion", "Streaming", "HTTP version",
-                "Uses a supported lower version if the server or this build cannot use your preference", "auto",
+                "Automatic is best for almost every server. Try another choice only if films keep stopping.", "auto",
                 kStreamingHttpChoices, SettingTarget::StreamingHttpVersion)
-                .perServer()
-                .advanced()
-                .whenSetTo("playback/threadedStreaming", "true"),
-            selectSpec("playback/streamingReceiveWindowMode", "Streaming", "Receive window",
-                "Measured starts with system tuning. Fixed sizes are expert overrides and remain subject to system "
-                "limits",
-                "measured", kReceiveWindowChoices, SettingTarget::StreamingReceiveWindowMode)
                 .perServer()
                 .advanced()
                 .whenSetTo("playback/threadedStreaming", "true"),

@@ -1191,6 +1191,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         playback-source-switch tests/app/PlaybackSourceSwitchTest.cpp
         play-problem-start tests/app/PlayProblemTest.cpp
         play-problem-recovery tests/app/PlayProblemTest.cpp
+        play-problem-server-retry tests/app/PlayProblemTest.cpp
         play-problem-rules tests/app/PlayProblemRulesTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
@@ -1327,6 +1328,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         audio-route-lookup tests/platform/AudioRouteLookupTest.cpp
         audio-sync-policy tests/player/AudioSyncPolicyTest.cpp
         android-direct-output tests/player/AndroidDirectOutputTest.cpp
+        android-window-size tests/player/AndroidWindowSizeTest.cpp
         android-zero-copy-policy tests/player/AndroidZeroCopyPolicyTest.cpp
         mpv-core tests/player/MpvCoreTest.cpp
         mpv-option-profile tests/player/MpvOptionProfileTest.cpp
@@ -1466,13 +1468,15 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     find_package(Qt6 REQUIRED COMPONENTS QuickTest QuickTestPrivate)
     # Packaged libmpv disables Meson's test executables. Keep its standalone
     # policy and accounting contracts in the native application's CI suite.
-    foreach(transport_module IN ITEMS budget controller policy)
+    foreach(transport_module IN ITEMS budget controller home policy)
         set(transport_test "spool-curl-${transport_module}-tests")
-        add_executable(${transport_test}
-            "${MPV_ACTIVE_SOURCE_DIR}/stream/curl_${transport_module}.c"
-            "${MPV_ACTIVE_SOURCE_DIR}/test/curl_${transport_module}.c")
+        add_executable(${transport_test} "${MPV_ACTIVE_SOURCE_DIR}/test/curl_${transport_module}.c")
+        if(NOT transport_module STREQUAL "home") # all of it is in its header
+            target_sources(${transport_test} PRIVATE "${MPV_ACTIVE_SOURCE_DIR}/stream/curl_${transport_module}.c")
+        endif()
         target_include_directories(${transport_test} PRIVATE "${MPV_ACTIVE_SOURCE_DIR}")
         target_compile_features(${transport_test} PRIVATE c_std_11)
+        target_compile_options(${transport_test} PRIVATE -UNDEBUG) # they test with assert()
         if(UNIX)
             target_link_libraries(${transport_test} PRIVATE m)
         endif()
@@ -2022,15 +2026,19 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             # Exercise the actual curl scheduler/counters, not just its exposed
             # option values. Meson tests are disabled in packaged native builds.
             set(SPOOL_CURL_TEST_MPV "${pkgcfg_lib_MPV_mpv}")
-            # About 415 s of real playback, dealt out to parts that run side by
-            # side. Each has its own HTTP server thread beside libmpv's threads.
-            foreach(part 0 1 2 alone)
-                add_test(NAME curl-transport-${part}
-                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/curl_shard.py"
-                        ${part} 3 "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
-                        --libmpv "${SPOOL_CURL_TEST_MPV}" -v)
-                set_tests_properties(curl-transport-${part} PROPERTIES
-                    LABELS traditional PROCESSORS 2 COST 160 TIMEOUT 400)
+            # Twenty minutes of real playback, mostly waiting, in parts that the
+            # script balances itself. Each has its own servers.
+            set(transport_parts alone)
+            foreach(n RANGE 1 16)
+                list(APPEND transport_parts ${n}/16)
+            endforeach()
+            foreach(part IN LISTS transport_parts)
+                string(REPLACE "/" "-of-" part_name ${part})
+                add_test(NAME curl-transport-${part_name}
+                    COMMAND "${Python3_EXECUTABLE}" "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
+                        --libmpv "${SPOOL_CURL_TEST_MPV}" --part ${part} -v)
+                set_tests_properties(curl-transport-${part_name} PROPERTIES
+                    LABELS traditional PROCESSORS 2 COST 90 TIMEOUT 400)
             endforeach()
             # Its limits in seconds only hold while nothing else runs.
             set_tests_properties(curl-transport-alone PROPERTIES RUN_SERIAL TRUE COST 5)

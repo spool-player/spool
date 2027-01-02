@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <string_view>
@@ -68,7 +69,7 @@ namespace {
             "ProviderRegistry", "Spool couldn’t save this sign-in to the system credential store.");
     }
 
-    constexpr int kNetworkProfileFormat = 5;
+    constexpr int kNetworkProfileFormat = 6;
     constexpr qint64 kNetworkMaxAge = 24LL * 60 * 60 * 1000;
 
     // Provider-supplied text shown on one line (account label or detail):
@@ -104,9 +105,9 @@ namespace {
         return std::isfinite(rate) && rate >= 1024 && rate <= 100.0e9;
     }
 
-    bool freshNetworkSample(qint64 timestamp, qint64 now)
+    bool freshNetworkSample(qint64 timestamp, qint64 now, qint64 maxAge = kNetworkMaxAge)
     {
-        return timestamp > 0 && timestamp <= now + 5000 && now - timestamp <= kNetworkMaxAge;
+        return timestamp > 0 && timestamp <= now + 5000 && now - timestamp <= maxAge;
     }
 
     bool networkNumber(const QVariant& value)
@@ -137,14 +138,18 @@ namespace {
         return valid && integer >= minimum && integer <= maximum;
     }
 
+    int demandBand(const QVariantMap& point)
+    {
+        return std::bit_width(point.value(QStringLiteral("demand-bps")).toULongLong());
+    }
+
     QString networkProfileKey(const QVariantMap& point)
     {
-        return QStringLiteral("%1/%2/%3/%4/%5")
+        return QStringLiteral("%1/%2/%3/%4")
             .arg(point.value(QStringLiteral("requests")).toInt())
             .arg(point.value(QStringLiteral("http-version")).toInt())
-            .arg(point.value(QStringLiteral("receive-profile")).toInt())
-            .arg(point.value(QStringLiteral("receive-bytes")).toLongLong())
-            .arg(point.value(QStringLiteral("range-bytes")).toLongLong());
+            .arg(point.value(QStringLiteral("range-bytes")).toLongLong())
+            .arg(demandBand(point));
     }
 
     QVariantMap networkSample(const QVariant& value, qint64 now)
@@ -156,32 +161,35 @@ namespace {
             return networkInteger(point.value(QLatin1String(field)), minimum, maximum);
         };
         const int http = point.value(QStringLiteral("http-version")).toInt();
+        const bool winner = point.value(QStringLiteral("winner")).toInt() == 1;
         const double rate = point.value(QStringLiteral("ordered-bytes-per-second")).toDouble();
         const double ttfb = point.value(QStringLiteral("ttfb-ms")).toDouble();
-        if (!integer("requests", 1, 16) || !integer("http-version", 0, 30)
-            || (http != 0 && http != 11 && http != 20 && http != 30) || !integer("receive-profile", 0, 1)
-            || !integer("receive-bytes", 0, 16 * 1024 * 1024) || !integer("range-bytes", 0, 16 * 1024 * 1024)
+        if (!integer("requests", 1, 32) || !integer("http-version", 0, 30)
+            || (http != 0 && http != 11 && http != 20 && http != 30) || !integer("range-bytes", 0, 16 * 1024 * 1024)
             || !integer("updated-at-ms", 1, now + 5000)
-            || !freshNetworkSample(point.value(QStringLiteral("updated-at-ms")).toLongLong(), now)
+            || !freshNetworkSample(point.value(QStringLiteral("updated-at-ms")).toLongLong(), now,
+                winner ? 7 * kNetworkMaxAge : kNetworkMaxAge)
             || !integer("source", 2, 2) || !integer("samples", 1, std::numeric_limits<qint64>::max())
             || !networkNumber(point.value(QStringLiteral("ordered-bytes-per-second"))) || !networkRate(rate)
             || !networkNumber(point.value(QStringLiteral("ttfb-ms"))) || ttfb < 0 || ttfb > 60000)
             return {};
         // Native playback knows its negotiated protocol and request shape.
-        if (http == 0 || point.value(QStringLiteral("range-bytes")).toLongLong() == 0)
-            return {};
-        const bool manual = point.value(QStringLiteral("receive-profile")).toInt() == 1;
-        const qint64 receive = point.value(QStringLiteral("receive-bytes")).toLongLong();
-        if ((manual && receive < 1024 * 1024) || (!manual && receive != 0))
+        if (http == 0 || point.value(QStringLiteral("range-bytes")).toLongLong() == 0 || !integer("winner", 0, 1)
+            || !integer("demand-bps", winner ? 1 : 0, 1'000'000'000'000LL)
+            || (winner && rate * 8 < point.value(QStringLiteral("demand-bps")).toDouble()))
             return {};
         // Copy only the wire contract: provider data and transport diagnostics
         // must never introduce private fields into the persistent history.
         QVariantMap sample;
-        for (const char *field : { "requests", "http-version", "receive-profile", "receive-bytes", "range-bytes",
-                 "updated-at-ms", "source", "samples" })
+        for (const char *field : { "requests", "http-version", "range-bytes", "updated-at-ms", "source", "samples" })
             sample.insert(QLatin1String(field), point.value(QLatin1String(field)).toLongLong());
+        sample.insert(QStringLiteral("demand-bps"), point.value(QStringLiteral("demand-bps")).toLongLong());
+        sample.insert(QStringLiteral("winner"), int(winner));
         sample.insert(QStringLiteral("ordered-bytes-per-second"), rate);
         sample.insert(QStringLiteral("ttfb-ms"), ttfb);
+        const auto rtt = point.value(QStringLiteral("path-rtt-ms"));
+        if (networkNumber(rtt) && rtt.toDouble() > 0 && rtt.toDouble() <= 60000)
+            sample.insert(QStringLiteral("path-rtt-ms"), rtt.toDouble());
         return sample;
     }
 
@@ -513,15 +521,30 @@ namespace {
         return held.isEmpty() ? QString() : secretOf(SavedChanges::apply(held, body(before), body(now)).toVariantMap());
     }
 
+    // What was learned of a server goes with the last account that uses it.
+    void forgetUnusedServers(QVariantMap& profiles, QVariantMap& endpoints, const std::vector<ProviderAccount>& kept)
+    {
+        QSet<QString> ids, used;
+        for (const auto& account : kept) {
+            ids.insert(account.id);
+            used.insert(endpoints.value(account.id).toString());
+            for (const QUrl& origin : account.origins)
+                used.insert(endpointKey(origin));
+        }
+        endpoints.removeIf([&](const auto& entry) { return !ids.contains(entry.key()); });
+        profiles.removeIf([&](const auto& entry) { return !used.contains(entry.key()); });
+    }
+
     // Makes in the saved list what changed here between `before`, as this
     // window last read or saved it, and `after`. The rest is another window's:
     // a viewer removed there stays removed unless they signed in here again.
     // `ids` receives everyone the list then names.
     std::optional<QString> changedAccountList(const QString& saved, const QJsonObject& before, QJsonObject after,
-        const QSet<QString>& signedIn, QSet<QString>& ids)
+        const QSet<QString>& signedIn, bool removing, QSet<QString>& ids)
     {
         const auto accounts = QStringLiteral("accounts"), lan = QStringLiteral("lanApproved");
         auto list = QJsonDocument::fromJson(saved.toUtf8()).object();
+        bool forget = removing;
         if (list.value(QStringLiteral("format")).toInt(2) != 2)
             return std::nullopt;
         if (list.value(accounts).isArray()) {
@@ -540,12 +563,26 @@ namespace {
             const auto there = list.value(accounts).toArray(), known = before.value(accounts).toArray();
             auto here = after.value(accounts).toArray();
             const auto removed = rowIds(known) - rowIds(there) - signedIn;
+            // This window may have learned more of their server since.
+            forget |= !removed.isEmpty();
             for (auto row = here.begin(); row != here.end();)
                 row = removed.contains(rowId(*row)) ? here.erase(row) : row + 1;
             list.insert(accounts, SavedChanges::apply(there, known, here));
             after = list;
         }
         ids = rowIds(after.value(accounts).toArray());
+        if (forget) {
+            std::vector<ProviderAccount> kept;
+            for (const auto& row : after.value(accounts).toArray())
+                kept.push_back(fromJson(row.toObject()));
+            const auto profilesName = QStringLiteral("networkProfiles"),
+                       endpointsName = QStringLiteral("networkEndpoints");
+            auto profiles = after.value(profilesName).toObject().toVariantMap();
+            auto endpoints = after.value(endpointsName).toObject().toVariantMap();
+            forgetUnusedServers(profiles, endpoints, kept);
+            after.insert(profilesName, QJsonObject::fromVariantMap(profiles));
+            after.insert(endpointsName, QJsonObject::fromVariantMap(endpoints));
+        }
         return QString::fromUtf8(QJsonDocument(after).toJson(QJsonDocument::Compact));
     }
 } // namespace
@@ -1856,7 +1893,9 @@ QCoro::Task<void> ProviderRegistry::start(
         // it has no number until a film or a test comes from there.
         if (replacesRecord && mayHaveMoved(entry->configuration, candidate.configuration))
             m_networkEndpoints.remove(accountId);
+        const auto before = std::exchange(entry->configuration, candidate.configuration);
         *entry = candidate;
+        followServer(*entry, before);
     } else {
         m_accounts.push_back(candidate);
     }
@@ -2094,8 +2133,8 @@ QFuture<bool> ProviderRegistry::persist(
     const auto named = std::make_shared<QSet<QString>>();
     QFuture<bool> saved = m_database->updateSetting(
         kAccountsKey,
-        [before = m_savedList, list, signedIn = m_signedIn, named](
-            const QString& stored) { return changedAccountList(stored, *before, list, signedIn, *named); },
+        [before = m_savedList, list, signedIn = m_signedIn, removing = bool(removal), named](
+            const QString& stored) { return changedAccountList(stored, *before, list, signedIn, removing, *named); },
         removal);
     // The credential store follows the account list, never leads it: once
     // this save has run, a credential goes to an account that is on the saved
@@ -2221,8 +2260,8 @@ QVariantMap ProviderRegistry::playbackNetworkProfile(const QString& accountId, c
     const QVariant selected = saved.value(QStringLiteral("last-selected-requests"));
     const bool recent
         = !points.isEmpty() && freshNetworkSample(saved.value(QStringLiteral("updated-at-ms")).toLongLong(), now);
-    return { { QStringLiteral("format"), 2 },
-        { QStringLiteral("last-selected-requests"), recent && networkInteger(selected, 1, 16) ? selected.toInt() : 1 },
+    return { { QStringLiteral("format"), 3 },
+        { QStringLiteral("last-selected-requests"), recent && networkInteger(selected, 1, 32) ? selected.toInt() : 1 },
         { QStringLiteral("transport-samples"), networkSamples(points) } };
 }
 
@@ -2357,10 +2396,10 @@ bool ProviderRegistry::updatePlaybackNetworkProfile(
     if (!networkInteger(metrics.value(QStringLiteral("stream-id")), 1, std::numeric_limits<qint64>::max())
         || !networkInteger(metrics.value(QStringLiteral("capacity-samples")), 1, std::numeric_limits<qint64>::max())
         || stream < previous.first || (stream == previous.first && count <= previous.second)
-        || !networkInteger(metrics.value(QStringLiteral("selected-requests")), 1, 16))
+        || !networkInteger(metrics.value(QStringLiteral("selected-requests")), 1, 32))
         return false;
-    // Only the primary origin's unthrottled capacity observations enter here;
-    // lifetime/current rates include cache backpressure and are not priors.
+    // Only what the transport saw at the primary origin enters here. What the
+    // line carries is kept apart, in LinkEstimate.
     const QVariant input = metrics.value(QStringLiteral("transport-samples"));
     const QVariantList incoming = input.toList();
     if (input.metaType().id() != QMetaType::QVariantList || incoming.isEmpty() || incoming.size() > 64)
@@ -2381,10 +2420,14 @@ bool ProviderRegistry::updatePlaybackNetworkProfile(
         const quint64 samples = point.value(QStringLiteral("samples")).toULongLong();
         if (samples <= seen.value(identity))
             continue;
-        if (const auto old = points.constFind(identity); old != points.cend()) {
-            const double rate = point.value(QStringLiteral("ordered-bytes-per-second")).toDouble();
-            point.insert(QStringLiteral("ordered-bytes-per-second"),
-                old->value(QStringLiteral("ordered-bytes-per-second")).toDouble() * 0.5 + rate * 0.5);
+        // mpv has already combined the observations. Replace the old vote so
+        // that a superseded winner cannot reappear when a new one is dropped.
+        if (point.value(QStringLiteral("winner")).toInt()) {
+            for (auto& old : points) {
+                if (old.value(QStringLiteral("winner")).toInt() && demandBand(old) == demandBand(point)
+                    && old.value(QStringLiteral("http-version")) == point.value(QStringLiteral("http-version")))
+                    old.insert(QStringLiteral("winner"), 0);
+            }
         }
         points.insert(identity, point);
         seen.insert(identity, samples);
@@ -2406,7 +2449,6 @@ bool ProviderRegistry::updatePlaybackNetworkProfile(
     storeNetworkProfile(key, saved);
     m_networkFeedback.insert(key, { stream, count });
     m_networkPointSamples.insert(key, seen);
-    rememberPlaybackOrigin(accountId, origin);
     if (!m_networkSaveTimer.isActive())
         m_networkSaveTimer.start();
     return true;
@@ -3511,16 +3553,40 @@ QCoro::Task<void> ProviderRegistry::allowSetupOrigin(QString draftId, QUrl url)
 void ProviderRegistry::shareApprovedServers()
 {
     QList<QUrl> servers;
-    const auto add = [&servers](const QList<QUrl>& origins) {
+    QList<std::pair<QString, QList<QUrl>>> domains;
+    const auto add = [&servers, &domains](const QList<QUrl>& origins) {
         std::ranges::copy_if(origins, std::back_inserter(servers), [](const QUrl& origin) {
             return origin.toString() != QStringLiteral("*") && grantedDomain(origin).isEmpty();
         });
+        // An approved domain may belong to anyone. Only an account's own
+        // server in it can tell whether its other hosts stand at home.
+        for (const QUrl& origin : origins) {
+            const QString domain = grantedDomain(origin);
+            if (domain.isEmpty())
+                continue;
+            QList<QUrl> own;
+            std::ranges::copy_if(origins, std::back_inserter(own), [&domain](QUrl server) {
+                if (!grantedDomain(server).isEmpty())
+                    return false;
+                server.setScheme(QStringLiteral("https"));
+                return registrableDomain(server) == domain;
+            });
+            if (!own.isEmpty() && !domains.contains(std::pair(domain, own)))
+                domains.append({ domain, own });
+        }
     };
     for (const ProviderAccount& account : m_accounts)
         add(account.origins);
     for (const Running& running : std::as_const(m_running))
         add(running.origins);
-    HomeNetwork::setApprovedServers(servers);
+    HomeNetwork::setApprovedServers(servers, [domains](const QUrl& url) {
+        QList<QUrl> own;
+        for (const auto& [domain, siblings] : domains) {
+            if (domainCovers(domain, url))
+                own.append(siblings);
+        }
+        return own;
+    });
 }
 
 QCoro::Task<bool> ProviderRegistry::requestNetworkConsent(
@@ -3818,8 +3884,23 @@ void ProviderRegistry::updateConfiguration(const QString& accountId, const QVari
     ProviderAccount *entry = account(accountId);
     if (!entry || !m_running.value(accountId).provider)
         return;
+    const auto before = entry->configuration;
     entry->configuration.insert(changes);
+    followServer(*entry, before);
     persist(true);
+}
+
+// A server has several addresses, and a relay carries far less than the direct
+// one. When the provider changes the address, the next film goes by what is
+// known of the new one. Media on a host of its own stays where it was.
+void ProviderRegistry::followServer(const ProviderAccount& entry, const QVariantMap& before)
+{
+    const QUrl was = serverOrigins(before).value(0), now = serverOrigins(entry.configuration).value(0);
+    const QString key = m_networkEndpoints.value(entry.id).toString();
+    if (now.isEmpty() || was == now || key.isEmpty() || key != endpointKey(was))
+        return;
+    m_networkEndpoints.insert(entry.id, endpointKey(now));
+    emit lineChanged(entry.id);
 }
 
 void ProviderRegistry::restartAccount(const QString& accountId, const QVariantMap& changes)
@@ -3999,6 +4080,13 @@ void ProviderRegistry::forgetAccount(const QString& accountId, bool signOut)
         m_unloadedAccounts, [&](const auto& row) { return row.value(QStringLiteral("id")).toString() == accountId; });
 
     retireProfile(gone, {}, m_startupChoices, m_activationOptions, m_networkEndpoints);
+    auto kept = m_accounts;
+    for (const auto& row : m_unloadedAccounts)
+        kept.push_back(fromJson(row));
+    forgetUnusedServers(m_networkProfiles, m_networkEndpoints, kept);
+    const auto unused = [this](const auto& entry) { return !m_networkProfiles.contains(entry.key()); };
+    m_networkFeedback.removeIf(unused);
+    m_networkPointSamples.removeIf(unused);
     if (!m_startupChoices.contains(profileSet(gone)))
         m_awaitingChoice.remove(profileSet(gone));
     m_failedAccounts.remove(accountId);
@@ -4043,8 +4131,6 @@ void ProviderRegistry::retireProfile(const ProviderAccount& gone, const QStringL
             startup.insert(set, choice);
         }
     }
-    // Measurements belong to an endpoint. Another account on that server
-    // can reuse them without keeping the removed account's endpoint link.
     endpoints.remove(gone.id);
 }
 

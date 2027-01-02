@@ -130,6 +130,8 @@ signals:
     void errorOccurred(const QString& message);
     // Watched to the end here, which its source has yet to take.
     void playUnsent(const Spool::PastPlay& play, quint64 reportId);
+    // A stop or write has had its answer, or is given up.
+    void writesSettled();
     // The source has a later word from here on this item.
     void playSuperseded(const QString& itemId);
 

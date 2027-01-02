@@ -1,6 +1,7 @@
 #include "player/MpvOptionProfile.h"
 #include "player/AndroidVideoPolicy.h"
 #include "player/MpvPath.h"
+#include "player/MpvTransport.h"
 #include "player/PlaybackTrackParser.h"
 
 #include "TestMain.h"
@@ -60,6 +61,54 @@ std::vector<MpvOption> profileOptions(const MpvConfigPolicy& policy, MpvOptionPr
 }
 
 using SpoolTests::require;
+
+const mpv_node *field(const mpv_node& node, const char *key)
+{
+    if (node.format == MPV_FORMAT_NODE_MAP) {
+        for (int i = 0; i < node.u.list->num; ++i) {
+            if (QByteArrayView(node.u.list->keys[i]) == key)
+                return &node.u.list->values[i];
+        }
+    }
+    return nullptr;
+}
+
+void transportSamples()
+{
+    PlaybackSession film;
+    film.openingBitrate = 60'000'000;
+    film.deliverySizeBytes = 903'750'000;
+    const QVariantMap sample { { "source", 2 }, { "requests", 1 }, { "http-version", 11 },
+        { "range-bytes", 512 * 1024 }, { "ordered-bytes-per-second", 10'000'000 }, { "samples", 1 },
+        { "demand-bps", 60'000'000 }, { "updated-at-ms", 1 }, { "winner", 0 } };
+    auto measured = sample;
+    measured["path-rtt-ms"] = 142.5;
+    auto winner = sample;
+    winner["requests"] = 2;
+    winner["winner"] = 1;
+    const QVariantList samples { measured, sample, winner };
+    const auto inspect = [](mpv_handle *, uint64_t, const char *name, mpv_format format, void *data) {
+        require(
+            QByteArrayView(name) == "curl-transport-control" && format == MPV_FORMAT_NODE, "send transport control");
+        const auto& config = *static_cast<mpv_node *>(data);
+        const auto *rate = field(config, "delivery-bitrate");
+        require(rate && rate->format == MPV_FORMAT_DOUBLE && rate->u.double_ == 60'000'000
+                && !field(config, "direct-file") && !field(config, "delivery-size-bytes")
+                && !field(config, "delivery-duration-seconds"),
+            "a catalogue estimate reaches mpv only as opening demand");
+        const auto *rows = field(config, "transport-samples");
+        require(rows && rows->format == MPV_FORMAT_NODE_ARRAY && rows->u.list->num == 2,
+            "send a delay without a winner and a winner without a delay");
+        const auto *delay = field(rows->u.list->values[0], "path-rtt-ms");
+        require(delay && delay->format == MPV_FORMAT_DOUBLE && delay->u.double_ == 142.5,
+            "mpv receives the fractional round trip of a nonwinning sample");
+        const auto *selected = field(rows->u.list->values[1], "winner");
+        require(selected && selected->format == MPV_FORMAT_INT64 && selected->u.int64 == 1,
+            "the other sample is the winning profile");
+        return 0;
+    };
+    require(MpvTransport::configure(nullptr, film, {}, {}, samples, 1, 1, inspect) == 0, "write transport settings");
+}
 
 void subtitleTextStyleOptions()
 {
@@ -557,6 +606,7 @@ SPOOL_TEST_MAIN("mpv-option-profile")
         require(mpvPath(url) == url, "non-file locations pass through unchanged");
 
     QCoreApplication app(argc, argv);
+    transportSamples();
     {
         using Profile = MpvOptionProfile;
         Loudness levels;
@@ -738,6 +788,12 @@ SPOOL_TEST_MAIN("mpv-option-profile")
     }
 
     const auto desktopNetwork = MpvOptionProfile::networkProfile(MpvOptionProfile::Platform::Desktop);
+#if !defined(SPOOL_APPLE_MOBILE)
+    require(desktopNetwork.maxRangeGrantBytes == 120 * 1024 * 1024, "a desktop can fit two 64 MiB batches");
+#endif
+    require(
+        MpvOptionProfile::networkProfile(MpvOptionProfile::Platform::Android).maxRangeGrantBytes == 64 * 1024 * 1024,
+        "a phone keeps the smaller grant ceiling");
     require(desktopNetwork.ringBytes == 8 * 1024 * 1024, "desktop curl ring profile changed");
     require(desktopNetwork.rangeBytes == 4 * 1024 * 1024, "desktop curl range profile changed");
 
@@ -811,7 +867,7 @@ SPOOL_TEST_MAIN("mpv-option-profile")
                          QByteArrayLiteral("/tmp/mpv.log")),
                 "cache-pause")
             == "no",
-        "webOS keeps playing: its sound clock runs on through such a pause");
+        "the webOS core defaults to no cache pause until it knows the film");
     {
         PlaybackSession download;
         for (const char *url :
@@ -819,9 +875,17 @@ SPOOL_TEST_MAIN("mpv-option-profile")
             download.url = QString::fromLatin1(url);
             require(MpvOptionProfile::loadFileOptions(download) == "cache-pause=no",
                 "a downloaded file never waits for data");
+            require(MpvOptionProfile::loadFileOptions(download, true) == "cache-pause=no",
+                "a local Starfish film starts without a reserve");
         }
         download.url = QStringLiteral("https://media.example/film.mkv");
         require(MpvOptionProfile::loadFileOptions(download).isEmpty(), "a streamed file does");
+        require(MpvOptionProfile::loadFileOptions(download, true)
+                == "cache-pause=yes,cache-pause-initial=no,cache-pause-wait=1",
+            "only a Starfish network film opts in, without delaying starts or seeks");
+        download.live = true;
+        require(!MpvOptionProfile::loadFileOptions(download, true).contains("cache-pause"),
+            "live playback keeps its existing policy");
     }
 
     {
@@ -1005,8 +1069,9 @@ SPOOL_TEST_MAIN("mpv-option-profile")
 #endif
 
     const auto webOSNetwork = MpvOptionProfile::networkProfile(MpvOptionProfile::Platform::WebOS);
+    require(webOSNetwork.maxRangeGrantBytes == 512 * 1024 * 1024, "a TV can lend space for four large batches");
     require(webOSNetwork.ringBytes == 4 * 1024 * 1024, "webOS curl ring profile changed");
-    require(webOSNetwork.rangeBytes == 1024 * 1024, "webOS curl range profile changed");
+    require(webOSNetwork.rangeBytes == 4 * 1024 * 1024, "webOS curl range profile changed");
 
     const auto webOSPcm = profileOptions(MpvConfigPolicy {}, MpvOptionProfile::Platform::WebOS,
         QStringLiteral("starfish-pcm"), QByteArrayLiteral("/tmp/mpv.log"));
@@ -1017,7 +1082,7 @@ SPOOL_TEST_MAIN("mpv-option-profile")
     require(valueFor(webOSPcm, "ao-starfish-feed-ahead") == "0.4", "Starfish PCM should use the measured feed window");
     require(valueFor(webOSPcm, "curl-enabled") == "yes", "webOS should use the libcurl stream backend");
     require(valueFor(webOSPcm, "curl-buffer-size") == "4194304", "webOS should use a 4 MiB network ring");
-    require(valueFor(webOSPcm, "curl-max-request-size") == "1048576", "webOS should allow up to 1 MiB ranges");
+    require(valueFor(webOSPcm, "curl-max-request-size") == "4194304", "webOS should allow up to 4 MiB ranges");
     require(valueFor(webOSPcm, "curl-read-size") == "131072", "webOS should read 128 KiB per curl callback");
     require(valueFor(webOSPcm, "curl-parallel-requests") == "1", "webOS should default to one range request");
     require(

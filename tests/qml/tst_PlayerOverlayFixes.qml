@@ -322,6 +322,11 @@ TestCase {
             effectivePlaybackSpeed = playbackSpeed
             return playbackSpeed
         }
+        property real timelineTarget: -1
+        function seekTimeline(seconds) {
+            timelineTarget = seconds
+            positionSeconds = seconds
+        }
         function seek(s) {
             positionSeconds = s
         }
@@ -533,6 +538,7 @@ TestCase {
         player.mediaKind = "video"
         player.title = "Horizon Drift"
         player.positionSeconds = 15
+        player.timelineTarget = -1
         player.bufferedRange = Qt.point(0, 0)
         player.samples = 0
         player.durationSeconds = 90
@@ -1510,6 +1516,10 @@ TestCase {
         compare(overlay.scrubSeconds, 20)
         overlay.cancelSeekPreview()
         compare(overlay.scrubbing, false)
+        compare(player.timelineTarget, -1)
+        overlay.dragSeekTo(5)
+        verify(overlay.commitScrub())
+        compare(player.timelineTarget, 20)
     }
 
     // The player guards against a second Back for a moment after a start. That
@@ -3270,7 +3280,10 @@ TestCase {
             const resting = overlay.subtitleBottomClearance
             overlay.openMenu(data.kind)
             const menu = findChild(overlay, "playerOptionMenu")
-            tryVerify(() => menu.visible && menu.height > 0)
+            const rows = Utils.list(menu)
+            // Before its rows are laid out, the menu is a strip below the controls' top.
+            tryVerify(() => menu.visible && rows.count > 0 && rows.itemAtIndex(rows.count - 1) !== null && menu.height
+                            > rows.contentHeight)
             waitForRendering(overlay)
             compare(overlay.videoPlace.area, area)
             verify(player.subtitleUnderMenu, "the track menu limits subtitle placement")

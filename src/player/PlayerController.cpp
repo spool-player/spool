@@ -17,6 +17,7 @@
 #include "../provider/PlaybackSource.h"
 #include "MpvOptionProfile.h"
 #include "MpvPath.h"
+#include "MpvTransport.h"
 #include "MpvVideoItem.h"
 #include "PlaybackFailurePolicy.h"
 #include "PlaybackTrackParser.h"
@@ -94,6 +95,8 @@ namespace {
     constexpr int kAliveMisses = 15;
     // Servers close an idle connection after a minute or so, some much sooner.
     constexpr int kMediaConnectionFreshMs = 30000;
+    // Past the five seconds mpv itself gives a plain file.
+    constexpr int kOpeningRefusalMs = 6000;
 
     bool isHttpUrl(const QString& url)
     {
@@ -126,9 +129,9 @@ namespace {
 
     const char *mpvLogSubscriptionLevel(const QByteArray& level)
     {
-        // Subscribe to at least "error" so libmpv's filter-failure log reaches
-        // recoverFailedAudioFilter() even when the user suppresses logging.
-        return mpvLogLevelRank(level) < MPV_LOG_LEVEL_ERROR ? "error" : level.constData();
+        // Curl reports the server's status in retry warnings. Playback recovery
+        // needs it even when the viewer suppresses logging.
+        return mpvLogLevelRank(level) < MPV_LOG_LEVEL_WARN ? "warn" : level.constData();
     }
 
     constexpr uint64_t kTimePosRefreshReply = 0x6a66000000000000ULL;
@@ -139,10 +142,14 @@ namespace {
     constexpr uint64_t kTransportConfigureReply = 0x7463000000000000ULL;
     constexpr uint64_t kTransportLoadReply = 0x746c000000000000ULL;
 
+} // namespace
+
+namespace MpvTransport {
+
     // The acknowledgement, not submission order, authorizes the pending load.
-    int configureTransport(mpv_handle *handle, const PlaybackSession& session,
-        const MpvOptionProfile::StreamingOptions& options, const QUrl& origin, const QVariantList& samples,
-        qint64 epoch, uint64_t replyId)
+    int configure(mpv_handle *handle, const PlaybackSession& session, const MpvOptionProfile::StreamingOptions& options,
+        const QUrl& origin, const QVariantList& samples, qint64 epoch, uint64_t replyId,
+        decltype(&mpv_set_property_async) writeProperty)
     {
         char *keys[24];
         mpv_node values[24] {};
@@ -162,9 +169,6 @@ namespace {
         integer("playback-epoch", epoch);
         integer("max-requests", options.maxRequests);
         integer("fixed-requests", options.fixedRequests);
-        integer("receive-mode", options.receiveMode);
-        if (options.receiveMode == 2)
-            integer("receive-bytes", options.receiveBytes);
         integer("http-mode", options.httpMode);
         keys[count] = const_cast<char *>("explore");
         values[count].format = MPV_FORMAT_FLAG;
@@ -180,32 +184,37 @@ namespace {
             values[count++].u.string = const_cast<char *>(originBytes.constData());
         }
         // The property call copies the complete node synchronously before returning.
+        const char *priorFields[] = { "requests", "http-version", "range-bytes", "ordered-bytes-per-second", "ttfb-ms",
+            "updated-at-ms", "source", "samples", "demand-bps", "winner", "path-rtt-ms" };
+        constexpr int fieldCount = std::size(priorFields);
         struct Prior {
-            char *keys[10];
-            mpv_node values[10] {};
+            char *keys[fieldCount];
+            mpv_node values[fieldCount] {};
             mpv_node_list list {};
         };
         std::array<Prior, 64> priors {};
         std::array<mpv_node, 64> rows {};
-        const char *priorFields[] = { "requests", "http-version", "receive-profile", "receive-bytes", "range-bytes",
-            "ordered-bytes-per-second", "ttfb-ms", "updated-at-ms", "source", "samples" };
         int priorCount = 0;
         for (const auto& entry : samples) {
             if (priorCount == 64)
                 break;
             const auto sample = entry.toMap();
+            if (sample.value(QStringLiteral("source")).toInt() != 2
+                || (!sample.value(QStringLiteral("winner")).toInt()
+                    && !(sample.value(QStringLiteral("path-rtt-ms")).toDouble() > 0)))
+                continue;
             auto& prior = priors[priorCount];
-            for (int field = 0; field < 10; ++field) {
+            for (int field = 0; field < fieldCount; ++field) {
                 prior.keys[field] = const_cast<char *>(priorFields[field]);
                 const auto value = sample.value(QString::fromLatin1(priorFields[field]));
-                const bool real = field == 6;
+                const bool real = field == 4 || field == 10;
                 prior.values[field].format = real ? MPV_FORMAT_DOUBLE : MPV_FORMAT_INT64;
                 if (real)
                     prior.values[field].u.double_ = value.toDouble();
                 else
                     prior.values[field].u.int64 = value.toLongLong();
             }
-            prior.list = { 10, prior.values, prior.keys };
+            prior.list = { fieldCount, prior.values, prior.keys };
             rows[priorCount].format = MPV_FORMAT_NODE_MAP;
             rows[priorCount++].u.list = &prior.list;
         }
@@ -215,25 +224,36 @@ namespace {
         values[count++].u.list = &priorList;
         if (session.sourceBitrate > 0)
             number("source-bitrate", static_cast<double>(session.sourceBitrate));
-        if (session.deliveryBitrate > 0)
-            number("delivery-bitrate", static_cast<double>(session.deliveryBitrate));
+        // A catalogue runtime may describe a different cut. Send only an
+        // opening estimate so mpv can replace it with the file's own rate.
+        const bool estimated = session.openingBitrate > 0 && !session.deliveryBitrate;
+        if (estimated || session.deliveryBitrate > 0)
+            number(
+                "delivery-bitrate", static_cast<double>(estimated ? session.openingBitrate : session.deliveryBitrate));
         if (session.sourceSizeBytes > 0)
             integer("source-size-bytes", session.sourceSizeBytes);
-        if (session.deliverySizeBytes > 0)
+        if (!estimated && session.deliverySizeBytes > 0)
             integer("delivery-size-bytes", session.deliverySizeBytes);
         if (session.sourceRuntimeTicks > 0)
             number("source-duration-seconds", session.sourceRuntimeTicks / 1e7);
-        if (session.deliveryRuntimeTicks > 0)
+        if (!estimated && session.deliveryRuntimeTicks > 0)
             number("delivery-duration-seconds", session.deliveryRuntimeTicks / 1e7);
-        keys[count] = const_cast<char *>("direct-file");
-        values[count].format = MPV_FORMAT_FLAG;
-        values[count++].u.flag = session.playMethod.compare(QStringLiteral("DirectPlay"), Qt::CaseInsensitive) == 0;
+        if (!estimated) {
+            keys[count] = const_cast<char *>("direct-file");
+            values[count].format = MPV_FORMAT_FLAG;
+            values[count++].u.flag = session.playMethod.compare(QStringLiteral("DirectPlay"), Qt::CaseInsensitive) == 0;
+        }
         mpv_node_list list { count, values, keys };
         mpv_node control {};
         control.format = MPV_FORMAT_NODE_MAP;
         control.u.list = &list;
-        return mpv_set_property_async(handle, replyId, "curl-transport-control", MPV_FORMAT_NODE, &control);
+        return writeProperty(handle, replyId, "curl-transport-control", MPV_FORMAT_NODE, &control);
     }
+
+} // namespace MpvTransport
+
+namespace {
+
     constexpr uint64_t kCacheSpeedReply = 0x6375726c73706565ULL;
     constexpr uint64_t kPauseSetReply = 0x7073000000000000ULL;
     constexpr uint64_t kPauseReadReply = 0x7072000000000000ULL;
@@ -315,6 +335,8 @@ namespace {
                 const mpv_node& value = entry.u.list->values[field];
                 if (key == QStringLiteral("id") && value.format == MPV_FORMAT_INT64)
                     row.insert(key, QString::number(value.u.int64));
+                else if (key == QStringLiteral("playlist-path") && value.format == MPV_FORMAT_STRING)
+                    row.insert(key, true);
                 else if ((key == QStringLiteral("filename") || key == QStringLiteral("title"))
                     && value.format == MPV_FORMAT_STRING)
                     row.insert(key, QString::fromUtf8(value.u.string));
@@ -451,28 +473,36 @@ namespace {
             QStringLiteral("protocol-samples"), QStringLiteral("connection-id"), QStringLiteral("socket-generation"),
             QStringLiteral("http-version"), QStringLiteral("transport"), QStringLiteral("socket-receive-buffer-bytes"),
             QStringLiteral("socket-receive-buffer-available"), QStringLiteral("receive-window-bytes"),
-            QStringLiteral("receive-window-available"), QStringLiteral("tcp-rtt-ms"),
-            QStringLiteral("tcp-rtt-available"), QStringLiteral("cpu-ns-per-ordered-byte"), QStringLiteral("lane"),
-            QStringLiteral("active-seconds"), QStringLiteral("average-bytes-per-second"),
-            QStringLiteral("current-bytes-per-second"), QStringLiteral("peak-bytes-per-second"),
-            QStringLiteral("samples"), QStringLiteral("requests"), QStringLiteral("transport-samples"),
-            QStringLiteral("receive-profile"), QStringLiteral("receive-bytes"), QStringLiteral("range-bytes"),
-            QStringLiteral("ordered-bytes-per-second"), QStringLiteral("updated-at-ms"), QStringLiteral("source"),
-            QStringLiteral("effective-http-version"), QStringLiteral("http-fallbacks"), QStringLiteral("origins"),
-            QStringLiteral("primary-origin-match"), QStringLiteral("origin-id"), QStringLiteral("h2-state"),
-            QStringLiteral("h3-state"), QStringLiteral("cooldown-remaining-ms"),
-            QStringLiteral("receive-requested-bytes"), QStringLiteral("receive-effective-bytes"),
-            QStringLiteral("receive-status"), QStringLiteral("udp-rcvbuf-requested"),
-            QStringLiteral("udp-rcvbuf-effective"), QStringLiteral("udp-drops"), QStringLiteral("urgency"),
-            QStringLiteral("state"), QStringLiteral("last-reason"), QStringLiteral("joint-extra-grant-bytes"),
-            QStringLiteral("allocated-extra-bytes"), QStringLiteral("reserved-socket-bytes"),
-            QStringLiteral("baseline-raw-bytes"), QStringLiteral("allocated-raw-bytes"),
-            QStringLiteral("reserved-manual-socket-bytes"), QStringLiteral("desired-joint-extra-grant-bytes"),
-            QStringLiteral("committed-joint-extra-grant-bytes") };
+            QStringLiteral("receive-window-available"), QStringLiteral("tcp-rtt-ms"), QStringLiteral("unread-bytes"),
+            QStringLiteral("tcp-bytes-received"), QStringLiteral("tcp-out-of-order-packets"),
+            QStringLiteral("idle-reason"), QStringLiteral("tcp-rtt-available"),
+            QStringLiteral("cpu-ns-per-ordered-byte"), QStringLiteral("lane"), QStringLiteral("active-seconds"),
+            QStringLiteral("average-bytes-per-second"), QStringLiteral("current-bytes-per-second"),
+            QStringLiteral("peak-bytes-per-second"), QStringLiteral("samples"), QStringLiteral("requests"),
+            QStringLiteral("transport-samples"), QStringLiteral("range-bytes"), QStringLiteral("demand-bps"),
+            QStringLiteral("path-rtt-ms"), QStringLiteral("winner"), QStringLiteral("ordered-bytes-per-second"),
+            QStringLiteral("updated-at-ms"), QStringLiteral("source"), QStringLiteral("effective-http-version"),
+            QStringLiteral("http-fallbacks"), QStringLiteral("origins"), QStringLiteral("primary-origin-match"),
+            QStringLiteral("origin-id"), QStringLiteral("h2-state"), QStringLiteral("h3-state"),
+            QStringLiteral("cooldown-remaining-ms"), QStringLiteral("receive-requested-bytes"),
+            QStringLiteral("receive-effective-bytes"), QStringLiteral("receive-status"),
+            QStringLiteral("udp-rcvbuf-requested"), QStringLiteral("udp-rcvbuf-effective"), QStringLiteral("udp-drops"),
+            QStringLiteral("urgency"), QStringLiteral("state"), QStringLiteral("last-reason"),
+            QStringLiteral("joint-extra-grant-bytes"), QStringLiteral("baseline-raw-bytes"),
+            QStringLiteral("allocated-raw-bytes"), QStringLiteral("reserved-manual-socket-bytes"),
+            QStringLiteral("desired-joint-extra-grant-bytes"), QStringLiteral("committed-joint-extra-grant-bytes"),
+            QStringLiteral("competing-requests"), QStringLiteral("rescues-won"), QStringLiteral("rescues-lost"),
+            QStringLiteral("requested-range-grant-bytes") };
         if (keys.contains(key))
             return true;
         constexpr QLatin1String available("-available");
         return key.endsWith(available) && keys.contains(key.chopped(available.size()));
+    }
+
+    bool solePrimaryStream(const QVariantMap& metrics)
+    {
+        return metrics.value(QStringLiteral("active-streams")).toInt() == 1
+            && metrics.value(QStringLiteral("primary-origin-match")).toBool();
     }
 
     QVariant networkMetricValue(const mpv_node& node, int depth = 0)
@@ -594,6 +624,7 @@ namespace {
         case MPV_ERROR_UNKNOWN_FORMAT:
         case MPV_ERROR_NOTHING_TO_PLAY:
             return PlayerController::tr("This isn’t a video or audio file that Spool can play.");
+        case MPV_ERROR_NETWORK:
         case MPV_ERROR_LOADING_FAILED:
             return url.startsWith(QLatin1String("http"), Qt::CaseInsensitive)
                 ? PlayerController::tr("Spool couldn’t open that link. Check the address and your connection.")
@@ -711,7 +742,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     });
     m_networkTimer.setInterval(1000);
     connect(&m_networkTimer, &QTimer::timeout, this, &PlayerController::updateNetworkTransport);
-    m_streamingMemoryTimer.setInterval(5000);
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, &PlayerController::updateBackgroundNetwork);
     connect(&m_streamingMemoryTimer, &QTimer::timeout, this, &PlayerController::sampleStreamingMemory);
     // Measure spare headroom before playback as well: the startup sample can
     // confirm an idle observation before any fixed socket profile connects.
@@ -936,6 +967,10 @@ void PlayerController::teardownMpv(MpvCore::Retirement reason)
             ? QDeadlineTimer(QDeadlineTimer::Forever)
             : QDeadlineTimer(MpvCore::kUnloadLimitMs);
     }
+    if (m_starfishSpeed) {
+        m_starfishSpeed.reset();
+        emit effectivePlaybackSpeedChanged();
+    }
     m_aliveTimer.stop();
     m_playlistEdits.clear();
     m_mpvPlaylist.clear();
@@ -1068,7 +1103,6 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         .subtitlesEnabled = subtitlesEnabled,
         .hdrPlayback = m_hdrPlayback,
         .userConfig = preparation->userConfig,
-        .transportCapabilities = {},
     };
 
     preparation->runtimeOptions = {
@@ -1124,7 +1158,6 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
             if (preparation->handle && !configureAndInitializeMpv(preparation->handle, *preparation)) {
                 mpv_terminate_destroy(std::exchange(preparation->handle, nullptr));
             } else if (preparation->handle) {
-                preparation->metadata.transportCapabilities = parseTransportCapabilities(preparation->handle);
                 preparation->metadata.explicitProxy = !mpvString(preparation->handle, "options/http-proxy").isEmpty();
                 preparation->metadata.audioDevice = mpvString(preparation->handle, "audio-device");
                 preparation->metadata.audioSpdif = mpvString(preparation->handle, "audio-spdif");
@@ -1150,10 +1183,6 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         }
         m_idleMpvHandle = std::exchange(preparation->handle, nullptr);
         m_idleMpvMetadata = preparation->metadata;
-        if (m_transportCapabilities != preparation->metadata.transportCapabilities) {
-            m_transportCapabilities = preparation->metadata.transportCapabilities;
-            emit transportCapabilitiesChanged();
-        }
         m_idleMpvNeedsVideoSurface = preparation->needsVideoSurface;
         m_idleMpvEmbeddedVideo = preparation->embeddedVideo;
         qInfo() << "player: idle-prepared mpv initialized in" << preparation->elapsedMs << "ms";
@@ -1168,34 +1197,6 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     });
     watcher->setFuture(std::move(prepared));
     return true;
-}
-
-QVariantMap PlayerController::parseTransportCapabilities(mpv_handle *handle)
-{
-    mpv_node node {};
-    if (!handle || mpv_get_property(handle, "curl-transport-capabilities", MPV_FORMAT_NODE, &node) < 0)
-        return {};
-    QVariantMap capabilities;
-    if (node.format == MPV_FORMAT_NODE_MAP && node.u.list) {
-        const QSet<QString> flags { QStringLiteral("http2"), QStringLiteral("http3"), QStringLiteral("alt-svc"),
-            QStringLiteral("quic-batching"), QStringLiteral("hw-aes") };
-        for (int i = 0; i < node.u.list->num; ++i) {
-            const QString key = QString::fromUtf8(node.u.list->keys[i]);
-            const auto& value = node.u.list->values[i];
-            if (flags.contains(key) && value.format == MPV_FORMAT_FLAG)
-                capabilities.insert(key, bool(value.u.flag));
-            else if (key == QLatin1String("curl-version") && value.format == MPV_FORMAT_INT64)
-                capabilities.insert(key, qint64(value.u.int64));
-            else if (key == QLatin1String("tls-backend") && value.format == MPV_FORMAT_STRING) {
-                const QString backend = QString::fromUtf8(value.u.string);
-                if (backend == QLatin1String("openssl") || backend == QLatin1String("schannel")
-                    || backend == QLatin1String("securetransport") || backend == QLatin1String("other"))
-                    capabilities.insert(key, backend);
-            }
-        }
-    }
-    mpv_free_node_contents(&node);
-    return capabilities;
 }
 
 void PlayerController::destroyIdleMpv(const char *reason)
@@ -1263,13 +1264,21 @@ void PlayerController::connectIdleCore()
 {
     m_mediaConnectionFresh.setRemainingTime(kMediaConnectionFreshMs);
     const QUrl origin = m_wantedMediaOrigin;
+    // mpv checks the address only for a load, so the same rule is asked here:
+    // a name that could lead home unasked waits for the load.
+    const auto warm = [this, origin](bool proxied) {
+        HomeNetwork::playbackHome(origin, proxied, this, [this, origin](HomeNetwork::Place place) {
+            if (m_idleMpvHandle && m_wantedMediaOrigin == origin && place != HomeNetwork::Place::Unknown)
+                warmForPlay(m_idleMpvHandle, origin);
+        });
+    };
     if (m_idleMpvMetadata && m_idleMpvMetadata->explicitProxy)
-        return warmForPlay(m_idleMpvHandle, origin);
+        return warm(true);
     // curl-preconnect takes only an origin. Never send a speculative direct
     // HEAD when this address needs a proxy, or change a waiting core globally.
-    HomeNetwork::playbackProxy(origin, this, [this, origin](const QNetworkProxy& proxy) {
+    HomeNetwork::playbackProxy(origin, this, [this, origin, warm](const QNetworkProxy& proxy) {
         if (m_idleMpvHandle && m_wantedMediaOrigin == origin && proxy.type() == QNetworkProxy::NoProxy)
-            warmForPlay(m_idleMpvHandle, origin);
+            warm(false);
     });
 }
 
@@ -1495,8 +1504,7 @@ void PlayerController::synchronizeWindowFullscreen(mpv_handle *handle)
 void PlayerController::observeMpvProperties(mpv_handle *handle)
 {
     mpv_observe_property(handle, 0, "pause", MPV_FORMAT_FLAG);
-    if (m_mpvOptionPlatform != MpvOptionProfile::Platform::WebOS)
-        mpv_observe_property(handle, 0, "paused-for-cache", MPV_FORMAT_FLAG);
+    mpv_observe_property(handle, 0, "paused-for-cache", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "seeking", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "seekable", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE);
@@ -1526,9 +1534,11 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
     if (platformMpvOptionProfile() == MpvOptionProfile::Platform::Desktop) {
         mpv_observe_property(handle, kOutputDiagnosticObservation, "current-gpu-context", MPV_FORMAT_STRING);
         synchronizeWindowFullscreen(handle);
-        mpv_observe_property(handle, 0, "speed", MPV_FORMAT_DOUBLE);
         mpv_observe_property(handle, 0, "mute", MPV_FORMAT_FLAG);
     }
+    if (m_mpvOptionPlatform == MpvOptionProfile::Platform::Desktop
+        || m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS)
+        mpv_observe_property(handle, 0, "speed", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "decoder-frame-drop-count", MPV_FORMAT_INT64);
     mpv_observe_property(handle, 0, "frame-drop-count", MPV_FORMAT_INT64);
     mpv_observe_property(handle, 0, "vo-delayed-frame-count", MPV_FORMAT_INT64);
@@ -1791,7 +1801,7 @@ double PlayerController::playbackSpeed() const
 
 double PlayerController::effectivePlaybackSpeed() const
 {
-    return m_syncPlaybackSpeedActive ? m_syncPlaybackSpeed : m_playbackSpeed;
+    return m_syncPlaybackSpeedActive ? m_syncPlaybackSpeed : m_starfishSpeed.value_or(m_playbackSpeed);
 }
 
 bool PlayerController::applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionApplyMode mode, mpv_handle *handle)
@@ -2323,22 +2333,34 @@ void PlayerController::playSession(
     m_segmentTracker.setSegments(m_session.segments);
     m_segmentPrompt.reset();
     m_segmentSeekFrom.reset();
+    m_forwardClickFrom.reset();
     m_seriesTrackSource
         = m_api && session.seriesTrackScope.isValid() ? m_api->reportingContext(session.itemId) : nullptr;
     m_networkMetrics.clear();
+    m_seekRanges.clear();
+    m_keyframeInterval = 0;
     m_streamingPerformanceMetrics.clear();
     m_networkQueryPending = false;
     m_linkMeter.reset();
     m_cacheSpeedQueryPending = false;
     m_sessionThreadedStreaming = m_streamingOptions.enabled;
     m_sessionStreamingOptions = m_streamingOptions;
+    // A second request would open, and hold, a second tuner stream. What the
+    // transport control says replaces the limit that comes with the load.
+    if (m_session.live) {
+        m_sessionStreamingOptions.maxRequests = 1;
+        m_sessionStreamingOptions.fixedRequests = std::min(m_sessionStreamingOptions.fixedRequests, 1);
+    }
     m_jointExtraGrantBytes = 0;
+    m_previousRangeRequest = 0;
+    m_distantFilm = false;
+    m_extraMemoryAllowanceBytes = 0;
+    m_pressureSample.start();
+    m_tvMemoryPolicy = {};
     m_streamingMemoryTimer.stop();
     m_networkVideoBitrate = 0;
     m_networkAudioBitrate = 0;
     m_loggedDemuxerTarget.reset();
-    updateStreamingMemoryGrant();
-    m_streamingMemoryTimer.start();
     m_streamingPerformanceSampler.reset();
     m_previousCurlCpuSeconds = -1;
     m_previousCurlWallSeconds = -1;
@@ -2403,6 +2425,11 @@ void PlayerController::playSession(
     // transport chrome over a now playing stage instead of playing unseen.
     m_visible = true;
     m_sessionActive = true;
+    // The sample before a film loads counts at once. Later growth waits for a second.
+    m_previousMemoryCandidate = std::numeric_limits<qint64>::max();
+    updateStreamingMemoryGrant();
+    updateStreamingMemoryInterval();
+    m_streamingMemoryTimer.start();
     if (!m_localPlaylist)
         m_reporter.hold(m_session, startPaused);
     if (m_logPlayerStats)
@@ -2570,11 +2597,21 @@ void PlayerController::completePlaySessionLoad(const PlaybackSession& session, q
         // filter can restart this one without skipping or stopping its successor.
         if (mpv_hook_add(handle, 0, "on_after_end_file", 0) < 0)
             return failLoad(tr("mpv could not open the local playlist or files."));
+        // A link plays over the same transport, which takes later news only
+        // for a play it was told of. mpv answers both in order.
+        if (m_sessionThreadedStreaming) {
+            m_transportCore = m_mpvEventGeneration;
+            if (MpvTransport::configure(
+                    handle, m_session, m_sessionStreamingOptions, {}, {}, ++m_transportEpoch, kQueuedSetReply)
+                < 0)
+                return failTransportLoad(true);
+            updateBackgroundNetwork();
+        }
         return sendPlaylistEdit();
     }
     if (MpvOptionProfile::forcesHls(session) && mpv_hook_add(handle, 0, "on_preloaded", 0) < 0)
         return failLoad(tr("libmpv rejected the playback settings."));
-    QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
+    QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session, m_starfishVideoOutput);
     m_levelling = MpvOptionProfile::levelling(
         m_volumeLevelling, m_mediaKind == QLatin1String("audio"), session.albumInOrder, session.loudness);
     if (m_levelling.source != MpvOptionProfile::Levelling::Off) {
@@ -2598,9 +2635,9 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
     const auto path = QString::fromUtf8(command.at(1));
     const bool local = !usesUserMpvConfig() && !namesAudio(path) && QUrl(path).scheme().size() < 2
         && (!m_localPlaylist || !m_playlistEdits.first().file.lent);
-    if (!local && ((m_adoptedMpvMetadata && m_adoptedMpvMetadata->explicitProxy) || !isHttpUrl(path)))
+    if (!local && !isHttpUrl(path))
         return submit(std::move(command));
-    const auto addOption = [](QByteArrayList& args, const QByteArray& option) {
+    const auto appendOption = [](QByteArrayList& args, const QByteArray& option) {
         if (args.size() == 3)
             args.append("-1");
         if (args.size() == 4)
@@ -2612,6 +2649,23 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
     const auto current = [this, generation = m_playGeneration] {
         return generation == m_playGeneration && m_sessionActive && m_mpvLifecycle.handle();
     };
+    const QUrl url = QUrl::fromEncoded(command.at(1));
+    // A restriction forces mpv to use curl. With Optimized streaming off,
+    // leave standard mpv networking unchanged, including its redirects.
+    const bool checkHome = !local && m_sessionThreadedStreaming;
+    const auto load = [this, url, current, appendOption, checkHome, submit](QByteArrayList args, bool proxied) {
+        if (!checkHome)
+            return submit(std::move(args));
+        HomeNetwork::playbackHome(url, proxied, this,
+            [current, appendOption, submit, args = std::move(args)](HomeNetwork::Place place) mutable {
+                if (!current())
+                    return;
+                appendOption(args, place == HomeNetwork::Place::Home ? "curl-allow-home=yes" : "curl-allow-home=no");
+                submit(std::move(args));
+            });
+    };
+    if (!local && m_adoptedMpvMetadata && m_adoptedMpvMetadata->explicitProxy)
+        return load(std::move(command), true);
     const auto reject = [this](const QString& reason) {
         if (m_localPlaylist && !m_playlistEdits.isEmpty() && !m_playlistEdits.first().opening)
             return playlistEditAnswered(false);
@@ -2622,17 +2676,18 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
     auto *deadline = new QTimer(this);
     deadline->setSingleShot(true);
     deadline->setTimerType(Qt::PreciseTimer);
-    connect(deadline, &QTimer::timeout, this, [deadline, current, command, submit] {
+    connect(deadline, &QTimer::timeout, this, [deadline, current, command, load] {
         deadline->deleteLater();
         if (current())
-            submit(command);
+            load(command, false);
     });
     if (local) {
         // A network folder may never answer. Keep fuzzy matching on timeout.
         deadline->start(300);
         auto *scan = new QFutureWatcher<bool>(deadline);
         connect(scan, &QFutureWatcherBase::finished, deadline,
-            [scan, deadline, current, addOption, command = std::move(command), submit = std::move(submit)]() mutable {
+            [scan, deadline, current, appendOption, command = std::move(command),
+                submit = std::move(submit)]() mutable {
                 if (!deadline->isActive())
                     return;
                 deadline->stop();
@@ -2640,16 +2695,15 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
                 if (!current())
                     return;
                 if (scan->result())
-                    addOption(command, "sub-auto=all");
+                    appendOption(command, "sub-auto=all");
                 submit(std::move(command));
             });
         scan->setFuture(Async::driveTask([path] { return MpvOptionProfile::onlyVideoInFolder(path); }));
         return;
     }
     deadline->start(HomeNetwork::proxyWaitMs);
-    const QUrl url = QUrl::fromEncoded(command.at(1));
     HomeNetwork::playbackProxy(url, deadline,
-        [this, deadline, current, reject, addOption, command = std::move(command), submit = std::move(submit)](
+        [this, deadline, current, reject, appendOption, load, command = std::move(command)](
             const QNetworkProxy& proxy) mutable {
             if (!deadline->isActive())
                 return;
@@ -2668,11 +2722,10 @@ void PlayerController::routeLoad(QByteArrayList command, std::function<void(QByt
                     || !endpoint.isValid() || endpoint.host().isEmpty() || !proxy.port()) {
                     return reject(tr("Playback needs an HTTP or SOCKS5 proxy that does not require a password."));
                 }
-                // Keep the option on this entry. A playlist may mix direct and proxied files.
-                addOption(command, "http-proxy=" + endpoint.toEncoded());
+                appendOption(command, "http-proxy=" + endpoint.toEncoded());
                 m_usingSystemProxy = true;
             }
-            submit(std::move(command));
+            load(std::move(command), proxy.type() != QNetworkProxy::NoProxy);
         });
 }
 
@@ -2689,7 +2742,8 @@ void PlayerController::configureTransportForLoad(QByteArrayList loadCommand)
         submitTransportLoad(serial);
         return;
     }
-    if (configureTransport(handle, m_session, m_sessionStreamingOptions, m_networkOrigin,
+    m_transportCore = m_mpvEventGeneration;
+    if (MpvTransport::configure(handle, m_session, m_sessionStreamingOptions, m_networkOrigin,
             m_sessionNetworkProfile.value(QStringLiteral("transport-samples")).toList(), epoch,
             kTransportConfigureReply | serial)
         < 0) {
@@ -2735,6 +2789,28 @@ void PlayerController::failLoad(const QString& message)
     // successor retires the core itself, and the timer then finds it gone.
     scheduleMpvTeardown();
     stopProgressReporting(true);
+}
+
+QString PlayerController::streamProblem() const
+{
+    return m_usingSystemProxy
+        ? tr("The film could not open through the system proxy. Check whether it requires a password.")
+        : QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage);
+}
+
+// mpv gives a file that will not open five seconds, but a piece of a stream
+// fifteen, as if earlier pieces still played. Before the first picture nothing
+// does, and a fresh stream from the server may be what helps.
+void PlayerController::refuseOpening(int status)
+{
+    if (!m_sessionActive || m_fileLoaded || m_localPlaylist || m_conversionEnded || m_session.live
+        || !isHttpUrl(m_session.url))
+        return;
+    qWarning() << "player: the stream does not open, the server answers" << status;
+    m_mpvLifecycle.cancelFileLoad();
+    m_errorText = streamProblem();
+    scheduleMpvTeardown();
+    stopProgressReporting(true, false, false, status);
 }
 
 // A film whose core no longer answers, or never gets ready, ends like any other
@@ -2788,6 +2864,15 @@ void PlayerController::loadLocalFiles(const QList<LocalFile>& files, std::option
             options.append("start=" + QByteArray::number(startSeconds, 'f', 3));
         startSeconds = 0;
         const bool audio = namesAudio(entry.lent ? entry.lent.name : looseTitle(url));
+        // Links go straight to the playlist, bypassing the provider load.
+        // Keep the wait on each network film, including later appends.
+        if (m_starfishVideoOutput && !audio && !entry.lent && !url.isLocalFile()) {
+            PlaybackSession link;
+            link.url = url.toString(QUrl::FullyEncoded);
+            const auto wait = MpvOptionProfile::loadFileOptions(link, true);
+            if (!wait.isEmpty())
+                options.append(wait);
+        }
         const auto level = MpvOptionProfile::levelling(m_volumeLevelling, audio, false, {});
         if (level.source != MpvOptionProfile::Levelling::Off)
             options.append(level.options());
@@ -2914,6 +2999,9 @@ void PlayerController::refreshLocalPlaylist()
         QVariantMap row = value.toMap();
         const QString filename = row.value(QStringLiteral("filename")).toString();
         const bool current = row.value(QStringLiteral("id")).toString() == QString::number(m_localEntryId);
+        const bool fromList = row.remove(QStringLiteral("playlist-path"));
+        if (current)
+            m_localEntryFromList = fromList;
         row.insert(QStringLiteral("current"), current);
         if (!row.contains(QStringLiteral("title"))) {
             const QUrl link(filename);
@@ -2931,6 +3019,7 @@ void PlayerController::refreshLocalPlaylist()
         // An entry that a list brought along can begin before the list is read.
         if (current && m_session.url != filename) {
             m_session.url = filename;
+            updateStreamingMemoryInterval();
             m_title = row.value(QStringLiteral("title")).toString();
             emit playbackStateChanged();
         }
@@ -2961,6 +3050,7 @@ void PlayerController::setMediaKind(const QString& kind)
     if (m_mediaKind == kind)
         return;
     m_mediaKind = kind;
+    updateStreamingMemoryInterval();
     // Only video can strain the renderer.
     if (kind == QLatin1String("audio"))
         resetRenderStrain();
@@ -2991,6 +3081,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     if (entryId != m_localEntryId)
         emit titleReplaced();
     m_localEntryId = entryId;
+    m_localEntryFromList = false;
     refreshLocalPlaylist();
     m_session = {};
     m_session.itemId = QStringLiteral("local-playlist:") + QString::number(entryId);
@@ -3003,10 +3094,12 @@ void PlayerController::beginLocalEntry(qint64 entryId)
         m_title = entry.value(QStringLiteral("title")).toString();
         break;
     }
+    updateStreamingMemoryInterval();
     m_timeline.setSession(m_session);
     m_segmentTracker.reset();
     setSegmentPrompt({});
     m_segmentSeekFrom.reset();
+    m_forwardClickFrom.reset();
     m_positionTracker.reset(static_cast<double>(startTicks) / 10000000.0);
     m_fileLoaded = false;
     setBufferedRange({});
@@ -3307,13 +3400,53 @@ void PlayerController::seek(double seconds)
     keepInStep(seconds);
 }
 
+void PlayerController::seekTimeline(double seconds)
+{
+    if (!std::isfinite(seconds))
+        return;
+    const double target = m_positionTracker.clamp(seconds);
+    const double from = positionSeconds();
+    // mpv stamps every profile in a snapshot with the current path's
+    // shortest round trip. A saved profile may be from a different line.
+    const auto samples = m_networkMetrics.value(QStringLiteral("transport-samples")).toList();
+    const double delay = samples.value(0).toMap().value(QStringLiteral("path-rtt-ms")).toDouble();
+    if (!(delay >= 100) || (target >= from && target - from <= m_keyframeInterval))
+        return seek(seconds);
+    const bool cached = std::any_of(m_seekRanges.cbegin(), m_seekRanges.cend(), [&](const QPointF& range) {
+        return m_timeline.sourceSeconds(range.x()) <= target && target <= m_timeline.sourceSeconds(range.y());
+    });
+    double rate = m_networkMetrics.value(QStringLiteral("capacity-bytes-per-second")).toDouble();
+    const double bitrate
+        = m_session.sourceBitrate > 0 ? m_session.sourceBitrate : m_networkVideoBitrate + m_networkAudioBitrate;
+    if (!(rate > 0)) {
+        qint64 newest = 0;
+        const auto samples = m_sessionNetworkProfile.value(QStringLiteral("transport-samples")).toList();
+        for (const auto& value : samples) {
+            const auto sample = value.toMap();
+            const auto date = sample.value(QStringLiteral("updated-at-ms")).toLongLong();
+            const auto demand = sample.value(QStringLiteral("demand-bps")).toDouble();
+            if (sample.value(QStringLiteral("winner")).toBool() && date > newest && bitrate >= .67 * demand
+                && bitrate <= 1.5 * demand) {
+                rate = sample.value(QStringLiteral("ordered-bytes-per-second")).toDouble();
+                newest = date;
+            }
+        }
+    }
+    if (!m_sessionActive || m_session.live || m_session.playMethod == QLatin1String("Transcode")
+        || !isHttpUrl(m_session.url) || m_seekRanges.isEmpty()
+        || !seekTimelineByKeyframe(cached, m_keyframeInterval, bitrate, rate))
+        return seek(seconds);
+    emit seekRequested();
+    if (beginSeekCommand(target, QByteArrayLiteral("absolute+keyframes")) && target > from)
+        m_forwardClickFrom = from;
+}
+
 void PlayerController::keepInStep(double seconds)
 {
     if (!std::isfinite(seconds))
         return;
 
     const double clampedSeconds = m_positionTracker.clamp(seconds);
-    // Use absolute+exact so a committed click lands on the requested frame.
     qInfo() << "player: absolute exact seek" << clampedSeconds;
     beginSeekCommand(clampedSeconds, QByteArray("absolute+exact"));
 }
@@ -3825,6 +3958,7 @@ void PlayerController::stepChapter(int delta)
     // it says so -- but it is still a seek, and the samples on the way to it
     // belong to where playback was, not to where it is going.
     m_segmentSeekFrom = m_positionTracker.position();
+    m_forwardClickFrom.reset();
     m_positionTracker.beginBlindSeek(m_session.live || pauseRequested());
     setSegmentPrompt({});
     updateUiPositionTimer();
@@ -4383,7 +4517,7 @@ void PlayerController::setPlaybackSpeed(double speed)
 double PlayerController::stepPlaybackSpeed(int direction)
 {
     const double step = 0.25;
-    setPlaybackSpeed(direction == 0 ? 1.0 : m_playbackSpeed + (direction < 0 ? -step : step));
+    setPlaybackSpeed(direction == 0 ? 1.0 : m_starfishSpeed.value_or(m_playbackSpeed) + (direction < 0 ? -step : step));
     return m_playbackSpeed;
 }
 
@@ -4420,11 +4554,12 @@ void PlayerController::changePlaybackSpeed(double speed, bool syncOverride, bool
         // A channel cannot be played faster than it is broadcast.
         const double clampedSpeed
             = m_sessionActive && m_session.live ? 1.0 : qBound(0.25, std::round(speed * 1000.0) / 1000.0, 4.0);
-        if (qFuzzyCompare(m_playbackSpeed, clampedSpeed))
+        if (!m_starfishSpeed && qFuzzyCompare(m_playbackSpeed, clampedSpeed))
             return;
         m_playbackSpeed = clampedSpeed;
     }
 
+    m_starfishSpeed.reset();
     const double newEffectiveSpeed = effectivePlaybackSpeed();
     const bool effectiveChanged = !qFuzzyCompare(oldEffectiveSpeed, newEffectiveSpeed);
     qInfo() << "player: playback speed changed"
@@ -4608,7 +4743,7 @@ void PlayerController::setThreadedStreaming(bool enabled)
 
 void PlayerController::setMaxStreamingThreads(int threads)
 {
-    threads = std::clamp(threads, 1, 16);
+    threads = std::clamp(threads, 1, 32);
     if (m_streamingOptions.maxRequests == threads)
         return;
     const bool forced = m_streamingOptions.fixedRequests > 0;
@@ -4656,15 +4791,6 @@ void PlayerController::setMaxExtraStreamingMemoryMiB(int size)
         m_demuxerCacheScaler = {};
         updateStreamingMemoryGrant();
     }
-}
-
-void PlayerController::setStreamingReceiveWindowMode(const QString& mode)
-{
-    m_streamingOptions.receiveMode = mode == QLatin1String("os-auto") ? 0 : mode == QLatin1String("measured") ? 1 : 2;
-    m_streamingOptions.receiveBytes = mode == QLatin1String("4m") ? 4LL * 1024 * 1024
-        : mode == QLatin1String("8m")                             ? 8LL * 1024 * 1024
-        : mode == QLatin1String("16m")                            ? 16LL * 1024 * 1024
-                                                                  : 0;
 }
 
 void PlayerController::setStreamingHttpVersion(const QString& mode)
@@ -5105,6 +5231,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     if (!m_sessionActive)
         return false;
 
+    m_forwardClickFrom.reset();
     const double clampedTarget = reachablePosition(targetSeconds);
     // A keyframe seek can land before its requested target. Use the settled
     // position to decide which segments the viewer is replaying.
@@ -5234,6 +5361,9 @@ void PlayerController::handleMpvEvent(
         m_filterFailureLogged = false;
         m_certificateFailureLogged = false;
         m_httpErrorLogged = 0;
+        m_retryStatus = 0;
+        m_refusedSince.invalidate();
+        m_homeDeniedLogged = false;
         const auto *start = static_cast<mpv_event_start_file *>(event->data);
         const qint64 entryId = start ? start->playlist_entry_id : -1;
         postMpvEvent(generation, [this, entryId] {
@@ -5330,6 +5460,10 @@ void PlayerController::handleMpvEvent(
     case MPV_EVENT_SEEK:
         postMpvEvent(generation, [this]() {
             m_queueStall = {};
+            if (m_lastStall.isValid() && MpvOptionProfile::starfishCachePause(m_session, m_starfishVideoOutput)) {
+                if (auto *handle = m_mpvLifecycle.handle())
+                    setAsyncMpvProperty(handle, "cache-pause-wait", "1");
+            }
             m_lastStall.invalidate();
             m_streamStall.reset();
             m_positionTracker.seekStarted();
@@ -5548,10 +5682,15 @@ void PlayerController::handleMpvEvent(
             postMpvEvent(generation,
                 [this, speed = *static_cast<double *>(property->data),
                     serial = event->reply_userdata & kMpvReplySerialMask] {
-                    if (serial != m_speedSerial || m_syncPlaybackSpeedActive || qFuzzyCompare(m_playbackSpeed, speed))
+                    if (serial != m_speedSerial || m_syncPlaybackSpeedActive
+                        || qFuzzyCompare(effectivePlaybackSpeed(), speed))
                         return;
-                    m_playbackSpeed = speed;
-                    emit playbackSpeedChanged();
+                    if (m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS) {
+                        m_starfishSpeed = speed;
+                    } else {
+                        m_playbackSpeed = speed;
+                        emit playbackSpeedChanged();
+                    }
                     emit effectivePlaybackSpeedChanged();
                 });
             break;
@@ -5560,7 +5699,7 @@ void PlayerController::handleMpvEvent(
             const auto *property = static_cast<mpv_event_property *>(event->data);
             qint64 bytes = -1, forward = -1;
             bool underrun = false, eof = true;
-            double ahead = 0, end = 0;
+            double ahead = 0, end = 0, interval = 0;
             std::optional<QList<QPointF>> ranges;
             if (event->error >= 0 && property && property->data && property->format == MPV_FORMAT_NODE) {
                 const auto& node = *static_cast<const mpv_node *>(property->data);
@@ -5568,9 +5707,10 @@ void PlayerController::handleMpvEvent(
                     for (int i = 0; i < node.u.list->num; ++i) {
                         const auto key = QLatin1String(node.u.list->keys[i]);
                         const auto& value = node.u.list->values[i];
-                        if (key == "seekable-ranges" && m_bufferedRangeRequested
-                            && value.format == MPV_FORMAT_NODE_ARRAY && value.u.list)
+                        if (key == "seekable-ranges" && value.format == MPV_FORMAT_NODE_ARRAY && value.u.list)
                             ranges = seekableRanges(*value.u.list);
+                        else if (key == "video-keyframe-interval" && value.format == MPV_FORMAT_DOUBLE)
+                            interval = value.u.double_;
                         else if (key == "total-bytes" && value.format == MPV_FORMAT_INT64)
                             bytes = value.u.int64;
                         else if (key == "fw-bytes" && value.format == MPV_FORMAT_INT64)
@@ -5586,22 +5726,25 @@ void PlayerController::handleMpvEvent(
                     }
                 }
             }
-            postMpvEvent(generation, [this, bytes, forward, underrun, eof, ahead, end, ranges = std::move(ranges)] {
-                m_demuxerUsagePending = false;
-                if (m_bufferedRangeRequested.exchange(false) && ranges)
-                    updateBufferedRange(*ranges);
-                m_demuxerUsageKnown = bytes >= 0;
-                if (m_demuxerUsageKnown)
-                    m_committedDemuxerBytes = bytes;
-                if (m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS && m_sessionActive && m_fileLoaded)
-                    setBuffering(m_queueStall.update(QDeadlineTimer::current().deadline(),
-                        { m_positionTracker.position(), m_positionTracker.duration(), ahead, forward, underrun, eof,
-                            pauseRequested() || m_paused,
-                            !m_seekDispatchReady || m_pendingSeek || m_seeking || m_scrubbing
-                                || m_positionTracker.seekInFlight(),
-                            m_session.live, m_mediaKind == QLatin1String("video") && isHttpUrl(m_session.url),
-                            end > 0 ? m_timeline.sourceSeconds(end) : 0 }));
-            });
+            postMpvEvent(
+                generation, [this, bytes, forward, underrun, eof, ahead, end, interval, ranges = std::move(ranges)] {
+                    m_demuxerUsagePending = false;
+                    m_keyframeInterval = interval;
+                    m_seekRanges = ranges.value_or(QList<QPointF>());
+                    if (m_bufferedRangeRequested.exchange(false) && ranges)
+                        updateBufferedRange(*ranges);
+                    m_demuxerUsageKnown = bytes >= 0;
+                    if (m_demuxerUsageKnown)
+                        m_committedDemuxerBytes = bytes;
+                    if (useQueueStall() && m_sessionActive && m_fileLoaded)
+                        setBuffering(m_queueStall.update(QDeadlineTimer::current().deadline(),
+                            { m_positionTracker.position(), m_positionTracker.duration(), ahead, forward, underrun, eof,
+                                pauseRequested() || m_paused,
+                                !m_seekDispatchReady || m_pendingSeek || m_seeking || m_scrubbing
+                                    || m_positionTracker.seekInFlight(),
+                                m_session.live, m_mediaKind == QLatin1String("video") && isHttpUrl(m_session.url),
+                                end > 0 ? m_timeline.sourceSeconds(end) : 0 }));
+                });
             break;
         }
         if (event->reply_userdata == kColorDiagnosticReply) {
@@ -5700,7 +5843,15 @@ void PlayerController::handleMpvEvent(
                 m_networkQueryPending = false;
                 if (metrics.isEmpty())
                     return;
-                m_networkMetrics = metrics;
+                const auto previous = std::exchange(m_networkMetrics, metrics);
+                // Confirm spare memory at the next transport reading. Waiting
+                // for two five-second polls can exhaust a thin packet cache.
+                const auto request = metrics.value(QStringLiteral("requested-range-grant-bytes")).toLongLong();
+                if (!m_activeUserMpvConfig
+                    && (request != previous.value(QStringLiteral("requested-range-grant-bytes")).toLongLong()
+                        || (m_distantFilm && solePrimaryStream(previous) != solePrimaryStream(metrics))
+                        || (request > m_jointExtraGrantBytes && m_previousMemoryCandidate > m_jointExtraGrantBytes)))
+                    sampleStreamingMemory();
                 if (!m_api || m_networkOrigin.isEmpty())
                     return;
                 const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -5841,6 +5992,8 @@ void PlayerController::handleMpvEvent(
         } else if (strcmp(property->name, "paused-for-cache") == 0 && property->format == MPV_FORMAT_FLAG) {
             const bool buffering = *static_cast<int *>(property->data);
             postMpvEvent(generation, [this, buffering]() {
+                if (useQueueStall())
+                    return;
                 if (buffering) {
                     // A link that runs dry again so soon is too slow for the
                     // film: gathering more stops it far less often for the same
@@ -6056,7 +6209,12 @@ void PlayerController::handleMpvEvent(
         const int endFileError = endFile ? endFile->error : 0;
         const qint64 entryId = endFile ? endFile->playlist_entry_id : -1;
         std::optional<quint64> playlistHook;
-        if ((endFileError == MPV_ERROR_NOTHING_TO_PLAY || endFileError == MPV_ERROR_LOADING_FAILED) && handle) {
+        // An HLS list with no usable parts can end as a redirect without
+        // an error. A normal playlist expansion has no refusal.
+        const bool loadError = endFileError == MPV_ERROR_LOADING_FAILED || endFileError == MPV_ERROR_NETWORK;
+        const bool openingEnd = loadError || endFileReason == MPV_END_FILE_REASON_REDIRECT;
+        bool homeDenied = m_homeDeniedLogged;
+        if ((endFileError == MPV_ERROR_NOTHING_TO_PLAY || openingEnd) && handle) {
             // mpv gives END_FILE priority over buffered log messages. Drain
             // the startup error before deciding whether this end is final.
             // The next wait invalidates event and its data.
@@ -6069,125 +6227,147 @@ void PlayerController::handleMpvEvent(
                     playlistHook = static_cast<mpv_event_hook *>(pending->data)->id;
                 else
                     handleMpvEvent(pending, generation, handle, headers);
+                // A queued START_FILE resets the flag for the next entry.
+                homeDenied |= m_homeDeniedLogged;
             }
         }
         // The hook may have been drained above or may arrive on a later wait.
         // Only a possible filter retry needs to run behind the queued END_FILE.
         m_deferPlaylistHook = endFileError == MPV_ERROR_NOTHING_TO_PLAY && m_filterFailureLogged;
-        const int status = endFileError == MPV_ERROR_LOADING_FAILED ? m_httpErrorLogged : 0;
-        const bool badCert = m_certificateFailureLogged && endFileError == MPV_ERROR_LOADING_FAILED;
-        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId, badCert, status]() {
-            const bool rejectedAtStartup = std::exchange(m_restoreAudioTrackAfterFilterFailure, false);
-            if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && rejectedAtStartup && m_audioFilterRetryEntry != entryId) {
-                // Reuse the entry and core, including the original start,
-                // transport and track options. Keep the load pending.
-                m_audioFilterRetryEntry = entryId;
-                if (mpvCommand({ "playlist-play-index", m_localPlaylist ? "current" : "0" }))
-                    return;
-            }
-            m_mpvEndReason = endFileReason;
-            m_mpvEndError = endFileError;
-            if (m_localPlaylist) {
-                if (endFileReason != MPV_END_FILE_REASON_REDIRECT) {
-                    const auto fileEnd = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason,
-                        m_positionTracker.position(), m_positionTracker.duration(), playedSinceSeek());
-                    const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
-                    const bool broken
-                        = !failed && fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted && isHttpUrl(m_session.url);
-                    if (failed || broken) {
-                        const auto message = broken ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
-                                                    : localPlaybackProblem(endFileError, m_session.url);
-                        // Let mpv advance normally. Only the last entry ends
-                        // the session and can offer a retry.
-                        if (m_localPlaylistEntries.isEmpty()
-                            || m_localPlaylistEntries.last().toMap().value("current").toBool())
-                            return failLoad(message);
-                        emit localEntrySkipped(message);
-                    }
-                    if (completed)
-                        m_positionTracker.accept();
-                    // A sleep timer can stop the playlist from the end notification.
-                    // Retire the entry first so Stop cannot announce it a second time.
-                    const auto ended = std::exchange(m_localEntryId, -1);
-                    emit localEntryEnded(QString::number(ended),
-                        playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);
+        const int status = loadError ? m_httpErrorLogged : 0;
+        const bool badCert = m_certificateFailureLogged && loadError;
+        const bool denied = homeDenied && openingEnd;
+        postMpvEvent(generation,
+            [this, generation, failed, endFileReason, endFileError, entryId, badCert, status, denied, loadError]() {
+                const bool rejectedAtStartup = std::exchange(m_restoreAudioTrackAfterFilterFailure, false);
+                if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && rejectedAtStartup
+                    && m_audioFilterRetryEntry != entryId) {
+                    // Reuse the entry and core, including the original start,
+                    // transport and track options. Keep the load pending.
+                    m_audioFilterRetryEntry = entryId;
+                    if (mpvCommand({ "playlist-play-index", m_localPlaylist ? "current" : "0" }))
+                        return;
                 }
+                m_mpvEndReason = endFileReason;
+                m_mpvEndError = endFileError;
+                // A read interruption after opening can resume. An initial failure
+                // still belongs to the normal opening-error path.
+                const bool lostStream = m_fileLoaded && endFileReason == MPV_END_FILE_REASON_ERROR
+                    && (endFileError == MPV_ERROR_NETWORK
+                        || (endFileError == MPV_ERROR_LOADING_FAILED && isHttpUrl(m_session.url)));
+                const bool deniedAtOpen = denied && !m_fileLoaded;
+                // A failed read of the file tail can follow the last frame.
+                // Without a duration only a real EOF proves completion.
+                const auto endOfFilm = [&](double position, double duration) {
+                    const bool tail = lostStream && duration > 0;
+                    return PlaybackFailurePolicy::classifyFileEnd(failed && !tail,
+                        tail ? MPV_END_FILE_REASON_EOF : endFileReason, position, duration, playedSinceSeek(tail));
+                };
+                if (m_localPlaylist) {
+                    if (deniedAtOpen || endFileReason != MPV_END_FILE_REASON_REDIRECT) {
+                        const auto fileEnd = endOfFilm(m_positionTracker.position(), m_positionTracker.duration());
+                        const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
+                        const bool broken = isHttpUrl(m_session.url)
+                            && (lostStream || fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted);
+                        if (deniedAtOpen || (!completed && (failed || broken))) {
+                            const auto message = deniedAtOpen ? QStringLiteral("origin_denied")
+                                : broken ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
+                                         : localPlaybackProblem(endFileError, m_session.url);
+                            // Let mpv advance normally. Only the last entry ends
+                            // the session and can offer a retry.
+                            if (m_localPlaylistEntries.isEmpty()
+                                || m_localPlaylistEntries.last().toMap().value("current").toBool())
+                                return failLoad(message);
+                            emit localEntrySkipped(message);
+                        }
+                        if (completed)
+                            m_positionTracker.accept();
+                        // A sleep timer can stop the playlist from the end notification.
+                        // Retire the entry first so Stop cannot announce it a second time.
+                        const auto ended = std::exchange(m_localEntryId, -1);
+                        emit localEntryEnded(QString::number(ended),
+                            playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);
+                    }
+                    if (generation != m_mpvEventGeneration)
+                        return;
+                    m_mpvDurationKnown = false;
+                    m_localEntryId = -1;
+                    if (!m_lentFiles.empty() && m_playlistEdits.isEmpty())
+                        readLocalPlaylist();
+                    m_picture = Picture::None;
+                    m_fileLoaded = false;
+                    setBufferedRange({});
+                    m_seekable = false;
+                    m_seekDispatchReady = false;
+                    m_pendingSeek = false;
+                    m_seekWatchdogTimer.stop();
+                    m_openingTimer.stop();
+                    refreshLocalPlaylist();
+                    emit playbackStateChanged();
+                    return;
+                }
+                // Its session goes on in the stream that was asked for.
+                if (m_conversionEnded) {
+                    m_fileLoaded = m_seekDispatchReady = false;
+                    setBufferedRange({});
+                    return;
+                }
+                if (deniedAtOpen)
+                    return failLoad(QStringLiteral("origin_denied"));
+                if (badCert && !m_fileLoaded)
+                    return failLoad(tr("The media server’s certificate could not be verified."));
+                m_mpvLifecycle.cancelFileLoad();
+                const double positionSeconds = m_positionTracker.position();
+                double durationSeconds = m_positionTracker.duration();
+                // A converted stream is listed in whole pieces and can claim
+                // seconds the film does not have. The running time decides.
+                if (m_session.converted() && m_session.runtimeTicks > 0)
+                    durationSeconds
+                        = std::min(durationSeconds, static_cast<double>(m_session.runtimeTicks) / 10000000.0);
+                const bool live = m_session.live;
+                auto fileEnd = live ? PlaybackFailurePolicy::classifyLiveFileEnd(failed, endFileReason)
+                                    : endOfFilm(positionSeconds, durationSeconds);
+                if (lostStream && (live || durationSeconds <= 0))
+                    fileEnd = PlaybackFailurePolicy::FileEnd::Interrupted;
+                const bool playbackFailed = fileEnd == PlaybackFailurePolicy::FileEnd::Failed;
+                const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
+                const bool interrupted = fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted;
+                qInfo() << "player: end file (main thread) failed=" << failed << "completed=" << completed
+                        << "interrupted=" << interrupted << "position=" << positionSeconds
+                        << "duration=" << durationSeconds << "played=" << playedSinceSeek()
+                        << "sessionActive=" << m_sessionActive << "reason=" << endFileReason
+                        << endFileReasonName(endFileReason) << "error=" << endFileError
+                        << (endFileError < 0 ? mpv_error_string(endFileError) : "");
+                if (playbackFailed) {
+                    // Loading fails when the stream does not open. A file that came
+                    // and cannot be played has an error of its own.
+                    m_errorText = loadError && (m_usingSystemProxy || isHttpUrl(m_session.url))
+                        ? streamProblem()
+                        : tr("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(endFileError)));
+                    // Which stream mpv could not open is the first thing anyone
+                    // reading this log wants to know.
+                    qWarning() << "player: playback failed method=" << m_session.playMethod
+                               << "url=" << sanitizedDiagnosticUrl(m_session.url);
+                }
+                const qint64 interruptedTicks = resumeTicks();
+                const bool paused = pauseRequested();
+                const QString failedItemId = m_session.itemId;
+                const bool resumable = PlaybackFailurePolicy::shouldResumeInterrupted(
+                    static_cast<double>(m_session.startTimeTicks) / 10000000.0, positionSeconds,
+                    m_positionTracker.playedSeconds());
+                // playbackStopped may synchronously start the successor. Schedule
+                // against the ending core before emitting it, never its replacement.
+                const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
+                scheduleMpvTeardown();
+                stopProgressReporting(
+                    playbackFailed, completed, false, !m_fileLoaded && !live && isHttpUrl(m_session.url) ? status : 0);
                 if (generation != m_mpvEventGeneration)
                     return;
-                m_mpvDurationKnown = false;
-                m_localEntryId = -1;
-                if (!m_lentFiles.empty() && m_playlistEdits.isEmpty())
-                    readLocalPlaylist();
-                m_picture = Picture::None;
-                m_fileLoaded = false;
-                setBufferedRange({});
-                m_seekable = false;
-                m_seekDispatchReady = false;
-                m_pendingSeek = false;
-                m_seekWatchdogTimer.stop();
-                m_openingTimer.stop();
-                refreshLocalPlaylist();
-                emit playbackStateChanged();
-                return;
-            }
-            // Its session goes on in the stream that was asked for.
-            if (m_conversionEnded) {
-                m_fileLoaded = m_seekDispatchReady = false;
-                setBufferedRange({});
-                return;
-            }
-            if (badCert && !m_fileLoaded)
-                return failLoad(tr("The media server’s certificate could not be verified."));
-            m_mpvLifecycle.cancelFileLoad();
-            const double positionSeconds = m_positionTracker.position();
-            double durationSeconds = m_positionTracker.duration();
-            // A converted stream is listed in whole pieces and can claim
-            // seconds the film does not have. The running time decides.
-            if (m_session.converted() && m_session.runtimeTicks > 0)
-                durationSeconds = std::min(durationSeconds, static_cast<double>(m_session.runtimeTicks) / 10000000.0);
-            const bool live = m_session.live;
-            const auto fileEnd = live ? PlaybackFailurePolicy::classifyLiveFileEnd(failed, endFileReason)
-                                      : PlaybackFailurePolicy::classifyFileEnd(
-                                            failed, endFileReason, positionSeconds, durationSeconds, playedSinceSeek());
-            const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
-            const bool interrupted = fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted;
-            qInfo() << "player: end file (main thread) failed=" << failed << "completed=" << completed
-                    << "interrupted=" << interrupted << "position=" << positionSeconds << "duration=" << durationSeconds
-                    << "played=" << playedSinceSeek() << "sessionActive=" << m_sessionActive
-                    << "reason=" << endFileReason << endFileReasonName(endFileReason) << "error=" << endFileError
-                    << (endFileError < 0 ? mpv_error_string(endFileError) : "");
-            if (failed) {
-                // Loading fails when the stream does not open. A file that came
-                // and cannot be played has an error of its own.
-                m_errorText = endFileError == MPV_ERROR_LOADING_FAILED && !live && isHttpUrl(m_session.url)
-                    ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
-                    : tr("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(endFileError)));
-                if (m_usingSystemProxy && endFileError == MPV_ERROR_LOADING_FAILED)
-                    m_errorText
-                        = tr("The film could not open through the system proxy. Check whether it requires a password.");
-                // Which stream mpv could not open is the first thing anyone
-                // reading this log wants to know.
-                qWarning() << "player: playback failed method=" << m_session.playMethod
-                           << "url=" << sanitizedDiagnosticUrl(m_session.url);
-            }
-            const qint64 interruptedTicks = resumeTicks();
-            const bool paused = pauseRequested();
-            const QString failedItemId = m_session.itemId;
-            const double startSeconds = static_cast<double>(m_session.startTimeTicks) / 10000000.0;
-            // playbackStopped may synchronously start the successor. Schedule
-            // against the ending core before emitting it, never its replacement.
-            const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
-            scheduleMpvTeardown();
-            stopProgressReporting(
-                failed, completed, false, !m_fileLoaded && !live && isHttpUrl(m_session.url) ? status : 0);
-            if (generation != m_mpvEventGeneration)
-                return;
-            if (interrupted) {
-                // A live stream rejoins at its live edge, never a position.
-                emit playbackInterrupted(failedItemId, live ? 0 : interruptedTicks,
-                    PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute, paused);
-            }
-        });
+                if (interrupted) {
+                    // A live stream rejoins at its live edge, never a position.
+                    emit playbackInterrupted(failedItemId, live ? 0 : interruptedTicks, resumable, retryMute, paused);
+                }
+            });
         if (playlistHook)
             continuePlaylist(*playlistHook);
         break;
@@ -6207,10 +6387,29 @@ void PlayerController::handleMpvEvent(
         QByteArray text = QByteArray(message->text).trimmed();
         if (text.isEmpty())
             break;
+        // A nested request can fail while the main stream is still playing.
+        if (text == "Home network connection denied." && qstrcmp(message->prefix, "curl") == 0)
+            m_homeDeniedLogged = true;
         if (text.startsWith("TLS certificate verification failed.") && qstrcmp(message->prefix, "curl") == 0)
             m_certificateFailureLogged = true;
-        if (qstrcmp(message->prefix, "curl") == 0 && text.startsWith("HTTP error "))
-            m_httpErrorLogged = text.mid(qstrlen("HTTP error ")).toInt();
+        if (qstrcmp(message->prefix, "curl") == 0) {
+            if (text.startsWith("HTTP error "))
+                m_httpErrorLogged = text.mid(qstrlen("HTTP error ")).toInt();
+            else if (text.startsWith("HTTP ") && text.endsWith(", access denied"))
+                m_httpErrorLogged = text.mid(qstrlen("HTTP "), 3).toInt();
+            else if (text.startsWith("Transfer failed (HTTP ")) {
+                m_retryStatus = text.mid(qstrlen("Transfer failed (HTTP "), 3).toInt();
+                if (m_retryStatus < 500)
+                    m_refusedSince.invalidate();
+                else if (!m_refusedSince.isValid())
+                    m_refusedSince.start();
+                else if (m_refusedSince.elapsed() > kOpeningRefusalMs)
+                    postMpvEvent(generation, [this, status = m_retryStatus] { refuseOpening(status); });
+            } else if (text == "Network retry deadline exceeded") {
+                m_httpErrorLogged = m_retryStatus;
+                m_refusedSince.invalidate();
+            }
+        }
         // A server ends a conversion that was paused for long.
         if ((m_httpErrorLogged == 404 || m_httpErrorLogged == 410) && text.startsWith("hls: Failed to open segment"))
             postMpvEvent(generation, [this] {
@@ -6230,6 +6429,15 @@ void PlayerController::handleMpvEvent(
     default:
         break;
     }
+}
+
+bool PlayerController::useQueueStall() const
+{
+    // loadlist expands inside mpv. Its entries never got the per-file
+    // cache-pause options that Starfish uses for directly appended links.
+    return m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS
+        && ((m_localPlaylist && m_localEntryFromList)
+            || !MpvOptionProfile::starfishCachePause(m_session, m_starfishVideoOutput));
 }
 
 void PlayerController::setBuffering(bool buffering)
@@ -6257,12 +6465,13 @@ void PlayerController::notifyPlaybackStateChanged()
     emit playbackStateChanged();
 }
 
-bool PlayerController::playedSinceSeek() const
+bool PlayerController::playedSinceSeek(bool lost) const
 {
     // The last moment of a file may pass between two reports of the clock, and
-    // a clip too short to keep one is taken at its word.
+    // the end of a clip too short to keep one is taken at its word. A stream
+    // that broke has given no such word.
     return m_positionTracker.played()
-        || m_positionTracker.duration() < PlaybackPositionTracker::minimumDurationForEndMargin
+        || (!lost && m_positionTracker.duration() < PlaybackPositionTracker::minimumDurationForEndMargin)
         || (positionAdvancing() && m_positionTracker.sampleAgeMs() >= 50);
 }
 
@@ -6351,6 +6560,12 @@ void PlayerController::setPositionSeconds(double seconds, bool publishImmediatel
     if (!m_fileLoaded || !m_seekDispatchReady || !std::isfinite(seconds) || m_positionTracker.seekInFlight())
         return;
 
+    // The measured spacing is an average. If a longer gap took a forward
+    // click backwards, retry its target exactly before publishing the landing.
+    if (const auto from = std::exchange(m_forwardClickFrom, std::nullopt); from
+        && m_timeline.sourceSeconds(seconds) < *from
+        && beginSeekCommand(m_positionTracker.position(), QByteArrayLiteral("absolute+exact")))
+        return;
     const bool firstSample = !m_positionTracker.canEstimatePosition();
     const bool changed = m_positionTracker.update(m_timeline.sourceSeconds(seconds));
     updateUiPositionTimer();
@@ -6492,6 +6707,13 @@ void PlayerController::updateStreamingMemoryGrant()
     applyStreamingMemory(m_memoryProbe(), platformMemoryPolicy());
 }
 
+void PlayerController::updateStreamingMemoryInterval()
+{
+    const bool networkFilm = m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS && m_mediaKind == u"video"
+        && !m_session.live && isHttpUrl(m_session.url);
+    m_streamingMemoryTimer.setInterval(networkFilm ? 1000 : 5000);
+}
+
 void PlayerController::sampleStreamingMemory()
 {
     // Reading free memory means reading /proc and walking the cgroup tree. A
@@ -6529,7 +6751,9 @@ void PlayerController::applyStreamingMemory(
         || (total > 0 && total < policy.lowMemoryBytes);
     const auto& options = m_sessionActive ? m_sessionStreamingOptions : m_streamingOptions;
     const qint64 effectiveTotal = total > 0 ? total : policy.fallbackBytes;
-    const bool pressed = m_memoryPressure.isValid() && m_memoryPressure.elapsed() < 60'000;
+    // An explicit OS warning still returns the loan immediately.
+    const bool pressed
+        = m_memoryPressure.isValid() && m_memoryPressure.elapsed() < (memory.tvUsableBytes >= 0 ? 3000 : 60'000);
     StreamingCacheInput input {
         .totalMemoryBytes = effectiveTotal,
         .availableMemoryBytes = memory.availableBytes,
@@ -6545,31 +6769,76 @@ void PlayerController::applyStreamingMemory(
         const qint64 limit = m_appliedDemuxerTarget->forwardBytes + m_appliedDemuxerTarget->backBytes;
         input.residentExtraBytes = std::max<qint64>(0, std::min(m_committedDemuxerBytes, limit) - baselineBytes);
     }
+    const bool canBorrow = m_sessionThreadedStreaming && !m_activeUserMpvConfig;
+    qint64 rangeRequest
+        = canBorrow ? m_networkMetrics.value(QStringLiteral("requested-range-grant-bytes")).toLongLong() : 0;
+    // A skip can briefly have no active stream. The next prefix
+    // needs the same room, subject to the current memory ceiling.
+    if (m_seeking && canBorrow && !rangeRequest)
+        rangeRequest = m_previousRangeRequest;
+    const bool firstBatch = rangeRequest > 0 && !m_distantFilm;
+    // Keep the same combined ceiling when ranges give the space back.
+    m_distantFilm |= m_sessionActive && rangeRequest > 0;
+    input.distantFilm = m_distantFilm;
+    // mpv reports a range request only for a main film. Nested streams
+    // cannot spend its packet space and overlapping ones keep separate caps.
+    std::optional<SharedRangeUsage> shared;
+    if (canBorrow && m_distantFilm && solePrimaryStream(m_networkMetrics)) {
+        // mpv stops asking when the packet cache fills. Keep the film's
+        // reserve ready before the first request after a skip. Only live
+        // ranges and sockets spend it, even while the request is zero.
+        rangeRequest = std::max(rangeRequest, m_previousRangeRequest);
+        const auto raw = m_networkMetrics.value(QStringLiteral("allocated-raw-bytes")).toLongLong();
+        const auto ring = m_networkMetrics.value(QStringLiteral("baseline-raw-bytes")).toLongLong();
+        const auto sockets = m_networkMetrics.value(QStringLiteral("reserved-manual-socket-bytes")).toLongLong();
+        shared = SharedRangeUsage { std::max<qint64>(0, raw - ring), sockets };
+    }
+    if (m_sessionActive && memory.tvUsableBytes >= 0) {
+        const qint64 decoder = !m_seekDispatchReady && m_mediaKind == u"video"
+            ? TvMemoryPolicy::decoderReserve(m_videoWidth, m_videoHeight)
+            : 0;
+        const qint64 ranges = shared ? shared->rawExtraBytes + shared->socketBytes : 0;
+        input.tvAllowanceBytes = m_tvMemoryPolicy.update(m_pressureSample.elapsed(), memory.tvUsableBytes,
+            memory.processSwapKiB, memory.memoryFullUs, m_extraMemoryAllowanceBytes, input.residentExtraBytes, ranges,
+            decoder, firstBatch);
+    }
     const StreamingCacheTarget desiredCache = computeStreamingCacheTarget(input);
     const qint64 headroom = streamingMemoryAllowance(input);
     const qint64 allowance = options.manualMemory ? std::min(headroom, options.maxExtraBytes) : headroom;
-    qint64 committedCache = m_demuxerUsageKnown
+    // A cache limit is not a packet allocation. In particular, the first
+    // packet reading can arrive after the decoder has reduced the allowance.
+    const bool trimmingLoan = rangeRequest > 0 && m_jointExtraGrantBytes > allowance;
+    qint64 committedCache = m_demuxerUsageKnown || shared || trimmingLoan
         ? m_committedDemuxerBytes
         : (m_appliedDemuxerTarget ? m_appliedDemuxerTarget->forwardBytes + m_appliedDemuxerTarget->backBytes
                                   : baselineBytes);
-    if (m_demuxerCacheReplies > 0)
+    if (!trimmingLoan && !shared && m_demuxerCacheReplies > 0)
         committedCache
             = std::max(committedCache, m_pendingDemuxerTarget.forwardBytes + m_pendingDemuxerTarget.backBytes);
     const qint64 committedCurl = m_sessionThreadedStreaming
         ? std::max(m_jointExtraGrantBytes,
               m_networkMetrics.value(QStringLiteral("committed-joint-extra-grant-bytes")).toLongLong())
         : 0;
+    const auto network = MpvOptionProfile::networkProfile(m_mpvOptionPlatform);
+    const qint64 curlLimit = rangeRequest > 0 ? network.maxRangeGrantBytes : (constrained ? 32 : 64) * mib;
     const auto allocation = allocateStreamingMemory(baseline, desiredCache, allowance,
-        std::max<qint64>(0, committedCache - baselineBytes), committedCurl, (constrained ? 32 : 64) * mib);
+        std::max<qint64>(0, committedCache - baselineBytes), committedCurl, m_jointExtraGrantBytes, curlLimit,
+        rangeRequest, m_previousRangeRequest, shared);
+    m_previousRangeRequest = rangeRequest;
     const double estimate
         = m_session.playMethod == QLatin1String("Transcode") ? m_session.deliveryBitrate : m_session.sourceBitrate;
     const double bitrate = m_networkVideoBitrate > 0 ? m_networkVideoBitrate + m_networkAudioBitrate : estimate;
     const auto target = m_demuxerCacheScaler.update(cacheForJump(allocation.cache, bitrate, m_backJumpSeconds));
     applyDemuxerCacheTarget(target, true);
     const qint64 desiredGrant = m_sessionThreadedStreaming ? allocation.curlGrantBytes : 0;
-    const qint64 grant
-        = desiredGrant <= m_jointExtraGrantBytes ? desiredGrant : std::min(desiredGrant, m_previousMemoryCandidate);
-    m_previousMemoryCandidate = desiredGrant;
+    // Waiting for a second reading can strand the first picture at
+    // startup or after a skip. Other increases need two readings.
+    const qint64 grant = firstBatch || (shared && m_seeking) || desiredGrant <= m_jointExtraGrantBytes
+        ? desiredGrant
+        : std::min(desiredGrant, m_previousMemoryCandidate);
+    // Recheck a trimmed loan at the next transport reading. Restoring
+    // already granted space needs no second confirmation.
+    m_previousMemoryCandidate = trimmingLoan ? m_jointExtraGrantBytes : desiredGrant;
     if (grant != m_jointExtraGrantBytes) {
         m_jointExtraGrantBytes = grant;
         updateBackgroundNetwork();
@@ -6639,15 +6908,16 @@ void PlayerController::setBackgroundNetwork(bool active)
 void PlayerController::updateBackgroundNetwork()
 {
     auto *handle = m_mpvLifecycle.handle();
-    if (!handle || !m_sessionThreadedStreaming || m_transportEpoch <= 0)
+    if (!handle || !m_sessionThreadedStreaming || m_transportCore != m_mpvEventGeneration)
         return;
     char formatKey[] = "format";
     char opKey[] = "op";
     char epochKey[] = "playback-epoch";
     char backgroundKey[] = "background-network";
     char grantKey[] = "joint-extra-grant-bytes";
-    char *keys[] = { formatKey, opKey, epochKey, backgroundKey, grantKey };
-    mpv_node values[5] {};
+    char hiddenKey[] = "app-hidden";
+    char *keys[] = { formatKey, opKey, epochKey, backgroundKey, grantKey, hiddenKey };
+    mpv_node values[6] {};
     values[0].format = values[1].format = values[2].format = MPV_FORMAT_INT64;
     values[0].u.int64 = 2;
     values[1].u.int64 = 1;
@@ -6656,12 +6926,13 @@ void PlayerController::updateBackgroundNetwork()
     values[3].u.flag = m_backgroundNetwork || m_trickplayNetwork;
     values[4].format = MPV_FORMAT_INT64;
     values[4].u.int64 = m_jointExtraGrantBytes;
-    mpv_node_list list { 5, values, keys };
+    values[5].format = MPV_FORMAT_FLAG;
+    values[5].u.flag = QGuiApplication::applicationState() <= Qt::ApplicationHidden;
+    mpv_node_list list { 6, values, keys };
     mpv_node control {};
     control.format = MPV_FORMAT_NODE_MAP;
     control.u.list = &list;
-    // An update for an older epoch is ignored by mpv, so a late signal is harmless.
-    mpv_set_property_async(handle, 0, "curl-transport-control", MPV_FORMAT_NODE, &control);
+    mpv_set_property_async(handle, kQueuedSetReply, "curl-transport-control", MPV_FORMAT_NODE, &control);
 }
 
 void PlayerController::setTrickplayService(TrickplayService *service)

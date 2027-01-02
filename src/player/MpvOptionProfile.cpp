@@ -400,8 +400,17 @@ QByteArray MpvOptionProfile::preloadedSubtitleStreams(const PlaybackSession& ses
 
 MpvOptionProfile::NetworkProfile MpvOptionProfile::networkProfile(Platform platform)
 {
-    return platform == Platform::WebOS ? NetworkProfile { 4 * 1024 * 1024, 1024 * 1024, 128 * 1024 }
-                                       : NetworkProfile { 8 * 1024 * 1024, 4 * 1024 * 1024, 256 * 1024 };
+    constexpr qint64 mib = 1024 * 1024;
+    if (platform == Platform::WebOS)
+        return { 4 * mib, 4 * mib, 128 * 1024, 512 * mib };
+    // Two batches of sixteen 4 MiB ranges, including the 8 MiB ring.
+    // Apple mobile uses the desktop renderer but shares the phone cap.
+#if defined(SPOOL_APPLE_MOBILE)
+    constexpr bool desktop = false;
+#else
+    const bool desktop = platform == Platform::Desktop;
+#endif
+    return { 8 * mib, 4 * mib, 256 * 1024, (desktop ? 120 : 64) * mib };
 }
 
 // Match mpv's default volume-gain range.
@@ -499,7 +508,14 @@ bool MpvOptionProfile::forcesHls(const PlaybackSession& session)
         && QUrl(session.url).path().endsWith(QStringLiteral(".m3u8"), Qt::CaseInsensitive);
 }
 
-QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
+bool MpvOptionProfile::starfishCachePause(const PlaybackSession& session, bool starfishVideo)
+{
+    return starfishVideo && !session.live
+        && (session.url.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)
+            || session.url.startsWith(QLatin1String("https://"), Qt::CaseInsensitive));
+}
+
+QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session, bool starfishVideo)
 {
     QByteArrayList options;
     // Jellyfin's HLS master manifest is a non-seekable HTTP response. Tell
@@ -516,6 +532,8 @@ QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
     const QUrl url(session.url);
     if (url.isLocalFile() || url.scheme() == QLatin1String("content") || url.scheme().size() < 2)
         options.append(QByteArrayLiteral("cache-pause=no"));
+    else if (starfishCachePause(session, starfishVideo))
+        options.append(QByteArrayLiteral("cache-pause=yes,cache-pause-initial=no,cache-pause-wait=1"));
     return options.join(',');
 }
 
@@ -639,9 +657,7 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         { "demuxer-mkv-subtitle-preroll", "yes" },
         { "demuxer-mkv-subtitle-preroll-secs", "5" },
         { "cache", "yes" },
-        // A film that runs out of data stops, picture and sound together, until
-        // there is enough to go on. Not on webOS: its sound clock runs on
-        // through such a pause (starfish_split_clock) and playback skips.
+        // On webOS only a Starfish network film opts in at load time.
         { "cache-pause", webOS ? "no" : "yes" },
         { "demuxer-max-bytes", demuxerMaxBytes },
         { "demuxer-max-back-bytes", demuxerMaxBackBytes },
@@ -652,12 +668,6 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         { "curl-parallel-requests", QByteArray::number(streaming.maxRequests) },
         { "curl-fixed-requests", QByteArray::number(streaming.fixedRequests) },
         { "curl-explore", streaming.explore ? "yes" : "no" },
-        { "curl-receive-mode",
-            streaming.receiveMode == 2       ? "fixed"
-                : streaming.receiveMode == 0 ? "os-auto"
-                                             : "measured" },
-        { "curl-receive-bytes",
-            QByteArray::number(streaming.receiveBytes > 0 ? streaming.receiveBytes : 4 * 1024 * 1024) },
         { "curl-http-mode",
             streaming.httpMode == 3       ? "prefer-h3"
                 : streaming.httpMode == 2 ? "http1"

@@ -49,7 +49,7 @@ active-requests peak-active-requests selected-requests requests-per-stream
 range-bytes ring-bytes received-bytes ordered-available-bytes
 consumer-delivered-bytes readable-bytes retained-bytes reorder-bytes
 copy-in-bytes copy-out-bytes reorder-copy-bytes body-callbacks worker-iterations coalesced-wakeups
-started-requests finished-requests failed-requests retry-attempts
+started-requests finished-requests failed-requests retry-attempts competing-requests
 capacity-bytes-per-second capacity-samples ttfb-ms
 average-received-bytes-per-second current-received-bytes-per-second
 curl-thread-cpu-seconds curl-thread-wall-seconds curl-thread-cpu-available
@@ -176,7 +176,7 @@ def playback_worker(pipe, settings):
             mode = settings["mode"]
             count = settings["count"]
             options.update({"tls-ca-file": settings["ca"], "curl-http-mode": mode,
-                            "curl-fixed-requests": str(count), "curl-receive-mode": "measured"})
+                            "curl-fixed-requests": str(count)})
         player = helper.Player(settings["library"], **options)
         if settings.get("mode"):
             caps = player.get("curl-transport-capabilities") or {}
@@ -186,7 +186,7 @@ def playback_worker(pipe, settings):
             epoch = max(settings["epoch"],
                         (player.get("curl-transport-metrics") or {}).get("playback-epoch", 0) + 1)
             player.configure(epoch, max_requests=4, fixed_requests=count,
-                             http_mode=MODES[mode][0], receive_mode=1,
+                             http_mode=MODES[mode][0],
                              direct_file=True, source_size_bytes=FILE_BYTES,
                              source_duration_seconds=DURATION, source_bitrate=BYTE_RATE * 8,
                              primary_origin=settings["origin"])

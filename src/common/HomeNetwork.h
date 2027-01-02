@@ -12,9 +12,9 @@ namespace Spool::HomeNetwork {
 
 // A host only the local network can reach, by its literal name: loopback,
 // private, link-local, unique-local and carrier-grade NAT (Tailscale)
-// addresses, also inside IPv6 ones (mapped, compatible, NAT64, 6to4), 0.x.x.x,
-// `localhost` and mDNS `.local` names. A DNS name that leads to one is for
-// locate() to find.
+// addresses, also inside IPv6 ones (mapped, compatible, translated, NAT64,
+// 6to4), 0.x.x.x, `localhost` and mDNS `.local` names. A DNS name that leads to
+// one is for locate() to find.
 bool localHost(const QUrl& url);
 
 // Unknown includes a timeout in either the proxy or DNS lookup.
@@ -31,10 +31,20 @@ QFuture<Place> locate(const QUrl& url, Purpose purpose = Purpose::Other);
 // a little time for the script before trying the film directly.
 inline constexpr int proxyWaitMs = 3000;
 void playbackProxy(const QUrl& url, QObject *context, std::function<void(QNetworkProxy)> found);
+// Whether a film, and whatever it redirects to, may reach the home network:
+// only at Home. Unknown is a name nobody vouches for that has both kinds of
+// address, or none that could be found; not even a connection is opened ahead.
+// What goes through a proxy is Elsewhere: curl leaves the proxy's own route
+// alone, and without one a redirect has no business at home. A host that
+// no_proxy excepts goes direct, so it is looked up like any other.
+void playbackHome(const QUrl& url, bool proxied, QObject *context, std::function<void(Place)> found);
 void networkChanged();
 
 // The servers the viewer's accounts were allowed one by one, from any thread.
-void setApprovedServers(const QList<QUrl>& servers);
+// `siblings` names those among them that share an approved domain with a host
+// of that domain. It may lead home as one of them does, never on its own word.
+using Siblings = std::function<QList<QUrl>(const QUrl& url)>;
+void setApprovedServers(const QList<QUrl>& servers, Siblings siblings = {});
 bool needsCheck(const QUrl& url);
 
 // Whether a picture may be asked for at an address someone else named, or a

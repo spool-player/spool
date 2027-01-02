@@ -919,8 +919,12 @@ FocusScope {
     function commitScrub() {
         if (!scrubbing)
             return false
-        if (hasPlayer)
-            seekTo(scrubSeconds)
+        if (hasPlayer) {
+            if (syncPlayActive)
+                seekTo(scrubSeconds)
+            else
+                player.seekTimeline(clampSeconds(scrubSeconds))
+        }
         scrubbing = false
         maybeRestartAutohide()
         return true

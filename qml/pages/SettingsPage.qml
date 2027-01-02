@@ -673,24 +673,15 @@ FocusScope {
     }
 
     function rowDescription(row) {
-        let capability = ""
         const description = row.key === "playback/manualStreamingMemory" ? SettingsNavigation.cacheDescription(
                                                                                Player.cacheAheadMiB,
                                                                                Player.cacheBehindMiB) : row.description
-        if (row.key === "playback/streamingHttpVersion") {
-            const capabilities = Player.transportCapabilities
-            if (String(settingsValue(row)) === "http3" && capabilities && (capabilities.http3 === false
-                                                                           || capabilities["quic-batching"] === false))
-                capability = qsTr(" · This build uses HTTP/2 with HTTP/1.1 fallback")
-            if (capabilities && capabilities.http2 === false && String(settingsValue(row)) !== "http1")
-                capability = qsTr(" · This build uses HTTP/1.1")
-        }
         if (serverSettings && row.perServer) {
             const overrides = Settings.serverOverrides
             const reason = availabilityReason(row)
             return (Settings.hasServerOverride(row.key, sourceId) ? qsTr("Custom") : qsTr(
                                                                         "Default · Follows your settings")) + (
-                        description ? " · " + description : "") + (reason.length ? " · " + reason : "") + capability
+                        description ? " · " + description : "") + (reason.length ? " · " + reason : "")
         }
         if (pageMode === "search")
             return SettingsNavigation.categoryTitle(row.categoryId) + " · " + (row.groupLabel || row.group) + (
@@ -724,7 +715,7 @@ FocusScope {
             return qsTr("%n accounts", "", Providers.accounts.length)
         if (row.key === "action/providers" && Store.updates.length > 0)
             return qsTr("%n updates", "", Store.updates.length)
-        return (description || "") + capability
+        return description || ""
     }
 
     // Another page or dialog lies behind the row.

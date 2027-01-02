@@ -390,9 +390,9 @@ SPOOL_TEST_MAIN("settings-controller")
     require(settings.value(QStringLiteral("playback/forwardCacheSizeMiB")).toInt() == 32,
         "fresh profile did not use the 32 MB forward cache default");
     require(settings.value(QStringLiteral("playback/threadedStreaming")).toBool()
-            && settings.value(QStringLiteral("playback/maxStreamingThreads")).toInt() == 8
+            && settings.value(QStringLiteral("playback/maxStreamingThreads")).toInt() == 32
             && !settings.value(QStringLiteral("playback/forceStreamingThreads")).toBool(),
-        "fresh profile did not preserve adaptive streaming with a four-request maximum");
+        "fresh profile did not allow adaptive streaming up to 32 requests");
     // Per-account overrides cross the real persistence boundary, remain local,
     // and keep the bitrate toggle/value together when reverting to defaults.
     {
@@ -466,13 +466,15 @@ SPOOL_TEST_MAIN("settings-controller")
     require(QCoro::waitFor(database.loadSettingAsync(QStringLiteral("playback/forwardCacheSizeMiB")))
             == QStringLiteral("256"),
         "forward cache size was not persisted");
+    // Start below the default so clamping to 32 is a real change.
+    settings.setValue(QStringLiteral("playback/maxStreamingThreads"), 8);
     // Hiding dependent controls must not discard their next-playback preferences.
     QCoro::waitFor(settings.applyValues({ { QStringLiteral("playback/threadedStreaming"), false },
                                             { QStringLiteral("playback/maxStreamingThreads"), 99 },
                                             { QStringLiteral("playback/forceStreamingThreads"), true } },
         Spool::ChangeOrigin::User));
     require(QCoro::waitFor(database.loadSettingAsync(QStringLiteral("playback/maxStreamingThreads")))
-            == QStringLiteral("16"),
+            == QStringLiteral("32"),
         "streaming request count was not clamped and persisted");
     settings.setValue(QStringLiteral("playback/rememberSeriesAudioTrack"), false);
     require(!settings.value(QStringLiteral("playback/rememberSeriesAudioTrack")).toBool(),
@@ -571,7 +573,7 @@ SPOOL_TEST_MAIN("settings-controller")
     require(restored.value(QStringLiteral("playback/forwardCacheSizeMiB")).toString() == QStringLiteral("256"),
         "persisted forward cache size was not restored");
     require(!restored.value(QStringLiteral("playback/threadedStreaming")).toBool()
-            && restored.value(QStringLiteral("playback/maxStreamingThreads")).toInt() == 16
+            && restored.value(QStringLiteral("playback/maxStreamingThreads")).toInt() == 32
             && restored.value(QStringLiteral("playback/forceStreamingThreads")).toBool(),
         "disabled threaded streaming lost its persisted request preferences");
     QCoro::waitFor(restored.applyValues({ { QStringLiteral("playback/threadedStreaming"), true },

@@ -43,8 +43,8 @@ QJsonObject help()
                         QStringLiteral(
                             "catalog LIBRARY_ID [OFFSET] [LIMIT] (bounded provider page; preserves the view)"),
                         QStringLiteral("search QUERY [--kind KIND] [--limit N] [--account SOURCE_ID]"),
-                        QStringLiteral(
-                            "play ID [--from-start] [--muted] | mute on|off | pause | resume | stop | seek SECONDS"),
+                        QStringLiteral("play ID [--from-start] [--muted] | mute on|off | pause | resume | stop"),
+                        QStringLiteral("seek SECONDS (exact) | click SECONDS (timeline seek policy)"),
                         QStringLiteral("play-url URL [--from SECONDS] [--muted] | play-file PATH [--muted]"),
                         QStringLiteral("preview SECONDS (actual timeline hover; key up first if controls are hidden)"),
                         QStringLiteral("qualities | quality INDEX"), QStringLiteral("screenshot FILE.png"),
@@ -231,8 +231,8 @@ int main(int argc, char **argv)
         if (!count(1, 1) || (arguments.first() != QStringLiteral("on") && arguments.first() != QStringLiteral("off")))
             return error(QStringLiteral("Usage: mute on|off"));
         args.insert(QStringLiteral("muted"), arguments.first() == QStringLiteral("on"));
-    } else if (command == QStringLiteral("seek") || command == QStringLiteral("preview")
-        || command == QStringLiteral("quality")) {
+    } else if (command == QStringLiteral("seek") || command == QStringLiteral("click")
+        || command == QStringLiteral("preview") || command == QStringLiteral("quality")) {
         if (!count(1, 1))
             return error(QStringLiteral("Command requires one numeric argument"));
         bool valid = false;

@@ -57,6 +57,26 @@ struct LocalCommandServerTestAccess {
     {
         return player.m_mpvLifecycle.handle();
     }
+
+    static void prepareDistantFilm(PlayerController& player)
+    {
+        // Defer dispatch so we can inspect the command without opening a network connection.
+        player.m_sessionActive = true;
+        player.m_seekDispatchReady = false;
+        player.m_session.url = QStringLiteral("https://media.example/film.mkv");
+        player.m_session.sourceBitrate = 90'000'000;
+        player.m_positionTracker.setDuration(300);
+        player.m_seekRanges = { QPointF(0, 30) };
+        player.m_keyframeInterval = 2;
+        player.m_networkMetrics[QStringLiteral("transport-samples")]
+            = QVariantList { QVariantMap { { "path-rtt-ms", 150.0 } } };
+        player.m_networkMetrics[QStringLiteral("capacity-bytes-per-second")] = 12'000'000;
+    }
+
+    static QByteArray seekFlags(const PlayerController& player)
+    {
+        return player.m_pendingSeekFlags;
+    }
 };
 }
 
@@ -305,7 +325,7 @@ void testSettings(const Client& client, DatabaseManager& database)
             QJsonObject { { "key", "action/downloads" }, { "value", true } },
             QJsonObject { { "key", "playback/videoOutput" }, { "value", "direct" } }, QJsonObject { { "value", true } },
             QJsonObject { { "key", "playback/maxStreamingThreads" }, { "value", 0 } },
-            QJsonObject { { "key", "playback/maxStreamingThreads" }, { "value", 17 } },
+            QJsonObject { { "key", "playback/maxStreamingThreads" }, { "value", 33 } },
             QJsonObject { { "key", "playback/maxStreamingThreads" }, { "value", 1.5 } },
             QJsonObject { { "key", "playback/maxStreamingThreads" }, { "value", "8" } },
             QJsonObject { { "key", "playback/renderQuality" }, { "value", "invented-quality" } },
@@ -364,7 +384,7 @@ void testSettings(const Client& client, DatabaseManager& database)
             && QCoro::waitFor(database.loadSettingAsync("playback/seekPreviews", "missing")) == "false",
         "settings write reaches both live reads and persistence before success");
     client.result("settings-set", { { "key", "playback/seekPreviews" }, { "value", before["playback/seekPreviews"] } });
-    for (const int threads : { 1, 16 })
+    for (const int threads : { 1, 16, 32 })
         require(
             client.result("settings-set", { { "key", "playback/maxStreamingThreads" }, { "value", threads } })["value"]
                 == threads,
@@ -427,7 +447,8 @@ void testRouting(const Client& client, AppController& application, RouterControl
     for (const QJsonObject& args : { QJsonObject { { "kind", "unknown" } }, QJsonObject { { "offset", -1 } },
              QJsonObject { { "limit", 0 } }, QJsonObject { { "limit", 501 } } })
         require(errorCode(client.command("items", args)) == "invalid_argument", "item pagination bounds are enforced");
-    for (const QString& command : { QStringLiteral("pause"), QStringLiteral("resume"), QStringLiteral("seek") })
+    for (const QString& command :
+        { QStringLiteral("pause"), QStringLiteral("resume"), QStringLiteral("seek"), QStringLiteral("click") })
         require(errorCode(client.command(command)) == "no_playback", "transport commands require active playback");
     require(client.command("stop")["ok"].toBool(), "stop is accepted without active playback");
 }
@@ -545,6 +566,22 @@ void testSearchAndPlayback(const Client& client, ProviderRegistry& registry, Sou
     require(errorCode(client.command("play-url", { { "url", "ftp://invalid.example/test" } })) == "invalid_argument"
             && errorCode(client.command("play-file", { { "path", "relative.mkv" } })) == "invalid_argument",
         "direct playback admits only explicit HTTP(S) URLs and absolute file paths");
+}
+
+void testTimelineClick(const Client& client, PlayerController& player)
+{
+    LocalCommandServerTestAccess::prepareDistantFilm(player);
+    require(errorCode(client.command("click", { { "seconds", -1 } })) == "invalid_argument"
+            && errorCode(client.command("click", { { "seconds", 301 } })) == "invalid_argument",
+        "timeline clicks must stay inside the active session");
+    client.result("seek", { { "seconds", 150 } });
+    require(LocalCommandServerTestAccess::seekFlags(player) == "absolute+exact", "seek keeps the exact target");
+    client.result("click", { { "seconds", 180 } });
+    require(LocalCommandServerTestAccess::seekFlags(player) == "absolute+keyframes",
+        "an expensive uncached click follows the timeline to a keyframe");
+    client.result("click", { { "seconds", 15 } });
+    require(LocalCommandServerTestAccess::seekFlags(player) == "absolute+exact", "a cached click stays exact");
+    client.result("stop");
 }
 
 // The key reply is the state after the key took effect; callers read it.
@@ -976,6 +1013,7 @@ SPOOL_TEST_MAIN("local-command-server")
     QCoro::waitFor(registry.restore());
     testSearchAndPlayback(tcp, registry, sources, application, router, player, temporary);
     testSceneQueries(tcp, window, application, temporary);
+    testTimelineClick(tcp, player);
     stopWithPartialClient(server, tcp, descriptorPath);
     {
         LocalCommandServer temporaryServer(&application, &router, &window, nullptr, &sources, &openRequests);

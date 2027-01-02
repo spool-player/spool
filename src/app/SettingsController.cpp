@@ -488,7 +488,6 @@ void SettingsController::preparePlayback(const QString& accountId)
     m_player->setManualStreamingMemory(get("playback/manualStreamingMemory").toBool());
     m_player->setMaxExtraStreamingMemoryMiB(get("playback/maxExtraStreamingMemoryMiB").toInt());
     m_player->setStreamingHttpVersion(get("playback/streamingHttpVersion").toString());
-    m_player->setStreamingReceiveWindowMode(get("playback/streamingReceiveWindowMode").toString());
 }
 
 QString SettingsController::audioDelayTargetLabel() const
@@ -1747,10 +1746,6 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
     case SettingTarget::StreamingHttpVersion:
         if (m_player)
             m_player->setStreamingHttpVersion(value.toString());
-        break;
-    case SettingTarget::StreamingReceiveWindowMode:
-        if (m_player)
-            m_player->setStreamingReceiveWindowMode(value.toString());
         break;
     case SettingTarget::LogStreamingPerformance:
         if (m_player && (apply || !m_localSettingsLoaded))

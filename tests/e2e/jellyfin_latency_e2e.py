@@ -599,7 +599,6 @@ def run_libmpv_scenario(
     http_mode_int: int,
     fixed_requests: int,
     max_requests: int,
-    receive_mode: int,
     max_request_size: int,
     ca_file: Path | None = None,
     play_seconds: float = 6.0,
@@ -627,7 +626,6 @@ def run_libmpv_scenario(
         "curl-http-mode": http_mode_name,
         "curl-fixed-requests": str(fixed_requests),
         "curl-parallel-requests": str(max_requests),
-        "curl-receive-mode": {0: "os-auto", 1: "measured", 2: "fixed"}[receive_mode],
         "curl-buffer-size": str(buffer_size),
         "curl-max-request-size": str(max_request_size),
         "http-header-fields": auth_header_field,
@@ -644,7 +642,6 @@ def run_libmpv_scenario(
             max_requests=max_requests,
             fixed_requests=fixed_requests,
             http_mode=http_mode_int,
-            receive_mode=receive_mode,
             direct_file=True,
             source_size_bytes=media_size_bytes,
             source_duration_seconds=media_duration_s,
@@ -1022,7 +1019,6 @@ def main() -> int:
                         http_mode_int=0,
                         fixed_requests=fixed_req,
                         max_requests=8,
-                        receive_mode=1,
                         max_request_size=args.max_request_size,
                     )
                 finally:
@@ -1082,7 +1078,6 @@ def main() -> int:
                                 http_mode_int=mode_int,
                                 fixed_requests=0,
                                 max_requests=8,
-                                receive_mode=1,
                                 ca_file=nginx.cert_path,
                                 **kwargs,
                             )

@@ -18,7 +18,7 @@ void PlaybackPositionTracker::reset(double startSeconds)
 void PlaybackPositionTracker::restart(double startSeconds, bool parked)
 {
     m_positionSeconds = std::isfinite(startSeconds) ? qMax(0.0, startSeconds) : 0.0;
-    m_durationSeconds = 0.0;
+    m_durationSeconds = m_playedSeconds = 0.0;
     // The count goes on, so a late answer cannot pass for a newer seek's.
     m_startedSeeks = m_settledSeeks = m_issuedSeeks;
     // A paused seek can get its first sample only on the replacement stream.
@@ -138,6 +138,8 @@ bool PlaybackPositionTracker::update(double seconds)
 
     const double clamped = clamp(seconds);
     m_played |= !m_sought || (m_hasMpvPosition && clamped > m_positionSeconds);
+    if (m_hasMpvPosition)
+        m_playedSeconds += qMax(0.0, clamped - m_positionSeconds);
     m_hasMpvPosition = true;
     m_positionClock.restart();
     const bool changed = std::abs(m_positionSeconds - clamped) >= 0.05;

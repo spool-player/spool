@@ -122,8 +122,7 @@ transport fields and protocol identities. Ordered/received rates omit intervals
 whose endpoints are paused or seeking, but include full-cache idle time:
 they are observed playback delivery rates, not isolated network capacity.
 `countReached=false` invalidates a fixed-count comparison; it is not a slower
-result for that count. HTTP/protocol and receive-window controls are only
-available when their transport consumers ship.
+result for that count.
 
 SSH must already have a trusted host key and noninteractive authentication.
 The CLI uses `BatchMode=yes`, strict host-key checking, no SSH configuration or
