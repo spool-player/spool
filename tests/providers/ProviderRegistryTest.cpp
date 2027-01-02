@@ -309,8 +309,8 @@ void networkProfileCleanupDuringRestore()
     const QString accountId = QStringLiteral("ffeeddcc-aaaa-bbbb-cccc-0123456789ab");
     const QJsonArray accounts { QJsonObject {
         { "id", accountId }, { "module", "fixture.test" }, { "enabled", false } } };
-    const QJsonObject profiles { { "old", QJsonObject { { "format", 4 } } },
-        { "current", QJsonObject { { "format", 5 } } } };
+    const QJsonObject profiles { { "old", QJsonObject { { "format", 5 } } },
+        { "current", QJsonObject { { "format", 6 } } } };
     const QString saved = QString::fromUtf8(
         QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", accounts }, { "networkProfiles", profiles } })
             .toJson(QJsonDocument::Compact));
@@ -2197,7 +2197,7 @@ export function createSource(config, sourceHost) {
     lookups.clear();
     const auto unfound = play(finn, QStringLiteral("http://gone.test/film.mp4"));
     require(!unfound->settled && registry.networkConsent().value("origin") == "http://gone.test"
-            && lookups == QStringList { "gone.test" },
+            && lookups.count("gone.test") == 1,
         "a name that cannot be looked up is asked about as before, after one lookup");
     refuse(unfound);
     registry.setOwnPlayerConfiguration(true);
@@ -2237,9 +2237,9 @@ export function createSource(config, sourceHost) {
     HomeNetwork::mayFetch(QUrl("http://nas.home.test:8096/a.png"), &app, [&](bool may) { picture = may; });
     require(picture == true && lookups.isEmpty(), "and shows its pictures");
     const auto second = play(gwen, QStringLiteral("http://films.evil.test/film.mp4"));
-    require(!second->settled && registry.networkConsent().value("leadsHome").toBool()
-            && lookups == QStringList { "nas.home.test" },
-        "an account at home by name is asked about another device there, whose name is known by now");
+    require(
+        !second->settled && registry.networkConsent().value("leadsHome").toBool() && lookups.contains("nas.home.test"),
+        "an account at home by name is asked about another device there");
     refuse(second);
     lookups.clear();
     registry.networkChanged(true);
@@ -2255,6 +2255,43 @@ export function createSource(config, sourceHost) {
     HomeNetwork::mayFetch(QUrl("http://nas.home.test:8096/a.png"), &app, [&](bool may) { picture = may; });
     waitUntil([&] { return picture.has_value(); }, "a picture is judged");
     require(picture == false, "a removed account's server is nobody's any more");
+    // A server under the viewer's own domain, with its media on another host of
+    // it. Both hosts also have an address on the internet.
+    const QString hugo = signIn(registry, "hugo", "capability-h", "https://tv.example-own.net",
+        QVariantMap {
+            { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "hugo-secret" } });
+    for (const char *url : { "https://files.example-own.net", "https://files.example-cloud.net" }) {
+        registry.requestAccountOrigin(hugo, QUrl(url), {}, true)
+            .then([](const QUrl&) { }, [](const std::exception&) { });
+        waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "the media domain asks");
+        answer(true);
+        waitUntil([&] { return registry.accountOriginAllowed(hugo, QUrl(url)); }, "the media domain is approved");
+    }
+    bool serverAtHome = true;
+    HomeNetwork::setLookup([&](const QString& name, QObject *, auto found) {
+        QHostInfo info;
+        QList<QHostAddress> addresses { QHostAddress("203.0.113.20") };
+        if (name != "tv.example-own.net" || serverAtHome)
+            addresses.append(QHostAddress("192.168.1.20"));
+        info.setAddresses(addresses);
+        found(info);
+    });
+    const auto filmGoesHome = [&](const char *url) {
+        std::optional<HomeNetwork::Place> where;
+        HomeNetwork::playbackHome(QUrl(url), false, &app, [&](HomeNetwork::Place place) { where = place; });
+        waitUntil([&] { return where.has_value(); }, "the film's host is judged");
+        return *where == HomeNetwork::Place::Home;
+    };
+    require(filmGoesHome("https://files.example-own.net/film"),
+        "a media host in the domain of the viewer's own server at home plays from home");
+    require(!filmGoesHome("https://files.example-cloud.net/film") && !filmGoesHome("http://files.example-own.net/film")
+            && !filmGoesHome("https://files.example-other.net/film"),
+        "an approved domain without a server of the viewer's own cannot vouch for itself");
+    serverAtHome = false;
+    require(!filmGoesHome("https://files.example-own.net/film"),
+        "nor can one whose server stands on the internet lead a film home");
+    registry.removeAccount(hugo);
+    waitUntil([&] { return !find(registry, QStringLiteral("Hugo")); }, "the account with its own domain is removed");
     HomeNetwork::setLookup({});
 
     // Signing in again names the account's server, never a granted domain.

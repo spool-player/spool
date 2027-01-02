@@ -81,9 +81,10 @@ bool PlaybackFailurePolicy::watchedOnStop(bool explicitStop, bool failed, bool l
     return positionSeconds >= durationSeconds * (static_cast<double>(percentage) / 100.0);
 }
 
-bool PlaybackFailurePolicy::shouldResumeInterrupted(double startSeconds, double positionSeconds)
+bool PlaybackFailurePolicy::shouldResumeInterrupted(double startSeconds, double positionSeconds, double playedSeconds)
 {
-    return positionSeconds >= startSeconds + kResumeProgressSeconds;
+    // After a jump backwards only what has played shows that the stream works.
+    return positionSeconds >= startSeconds + kResumeProgressSeconds || playedSeconds >= kResumeProgressSeconds;
 }
 
 bool PlaybackFailurePolicy::isRetryableCodecFailure(const QString& playMethod, bool failedBeforeLoad, int mpvError)

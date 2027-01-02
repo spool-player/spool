@@ -305,6 +305,11 @@ bool AppController::handleLocalControl(const QVariantMap& command)
         playLocalItemId(id, command.value(QStringLiteral("fromStart")).toBool(), muted);
         return true;
     }
+    if (name == QStringLiteral("click")) {
+        const double seconds = command.value(QStringLiteral("positionTicks")).toLongLong() / 10'000'000.0;
+        inGroup() ? m_group->requestSeek(seconds) : m_player->seekTimeline(seconds);
+        return true;
+    }
     if (name != QStringLiteral("pause") && name != QStringLiteral("unpause") && name != QStringLiteral("stop")
         && name != QStringLiteral("seek") && name != QStringLiteral("navigate") && name != QStringLiteral("key"))
         return false;

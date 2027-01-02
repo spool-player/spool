@@ -234,5 +234,18 @@ SPOOL_TEST_MAIN("playback-position-tracker")
     require(near(tracker.position(), 345.0), "the first mpv sample after a seeded reset was rejected");
     tracker.reset(-5.0);
     require(near(tracker.position(), 0.0), "a negative seed was not clamped away");
+
+    // What has played adds up across jumps, and a jump itself adds nothing.
+    tracker.reset(300.0);
+    tracker.setDuration(600.0);
+    tracker.update(300.0);
+    tracker.update(310.0);
+    tracker.beginSeek(20.0);
+    land(tracker);
+    tracker.update(20.0);
+    tracker.update(25.0);
+    require(near(tracker.playedSeconds(), 15.0), "a jump counted as playback, or playback before it was forgotten");
+    tracker.restart(25.0);
+    require(near(tracker.playedSeconds(), 0.0), "a new stream inherited what the last one had played");
     return EXIT_SUCCESS;
 }

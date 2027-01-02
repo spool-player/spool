@@ -414,8 +414,10 @@ void UserItemStateController::rescueStop(const QString& itemId)
             return;
         m_lostStops.remove(itemId);
         scheduleRefresh();
-        if (items.empty() || m_awayAccounts.contains(stop.account))
+        if (items.empty() || m_awayAccounts.contains(stop.account)) {
+            emit writesSettled();
             return;
+        }
         const qint64 now = placeOf(items[0]);
         const auto holds = [now](const std::optional<qint64>& ticks) { return ticks && isSamePosition(now, *ticks); };
         if (!holds(stop.known.resumeTicks) || holds(stop.ended.resumeTicks)
@@ -442,6 +444,7 @@ void UserItemStateController::settle(const QStringList& ids)
         m_settling.removeIf([token](const auto& entry) { return entry.value() == token; });
         scheduleRefresh();
     });
+    emit writesSettled();
 }
 
 bool UserItemStateController::writesPending() const

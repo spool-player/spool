@@ -396,6 +396,8 @@ AppController::AppController(
     connect(m_outbox, &PlayOutbox::markDeferred, this, [this] { showToast(tr("This change will be sent later.")); });
     connect(m_outbox, &PlayOutbox::markRefused, this, &AppController::setErrorText);
     connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);
+    connect(m_itemState, &UserItemStateController::writesSettled, m_outbox, &PlayOutbox::lookAgain);
+    connect(m_player, &PlayerController::playbackStopSettled, m_outbox, &PlayOutbox::lookAgain);
     connect(m_player, &PlayerController::sessionActiveChanged, m_outbox,
         [this] { m_outbox->setHeld(m_shuttingDown || m_player->sessionActive()); });
     // A film can end while another title is opening. Checking the old stop

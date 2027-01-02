@@ -937,13 +937,13 @@ struct Window : Connection {
     WatchHistoryModel history;
     SettingsController settings { &database, nullptr, nullptr };
 
-    explicit Window(const QString& directory)
+    explicit Window(const QString& directory, const QStringList& origins = {})
         : Connection(directory)
         , artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust)
         , history(QDir(directory).filePath("watch-history.json"))
     {
         outbox.setHeld(true);
-        addNativeSource(registry, directory);
+        addNativeSource(registry, directory, origins);
         connectAccountCleanup(registry, libraries, trust, artwork, history, directory, directory);
         QCoro::waitFor(settings.loadLocalAsync());
         QCoro::waitFor(registry.restore());
@@ -1562,12 +1562,26 @@ void twoWindows(const QString& directory)
         old = initial.addFolder("first");
     }
     {
-        Window first(directory);
-        Window second(directory);
+        const QUrl server(u"https://server.invalid"_s);
+        Window first(directory, { server.toString() });
+        Window second(directory, { server.toString() });
         a = first.addFolder("a");
         b = second.addFolder("b");
         require(second.listed() == QStringList { old, a, b }, "accounts added in two windows are both saved");
+        const auto learned = [&] {
+            const auto list = QJsonDocument::fromJson(first.saved(key).toUtf8()).object();
+            return list.value("networkProfiles").toObject().size() + list.value("networkEndpoints").toObject().size();
+        };
+        const auto learn = [&](qint64 bitrate) {
+            return second.registry.updateLinkEstimate(
+                old, server, [bitrate](LinkEstimate& link, qint64 now) { return link.limited(bitrate, now); });
+        };
+        SpoolTests::waitUntil([&] { return second.registry.sourceRunning(old); }, "the second window opens the viewer");
+        require(learn(8'000'000), "it learns something of their server");
+        second.saved(key);
+        require(learned() == 2, "and saves it");
         first.removeUnheard(old);
+        require(learn(4'000'000), "it learns more before it hears of the removal");
 
         // The second window still shows the removed viewer, and saves again
         // with and without credentials.
@@ -1576,6 +1590,7 @@ void twoWindows(const QString& directory)
         second.registry.setAccountEnabled(b, false);
         require(first.listed() == QStringList { a, b }, "a removal takes only its own account from the list");
         require(second.listed() == QStringList { a, b }, "an older window cannot bring a removed viewer back");
+        require(learned() == 0, "nor what was learned of a server that nobody uses any more");
         const auto rows = QJsonDocument::fromJson(second.saved(key).toUtf8()).object().value("accounts").toArray();
         require(rows[0].toObject().value("enabled").toBool() && !rows[1].toObject().value("enabled").toBool(),
             "and its own change is saved beside the other window's");

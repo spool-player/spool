@@ -76,17 +76,17 @@ public:
         int rangeBytes;
         // libcurl receive buffer per transfer; each active request holds one.
         int readBytes;
+        // Ceiling for measured long-path needs, inside the shared allowance.
+        qint64 maxRangeGrantBytes;
     };
 
     struct StreamingOptions {
         bool enabled = true;
-        int maxRequests = 8;
+        int maxRequests = 32;
         int fixedRequests = 0;
         bool explore = true;
         bool manualMemory = false;
         qint64 maxExtraBytes = 0;
-        int receiveMode = 1;
-        qint64 receiveBytes = 0;
         int httpMode = 0;
     };
 
@@ -113,7 +113,8 @@ public:
     static void guardReplayGain(mpv_handle *handle);
     static bool onlyVideoInFolder(const QString& path);
     static bool forcesHls(const PlaybackSession& session);
-    static QByteArray loadFileOptions(const PlaybackSession& session);
+    static bool starfishCachePause(const PlaybackSession& session, bool starfishVideo);
+    static QByteArray loadFileOptions(const PlaybackSession& session, bool starfishVideo = false);
     static bool needsVideoSurface(const PlaybackSession& session);
     static bool useWebOSSoftwareVideo(const PlaybackSession& session);
 

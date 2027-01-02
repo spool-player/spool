@@ -37,6 +37,10 @@ TestCase {
         property real positionSeconds: 30
         property bool trickplayAvailable: false
         property var seeks: []
+        property var timelineSeeks: []
+        function seekTimeline(seconds) {
+            timelineSeeks = timelineSeeks.concat([seconds])
+        }
         function seek(seconds) {
             seeks = seeks.concat([seconds])
         }
@@ -160,6 +164,7 @@ TestCase {
         remote.sent = []
         remote.previewAt = -1
         player.seeks = []
+        player.timelineSeeks = []
         Metrics.pixelsPerMm = 3.8
         Metrics.baselinePx = 1440
         Metrics.viewportWidth = 1200
@@ -553,9 +558,11 @@ TestCase {
         touch.press(0, track, 30, y).commit()
         touch.move(0, track, track.width / 2, y).commit()
         tryVerify(() => bubble.visible)
+        compare(player.timelineSeeks.length, 0)
         compare(player.seeks.length, 0)
         touch.release(0, track, track.width / 2, y).commit()
-        tryCompare(player, "seeks", [60])
+        tryCompare(player, "timelineSeeks", [60])
+        compare(player.seeks, [])
         compare(fixture.localExpansions, 0)
         const groupSeeks = []
         bar.group = {
@@ -570,7 +577,8 @@ TestCase {
         mouseClick(track, track.width * 0.75, y)
         compare(groupSeeks, [90])
         compare(bar.progress, 0.75)
-        compare(player.seeks, [60])
+        compare(player.timelineSeeks, [60])
+        compare(player.seeks, [])
     }
 
     function test_musicKeepsTrackPairWhileBuffering() {

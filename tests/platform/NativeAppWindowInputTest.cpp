@@ -83,6 +83,12 @@ SPOOL_TEST_MAIN("native-window-input")
     window.toggleFullScreen();
     require(!window.fullScreen(), "a press after a window manager action starts from what the window shows");
 #endif
+    // mpv draws nothing new for it: the overlay's logical place and size are read again.
+    int overlayReads = 0;
+    QObject::connect(&window, &Spool::NativeAppWindow::overlayRevisionChanged, [&overlayReads] { ++overlayReads; });
+    QEvent ratioChange(QEvent::DevicePixelRatioChange);
+    QCoreApplication::sendEvent(&window, &ratioChange);
+    require(overlayReads == 1, "a new pixel ratio places the overlay again");
 
     return 0;
 }

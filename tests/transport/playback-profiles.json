@@ -1,0 +1,112 @@
+{
+  "receiver-1": {
+    "rtt_ms": 1, "down_mbps": 200, "up_mbps": 20, "queue_ms": 100,
+    "tcp_rmem": [4096, 131072, 6291456],
+    "source": "Client TCP buffer limits measured on webOS 9.2.1, kernel 5.4.268"
+  },
+  "receiver-27": {
+    "rtt_ms": 27, "down_mbps": 200, "up_mbps": 20, "queue_ms": 100,
+    "tcp_rmem": [4096, 131072, 6291456],
+    "source": "Same receive limits, 27 ms round trip instead of an added per-request wait"
+  },
+  "receiver-100": {
+    "rtt_ms": 100, "down_mbps": 200, "up_mbps": 20, "queue_ms": 1000,
+    "tcp_rmem": [4096, 131072, 6291456],
+    "source": "Same client ceiling on a clean 100 ms path"
+  },
+  "receiver-300": {
+    "rtt_ms": 300, "down_mbps": 200, "up_mbps": 20, "queue_ms": 1000,
+    "tcp_rmem": [4096, 131072, 6291456],
+    "source": "Same client ceiling on a clean 300 ms path"
+  },
+  "light-loss-1": {
+    "rtt_ms": 1, "down_mbps": 200, "up_mbps": 20, "queue_ms": 100, "loss_pct": 0.01,
+    "tcp_rmem": [4096, 131072, 6291456],
+    "source": "Same receiver and queue as receiver-1, one independent loss per ten thousand packets on each leg"
+  },
+  "light-loss-27": {
+    "rtt_ms": 27, "down_mbps": 200, "up_mbps": 20, "queue_ms": 100, "loss_pct": 0.01,
+    "tcp_rmem": [4096, 131072, 6291456],
+    "source": "Same receiver and queue as receiver-27, one independent loss per ten thousand packets on each leg"
+  },
+  "light-loss-100": {
+    "rtt_ms": 100, "down_mbps": 200, "up_mbps": 20, "queue_ms": 1000, "loss_pct": 0.01,
+    "tcp_rmem": [4096, 131072, 6291456],
+    "source": "One independent loss in ten thousand packets on each leg"
+  },
+  "light-loss-300": {
+    "rtt_ms": 300, "down_mbps": 200, "up_mbps": 20, "queue_ms": 1000, "loss_pct": 0.01,
+    "tcp_rmem": [4096, 131072, 6291456],
+    "source": "One independent loss in ten thousand packets on each leg"
+  },
+  "shallow-100": {
+    "rtt_ms": 100, "down_mbps": 200, "up_mbps": 20, "queue_ms": 3,
+    "tcp_rmem": [4096, 131072, 6291456],
+    "source": "Overflow under load with only 3 ms of additional queue"
+  },
+  "radio-27": {
+    "rtt_ms": 27, "down_mbps": 200, "up_mbps": 20, "queue_ms": 40,
+    "slot_ms": [1, 5], "gemodel_pct": [0.01, 30, 60, 0.001],
+    "tcp_rmem": [4096, 131072, 6291456],
+    "source": "Synthetic short bursts with jitter on a link fast enough for UHD"
+  },
+  "rate-change": {
+    "rtt_ms": 100, "down_mbps": 200, "up_mbps": 20, "queue_ms": 1000,
+    "trace": [[15, 70], [30, 200]], "tcp_rmem": [4096, 131072, 6291456],
+    "source": "A fifteen second dip below the 96 Mbit/s rendition then recovery"
+  },
+  "pc-7": {
+    "rtt_ms": 0.2, "down_mbps": 1000, "up_mbps": 1000, "queue_ms": 10, "header_delay_ms": 7,
+    "source": "Short desktop TLS route, use --cause ttfb"
+  },
+  "tv-27": {
+    "rtt_ms": 0.2, "down_mbps": 185, "up_mbps": 185, "queue_ms": 10, "header_delay_ms": 27,
+    "source": "Short TLS route with a measured warm response wait, use --cause ttfb"
+  },
+  "lan-20": {
+    "rtt_ms": 1, "down_mbps": 300, "up_mbps": 300, "queue_ms": 10, "header_delay_ms": 20,
+    "source": "Short path through a media proxy, 20 ms wait per request with --cause ttfb"
+  },
+  "lan-50": {
+    "rtt_ms": 1, "down_mbps": 300, "up_mbps": 300, "queue_ms": 10, "header_delay_ms": 50,
+    "source": "Short path through a media proxy, 50 ms wait per request with --cause ttfb"
+  },
+  "lan-100": {
+    "rtt_ms": 1, "down_mbps": 300, "up_mbps": 300, "queue_ms": 10, "header_delay_ms": 100,
+    "source": "Short path through a media proxy, 100 ms wait per request with --cause ttfb"
+  },
+  "fibre-10": {
+    "rtt_ms": 10, "down_mbps": 300, "up_mbps": 100, "queue_ms": 20,
+    "source": "Short path, high bitrate film"
+  },
+  "clean-35": {
+    "rtt_ms": 35, "down_mbps": 50, "up_mbps": 10, "queue_ms": 80,
+    "source": "Clean counterpart to the Wi-Fi burst case"
+  },
+  "bursts-35": {
+    "rtt_ms": 35, "down_mbps": 50, "up_mbps": 10, "queue_ms": 80,
+    "slot_ms": [1, 12], "gemodel_pct": [0.35, 25, 75, 0.02],
+    "source": "Same radio grants and burst loss as wifi-busy"
+  },
+  "slow-100": {
+    "rtt_ms": 100, "down_mbps": 10, "up_mbps": 3, "queue_ms": 100, "header_delay_ms": 50,
+    "source": "Low rate with a 50 ms server wait under --cause ttfb"
+  },
+  "loss-100": {
+    "rtt_ms": 100, "down_mbps": 10, "up_mbps": 3, "queue_ms": 100, "loss_pct": 0.5, "header_delay_ms": 50,
+    "source": "Same slow server with independent loss in both directions"
+  },
+  "below-100": {
+    "rtt_ms": 100, "down_mbps": 4, "up_mbps": 2, "queue_ms": 100,
+    "source": "Line below the PCM fixture bitrate"
+  },
+  "far-1000": {
+    "rtt_ms": 1000, "down_mbps": 100, "up_mbps": 20, "queue_ms": 200,
+    "source": "Expensive connection establishment and head-of-line blocking"
+  },
+  "recovers-35": {
+    "rtt_ms": 35, "down_mbps": 60, "up_mbps": 10, "queue_ms": 80,
+    "trace": [[30, 12], [90, 60]],
+    "source": "Capacity falls below a 20 Mbit/s film then recovers"
+  }
+}

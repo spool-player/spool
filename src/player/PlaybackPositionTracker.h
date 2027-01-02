@@ -58,6 +58,11 @@ public:
     {
         return m_played;
     }
+    // How much has played since the stream was opened, jumps left out.
+    double playedSeconds() const
+    {
+        return m_playedSeconds;
+    }
     // mpv has begun a seek, perhaps one it was not asked for through here.
     void expectNewPosition(bool parked);
     void setDuration(double seconds);
@@ -108,6 +113,7 @@ public:
 
 private:
     double m_confirmedSeconds = 0.0;
+    double m_playedSeconds = 0.0;
     double m_positionSeconds = 0.0;
     double m_durationSeconds = 0.0;
     quint64 m_issuedSeeks = 0;

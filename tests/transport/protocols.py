@@ -43,11 +43,10 @@ def check_auto_path(transport, library, root, port, expected, wan, *, capped_pro
         "tls-ca-file": root / "cert.pem", "ao": "pcm",
         "ao-pcm-file": output, "ao-pcm-waveheader": "no", "audio-format": "s16",
         "curl-max-request-size": str(2 << 20),
-        "curl-receive-mode": "fixed", "curl-receive-bytes": str(4 << 20),
     })
     try:
         player.configure(1, max_requests=4, http_mode=0,
-                         receive_mode=2, receive_bytes=4 << 20, direct_file=True,
+                         direct_file=True,
                          source_size_bytes=44 + len(expected), source_duration_seconds=8,
                          source_bitrate=16000000)
         player.check(player.transport_control({"format": 2, "op": 1, "playback-epoch": 1,
@@ -188,7 +187,7 @@ http {{
   server {{
     listen 127.0.0.1:{tcp} ssl;
     location = /media.wav {{
-      if ($http_referer != "") {{ return 403; }}
+      if ($http_referer != "https://127.0.0.1:{tls}/source?key=fixture") {{ return 403; }}
       if ($http_x_fixture_token != "") {{ return 403; }}
       alias {root}/fixture.wav;
     }}
@@ -228,8 +227,7 @@ http {{
                     options = {'tls-ca-file': root / 'cert.pem', 'ao': 'pcm',
                                'ao-pcm-file': output, 'ao-pcm-waveheader': 'no',
                                'audio-format': 's16', 'curl-http-mode': mode,
-                               'curl-fixed-requests': str(count),
-                               'curl-receive-mode': 'fixed', 'curl-receive-bytes': str(4 << 20)}
+                               'curl-fixed-requests': str(count)}
                     if args.performance:
                         # Correctness uses short ranges to exercise many joins.
                         # Performance must permit BDP-sized adaptive ranges.
@@ -240,8 +238,7 @@ http {{
                         if not capabilities or not capabilities.get('http2') or not capabilities.get('http3'):
                             raise AssertionError('production libmpv must advertise HTTP2 and HTTP3')
                         player.configure(1, max_requests=4, fixed_requests=count,
-                                         http_mode={'http1': 2, 'tcp': 1, 'prefer-h3': 3}[mode],
-                                         receive_mode=2, receive_bytes=4 << 20)
+                                         http_mode={'http1': 2, 'tcp': 1, 'prefer-h3': 3}[mode])
                         player.check(player.transport_control({'format': 2, 'op': 1, 'playback-epoch': 1,
                             'joint-extra-grant-bytes': 64 << 20, 'background-network': False}), 'grant')
                         result = player.play(f'https://127.0.0.1:{port}/fixture.wav', timeout=180)
@@ -280,8 +277,9 @@ http {{
                         row.update({'scenario': 'stale-alt-svc-blocked-udp', 'observed-udp-packets': packets})
                     record(row)
             if not args.performance:
-                # Require both fields on the entry request and neither on
-                # any HTTP/2 range at the other TLS origin.
+                # Require both fields on the entry request. The ranges at the
+                # other TLS origin keep the referrer, as some hosts ask for it,
+                # but not the token.
                 output = root / 'redirect.pcm'
                 player = transport.Player(args.libmpv, **{
                     'tls-ca-file': root / 'cert.pem', 'ao': 'pcm', 'ao-pcm-file': output,
@@ -299,12 +297,14 @@ http {{
                 header = (b'RIFF' + struct.pack('<I', len(expected) + 36) + b'WAVEfmt ' +
                           struct.pack('<IHHIIHH', 16, 1, 2, 48000, 192000, 4, 16) +
                           b'data' + struct.pack('<I', len(expected)))
+                # One broken connection proves nothing. Only a second reset ends
+                # HTTP/2 for this server, so one retry has to be allowed.
                 with ResetOrigin(root, header + expected) as reset:
                     output = root / 'reset.pcm'
                     player = transport.Player(args.libmpv, **{
                         'tls-ca-file': root / 'cert.pem', 'ao': 'pcm', 'ao-pcm-file': output,
                         'ao-pcm-waveheader': 'no', 'audio-format': 's16',
-                        'curl-http-mode': 'tcp', 'curl-fixed-requests': '1', 'curl-max-retries': '0'})
+                        'curl-http-mode': 'tcp', 'curl-fixed-requests': '1', 'curl-max-retries': '1'})
                     try:
                         player.configure(1, max_requests=4, fixed_requests=1, http_mode=1)
                         player.check(player.transport_control({'format': 2, 'op': 1, 'playback-epoch': 1,
@@ -331,7 +331,7 @@ http {{
                         second.close()
                     if reset.protocols.count('h2') != h2_connections:
                         raise AssertionError('new playback core retried cooled-down failed HTTP2 origin')
-                    record({'scenario': 'h2-reset-with-zero-retry-budget',
+                    record({'scenario': 'h2-reset-with-one-retry',
                                       'http-fallbacks': fallback_count, 'cooldown-reused': True,
                                       'pcm-bytes': len(expected)})
                 from quic_origin import QuicFailureOrigin

@@ -365,6 +365,8 @@ signals:
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
     void activationConfigurationChanged(const QString& accountId);
     void accountAdded(const QString& accountId);
+    // The account plays from another address now.
+    void lineChanged(const QString& accountId);
     // A deliberate removal, once the new account list is on disk.
     // Clear what is kept for the account. A listener that could not clears
     // `done`, and the next start asks again.
@@ -429,6 +431,7 @@ private:
     void finishRemoval(const QString& id, bool starting);
     void forgetRemovedOrigins(const AccountRemoval& removal, const QSet<QString>& live);
     void forgetAccount(const QString& accountId, bool signOut);
+    void followServer(const ProviderAccount& entry, const QVariantMap& before);
     // Adds the account a sign-in ended with, as `newId` unless it is already here.
     QString admit(const Running& draft, const QVariantMap& result, const QString& newId);
     void retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,

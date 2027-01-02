@@ -206,6 +206,7 @@ void PlayOutbox::keepMark(const QString& itemId, Mark mark, bool value, qint64 a
             m_entries.erase(old);
     }
     saveMark(itemId, mark, value, at);
+    m_passedOver.remove(itemId); // Its write has just failed, and gets a pause.
     if (!disconnected(account) && m_retry.remainingTime() > kRetryAfterFailureMs)
         m_retry.start(kRetryAfterFailureMs);
     m_itemState->keep(itemId, marked(mark, value));
@@ -274,6 +275,19 @@ void PlayOutbox::remove(const QString& itemId)
         m_entries.erase(entry);
         save();
     }
+}
+
+void PlayOutbox::lookAgain()
+{
+    bool waits = false;
+    m_passedOver.removeIf([&](const QString& itemId) {
+        if (!m_itemState->mayWritePlay(itemId))
+            return false;
+        waits |= std::ranges::any_of(m_entries, [&](const Entry& entry) { return entry.play.itemId == itemId; });
+        return true;
+    });
+    if (waits)
+        send();
 }
 
 void PlayOutbox::setHeld(bool held)
@@ -904,13 +918,18 @@ QCoro::Task<bool> PlayOutbox::tellMark(const Entry& entry)
     co_return true;
 }
 
-bool PlayOutbox::mayTell(const PastPlay& play, Mark mark) const
+bool PlayOutbox::mayTell(const PastPlay& play, Mark mark)
 {
-    return !m_held && !m_sources->offline() && play.deviceAtMs <= m_wallNow() && m_itemState->mayWritePlay(play.itemId)
-        && std::ranges::any_of(m_entries, [&](const Entry& entry) {
+    if (m_held || m_sources->offline() || play.deviceAtMs > m_wallNow()
+        || std::ranges::none_of(m_entries, [&](const Entry& entry) {
                return entry.mark == mark && entry.play.itemId == play.itemId && entry.play.deviceAtMs == play.deviceAtMs
                    && (!entry.checkpoint || FileLock(lockPath(play.itemId)).take() != FileLock::State::Busy);
-           });
+           }))
+        return false;
+    if (m_itemState->mayWritePlay(play.itemId))
+        return true;
+    m_passedOver.insert(play.itemId);
+    return false;
 }
 
 QCoro::Task<PlaybackPlace> PlayOutbox::checkPlace(PastPlay play, bool newPause)

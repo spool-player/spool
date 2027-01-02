@@ -1541,7 +1541,8 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
         m_app->player()->setMuted(muted.toBool());
         done(state());
     } else if (command == QStringLiteral("pause") || command == QStringLiteral("resume")
-        || command == QStringLiteral("stop") || command == QStringLiteral("seek")) {
+        || command == QStringLiteral("stop") || command == QStringLiteral("seek")
+        || command == QStringLiteral("click")) {
         // Stop also retires asynchronous item lookup/negotiation. Requiring an
         // adopted player here could let a timed-out control request start later.
         if (command != QStringLiteral("stop") && !m_app->player()->sessionActive()) {
@@ -1550,7 +1551,7 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
         }
         QVariantMap control { { QStringLiteral("command"),
             command == QStringLiteral("resume") ? QStringLiteral("unpause") : command } };
-        if (command == QStringLiteral("seek")) {
+        if (command == QStringLiteral("seek") || command == QStringLiteral("click")) {
             const double seconds = args.value(QStringLiteral("seconds")).toDouble(-1);
             const double ticks = seconds * 10'000'000.0;
             if (!(ticks >= 0 && ticks < 0x1p63) || seconds > m_app->player()->durationSeconds()) {

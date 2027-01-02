@@ -16,7 +16,8 @@ from pathlib import Path
 CLIENT = "192.0.2.2"
 MOVED = "192.0.2.3"
 SERVER = "198.51.100.2"
-CHECK = {"rtt_ms": 40, "down_mbps": 12, "up_mbps": 4, "queue_ms": 120, "loss_pct": 1}
+# Calibration sends full-size UDP packets in each direction, without ACKs.
+CHECK = {"rtt_ms": 40, "down_mbps": 12, "up_mbps": 4, "queue_ms": 120, "loss_pct": 1, "ack_mbps": 0}
 ROUTER_MAC, EDGE_MAC = "02:00:00:00:00:01", "02:00:00:00:00:02"
 CLOCK = struct.Struct("!dI")
 PROBE = 9020
@@ -26,8 +27,17 @@ def run(*args):
     subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
 
 
-def isolate():
+def isolate(tcp_rmem=None):
     os.unshare(os.CLONE_NEWNET)
+    if tcp_rmem is not None:
+        # tcp_rmem is per network namespace. Change only the isolated client,
+        # leaving both the sender and the machine's defaults alone.
+        if len(tcp_rmem) != 3 or not all(type(n) is int and n > 0 for n in tcp_rmem):
+            raise ValueError("expected three positive TCP receive buffer sizes")
+        limit = Path("/proc/sys/net/ipv4/tcp_rmem")
+        limit.write_text(" ".join(map(str, tcp_rmem)) + "\n")
+        if list(map(int, limit.read_text().split())) != tcp_rmem:
+            raise RuntimeError("client TCP receive limit did not apply")
     ipv6 = Path("/proc/sys/net/ipv6/conf/default/disable_ipv6")
     if ipv6.exists():
         ipv6.write_text("1\n")
@@ -44,7 +54,7 @@ def configure(device, addr, mac, *peers):
         run("ip", "neigh", "add", peer, "lladdr", mac, "dev", device, "nud", "permanent")
 
 
-def endpoint(name, gateway, address, *later):
+def endpoint(name, gateway, address, *later, tcp_rmem=None):
     """Fork before threads, then rendezvous after the router has moved the peer."""
 
     def receive(sock, expected):
@@ -55,7 +65,7 @@ def endpoint(name, gateway, address, *later):
     pid = os.fork()
     if not pid:
         parent.close()
-        isolate()
+        isolate(tcp_rmem)
         child.sendall(b"n")
         receive(child, b"v")
         run("ip", "link", "set", "lo", "up")
@@ -79,7 +89,13 @@ def shape(device, profile, rate, seed, change=False):
     # Rate serializes packets in netem's time queue. Include the path's BDP
     # in the limit so only excess packets consume the requested queue budget.
     delay = profile["rtt_ms"] / 2
-    limit = max(4, math.ceil((delay + profile["queue_ms"]) * rate / 12))
+    # The reverse pipe carries short ACKs at the download packet rate.
+    # Counting them as full-size uploads silently drops most ACKs on an
+    # asymmetric link. Give one slot per data packet, keeping the rate cap.
+    packets_at = rate
+    if device == "up" and rate:
+        packets_at = max(rate, profile.get("ack_mbps", profile["down_mbps"]))
+    limit = max(4, math.ceil((delay + profile["queue_ms"]) * packets_at / 12))
     args = [
         "tc",
         "qdisc",
@@ -110,14 +126,25 @@ def shape(device, profile, rate, seed, change=False):
     run(*args, "seed", str(seed))
 
 
+def queue_stats():
+    result = {}
+    for device in ("up", "down"):
+        all_queues = json.loads(subprocess.check_output(["tc", "-j", "-s", "qdisc", "show", "dev", device]))
+        queue = next(q for q in all_queues if q["kind"] == "netem")
+        result[device] = {key: queue[key] for key in ("packets", "drops")}
+    return result
+
+
 class Host:
     """How far a busy PC, rather than the simulated path, shaped one case."""
 
     def __init__(self, client):
+        self.client = client
         self.sockets = ["nsenter", "-t", str(client), "-n", "ss", "-tinH", "state", "established"]
         self.before = self.waits()
         self.latest = dict(self.before)
         self.clamped = 0
+        self.established = []
         self.start = time.monotonic()
 
     @staticmethod
@@ -131,7 +158,19 @@ class Host:
 
     def sample(self):
         self.latest.update(self.waits())
-        info = subprocess.run(self.sockets, capture_output=True, text=True, check=False).stdout
+        try:
+            info = subprocess.run(self.sockets, capture_output=True, text=True, check=True, timeout=3).stdout
+        except subprocess.CalledProcessError:
+            # The last probe can lose the client's namespace between waitpid
+            # and nsenter. Leave the exit status for the router to collect.
+            status = os.waitid(os.P_PID, self.client, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if status is not None and status.si_status == 0:
+                return
+            raise
+        # ss -i indents the detail line. Only the private client's TCP sockets
+        # are in this namespace. Keep counts, never endpoint information.
+        count = sum(bool(re.match(r"\s*\d+\s+\d+\s+", line)) for line in info.splitlines())
+        self.established.append([round(time.monotonic() - self.start, 3), count])
         # Short of memory, the kernel cuts every receive window to four segments.
         self.clamped += any(
             int(window) == 4 * int(segment)
@@ -144,6 +183,7 @@ class Host:
         return {
             "cpu_wait_pct": 100 * share,
             "clamped_samples": self.clamped,
+            "established_tcp": self.established,
             # Parallel compiles reach 53 percent and leave the results alone. The
             # path check starts to fail at 70.
             "busy": share > 0.6 or self.clamped > 1,
@@ -161,10 +201,17 @@ def router(job, serve, play):
     if not server:
         serve(job)
         return 0
-    client = endpoint("down", "192.0.2.1", CLIENT, MOVED)
+    client = endpoint("down", "192.0.2.1", CLIENT, MOVED, tcp_rmem=job["profile"].get("tcp_rmem"))
     if not client:
         play(job)
         return 0
+    # The client's exit destroys its veth pair, including the router's
+    # downstream qdisc. Hold the namespace until its counters are sampled.
+    with open(f"/proc/{client}/ns/net", "rb"):
+        return route(job, server, client)
+
+
+def route(job, server, client):
     profile = job["profile"]
     seed = job["seed"]
     shape("up", profile, profile["up_mbps"], seed + 1)
@@ -179,7 +226,7 @@ def router(job, serve, play):
             if status:
                 return 1
             Path("link.json").write_text(json.dumps(timeline))
-            Path("host.json").write_text(json.dumps(host.report()))
+            Path("host.json").write_text(json.dumps(dict(host.report(), queues=queue_stats())))
             return 0
         if pid == server:
             return 1

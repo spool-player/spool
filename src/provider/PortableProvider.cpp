@@ -355,6 +355,17 @@ public:
         session.deliveryBitrate = delivery.value(QStringLiteral("bitrate")).toLongLong();
         session.deliverySizeBytes = delivery.value(QStringLiteral("sizeBytes")).toLongLong();
         session.deliveryRuntimeTicks = delivery.value(QStringLiteral("runtimeTicks")).toLongLong();
+        // A direct link can have a file length but only a catalogue runtime.
+        // Leave measured rates and edition-specific durations to the player.
+        if (session.playMethod == QStringLiteral("DirectPlay") && !session.live && !session.timelineOriginTicks
+            && session.runtimeTicks > 0 && !session.deliveryBitrate && !session.sourceBitrate
+            && !session.deliveryRuntimeTicks && !session.sourceRuntimeTicks) {
+            const qint64 bytes = session.deliverySizeBytes > 0 ? session.deliverySizeBytes : session.sourceSizeBytes;
+            const double average = bytes * 8.0e7 / session.runtimeTicks;
+            // The transport rejects the entire configuration above 1 Tbit/s.
+            if (average > 0 && average <= 1e12)
+                session.openingBitrate = std::llround(average);
+        }
         // mpv lists a file's own tracks first and subtitle files after them,
         // in the order they are added, so the streams are kept in that order.
         // A subtitle file mpv cannot fetch is left out rather than shifting

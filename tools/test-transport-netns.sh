@@ -8,7 +8,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 for arg in "$@"; do
   case "${arg%%=*}" in
     --quick|--full|--check|--list|--profile|--profiles|--spool|--compare|--cause|--requests|--bitrate|\
-    --repeat|--seconds|--jobs|--seed|--transport-helper|-h|--help)
+    --repeat|--seconds|--jobs|--seed|--transport-helper|--sweep|--maximum|--range-kib|\
+    --video-mbps|--tail-index|--played|--tls|--http-mode|--screen|-h|--help)
       exec python3 "$ROOT/tests/transport/simulator.py" "$@" ;;
   esac
 done

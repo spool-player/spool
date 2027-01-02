@@ -295,6 +295,32 @@ SPOOL_TEST_MAIN("portable-provider")
     require(
         !session.loudness.trackGainDb && !session.loudness.albumGainDb, "absent loudness leaves file tags available");
     require(session.conversionReasons.isEmpty(), "absent reasons add nothing");
+    const auto resolveRate = [&](QVariantMap fields, qint64 ticks = 1'205'000'000) {
+        MovieItem item = film;
+        item.runtimeTicks = ticks;
+        fields.insert("url", "https://fixture.invalid/film.mkv");
+        configure("resolve", { { "result", fields } });
+        return QCoro::waitFor(provider->playback()->resolvePlayback(item, false));
+    };
+    const auto rate
+        = [&](QVariantMap fields, qint64 ticks = 1'205'000'000) { return resolveRate(fields, ticks).openingBitrate; };
+    const QVariantMap length { { "sizeBytes", "903750000" } };
+    const QVariantMap direct { { "delivery", length } };
+    require(!resolveRate(direct).deliveryBitrate, "a catalogue estimate must not become a permanent delivery rate");
+    require(rate(direct) == 60'000'000 && rate({ { "source", length } }) == 60'000'000,
+        "a direct file can use the catalogue runtime and either file length, including fractional seconds");
+    require(resolveRate({ { "delivery", QVariantMap { { "sizeBytes", "903750000" }, { "bitrate", 50'000'000 } } } })
+                    .deliveryBitrate
+                == 50'000'000
+            && !rate({ { "delivery", length }, { "source", QVariantMap { { "bitrate", 40'000'000 } } } })
+            && !rate({ { "delivery", length }, { "source", QVariantMap { { "runtimeTicks", "1200000000" } } } }),
+        "the item estimate never outranks explicit rates or edition timing");
+    require(!rate(direct, 0) && !rate(direct, 1) && !rate({}) && !rate({ { "delivery", length }, { "live", true } })
+            && !rate({ { "delivery", length }, { "playMethod", "Transcode" } })
+            && !rate({ { "delivery", length }, { "playMethod", "DirectStream" } })
+            && !rate({ { "delivery", length }, { "timelineOriginTicks", "50" } }),
+        "only a finite direct file covering the item supplies an in-range estimate");
+
     const auto reasons = [&](const QVariant& value, const QString& method = "Transcode") {
         configure("resolve",
             { { "result",

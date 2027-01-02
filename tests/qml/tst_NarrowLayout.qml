@@ -97,6 +97,10 @@ TestCase {
         function seekForward() {
             testCase.activatedCalls.push("seekForward")
         }
+        function seekTimeline(seconds) {
+            positionSeconds = seconds
+            testCase.activatedCalls.push("timeline:" + seconds)
+        }
         function seek(seconds) {
             positionSeconds = seconds
             testCase.activatedCalls.push("seekTo:" + seconds)
@@ -659,6 +663,17 @@ TestCase {
                 menuTop: frame.navAtBottom && nav.moreMenuOpen ? frame.bottomChromeInset + nav.moreMenuHeight : 0
             }
         }
+    }
+
+    function test_timelineDragUsesTheClickPolicy() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        const start = playerMock.positionSeconds
+        overlay.dragSeekTo(15)
+        verify(overlay.commitScrub())
+        compare(activatedCalls, ["timeline:" + (start + 15)])
+        overlay.seekTo(start)
+        compare(activatedCalls, ["timeline:" + (start + 15), "seekTo:" + start])
     }
 
     function test_playerTransportAndChromeMatrix() {

@@ -61,7 +61,6 @@ class PlayerController final : public QObject {
     friend struct PlayProblemTestAccess;
     friend struct LocalCommandServerTestAccess;
     Q_PROPERTY(bool visible READ visible NOTIFY visibleChanged)
-    Q_PROPERTY(QVariantMap transportCapabilities READ transportCapabilities NOTIFY transportCapabilitiesChanged)
     Q_PROPERTY(bool sessionActive READ sessionActive NOTIFY sessionActiveChanged)
     Q_PROPERTY(bool fileLoaded READ fileLoaded NOTIFY playbackStateChanged)
     Q_PROPERTY(bool hdrPlayback READ hdrPlayback NOTIFY hdrPlaybackChanged)
@@ -209,10 +208,6 @@ public:
     {
         return m_containerFps;
     }
-    QVariantMap transportCapabilities() const
-    {
-        return m_transportCapabilities;
-    }
     QVariantMap networkMetrics() const
     {
         QVariantMap metrics = m_networkMetrics;
@@ -341,6 +336,7 @@ public:
     Q_INVOKABLE void seekBack();
     Q_INVOKABLE void seekForward();
     Q_INVOKABLE void seek(double seconds);
+    Q_INVOKABLE void seekTimeline(double seconds);
     // A group's clock putting this player right: a seek nobody asked for.
     void keepInStep(double seconds);
     // Where seek() goes when asked for this place: the last moment of a film is
@@ -527,7 +523,6 @@ public:
     // The system is short of memory: back to the smallest buffers for a while.
     void releaseStreamingMemory();
     void setMaxExtraStreamingMemoryMiB(int size);
-    void setStreamingReceiveWindowMode(const QString& mode);
     void setStreamingHttpVersion(const QString& mode);
     void setMpvConfigPolicy(const MpvConfigPolicy& policy);
 
@@ -575,7 +570,6 @@ signals:
     void trackUnavailable();
     void seriesTrackPreferenceChanged(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
-    void transportCapabilitiesChanged();
     void bufferedRangeChanged();
     void cacheTargetChanged();
     void audioPassthroughEnabledChanged();
@@ -658,6 +652,7 @@ private:
     bool m_pausedSinceOpen = false;
     quint64 m_liveStopReport = 0;
     bool m_localEntryStarted = false;
+    bool m_localEntryFromList = false;
     qint64 m_localEntryId = -1;
     QVariantList m_localPlaylistEntries;
     QVariantList m_grabbedOrder;
@@ -722,14 +717,12 @@ private:
         bool hdrPlayback = false;
         bool userConfig = false;
         bool explicitProxy = false;
-        QVariantMap transportCapabilities;
         QByteArray audioDevice {};
         QByteArray audioSpdif {};
     };
     // False when a core of this kind is already being built, and is kept.
     bool prepareMpvAsync(bool needsVideoSurface, bool embeddedVideo);
     static bool configureAndInitializeMpv(mpv_handle *handle, MpvPreparation& preparation);
-    static QVariantMap parseTransportCapabilities(mpv_handle *handle);
     void observeMpvProperties(mpv_handle *handle);
     void routeLoad(QByteArrayList command, std::function<void(QByteArrayList)> submit);
     void configureTransportForLoad(QByteArrayList loadCommand);
@@ -738,12 +731,15 @@ private:
     // Ends a load that never reached mpv as END_FILE ends a failed one: the
     // adopted core is retired, so a later play can prepare and warm one again.
     void failLoad(const QString& message);
+    QString streamProblem() const;
+    void refuseOpening(int status);
     void updateBackgroundNetwork();
     void updateNetworkTransport();
     void queryDemuxerUsage();
     void setBufferedRange(QPointF range);
     void updateBufferedRange(const QList<QPointF>& ranges);
     void setBuffering(bool buffering);
+    bool useQueueStall() const;
     void checkBrokenStream();
     double networkMediaBitrate() const;
     void logStreamingPerformance(qint64 inputBytesPerSecond);
@@ -800,7 +796,7 @@ private:
     void updateUiPositionTimer();
     bool requestMpvPositionRefresh(const char *reason);
     double clampedPosition(double seconds) const;
-    bool playedSinceSeek() const;
+    bool playedSinceSeek(bool lost = false) const;
     void resetPlaybackUiState();
     void restoreSessionMute();
     void applyVolume(int volume);
@@ -855,6 +851,9 @@ private:
     bool m_filterFailureLogged = false;
     bool m_certificateFailureLogged = false;
     int m_httpErrorLogged = 0;
+    int m_retryStatus = 0;
+    QElapsedTimer m_refusedSince;
+    bool m_homeDeniedLogged = false;
     bool m_deferPlaylistHook = false;
     quint64 m_playGeneration = 0;
     mpv_handle *m_idleMpvHandle = nullptr;
@@ -888,7 +887,6 @@ private:
     QTimer m_networkTimer;
     QTimer m_idleStreamingMemoryTimer;
     QVariantMap m_networkMetrics;
-    QVariantMap m_transportCapabilities;
     QVariantMap m_streamingPerformanceMetrics;
     QUrl m_networkOrigin;
     bool m_usingSystemProxy = false;
@@ -900,6 +898,7 @@ private:
     double m_networkBufferSeconds = 0;
     double m_demuxedUntilSeconds = 0;
     qint64 m_transportEpoch = 0; // curl-transport-control playback epoch, per load
+    quint64 m_transportCore = 0; // the core that was told of it
     struct PendingTransportLoad {
         quint64 coreGeneration;
         quint64 playGeneration;
@@ -988,6 +987,8 @@ private:
     MpvOptionProfile::StreamingOptions m_sessionStreamingOptions;
     qint64 m_jointExtraGrantBytes = 0;
     qint64 m_previousMemoryCandidate = 0;
+    qint64 m_previousRangeRequest = 0;
+    bool m_distantFilm = false;
     qint64 m_extraMemoryAllowanceBytes = 0;
     qint64 m_committedMemoryExcessBytes = 0;
     StreamingCacheScaler m_demuxerCacheScaler;
@@ -1002,15 +1003,20 @@ private:
     qint64 m_committedDemuxerBytes = 0;
     bool m_demuxerUsageKnown = false;
     QElapsedTimer m_memoryPressure;
+    QElapsedTimer m_pressureSample;
+    TvMemoryPolicy m_tvMemoryPolicy;
     bool m_demuxerUsagePending = false;
     std::atomic_bool m_bufferedRangeRequested = false;
     QPointF m_bufferedRange;
+    QList<QPointF> m_seekRanges;
+    double m_keyframeInterval = 0;
     std::function<PlatformStreamingMemoryState()> m_memoryProbe = platformStreamingMemoryState;
     std::function<int(mpv_handle *, quint64, const char *, qint64)> m_cachePropertyWriter;
     quint64 m_memorySampleSerial = 0;
     QObject *m_memorySamplePending = nullptr;
     bool m_memorySamplingStopped = false;
     void updateStreamingMemoryGrant();
+    void updateStreamingMemoryInterval();
     void sampleStreamingMemory();
     void applyStreamingMemory(const PlatformStreamingMemoryState& memory, const PlatformMemoryPolicy& policy);
     void applyDemuxerCacheTarget(const StreamingCacheTarget& target, bool applyLive);
@@ -1088,6 +1094,8 @@ private:
     std::optional<quint64> m_volumePendingGeneration;
     quint64 m_trackSetSerial = 0;
     double m_playbackSpeed = 1.0;
+    // A Starfish fallback belongs only to the core that reported it.
+    std::optional<double> m_starfishSpeed;
     quint64 m_speedSerial = 0;
     QString m_mpvStatsPage;
     double m_syncPlaybackSpeed = 1.0;
@@ -1124,6 +1132,7 @@ private:
     MediaSegmentTracker m_segmentTracker;
     std::optional<MediaSegmentTracker::Action> m_segmentPrompt;
     std::optional<double> m_segmentSeekFrom;
+    std::optional<double> m_forwardClickFrom;
     bool m_groupPlaybackActive = false;
     std::function<bool()> m_groupHold;
 };

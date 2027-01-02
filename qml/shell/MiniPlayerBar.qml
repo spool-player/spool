@@ -368,7 +368,7 @@ FocusScope {
             else if (root.group)
                 root.group.requestSeek(seconds)
             else
-                root.player.seek(seconds)
+                root.player.seekTimeline(seconds)
         }
         Accessible.role: Accessible.Slider
         Accessible.name: qsTr("Position")

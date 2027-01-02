@@ -4,6 +4,7 @@
 #include "platform/NativeAppWindow.h"
 #include "player/AndroidDirectOutput.h"
 #include "player/AndroidVideoPolicy.h"
+#include "player/AndroidWindowSize.h"
 #include "player/MpvCore.h"
 #include "player/MpvVideoItem.h"
 
@@ -19,6 +20,8 @@
 
 #include <mpv/client.h>
 
+#include <memory>
+
 namespace Spool {
 namespace {
     constexpr const char *kBridge = "com/sachk/spool/VideoSurfaceBridge";
@@ -31,6 +34,8 @@ namespace {
     // Held so the window's opaque background can be put back when direct
     // playback ends. Nothing else has both the window and the moment.
     QPointer<NativeAppWindow> g_underlaidWindow;
+    // While direct output plays.
+    std::unique_ptr<AndroidWindowSize> g_windowSize;
 
     // The Android UI thread waits this long for mpv to let go of a surface that
     // is being taken away. Android calls it a hang after five seconds.
@@ -284,17 +289,15 @@ bool configurePlatformMpvSurface(
         return false;
     }
     locker.unlock();
-    mpv_handle *handle = core.handle();
 
     // The video output places nothing itself -- the Java view is sized to the
     // frame and centred -- but it still has to know the window to work out
-    // where subtitles belong, black bars included. In panel pixels, which is
-    // what it rasterises the OSD in.
-    const qreal ratio = window.devicePixelRatio() > 0 ? window.devicePixelRatio() : 1.0;
-    const auto windowWidth = QByteArray::number(qRound(window.width() * ratio));
-    const auto windowHeight = QByteArray::number(qRound(window.height() * ratio));
-    MpvOptionProfile::queueProperty(handle, "vo-mediacodec-embed-window-width", windowWidth);
-    MpvOptionProfile::queueProperty(handle, "vo-mediacodec-embed-window-height", windowHeight);
+    // where subtitles belong, black bars included.
+    g_windowSize = std::make_unique<AndroidWindowSize>(window, [core = core.weak_from_this()](const QByteArray& size) {
+        qInfo() << "playback surface: android window" << size.constData();
+        if (const auto alive = core.lock())
+            MpvOptionProfile::queueProperty(alive->handle(), "android-surface-size", size);
+    });
 
     // Nothing Qt paints may hide the video plane underneath it.
     window.setVideoUnderlayActive(true);
@@ -369,6 +372,7 @@ void releasePlatformMpvSurface(bool embeddedVideo)
             state.playing = false;
             state.answered = {};
         }
+        g_windowSize.reset();
         // mpv is still running and may draw into the view until its core is
         // gone, which takes the view away. Cover it with the interface now.
         if (g_underlaidWindow) {

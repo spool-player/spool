@@ -110,6 +110,9 @@ bool NativeAppWindow::event(QEvent *event)
         QResizeEvent resize(size(), contentItem()->size().toSize());
         QCoreApplication::sendEvent(this, &resize);
     }
+    // The overlay keeps its panel pixels, so mpv has nothing new to draw: only its logical place and size change.
+    if (event->type() == QEvent::DevicePixelRatioChange)
+        emit overlayRevisionChanged();
     finishInput();
     return handled;
 }

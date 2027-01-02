@@ -1640,6 +1640,8 @@ struct StreamOrigin {
     };
     QList<Reply> replies;
     QByteArray refusal; // the status line's end, while the server refuses the file
+    QByteArray playlist; // answered even then, for any .m3u8
+    int refused = 0;
 
     explicit StreamOrigin(const QString& path)
     {
@@ -1663,7 +1665,14 @@ struct StreamOrigin {
     void answer(QTcpSocket *socket)
     {
         const QByteArray request = socket->readAll();
+        if (!playlist.isEmpty() && request.split(' ').value(1).endsWith(".m3u8")) {
+            socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                + QByteArray::number(playlist.size()) + "\r\n\r\n" + playlist);
+            socket->disconnectFromHost();
+            return;
+        }
         if (!refusal.isEmpty()) {
+            ++refused;
             socket->write("HTTP/1.1 " + refusal + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             socket->disconnectFromHost();
             return;
@@ -2116,7 +2125,10 @@ void aServerFaultAtTheStartIsAskedAgainOnce()
         refuse(answer, 100);
         before = f.resolves(f.loft);
         f.app->playItemId(b);
-        waitUntil([&] { return !f.problem().isEmpty(); }, "a stream that stays refused is explained");
+        // A persistent 500 can spend the transport's five-second retry budget
+        // twice, once for each stream the app asks the server to open.
+        require(SpoolTests::waitForCondition([&] { return !f.problem().isEmpty(); }, 20000),
+            "a stream that stays refused is explained");
         turn(1500);
         require(saysTheStreamBroke(f, b), "in the words for a stream");
         require(f.resolves(f.loft) == before + opens, answer);
@@ -2132,6 +2144,27 @@ void aServerFaultAtTheStartIsAskedAgainOnce()
     turn(1500);
     require(f.resolves(f.loft) == before + 1 && !f.player->sessionActive() && f.problem().isEmpty(),
         "a stopped film is not opened again");
+    f.player->teardownMpv();
+}
+
+// A converted film comes in pieces. mpv asks for a refused piece as long as if
+// earlier ones still played, 15 seconds, at 0, 0.25, 0.75, 1.75, 3.75, 7.75 and
+// 11.75 s. Nothing plays yet, so the sixth refusal is enough.
+void aConversionThatNeverStartsIsAskedAgainSooner()
+{
+    StreamOrigin origin(silentWav());
+    origin.playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:18\n#EXTINF:18,\nfilm.ts\n#EXTINF:18,\nnext.ts\n#EXT-X-ENDLIST\n";
+    origin.refusal = "500 Internal Server Error";
+    Fixture f(false, false, false, { origin.origin() });
+    f.configure(f.loft, "setUrl", { { QStringLiteral("url"), origin.origin() + QStringLiteral("/film.m3u8") } });
+    const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+    const qsizetype before = f.resolves(f.loft);
+    f.app->playItemId(b);
+    require(SpoolTests::waitForCondition([&] { return !f.problem().isEmpty(); }, 60000),
+        "a conversion that never starts is explained");
+    require(saysTheStreamBroke(f, b) && f.resolves(f.loft) == before + 2, "after a second stream, as for a plain file");
+    std::cout << "refused pieces: " << origin.refused << std::endl;
+    require(origin.refused <= 12, "the server is not asked for the first piece as if the film were running");
     f.player->teardownMpv();
 }
 
@@ -2333,11 +2366,18 @@ void playProblemRecovery(QGuiApplication&)
     nextBeyondTheQueueIsItsOwnEpisode();
     aRetryTakesWhatTheGroupHasNow();
     aStreamThatNeverOpensIsNoBadFile();
-    aServerFaultAtTheStartIsAskedAgainOnce();
     nobodyWatchingGetsNoDialog();
     aDeadStreamDoesNotHoldTheGroup();
 }
 
+void playProblemServerRetry(QGuiApplication&)
+{
+    aServerFaultAtTheStartIsAskedAgainOnce();
+    aConversionThatNeverStartsIsAskedAgainSooner();
+}
+
+[[maybe_unused]] const bool playProblemServerRetryRegistered
+    = SpoolTests::registerTest("play-problem-server-retry", SpoolTests::runAppTest<playProblemServerRetry>);
 [[maybe_unused]] const bool playProblemStartRegistered
     = SpoolTests::registerTest("play-problem-start", SpoolTests::runAppTest<playProblemStart>);
 [[maybe_unused]] const bool playProblemRecoveryRegistered

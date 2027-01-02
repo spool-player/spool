@@ -688,6 +688,10 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent, std::function<
         emit homeProvidersChanged();
     });
     connect(registry, &ProviderRegistry::modulesChanged, this, &SourceHub::homeProvidersChanged);
+    connect(registry, &ProviderRegistry::lineChanged, this, [this] {
+        pushPlaybackContext();
+        emit streamingQualityChanged();
+    });
     connect(this, &SourceHub::browseSourcesChanged, this, &SourceHub::homeProvidersChanged);
     updateHomeAccounts();
     connect(this, &SourceHub::capabilitySupportChanged, this, [this](const QString& account) {
@@ -2298,8 +2302,6 @@ QVariantMap SourceHub::speedTestStatus() const
             const QVariantMap sample = value.toMap();
             curve.append(QVariantMap { { QStringLiteral("requests"), sample.value(QStringLiteral("requests")).toInt() },
                 { QStringLiteral("httpVersion"), sample.value(QStringLiteral("http-version")).toInt() },
-                { QStringLiteral("receiveProfile"), sample.value(QStringLiteral("receive-profile")).toInt() },
-                { QStringLiteral("receiveBytes"), sample.value(QStringLiteral("receive-bytes")).toLongLong() },
                 { QStringLiteral("rangeBytes"), sample.value(QStringLiteral("range-bytes")).toLongLong() },
                 { QStringLiteral("mbps"),
                     sample.value(QStringLiteral("ordered-bytes-per-second")).toDouble() * 8.0 / 1'000'000.0 } });

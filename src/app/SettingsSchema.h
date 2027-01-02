@@ -60,7 +60,6 @@ enum class SettingTarget {
     StreamingExplore,
     ManualStreamingMemory,
     MaxExtraStreamingMemory,
-    StreamingReceiveWindowMode,
     StreamingHttpVersion,
     PlayerVolumeSlider,
     AudioDelay,

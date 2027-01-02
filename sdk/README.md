@@ -782,6 +782,12 @@ asks like any other. A picture on the local network is fetched over plain HTTP
 only from a host the viewer allowed for an account, and a redirect from the
 internet to one is not followed.
 
+A `resolve` URL on a public host cannot lead into the home network either: if it,
+a redirect or a part of its playlist leads to an address at home, that connection
+is refused, and a film that cannot open without it ends with `origin_denied`.
+Return the server's home address, or a name that leads there, for media that
+stands at home.
+
 A `resolve` URL that plays from the device needs no origin: a `file:` URL without
 a host, or a path with no scheme. Paths are opened as local files and are never
 resolved against the account's server, so return absolute HTTP(S) URLs for server

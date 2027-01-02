@@ -31,6 +31,9 @@ struct PlatformStreamingMemoryState {
     // Physical memory where the same reading gives it. The policy's total can
     // be what was free, which a filling cache would shrink.
     qint64 totalBytes = 0;
+    qint64 tvUsableBytes = -1;
+    qint64 processSwapKiB = -1;
+    qint64 memoryFullUs = -1;
 };
 PlatformStreamingMemoryState platformStreamingMemoryState();
 PlatformCpuProbe platformCpuProbe(int logicalCpus);
