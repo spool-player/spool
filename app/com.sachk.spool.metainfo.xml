@@ -21,6 +21,9 @@
     <name>Spool</name>
   </developer>
   <releases>
+    <release version="0.16.0" date="2027-01-03">
+      <description><p>Films from servers far away start sooner, jump much faster, and very dense films play where they used to stop. From a server at home Spool starts with one connection, which is steadier on televisions. A film whose connection breaks goes on where it was, and servers that allow only a few connections are recognised. Holding a key in a menu stops at its end, and subtitles stay put when you open the playback settings.</p></description>
+    </release>
     <release version="0.15.1" date="2027-01-01">
       <description><p>Look for the next film while this one plays on in the bar at the bottom, and control another device right from Home. Posters, menus and settings fit the screen, from small phones to televisions, and text on LG televisions and Apple TV can be read from the sofa. Films from distant servers are no longer converted because the connection was measured too low, and on Android downloads go on in the background.</p></description>
     </release>
