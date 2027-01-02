@@ -128,11 +128,9 @@ FocusScope {
                 InputKeys.focus(list.currentItem.actionButton)
             else if (key === Qt.Key_Left)
                 focusRows()
-            else if (key === Qt.Key_Up && list.currentIndex <= 0)
-                focusEntry()
             else if (key === Qt.Key_Up || key === Qt.Key_Down) {
                 focusRows()
-                list.moveSelection(key === Qt.Key_Up ? -1 : 1)
+                list.moveSelection(key === Qt.Key_Up ? -1 : 1, repeat)
             }
             return true
         }
@@ -262,6 +260,7 @@ FocusScope {
 
             MenuListView {
                 id: list
+                onEdgeUp: root.focusEntry()
                 objectName: "historyList"
                 anchors.fill: parent
                 focus: false

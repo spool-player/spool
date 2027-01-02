@@ -63,15 +63,15 @@ FocusScope {
         return list.currentItem
     }
 
-    function moveRow(delta) {
+    function moveRow(delta, repeat) {
         if (count <= 0)
             return false
-        const next = currentIndex + delta
+        const next = InputKeys.menuIndex(currentIndex, currentIndex + delta, repeat)
         if (next < 0) {
             root.edgeUp()
             return true
         }
-        if (next >= count)
+        if (next === currentIndex || next >= count)
             return true
         // Stepping to a new row leaves its actions untouched, so a run down
         // the list does not drag a chosen action along with it.
@@ -88,9 +88,9 @@ FocusScope {
         if (phase === "release")
             return true
         if (key === Qt.Key_Up)
-            return moveRow(-1)
+            return moveRow(-1, repeat)
         if (key === Qt.Key_Down)
-            return moveRow(1)
+            return moveRow(1, repeat)
         const row = currentRow()
         if (!row || root.rowActions.length <= 0)
             return false

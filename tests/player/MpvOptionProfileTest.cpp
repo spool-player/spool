@@ -416,6 +416,50 @@ void subtitlesKeepClearOfEdges()
     const double given = valueFor(beside80, "sub-margin-x").toDouble() * 1280 / 960;
     require(given >= 80 && given < 82.5, "a line gives way to Back no further than Back reaches");
 
+    SubtitlePreferences high;
+    high.verticalPosition = 25;
+    const auto resting = MpvOptionProfile::subtitleOptions(high, true, false, false, { 1920, 1080, 0, 2.35 });
+    const auto clear = MpvOptionProfile::subtitleOptions(
+        high, true, false, false, { 1920, 1080, 0, 2.35, 0, {}, QRectF(600, 400, 720, 280) });
+    require(valueFor(resting, "sub-pos") == valueFor(clear, "sub-pos")
+            && valueFor(resting, "sub-font-size") == valueFor(clear, "sub-font-size"),
+        "a menu below the lines leaves their position and size alone");
+
+    for (const bool dual : { false, true }) {
+        for (const double aspect : { 16.0 / 9, 2.35 }) {
+            const auto normal = MpvOptionProfile::subtitleOptions({}, true, false, dual, { 1920, 1080, 0, aspect });
+            const auto settings = MpvOptionProfile::subtitleOptions(
+                {}, true, false, dual, { 1920, 1080, 0, aspect, 0, {}, QRectF(700, 338, 520, 404) });
+            require(normal == settings, "two lines clear of settings stay in place, including a second language");
+        }
+    }
+
+    for (const bool dual : { false, true }) {
+        const auto normal = MpvOptionProfile::subtitleOptions({}, true, false, dual, { 2560, 1080, 180 });
+        for (const int x : { 0, 2020 }) {
+            const auto side = MpvOptionProfile::subtitleOptions(
+                {}, true, false, dual, { 2560, 1080, 180, 0, 0, {}, QRectF(x, 80, 540, 820) });
+            require(side == normal, "a menu beside the lines leaves both languages in place");
+        }
+        const auto overlap = MpvOptionProfile::subtitleOptions(
+            {}, true, false, dual, { 2560, 1080, 180, 0, 0, {}, QRectF(1750, 540, 810, 360) });
+        require(valueFor(overlap, "sub-pos").toDouble() <= 50, "a side menu reaching into the text still lifts it");
+    }
+
+    SubtitlePreferences big;
+    big.scalePercent = 200;
+    const auto lower = MpvOptionProfile::subtitleOptions(
+        big, true, false, true, { 1920, 1080, 0, 16.0 / 9, 0, {}, QRectF(700, 338, 520, 404) });
+    const double down = valueFor(lower, "sub-pos").toDouble();
+    require(down > 99 && down < 100 && valueFor(lower, "sub-font-size") == "55"
+            && valueFor(lower, "secondary-sub-pos") == "15",
+        "two large lines fit just below settings without disturbing the second language");
+    const auto upper = MpvOptionProfile::subtitleOptions(
+        {}, true, false, true, { 1920, 1080, 0, 16.0 / 9, 0, {}, QRectF(700, 146, 520, 484) });
+    require(valueFor(upper, "sub-pos") == "95" && valueFor(upper, "secondary-sub-pos").toDouble() <= 13.52
+            && valueFor(upper, "secondary-sub-scale").toDouble() < 1,
+        "a dropdown over the translation leaves the primary subtitle alone");
+
     // A menu's top is a hard limit for one subtitle and for two, and those never meet.
     for (const int menu : { 186, 243, 270, 339, 360 }) {
         for (const double aspect : { 4.0 / 3, 16.0 / 9, 1.85, 2.0, 2.35, 2.76 }) {
@@ -423,8 +467,8 @@ void subtitlesKeepClearOfEdges()
                 for (const bool dual : { false, true }) {
                     SubtitlePreferences prefs;
                     prefs.scalePercent = scale;
-                    const auto options = MpvOptionProfile::subtitleOptions(
-                        prefs, true, false, dual, { 1920, 1080, 1080 - menu, aspect, 0, QSize(140, 130), true });
+                    const auto options = MpvOptionProfile::subtitleOptions(prefs, true, false, dual,
+                        { 1920, 1080, 0, aspect, 0, QSize(140, 130), QRectF(600, menu, 720, 1080 - menu) });
                     const double edge = std::max(0.0, (1080 - 1920 / aspect) / 2);
                     const double origin = valueFor(options, "sub-use-margins") == "yes" ? 0 : edge;
                     const double line = valueFor(options, "sub-font-size").toDouble() * scale / 100 * 1.5;

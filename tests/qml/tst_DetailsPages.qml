@@ -430,6 +430,27 @@ TestCase {
         return page
     }
 
+    function test_holdStopsAtOverflowEdges() {
+        openDetails({
+                        movieId: "01234567:film",
+                        itemType: "Movie",
+                        title: "Film"
+                    })
+        for (const key of [Qt.Key_Down, Qt.Key_Up]) {
+            page.toggleOverflow()
+            tryVerify(() => page.focusZone === "overflow" && page.overflowOptions().length > 1)
+            const last = page.overflowOptions().length - 1
+            page.focusOverflow(key === Qt.Key_Down ? 0 : last)
+            for (let i = 0; i <= last; ++i)
+                verify(page.routeKey(key, "press", true))
+            compare(page.focusZone, "overflow")
+            compare(page.overflowIndex, key === Qt.Key_Down ? last : 0)
+            page.routeKey(key, "release", false)
+            verify(page.routeKey(key, "press", false))
+            verify(!page.overflowOpen)
+        }
+    }
+
     function test_noWatchMarks_data() {
         return [
                     {

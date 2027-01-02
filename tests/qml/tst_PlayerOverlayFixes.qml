@@ -204,9 +204,9 @@ TestCase {
         function setSubtitleSideClearance(panelWidth, backButton) {
             subtitleSideClearance = [panelWidth, backButton]
         }
-        property bool subtitleUnderMenu: false
-        function setSubtitleBottomClearance(clearancePx, underMenu) {
-            subtitleUnderMenu = underMenu
+        property rect subtitleMenu
+        function setSubtitleBottomClearance(clearancePx, menu) {
+            subtitleMenu = menu
             subtitleBottomClearance = clearancePx
         }
         property bool embeddedVideoOutput: false
@@ -514,8 +514,16 @@ TestCase {
         ThemeModule.Metrics.zoomPercent = 100
         ThemeModule.Metrics.coarsePointer = false
         ThemeModule.Metrics.keyboardFocusActive = true
+        const shrinks = testCase.width > 1440 || testCase.height > 900
         testCase.width = 1440
         testCase.height = 900
+        // A large window can cover the display's own pointer. That pointer
+        // leaves once the small window is shown, which would end the hover of
+        // a simulated one: the second frame follows the compositor's answer.
+        for (let frame = 0; shrinks && frame < 2; ++frame) {
+            testCase.Window.window.update()
+            verify(waitForRendering(testCase))
+        }
 
         app.setSleepTimerMinutes(0)
         app.playingItemId = "mov-01"
@@ -555,6 +563,8 @@ TestCase {
         player.currentChapter = 0
         player.selectedAudioIndex = 0
         player.selectedSubtitleIndex = 0
+        player.secondarySubtitleIndex = 0
+        player.subtitleMenu = Qt.rect(0, 0, 0, 0)
         player.volume = 100
         player.muted = false
         player.audioPassthroughEnabled = false
@@ -1054,6 +1064,24 @@ TestCase {
             verify(!queue.reordering)
             compare(app.movedTo, 0)
         }
+    }
+
+    function test_browseHoldStopsAtFirstRow() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.openQueuePanel()
+        overlay.openBrowsePanel()
+        tryVerify(() => overlay.browsePanel && overlay.browsePanel.visible)
+        const list = Utils.find(overlay.browsePanel, it => it.moveRow !== undefined)
+        tryVerify(() => list && list.count >= 2 && list.currentRow())
+        verify(overlay.routeKey(Qt.Key_Down, "press", false))
+        compare(list.currentIndex, 1)
+        verify(overlay.routeKey(Qt.Key_Up, "press", false))
+        verify(overlay.routeKey(Qt.Key_Up, "press", true))
+        compare(list.currentIndex, 0)
+        verify(overlay.browsePanelVisible)
+        verify(overlay.routeKey(Qt.Key_Up, "release", false))
+        verify(overlay.routeKey(Qt.Key_Up, "press", false))
+        tryCompare(overlay, "browsePanelVisible", false)
     }
 
     function test_browseSurvivesMenuAndHiddenSkipLosesFocus() {
@@ -2008,6 +2036,26 @@ TestCase {
                 active: player.sessionActive
                 anchors.fill: parent
             }
+        }
+    }
+
+    function test_webOSSeekTapsCommitOnRelease() {
+        const router = createTemporaryObject(routedPlayer, testCase, {
+                                                 webOsScanCodes: true
+                                             })
+        const overlay = router.activeTarget.requireOverlay()
+        overlay.showControls("timeline")
+        const event = {
+            key: Qt.Key_Right,
+            modifiers: Qt.NoModifier,
+            isAutoRepeat: false
+        }
+        for (let i = 0; i < 3; ++i) {
+            const before = player.positionSeconds
+            verify(router.dispatch(event, "press"))
+            verify(router.dispatch(event, "release"))
+            compare(player.positionSeconds, before + 10)
+            verify(!overlay.scrubbing)
         }
     }
 
@@ -3273,14 +3321,57 @@ TestCase {
             tryVerify(() => menu.visible && menu.height > 0)
             waitForRendering(overlay)
             compare(overlay.videoPlace.area, area)
-            verify(player.subtitleUnderMenu, "the track menu limits subtitle placement")
-            verify(page.height - player.subtitleBottomClearance <= rectIn(menu, page).y)
+            compare(player.subtitleBottomClearance, resting)
+            compare(player.subtitleMenu, rectIn(menu, page))
             overlay.back()
             tryCompare(player, "subtitleBottomClearance", resting)
-            verify(!player.subtitleUnderMenu)
+            tryCompare(player, "subtitleMenu", Qt.rect(0, 0, 0, 0))
         } finally {
             Platform.isTV = wasTv
             player.embeddedVideoOutput = false
+        }
+    }
+
+    function test_repositionOnlyCoveredTvSubtitles() {
+        const wasTv = Platform.isTV
+        const wasWeb = Platform.isWebOS
+        try {
+            Platform.isTV = true
+            Platform.isWebOS = true
+            player.selectedSubtitleIndex = 1
+            player.embeddedVideoOutput = false
+            timeProfile(1920, 1080, 100)
+            const page = createTemporaryObject(routedPlayer, testCase).activeTarget
+            const overlay = page.requireOverlay()
+            overlay.openMenu("debug")
+            const menu = findChild(overlay, "playerOptionMenu")
+            tryVerify(() => menu.visible && menu.height > 0)
+            const box = rectIn(menu, page)
+            verify(!findChild(overlay, "playerHudShadow").visible)
+            verify(!findChild(overlay, "playerHud").visible)
+            compare(player.subtitleMenu.height, 0, "mpv keeps drawing at the original position")
+            const below = Qt.rect(560, box.bottom + 12, 800, 160)
+            compare(page.placeSubtitle(below), below)
+            const sign = Qt.rect(100, box.y + 40, 220, 80)
+            compare(page.placeSubtitle(sign), sign)
+            const signAndDialogue = Qt.rect(300, 60, 1300, below.bottom - 60)
+            compare(page.placeSubtitle(signAndDialogue), signAndDialogue)
+            const touched = Qt.rect(560, box.bottom - 12, 800, 160)
+            compare(page.placeSubtitle(touched), Qt.rect(560, box.bottom, 800, 160))
+            const high = Qt.rect(560, box.y - 65, 800, 80)
+            compare(page.placeSubtitle(high).bottom, box.y)
+            const large = page.placeSubtitle(Qt.rect(210, 620, 1500, 400))
+            verify(large.y >= box.bottom && large.bottom <= page.height)
+            compare(large.width / large.height, 1500 / 400)
+            player.secondarySubtitleIndex = 2
+            compare(player.subtitleMenu, box, "mpv places a pair of languages separately")
+            compare(page.placeSubtitle(touched), touched)
+            player.secondarySubtitleIndex = 0
+            overlay.back()
+            compare(page.placeSubtitle(touched), touched)
+        } finally {
+            Platform.isTV = wasTv
+            Platform.isWebOS = wasWeb
         }
     }
 
@@ -3325,10 +3416,10 @@ TestCase {
             const bottom = page.height - player.subtitleBottomClearance
             if (data.open === "openMenu") {
                 compare(side, 0)
-                verify(player.subtitleUnderMenu, "a hard limit")
-                verify(bottom <= panel.y && bottom > page.height / 5, "above the settings: " + bottom + " of " + panel)
+                compare(bottom, page.height, "the menu leaves the usual baseline available")
+                compare(player.subtitleMenu, panel)
             } else {
-                verify(!player.subtitleUnderMenu, "beside a panel the controls are the limit")
+                compare(player.subtitleMenu.height, 0, "beside a panel the controls are the limit")
                 verify(side >= page.width - panel.x && side < page.width * 0.4, "beside the panel: " + side)
                 verify(bottom <= rectIn(findChild(overlay, "playerHud"), page).y, "and above the controls")
             }

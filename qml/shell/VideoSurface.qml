@@ -47,6 +47,29 @@ FocusScope {
     enabled: active
     focus: active
 
+    function placeSubtitle(bounds) {
+        if (!bounds.height || !overlay?.placeSubtitleImage || Player.debugOsdVisible)
+            return bounds
+        const menu = overlay.subtitleMenu
+        if (!menu.height || bounds.right <= menu.left || bounds.left >= menu.right || bounds.bottom <= menu.top || bounds.top
+                >= menu.bottom)
+            return bounds
+
+        // A sign above and dialogue below share a single crop, including
+        // the empty space between them.
+        if (bounds.top < menu.top && bounds.bottom > menu.bottom)
+            return bounds
+
+        // Move to the nearer free edge. Only shrink a block if neither gap
+        // holds it, keeping the centre of an authored sign in the same column.
+        const above = menu.top
+        const below = height - menu.bottom
+        const h = Math.min(bounds.height, Math.max(above, below))
+        const w = bounds.width * h / bounds.height
+        const down = below >= h && (above < h || menu.bottom - bounds.top <= bounds.bottom - menu.top)
+        return Qt.rect(bounds.x + (bounds.width - w) / 2, down ? menu.bottom : menu.top - h, w, h)
+    }
+
     function preload() {
         overlayLoader.active = true
     }
@@ -173,10 +196,13 @@ FocusScope {
         // not a diagnostic. So while the stats page is up, the whole of it comes
         // to the front, above every part of the player.
         Image {
-            x: NativeWindow.overlayX
-            y: NativeWindow.overlayY
-            width: NativeWindow.overlayWidth
-            height: NativeWindow.overlayHeight
+            readonly property rect placement: root.placeSubtitle(Qt.rect(NativeWindow.overlayX, NativeWindow.overlayY,
+                                                                         NativeWindow.overlayWidth,
+                                                                         NativeWindow.overlayHeight))
+            x: placement.x
+            y: placement.y
+            width: placement.width
+            height: placement.height
             visible: root.active && width > 0 && height > 0
             source: visible ? "image://mpv-overlay/live?rev=" + NativeWindow.overlayRevision : ""
             cache: false

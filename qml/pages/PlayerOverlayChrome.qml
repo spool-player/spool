@@ -19,22 +19,26 @@ Item {
     readonly property real controlsRoom: y + backButtonBottom + (hud.shownHeight > 0 ? hud.shownHeight : hud.height) + dp(
                                              16)
 
+    // The transport behind a modal TV menu would cover the lines below it.
+    readonly property bool menuOverSubtitles: overlay.smartTvPlatform && menuDialog.visible
+                                              && overlay.player.selectedSubtitleIndex > 0
     readonly property real controlsTop: y + hud.y
     readonly property real backButtonRight: backButton.x + backButton.width
     readonly property real backButtonTop: backButton.y
     readonly property real backButtonBottom: backButton.y + backButton.height
-    // A short track popup moves only the subtitle, never the picture.
-    readonly property real trackPopupTop: {
+    // A floating menu leaves room below as well as above.
+    readonly property rect subtitleMenu: {
         const tracks = overlay.menuKind === "audio" || overlay.menuKind === "subtitles"
-        return menuDialog.visible && menuDialog.dropdown && tracks ? y + menuPanel.y : overlay.height
+        if (menuDialog.visible && (overlay.smartTvPlatform || (menuDialog.dropdown && tracks)))
+            return Qt.rect(x + menuPanel.x, y + menuPanel.y, menuPanel.width, menuPanel.height)
+        return Qt.rect(0, 0, 0, 0)
     }
     readonly property rect menuRoom: {
         if (menuPanel.sheetShown)
             return Qt.rect(0, y, overlay.width, overlay.height - y - menuPanel.height)
         if (menuDialog.visible && menuDialog.docked)
             return Qt.rect(0, 0, overlay.width - menuPanel.dockedWidth, overlay.height)
-        const above = menuDialog.visible && overlay.smartTvPlatform
-        return above ? Qt.rect(0, 0, overlay.width, y + menuPanel.y) : Qt.rect(0, 0, 0, 0)
+        return Qt.rect(0, 0, 0, 0)
     }
     property alias upNext: upNextCard
     property int lastPointerX: -1
@@ -242,8 +246,8 @@ Item {
         anchors.bottomMargin: hud.queueSheet ? hud.anchors.bottomMargin - root.dp(8) : 0
         height: Math.min(parent.height - anchors.bottomMargin, Math.max(root.dp(420), hud.height + hud.anchors.bottomMargin
                                                                         - anchors.bottomMargin + root.dp(140)))
-        visible: root.overlay.controlsVisible && !root.overlay.audioOnly && (hud.queueSheet ||
-                                                                             !root.overlay.videoPlace.clear)
+        visible: root.overlay.controlsVisible && !root.menuOverSubtitles && !root.overlay.audioOnly && (hud.queueSheet
+                                                                                                        || !root.overlay.videoPlace.clear)
         opacity: root.overlay.audioSyncVisible ? 0.35 : 1
         gradient: Gradient {
             GradientStop {
@@ -519,7 +523,9 @@ Item {
         anchors.bottomMargin: queueSheet ? Math.max(0, root.y + root.height - root.overlay.queueSheetTop) + root.dp(8) :
                                            tightDropdown ? root.dp(4) : compactHud ? Metrics.pageMarginPx : root.dp(52)
         height: Math.max(root.overlay.audioOnly ? root.dp(176) : root.dp(276), hudColumn.implicitHeight)
-        visible: root.overlay.controlsVisible && !sheetCoversHud && !root.overlay.queueCoversControls
+        visible: root.overlay.controlsVisible && !root.menuOverSubtitles && !sheetCoversHud &&
+                 !root.overlay.queueCoversControls
+
         // Hidden, its rows count for nothing and it is lower. The queue that
         // hides it goes by the height it had; by the lower one the queue made
         // room again, showed it, and hid it again without end (320 x 640).

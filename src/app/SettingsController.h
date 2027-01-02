@@ -208,6 +208,7 @@ public:
     }
     Q_INVOKABLE void setAudioDelayMs(int delayMs);
     Q_INVOKABLE void setUiScalePercent(int percent);
+    Q_INVOKABLE void resetUiScale();
     Q_INVOKABLE void setSubtitleLanguageIndex(int index);
 
     Q_INVOKABLE void resetSubtitleAppearance();

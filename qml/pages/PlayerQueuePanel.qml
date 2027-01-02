@@ -374,11 +374,7 @@ FocusScope {
         if (key === Qt.Key_Up || key === Qt.Key_Down)
             removeFocused = false
 
-        if (key === Qt.Key_Up && list.currentIndex <= 0 && shuffleButton.visible) {
-            shuffleButton.forceActiveFocus()
-            return true
-        }
-        if (key === Qt.Key_Down && (list.count === 0 || list.currentIndex >= list.count - 1)) {
+        if (!list.count && key === Qt.Key_Down) {
             addButton.forceActiveFocus()
             return true
         }
@@ -464,6 +460,9 @@ FocusScope {
 
     MenuListView {
         id: list
+        onEdgeUp: if (shuffleButton.visible)
+                      shuffleButton.forceActiveFocus()
+        onEdgeDown: addButton.forceActiveFocus()
         ReaderView {
             id: reader
             content: list.contentItem

@@ -696,10 +696,10 @@
         </translation>
     </message>
     <message numerus="yes">
-        <source>Play %n files in their supplied order, or add them to the current local queue. Play now replaces the current playback. Playlist formats are handled by mpv. Mounted shares and UNC paths are preserved; availability and network protocol support depend on mpv.</source>
+        <source>Play %n files in order. Play now replaces what’s playing.</source>
         <translation>
-            <numerusform>Play %n file in its supplied order, or add it to the current local queue. Play now replaces the current playback. Playlist formats are handled by mpv. Mounted shares and UNC paths are preserved; availability and network protocol support depend on mpv.</numerusform>
-            <numerusform>Play %n files in their supplied order, or add them to the current local queue. Play now replaces the current playback. Playlist formats are handled by mpv. Mounted shares and UNC paths are preserved; availability and network protocol support depend on mpv.</numerusform>
+            <numerusform>Play %n file. Play now replaces what’s playing.</numerusform>
+            <numerusform>Play %n files in order. Play now replaces what’s playing.</numerusform>
         </translation>
     </message>
 </context>

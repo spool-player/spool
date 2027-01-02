@@ -383,6 +383,9 @@ SPOOL_TEST_MAIN("settings-controller")
     constexpr int defaultUiScale = 100;
 #endif
     require(settings.uiScalePercent() == defaultUiScale, "fresh profile UI scale did not match the platform default");
+    settings.setUiScalePercent(155);
+    require(QMetaObject::invokeMethod(&settings, "resetUiScale"), "the shell can reset zoom");
+    require(settings.uiScalePercent() == defaultUiScale, "reset zoom restores this device's scale");
     require(!settings.value(QStringLiteral("playback/manualStreamingBitrate")).toBool(),
         "fresh profile unexpectedly enabled the manual streaming limit");
     require(!settings.value(QStringLiteral("playback/unlimitedLocalBitrate")).toBool(),

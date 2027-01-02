@@ -1618,6 +1618,10 @@ void SettingsController::setAudioDelayMs(int delayMs)
 {
     setValue(QStringLiteral("settings/audioDelayMs"), delayMs);
 }
+void SettingsController::resetUiScale()
+{
+    setUiScalePercent(platformDefaultUiScalePercent());
+}
 void SettingsController::setUiScalePercent(int percent)
 {
     setValue(QStringLiteral("appearance/uiScalePercent"), percent);

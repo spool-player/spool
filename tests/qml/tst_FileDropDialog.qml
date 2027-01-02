@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import "ScreenshotUtils.js" as Screenshots
 import "../../qml/shell" as Shell
 
 // Everything that opens files or links goes through this dialog.
@@ -90,6 +91,19 @@ TestCase {
         player.sessionActive = false
         dialog = createTemporaryObject(dialogComponent, testCase)
         verify(dialog)
+    }
+
+    function test_mixedFiles() {
+        const packages = ["file:///a.szo", "file:///b.szo"]
+        const films = ["file:///a.mkv", "file:///b.mkv"]
+        dialog.submitUrls(packages.concat(films))
+        store.answer(packages, films)
+        tryCompare(dialog, "phase", "mixed")
+        const description = findChild(dialog, "dropDescription")
+        verify(description)
+        compare(description.wrapMode, Text.Wrap)
+        verify(description.text.includes("Review"))
+        Screenshots.save(testCase, testCase, "dropped-files")
     }
 
     function test_openedFromOutsidePlaysInPlaceOfWhatIsPlaying() {

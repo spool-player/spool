@@ -158,13 +158,13 @@ FocusScope {
         else
             activateRow(list.currentIndex)
     }
+    readonly property var buttons: [recovery, chooseAnother, recommended].filter(button => button.visible)
     function routeKey(key, phase, repeat) {
         if (modal)
             return modal.routeKey(key, phase, repeat)
         if (phase !== "press")
             return InputKeys.isDirection(key)
         const back = header.backButton
-        const buttons = [recovery, chooseAnother, recommended].filter(button => button.visible)
         if (back.activeFocus) {
             if (key === Qt.Key_Up && shell)
                 shell.focusNavBar()
@@ -184,12 +184,8 @@ FocusScope {
                 InputKeys.focus(buttons[Math.max(0, focusedButton - 1)])
             return InputKeys.isDirection(key)
         }
-        if (key === Qt.Key_Up && list.currentIndex === 0) {
-            InputKeys.focus(buttons.length ? buttons[0] : back)
-            return true
-        }
         if (key === Qt.Key_Up || key === Qt.Key_Down)
-            return list.moveSelection(key === Qt.Key_Up ? -1 : 1)
+            return list.moveSelection(key === Qt.Key_Up ? -1 : 1, repeat)
         return InputKeys.isDirection(key)
     }
     focus: true
@@ -293,6 +289,7 @@ FocusScope {
         }
         MenuListView {
             id: list
+            onEdgeUp: InputKeys.focus(root.buttons.length ? root.buttons[0] : header.backButton)
             objectName: "syncSettingsList"
             Layout.fillWidth: true
             Layout.fillHeight: true

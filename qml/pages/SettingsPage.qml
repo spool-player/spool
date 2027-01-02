@@ -1143,7 +1143,7 @@ FocusScope {
                     searchField.focusRow()
                 }
             } else if (action === "up" || action === "down") {
-                groups.moveSelection(action === "up" ? -1 : 1)
+                groups.moveSelection(action === "up" ? -1 : 1, repeat)
                 if (groups.activeFocus)
                     chooseGroup(groups.currentIndex)
             }
@@ -1254,7 +1254,7 @@ FocusScope {
         case "move-up":
         case "move-down":
             InputKeys.focus(settingsList)
-            return settingsList.moveSelection(route.effect === "move-up" ? -1 : 1)
+            return settingsList.moveSelection(route.effect === "move-up" ? -1 : 1, repeat)
         case "back":
             return false
         default:
@@ -1487,11 +1487,12 @@ FocusScope {
         }
         TextFieldRow {
             id: searchField
+            objectName: "settingsSearch"
             width: parent.width
             implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(56))
             iconName: "search"
             accessibleName: qsTr("Search settings")
-            placeholderText: qsTr("Search settings by name, value or keyword")
+            placeholderText: accessibleName
             inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
             enterKeyType: Qt.EnterKeySearch
             // A search result opened in context is not a search page; the

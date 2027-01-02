@@ -88,9 +88,9 @@ FocusScope {
         }
         if (InputKeys.isDirection(key)) {
             if (phase === "press" && key === Qt.Key_Up)
-                list.moveSelection(-1)
+                list.moveSelection(-1, repeat)
             else if (phase === "press" && key === Qt.Key_Down)
-                list.moveSelection(1)
+                list.moveSelection(1, repeat)
             return true
         }
         return InputKeys.isAccept(key)

@@ -222,6 +222,11 @@ QtObject {
         return key === Qt.Key_Left || key === Qt.Key_Right
     }
 
+    // A held arrow can reach the last row, but only a new press can leave it.
+    function menuIndex(current, next, repeat) {
+        return repeat && next < 0 ? current : next
+    }
+
     function isVertical(key) {
         return key === Qt.Key_Up || key === Qt.Key_Down
     }

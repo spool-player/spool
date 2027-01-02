@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../qml/primitives" as Primitives
+import "../../qml/shell" as Shell
 
 TestCase {
     id: testCase
@@ -104,6 +105,31 @@ TestCase {
         holdStartedSpy.clear()
         currentIndexSpy.clear()
         pagedModel.clear()
+    }
+
+    Component {
+        id: webOsRouter
+        Shell.KeyRouter {
+            webOsScanCodes: true
+            activeTarget: grid
+        }
+    }
+
+    function test_webOSTapsMoveOnePosterEach() {
+        const router = createTemporaryObject(webOsRouter, testCase)
+        tryVerify(() => grid.count === 100 && grid.currentItem)
+        const event = {
+            key: Qt.Key_Right,
+            modifiers: Qt.NoModifier,
+            isAutoRepeat: false
+        }
+        for (let i = 1; i <= 3; ++i) {
+            verify(router.dispatch(event, "press"))
+            verify(router.dispatch(event, "release"))
+            compare(grid.currentIndex, i)
+            compare(holdStartedSpy.count, 0)
+            compare(grid.heldKey, 0)
+        }
     }
 
     function test_visibleRecoveryUsesShiftedModelOrigin() {

@@ -362,12 +362,24 @@ FocusScope {
         const margin = touchscreenControls ? SafeArea.margins.bottom : 0
         const controls = controlsVisible && (!smartTvPlatform || fitsText) ? hudReservedHeight + margin : 0
         const panel = fitsText ? height - panelRoom.y - panelRoom.height : 0
-        return Math.ceil(Math.max(controls, panel, height - chrome.trackPopupTop))
+        return Math.ceil(Math.max(controls, panel))
     }
-    onSubtitleBottomClearanceChanged: {
-        const underMenu = chrome.trackPopupTop < height || (fitsText && panelRoom.width === width)
-        player.setSubtitleBottomClearance(subtitleBottomClearance, underMenu)
+    readonly property rect subtitleMenu: {
+        if (!visible || subtitleSettingsVisible || audioOnly)
+            return Qt.rect(0, 0, 0, 0)
+        if (fitsText && panelRoom.width === width) {
+            const top = panelRoom.y + panelRoom.height
+            return Qt.rect(0, top, width, height - top)
+        }
+        return chrome.subtitleMenu
     }
+    // The TV hands us a cropped subtitle image. A pair of languages shares
+    // one image with a gap between them, so let mpv place those separately.
+    readonly property bool placeSubtitleImage: smartTvPlatform && (Platform.isWebOS || Platform.isAndroid) && !player.embeddedVideoOutput
+                                               && !player.secondarySubtitleIndex
+    readonly property rect mpvMenu: placeSubtitleImage ? Qt.rect(0, 0, 0, 0) : subtitleMenu
+    onSubtitleBottomClearanceChanged: player.setSubtitleBottomClearance(subtitleBottomClearance, mpvMenu)
+    onMpvMenuChanged: player.setSubtitleBottomClearance(subtitleBottomClearance, mpvMenu)
     // The panel's width, and how far the Back button reaches from its corner.
     readonly property rect subtitleSideClearance: {
         const panel = visible && !audioOnly && fitsText ? width - panelRoom.x - panelRoom.width : 0
